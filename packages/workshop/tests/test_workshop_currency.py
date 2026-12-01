@@ -151,6 +151,58 @@ def test_a_sync_mounts_every_listed_extension_before_it_renders_or_locks(
     assert ran == []
 
 
+def test_require_mounted_falls_through_when_stale_project_file_breaks_first_uv_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.footman import Failed
+    from livery.workshop import _reconcile
+    from livery.workshop._sync import require_mounted
+
+    rendered = False
+    ran: list[tuple[str, ...]] = []
+    handed: list[str] = []
+
+    def fake_uv(*args: str, root: Path) -> None:
+        ran.append(args)
+        if not rendered:
+            raise Failed("uv sync exited 1: stale workspace member")
+
+    def fake_deliver(root: Path) -> list[str]:
+        nonlocal rendered
+        rendered = True
+        ran.append(("render",))
+        return ["  updated pyproject.toml"]
+
+    monkeypatch.setattr("livery.workshop._uv.run_uv", fake_uv)
+    monkeypatch.setattr(
+        "livery.workshop._shipped_files.deliver_project_file", fake_deliver
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.unmounted", lambda start: ("agents",)
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.declared_now",
+        lambda names: names if rendered else (),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.stale_declarations", lambda start: ()
+    )
+    monkeypatch.setattr(
+        _reconcile, "_reexec", lambda root, marker: handed.append(marker)
+    )
+    # With install=False (--locked), the uv failure propagates without rewriting.
+    with pytest.raises(Failed, match="stale workspace member"):
+        require_mounted(tmp_path, ("--locked",), install=False)
+    assert ran == [("sync", "--locked")]
+    assert handed == []
+    # With install=True, _install_listed rewrites pyproject.toml and retries uv sync.
+    ran.clear()
+    with pytest.raises(Failed, match="agents installed, and this process cannot mount"):
+        require_mounted(tmp_path)
+    assert ran == [("sync",), ("render",), ("sync",)]
+    assert handed == [_reconcile.INSTALLED]
+
+
 def test_a_conflicted_rebase_parks_and_restores_the_branch(
     seeds: Seeds, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
