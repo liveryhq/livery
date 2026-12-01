@@ -517,6 +517,7 @@ def test_progress_absent_under_no_color_env(monkeypatch):
 def test_progress_absent_under_dumb_term(monkeypatch):
     fake = _Tty()
     monkeypatch.setattr(sys, "stdout", fake)
+    monkeypatch.setattr(sys, "stderr", fake)
     monkeypatch.setenv("TERM", "dumb")
 
     def tasks(reg):
