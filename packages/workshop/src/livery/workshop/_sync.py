@@ -13,6 +13,7 @@ Idempotent: a second run changes nothing and says nothing.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
@@ -110,7 +111,14 @@ def _try_rebase(root: Path, onto: str, upstream: str = "") -> tuple[str, str]:
         stopped = error
     while resolve_receipts(root):
         try:
-            git.run(root, "rebase", "--continue")
+            # Continuing an automated receipt merge must never open a
+            # person's editor or fail under an ambient GIT_EDITOR=false.
+            git.run(
+                root,
+                "rebase",
+                "--continue",
+                env={**os.environ, "GIT_EDITOR": "true"},
+            )
         except git.GitError as error:
             stopped = error
             continue

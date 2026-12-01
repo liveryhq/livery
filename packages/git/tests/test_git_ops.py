@@ -144,6 +144,17 @@ def test_call_hands_each_argument_to_the_tool_as_the_object_it_is(
     assert calls[0].command == "git push -q *** main"
 
 
+def test_call_and_run_forward_an_explicit_environment(
+    repo: tuple[Path, Path],
+) -> None:
+    import os
+
+    clone, _ = repo
+    custom = {**os.environ, "GIT_AUTHOR_EMAIL": "env-test@example.com"}
+    out = git.run(clone, "var", "GIT_AUTHOR_IDENT", env=custom)
+    assert "<env-test@example.com>" in out
+
+
 # --- failures the real git cannot stage, forced through a failing handle ------
 
 
