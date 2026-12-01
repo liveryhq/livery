@@ -1203,6 +1203,53 @@ def test_ci_status_and_logs_read_the_newest_run_of_a_point(
     assert "nightly.yml / gate: success" in out
 
 
+def test_ci_runs_lists_recent_and_active_runs_across_branches(
+    rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from livery.workshop._ci_tasks import list_runs_flow
+    from livery.workshop._verdict import EXIT_UNREACHABLE
+
+    fake, root = rig
+    repo = _repo(fake)
+    # Refusals and fallbacks first: invalid limit, empty listing, unreadable forge.
+    with pytest.raises(Failed, match="limit must be at least 1"):
+        list_runs_flow(repo, limit=0)
+    assert list_runs_flow(repo) == 0
+    assert "no runs" in capsys.readouterr().out
+    assert list_runs_flow(repo, active=True, ref="main") == 0
+    assert "no active runs (ref=main)" in capsys.readouterr().out
+
+    fake.faults.drop_connections = 1
+    assert list_runs_flow(repo) == EXIT_UNREACHABLE
+    assert "the forge answered" in capsys.readouterr().out
+
+    # Runs on two branches: main settled, feature branch still running.
+    main_sha = fake.push(OWNER, NAME, "main", outcome="success")
+    fake.settle(OWNER, NAME, main_sha)
+    branch = git.current_branch(root)
+    branch_sha = fake.push(
+        OWNER, NAME, branch, outcome="success", sha=git.head_sha(root)
+    )
+
+    assert list_runs_flow(repo, limit=10) == 0
+    out = capsys.readouterr().out
+    assert main_sha[:10] in out and branch_sha[:10] in out
+    assert "main" in out and branch in out
+
+    # --active keeps only the in-flight run; --ref narrows to one branch.
+    assert list_runs_flow(repo, active=True) == 0
+    active_out = capsys.readouterr().out
+    assert branch_sha[:10] in active_out and main_sha[:10] not in active_out
+
+    assert list_runs_flow(repo, ref="main") == 0
+    ref_out = capsys.readouterr().out
+    assert main_sha[:10] in ref_out and branch_sha[:10] not in ref_out
+
+    # --limit bounds the output.
+    assert list_runs_flow(repo, limit=1) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 1
+
+
 def test_a_pull_request_the_forge_never_runs_classifies_as_conflicts_at_once(
     rig: tuple[FakeForge, Path],
 ) -> None:

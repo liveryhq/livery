@@ -777,6 +777,121 @@ def runs_status_flow(
     return code
 
 
+def _runs_entry_line(
+    run: Run,
+    *,
+    workflow_width: int = 14,
+    state_width: int = 12,
+    event_width: int = 17,
+    ref_width: int = 24,
+) -> str:
+    """One repository-wide run line: id, workflow, state, event, ref, commit, time."""
+    workflow = run.workflow or "-"
+    state = run.conclusion or run.status
+    ref = run.ref or "-"
+    parts = [
+        f"  #{run.id}",
+        f"{workflow:{workflow_width}}",
+        f"{state:{state_width}}",
+        f"{run.event:{event_width}}",
+        f"{ref:{ref_width}}",
+        run.head_sha[:10],
+    ]
+    if run.created_at:
+        parts.append(run.created_at)
+    if run.url:
+        parts.append(run.url)
+    return " ".join(parts)
+
+
+def list_runs_flow(
+    repo: Repository,
+    *,
+    limit: int = 10,
+    active: bool = False,
+    ref: str = "",
+    workflow: str = "",
+    event: str = "",
+) -> int:
+    """Print recent or active CI runs across the repository, newest first.
+
+    Refuses a non-positive *limit*. Reads the forge's repository-wide
+    run listing with *workflow* and *event* pushed down to the forge;
+    *active* (runs whose status is not ``completed``) and *ref* filter
+    over a wider window so *limit* matching runs still surface. Exits
+    0 when read cleanly, or 15 when the forge cannot be read.
+    """
+    if limit < 1:
+        fail("limit must be at least 1")
+    window = max(limit * 5, 50) if (active or ref) else limit
+    try:
+        fetched = repo.checks.runs(event=event, workflow=workflow, limit=window)
+    except ForgeError as exc:
+        print(
+            f"  the forge answered {exc} while reading the repository's runs; run again"
+        )
+        return EXIT_UNREACHABLE
+    matched = [
+        run
+        for run in fetched
+        if (not active or run.status != "completed") and (not ref or run.ref == ref)
+    ][:limit]
+    if not matched:
+        qualifiers = [
+            f"{name}={value}"
+            for name, value in (("ref", ref), ("workflow", workflow), ("event", event))
+            if value
+        ]
+        suffix = f" ({', '.join(qualifiers)})" if qualifiers else ""
+        kind = "active " if active else ""
+        print(f"  no {kind}runs{suffix}")
+        return 0
+    workflow_width = max(len(run.workflow or "-") for run in matched)
+    state_width = max(len(run.conclusion or run.status) for run in matched)
+    event_width = max(len(run.event) for run in matched)
+    ref_width = max(len(run.ref or "-") for run in matched)
+    for run in matched:
+        print(
+            _runs_entry_line(
+                run,
+                workflow_width=workflow_width,
+                state_width=state_width,
+                event_width=event_width,
+                ref_width=ref_width,
+            )
+        )
+    return 0
+
+
+@ci.task(name="runs")
+def ci_runs(
+    limit: Annotated[int, doc("maximum number of runs to show")] = 10,
+    active: Annotated[bool, doc("only queued or in-progress runs")] = False,
+    ref: Annotated[str, doc("filter to runs on this branch or tag")] = "",
+    workflow: Annotated[str, doc("filter to this workflow file")] = "",
+    event: Annotated[str, doc("filter to this trigger event")] = "",
+) -> None:
+    """List recent or active CI runs across the repository.
+
+    Reads the forge's repository-wide run listing across every branch
+    and workflow, newest first, so runner contention (an active push
+    on main, another pull request's shards) is visible without leaving
+    ``fm``. ``--active`` keeps only queued and in-progress runs;
+    ``--ref``, ``--workflow`` and ``--event`` narrow the listing.
+    """
+    repo, _root = _resolved()
+    code = list_runs_flow(
+        repo,
+        limit=limit,
+        active=active,
+        ref=ref,
+        workflow=workflow,
+        event=event,
+    )
+    if code:
+        raise SystemExit(code)
+
+
 @ci.task(name="status")
 def ci_status(
     wait: Annotated[bool, doc("poll until the runs are no longer pending")] = False,
