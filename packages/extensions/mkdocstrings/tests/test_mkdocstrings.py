@@ -755,10 +755,10 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
     assert _handlers(zensical_config(ROOT)) == {
         "python": {
             "paths": [
+                "packages/extensions/agents/src",
                 "packages/extensions/basedpyright/src",
                 "packages/extensions/changelog/src",
                 "packages/extensions/clang-tidy/src",
-                "packages/extensions/claude/src",
                 "packages/extensions/cmake/src",
                 "packages/extensions/conan/src",
                 "packages/extensions/coverage/src",

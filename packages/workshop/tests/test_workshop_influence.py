@@ -153,6 +153,7 @@ def test_the_changed_files_a_step_reads_are_judged_alone(tmp_path: Path) -> None
         ".gitlab-ci.yml",
         ".vscode/settings.json",
         ".claude/settings.json",
+        ".agents/hooks.json",
         ".gitattributes",
         ".gitignore",
         "setup.sh",

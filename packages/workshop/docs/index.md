@@ -25,7 +25,7 @@ repository. The root's list is required; a contract without it
 refuses at mount and prints the line to add. The base,
 `livery.workshop`, is never listed: importing its plugin registers
 its task surface and then mounts the installed set. The instance
-always wins last: its own files (`CLAUDE.project.md`,
+always wins last: its own files (`AGENTS.md`,
 anything below the plugin line in `tasks.py`) are seeded once and
 never rewritten.
 
@@ -71,11 +71,11 @@ own, named `livery-extensions-<name>` after the name a contract lists:
 
 | Extension | Distribution |
 | --- | --- |
+| `agents` | `livery-extensions-agents` |
 | `basedpyright` | `livery-extensions-basedpyright` |
 | `changelog` | `livery-extensions-changelog` |
 | `clang-format` | `livery-extensions-clang-format` |
 | `clang-tidy` | `livery-extensions-clang-tidy` |
-| `claude` | `livery-extensions-claude` |
 | `cmake` | `livery-extensions-cmake` |
 | `conan` | `livery-extensions-conan` |
 | `coverage` | `livery-extensions-coverage` |
@@ -1029,9 +1029,10 @@ file in the extension's `content/fragments/` named
 `<section>.<topic>[.<audience>].md`, or a registration with a render
 that answers each audience from the registries, and two fragments of
 one name refuse at sync naming both files. `fm sync` delivers the
-agent's set flat under `.workshop/fragments/`, a shipped file byte for
-byte and an edited copy kept and named, and writes the entry file from
-it in section order, the repository's own `fragments/` last. The gate,
+agent's set as numbered rule files into each enabled agent's local
+rules directory (`.claude/rules/` and `.agents/rules/`), a shipped
+file byte for byte and an edited copy kept and named, with the
+repository's own `fragments/` linked last. The gate,
 verbs, compositions and tools sections render from the registries, so
 no fragment names a checker by hand. The verbs section lists the verbs
 of the base, of each plugin no extension carries and of the
@@ -1099,11 +1100,12 @@ again when a member's `pyproject.toml` moved. A test edge in a set
 that answers no `test-requirements`, and a tool edge, have no home in
 a manifest, and nothing judges them there.
 
-Each extension may carry a `content/` directory; `fm sync` delivers it:
-guidance fragments into `.workshop/fragments/`, skills and hooks into
-`.claude/` as links (a local override is kept and named), and the
-managed `CLAUDE.md` stub whose imports end at the instance's own
-`CLAUDE.project.md`.
+Each extension may carry a `content/` directory; when the `agents`
+extension is listed, `fm sync` delivers guidance fragments into
+`rules/` and skills and hooks as links into each enabled agent's local
+directory (`.claude/` for Claude Code, `.agents/` for Antigravity),
+keeping and naming local overrides alongside the repository's own
+`AGENTS.md`.
 
 An extension's fragment can write a root file only while a member
 needs it. The conan extension, a distribution of its own,

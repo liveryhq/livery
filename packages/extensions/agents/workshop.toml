@@ -6,8 +6,8 @@
 # members as [[depends]] edges with a kind and a floor.
 # The extensions this package is composed of.
 extensions = ["python"]
-name = "livery-extensions-claude"
-description = "Claude Code for the livery workshop: CLAUDE.md, the delivered guidance, .claude/ and the hook verbs the agent's tooling runs."
+name = "livery-extensions-agents"
+description = "Coding agents for the livery workshop: AGENTS.md, the delivered guidance rules, skills, hooks and hook verbs for the agents a workspace enables."
 
 [[depends]]
 path = "packages/workshop"
@@ -32,4 +32,4 @@ floor = 100
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
-name = "workshop.extensions.claude"
+name = "workshop.extensions.agents"

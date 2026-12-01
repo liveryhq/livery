@@ -94,6 +94,7 @@ NO_PACKAGE = (
     "docs/CODEOWNERS",
     ".vscode/**",
     ".claude/**",
+    ".agents/**",
     ".gitattributes",
     ".gitignore",
     "setup.sh",

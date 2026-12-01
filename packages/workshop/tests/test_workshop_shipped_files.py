@@ -23,7 +23,7 @@ def _composed(lines: list[str]) -> list[str]:
     return [
         line
         for line in lines
-        if not line.split()[1].startswith((".claude", ".workshop", "CLAUDE.md"))
+        if not line.split()[1].startswith((".agents", ".claude", ".workshop"))
     ]
 
 

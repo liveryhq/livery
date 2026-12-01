@@ -6,9 +6,9 @@ requires = ["uv_build>=0.11,<0.13"]
 build-backend = "uv_build"
 
 [project]
-name = "livery-extensions-claude"
-version = "0.1.0"
-description = "Claude Code for the livery workshop: CLAUDE.md, the delivered guidance, .claude/ and the hook verbs the agent's tooling runs."
+name = "livery-extensions-agents"
+version = "0.0.0"
+description = "Coding agents for the livery workshop: AGENTS.md, the delivered guidance rules, skills, hooks and hook verbs for the agents a workspace enables."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -37,15 +37,15 @@ Repository = "https://github.com/liveryhq/livery"
 # The hook verbs (`fm hooks.*`), which the extension's plugin mounts
 # while a workspace lists it.
 [project.entry-points."footman.tasks"]
-"livery.extensions.claude" = "livery.extensions.claude._tasks"
+"livery.extensions.agents" = "livery.extensions.agents._tasks"
 
 # The name a workspace lists in [workspace] extensions, and the package
 # whose extension.toml the workshop mounts it from.
 [project.entry-points."workshop.extensions"]
-claude = "livery.extensions.claude"
+agents = "livery.extensions.agents"
 
 [tool.uv.build-backend]
-# PEP 420 namespace: the importable package is livery.extensions.claude and
+# PEP 420 namespace: the importable package is livery.extensions.agents and
 # there is no livery/__init__.py anywhere in this repository.
-module-name = "livery.extensions.claude"
+module-name = "livery.extensions.agents"
 namespace = true

@@ -73,9 +73,9 @@
    "version": "0.0.0"
   },
   {
-   "dir": "extensions/claude",
-   "name": "livery-extensions-claude",
-   "version": "0.1.0"
+   "dir": "extensions/agents",
+   "name": "livery-extensions-agents",
+   "version": "0.0.0"
   },
   {
    "dir": "extensions/coverage",

@@ -6,8 +6,8 @@
 
 The base extension's fragment: only the rules the workshop itself
 enforces. A repository's own facts (identity, intent, layout beyond
-the workspace shape) live in its `CLAUDE.project.md`, which always
-loads last and wins.
+the workspace shape) live in its `AGENTS.md`, which always loads
+with the delivered rules.
 
 ## The gate
 

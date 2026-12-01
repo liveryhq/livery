@@ -7,8 +7,8 @@ repository's whole `tasks.py` is `plugin("livery.workshop")`.
   type-completeness, tests, the render gate), dispatched by each
   package's `workshop.toml` contract.
 - Extensions: the workspace contract names them, `fm sync` delivers their
-  content (guidance fragments, skills, hooks, the managed CLAUDE.md
-  stub), and the instance's own files always win.
+  content (guidance rules, skills, hooks and agent settings), and the
+  instance's own files always win.
 - Templates: `fm template.check` keeps rendered files byte-identical
   to their source, `fm new.package.<template>` renders a member.
 - The forge lane, on [livery-forge](https://pypi.org/project/livery-forge/):
