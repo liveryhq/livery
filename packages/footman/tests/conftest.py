@@ -50,11 +50,11 @@ def _no_cache_override(monkeypatch, tmp_path_factory):
     so FOOTMAN_CONFIG points at a path that doesn't exist. The
     step-alignment width is a per-run learning global for the same reason:
     reset it, or one test's wide command pads another's lines. NO_COLOR /
-    FORCE_COLOR are cleared too: the colour resolution reads them, and the suite
-    dogfoods footman — which now pushes one or the other into every child it
-    spawns — so a run under `fm check` would otherwise leak an ambient colour
-    decision into tests that assume a clean environment (a test that needs one
-    sets it with monkeypatch). The uv-handoff guards are cleared for a third
+    FORCE_COLOR / TERM are cleared too: the colour and live-line resolution
+    reads them, and the suite dogfoods footman — or runs under a non-interactive
+    agent shell exporting TERM=dumb — which would otherwise leak an ambient
+    colour decision into tests that assume a clean environment (a test that
+    needs one sets it with monkeypatch). The uv-handoff guards are cleared for a third
     reason: the handoff paths write FOOTMAN_UV_REEXEC straight into
     `os.environ` before their exec, so a handoff test poisons every later
     test in its worker — child_python answered None only when the scheduler
@@ -62,6 +62,7 @@ def _no_cache_override(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("FOOTMAN_CACHE_DIR", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("TERM", raising=False)
     monkeypatch.delenv("FOOTMAN_UV_REEXEC", raising=False)
     monkeypatch.delenv("FOOTMAN_NO_UV", raising=False)
     monkeypatch.setenv(
