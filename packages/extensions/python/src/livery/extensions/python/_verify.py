@@ -8,6 +8,7 @@ site-packages and never from the workspace.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 from livery.footman import fail
@@ -109,6 +110,7 @@ def run_tests(venv: Path, tree: Path, member: str, module: str) -> int:
     return run(
         [python, "-m", "pytest", f"packages/{member}/tests", "-p", "no:cacheprovider"],
         cwd=tree,
+        env={**os.environ, "LIVERY_PYTEST": "1"},
         nofail=True,
         capture=False,
     ).code

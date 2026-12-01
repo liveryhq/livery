@@ -787,11 +787,11 @@ def test_a_module_outside_site_packages_runs_no_test(
     import livery.footman
     from livery.extensions.python import _verify
 
-    ran: list[list[str]] = []
+    ran: list[tuple[list[str], dict[str, object]]] = []
     codes = [1]
 
-    def _run(argv: list[str], **_kwargs: object) -> object:
-        ran.append(argv)
+    def _run(argv: list[str], **kwargs: object) -> object:
+        ran.append((argv, kwargs))
         return SimpleNamespace(code=codes[0])
 
     monkeypatch.setattr(livery.footman, "run", _run)
@@ -799,14 +799,14 @@ def test_a_module_outside_site_packages_runs_no_test(
     code = _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core")
     assert code == 1
     assert len(ran) == 1
-    assert ran[0][0] == str(venv_python(venv))
-    assert "site-packages" in ran[0][2]
+    assert ran[0][0][0] == str(venv_python(venv))
+    assert "site-packages" in ran[0][0][2]
     assert "acme.core does not import from site-packages" in capsys.readouterr().out
     # Imported from site-packages, the member's tests run at the tree.
     ran.clear()
     codes[0] = 0
     assert _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core") == 0
-    assert ran[1] == [
+    assert ran[1][0] == [
         str(venv_python(venv)),
         "-m",
         "pytest",
@@ -814,6 +814,8 @@ def test_a_module_outside_site_packages_runs_no_test(
         "-p",
         "no:cacheprovider",
     ]
+    env = ran[1][1]["env"]
+    assert isinstance(env, dict) and env["LIVERY_PYTEST"] == "1"
 
 
 def test_the_released_version_installs_alone_into_a_plain_environment(

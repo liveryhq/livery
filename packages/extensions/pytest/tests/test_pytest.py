@@ -178,9 +178,11 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         deliver(root)
         assert not (root / "pytest.toml").exists()
         assert not (root / ".coveragerc").exists()
+        unlisted_vscode = (root / ".vscode" / "settings.json").read_text()
+        assert '"python.testing.pytestEnabled"' not in unlisted_vscode
         # Listed, the mount registers both steps under the listed name,
         # the tool joins the profile, pytest rides the dev group, and the
-        # sync writes both files.
+        # sync writes both files and the VS Code test settings.
         (root / "workshop.toml").write_text(CONTRACT + 'extensions = ["pytest"]\n')
         with footman_registry.capture():
             assert mount_extensions(root) == ("pytest",)
@@ -193,6 +195,10 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         assert settings["cache_dir"] == ".workshop/.cache/pytest"
         # Each option is a word of its own: pytest reads the list as argv.
         assert settings["addopts"] == [*PYTEST_OPTIONS]
+        vscode = (root / ".vscode" / "settings.json").read_text()
+        assert '"python.testing.pytestEnabled": true' in vscode
+        assert '"python.testing.unittestEnabled": false' in vscode
+        assert '"--as-livery"' in vscode
     finally:
         registry.restore(state)
 
@@ -621,7 +627,7 @@ def test_pytest_hands_the_suites_to_python_s_runner(
     registry.step_for("test.pytest").run(ctx)
     assert calls == [
         (
-            ("-k", "name"),
+            ("--as-livery", "-k", "name"),
             {
                 "packages": (one,),
                 "root": tmp_path,
@@ -664,7 +670,7 @@ def test_a_whole_run_runs_every_suite_in_one_call(
     registry.step_for("test.pytest").run(ctx)
     assert len(calls) == 1
     arguments, options = calls[0]
-    assert arguments == ()
+    assert arguments == ("--as-livery",)
     assert _paths(calls[0]) == ("packages/one", "packages/two", "tests")
     assert options["point"] == "nightly"
     assert options["root"] == tmp_path
@@ -680,8 +686,8 @@ def test_a_suite_that_is_not_worker_safe_runs_alone_under_one_worker(
     registry.step_for("test.pytest").run(ctx)
     # Each call collects its own packages, so neither runs the other's.
     assert [(_paths(call), call[0]) for call in calls] == [
-        (("packages/one",), ()),
-        (("packages/two",), ("-n", "0")),
+        (("packages/one",), ("--as-livery",)),
+        (("packages/two",), ("--as-livery", "-n", "0")),
     ]
     # The words after -- on the step's own verb reach both calls, and
     # the serial call's -n 0 comes after them, so they cannot undo it.
@@ -690,8 +696,8 @@ def test_a_suite_that_is_not_worker_safe_runs_alone_under_one_worker(
     ctx = PhaseContext(root=tmp_path, packages=(one, two), arguments=words)
     registry.step_for("test.pytest").run(ctx)
     assert [(_paths(call), call[0]) for call in calls] == [
-        (("packages/one",), words),
-        (("packages/two",), (*words, "-n", "0")),
+        (("packages/one",), ("--as-livery", *words)),
+        (("packages/two",), ("--as-livery", *words, "-n", "0")),
     ]
 
 
@@ -749,7 +755,7 @@ def test_the_examples_run_by_python_s_runner(
     assert record.phase == "examples" and record.extensions == ("python",)
     assert [claim.category for claim in record.claims] == ["example"]
     record.run(PhaseContext(root=tmp_path, packages=(one,)))
-    assert ran == [("packages/one", tmp_path, (), ())]
+    assert ran == [("packages/one", tmp_path, (), ("--as-livery",))]
     # A scoped run whose change is the package's tests alone runs none;
     # one whose change is its examples alone runs them.
     ran.clear()
@@ -760,7 +766,7 @@ def test_the_examples_run_by_python_s_runner(
     record.run(
         PhaseContext(root=tmp_path, packages=(one,), subset=(one,), examples=alone)
     )
-    assert ran == [("packages/one", tmp_path, (), ())]
+    assert ran == [("packages/one", tmp_path, (), ("--as-livery",))]
     ran.clear()
     # A run over named files runs the named examples alone.
     example = "packages/one/docs/examples/first.py"
@@ -772,10 +778,12 @@ def test_the_examples_run_by_python_s_runner(
         catalogue={"packages/one": (("docs/examples/first.py", "example"),)},
     )
     record.run(ctx)
-    assert ran == [("packages/one", tmp_path, (str(tmp_path / example),), ())]
+    assert ran == [
+        ("packages/one", tmp_path, (str(tmp_path / example),), ("--as-livery",))
+    ]
     # The words after -- on the step's own verb reach the runner.
     record.run(PhaseContext(root=tmp_path, packages=(one,), arguments=("-x",)))
-    assert ran[-1][3] == ("-x",)
+    assert ran[-1][3] == ("--as-livery", "-x")
 
 
 # The sharded check leg: the test step runs its shard's share of the
@@ -1078,8 +1086,8 @@ def test_a_serial_suite_is_sliced_and_still_runs_under_one_worker(
     )
     registry.step_for("test.pytest").run(ctx)
     assert [(_paths(call), call[0], _selection(call)) for call in calls] == [
-        (("packages/one",), words, {"packages/one": (a,)}),
-        (("packages/two",), (*words, "-n", "0"), {"packages/two": (c,)}),
+        (("packages/one",), ("--as-livery", *words), {"packages/one": (a,)}),
+        (("packages/two",), ("--as-livery", *words, "-n", "0"), {"packages/two": (c,)}),
     ]
 
 

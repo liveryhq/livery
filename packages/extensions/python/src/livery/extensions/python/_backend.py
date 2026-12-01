@@ -1402,6 +1402,9 @@ def _leg_env(root: Path, venv: Path) -> dict[str, str]:
 
     env["PATH"] = os.pathsep.join([str(scripts_dir(venv)), *kept])
     env["VIRTUAL_ENV"] = str(venv)
+    # Admit pytest runs inside isolated proof legs when the package under
+    # proof installs the pytest extension's guard plugin.
+    env["LIVERY_PYTEST"] = "1"
     return env
 
 
