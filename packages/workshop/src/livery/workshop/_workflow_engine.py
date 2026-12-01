@@ -216,7 +216,7 @@ def run_workflow(
             base=driver.base,
             armed=arm,
             armed_reason="the workflow engine",
-            gate=False,
+            local_check=False,
             follow_to_verdict=False,
             force=force,
         )
