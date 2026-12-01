@@ -215,8 +215,14 @@ def test_a_rebase_that_conflicts_beyond_the_receipts_is_left_as_it_was(
 
 
 def test_a_rebase_whose_only_conflict_is_the_receipts_merges_them_and_goes_on(
-    seeds: Seeds, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    seeds: Seeds,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # An ambient failing editor (e.g. non-interactive shells exporting
+    # GIT_EDITOR=false) must never stop an automated receipt continuation.
+    monkeypatch.setenv("GIT_EDITOR", "false")
     clone, _before = _receipt_sides(*_rig(seeds), tmp_path, beyond=False)
     bring_current(clone, interactive=False)
     out = capsys.readouterr().out

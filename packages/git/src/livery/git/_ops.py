@@ -21,7 +21,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -84,7 +84,7 @@ def _parsed(root: Path, rev: str) -> bytes:
     return sha.encode()
 
 
-def call(root: Path, *args: str) -> tools.Result:
+def call(root: Path, *args: str, env: Mapping[str, str] | None = None) -> tools.Result:
     """Run git with *args* in *root* and return the result whatever the exit code.
 
     The one door every git call takes. A caller that treats a non-zero
@@ -92,20 +92,29 @@ def call(root: Path, *args: str) -> tools.Result:
     calls [livery.git.run][] instead. Each argument reaches the tool
     handle as the object it is, so a [livery.footman.Secret][] stays
     marked, and every command line footman shows, a profile trace
-    included, carries ``***`` in its place.
+    included, carries ``***`` in its place. When *env* is given it
+    replaces the process environment for the call.
     """
-    return tools.git.opts(cwd=root, nofail=True, recorded=False)(*args)
+    handle = (
+        tools.git.opts(cwd=root, nofail=True, recorded=False, env=dict(env))
+        if env is not None
+        else tools.git.opts(cwd=root, nofail=True, recorded=False)
+    )
+    return handle(*args)
 
 
-def run(root: Path, *args: str) -> str:
+def run(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
     """Run git with *args* in *root* and return its standard output.
+
+    When *env* is given it replaces the process environment for the
+    call, as in [livery.git.call][].
 
     Raises:
         GitError: On a non-zero exit, with git's words. The message
             names the call with ``***`` for an argument that redacts
             itself.
     """
-    result = call(root, *args)
+    result = call(root, *args, env=env)
     if result.code != 0:
         raise GitError(
             f"git {_spelled(args)} exited {result.code}:"
