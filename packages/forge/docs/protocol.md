@@ -46,6 +46,7 @@ and discovery joins the protocol only when a workflow demands it.
 | `ci_secrets` | `RepoConfig.secrets` can be stored through the backend | with the `github-secrets` extra (sealed-box encryption via PyNaCl); a bare install declines by name | yes | yes (masked variables) |
 | `min_approvals` | protection can require approving reviews (and a codeowner's) before merge | yes | yes | per instance: GitLab licence-gates approval rules, and `supports` probes the licence once per connection |
 | `schedule_events` | the merge-scheduling history of a pull request can be read | yes | yes | yes (reconstructed from system notes and state events) |
+| `job_annotations` | structured per-job annotations can be read back (`Checks.job_annotations`) | yes | no | no (`Job.failure_reason` carries runner-level reasons directly) |
 
 ## The verbs
 
@@ -129,6 +130,7 @@ the waiting caller.
 | `runs(*, head_sha, event, workflow, limit)` | newest first; a workflow is asked of its own listing, and a limit stops the read at the newest |
 | `jobs(run)` | a run's jobs |
 | `job_log(job)` | the raw log; quoted verbatim in triage, never boolean-ised |
+| `job_annotations(job)` | structured per-job annotations, in server order; capability-gated (`job_annotations`) |
 | `rerun(run, *, failed_only=True)` | failed jobs by default; refuses a live run |
 | `cancel_run(run, *, force=False)` | required everywhere; refuses a terminal run; `force` is capability-gated |
 | `dispatch(workflow, *, ref, inputs)` | trigger a workflow; returns the run's id, which every backend's answer names, and None from a server whose answer names no run, where the caller finds the run in `runs` by its event, `ref` and `head_sha` |

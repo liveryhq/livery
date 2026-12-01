@@ -37,6 +37,7 @@ import livery.footman as footman
 from livery import git
 from livery.footman import doc, fail, group, pre_tasks, task
 from livery.forge import (
+    Annotation,
     ForgeError,
     Job,
     Repository,
@@ -823,6 +824,36 @@ def failure_lines(log: str, *, limit: int = 40) -> list[str]:
     return found[:limit]
 
 
+def _format_annotation(annotation: Annotation) -> list[str]:
+    """Format one job annotation as indented lines for ``fm ci.logs``."""
+    location = ""
+    if annotation.path:
+        if annotation.start_line:
+            span = (
+                f"{annotation.start_line}-{annotation.end_line}"
+                if annotation.end_line and annotation.end_line != annotation.start_line
+                else str(annotation.start_line)
+            )
+            location = f"{annotation.path}:{span}: "
+        else:
+            location = f"{annotation.path}: "
+    heading = f"{annotation.title}: " if annotation.title else ""
+    prefix = f"[{annotation.level}] {location}{heading}"
+    message_lines = annotation.message.splitlines() or [""]
+    return [
+        f"    {prefix}{message_lines[0]}",
+        *(f"      {extra}" for extra in message_lines[1:]),
+    ]
+
+
+def _read_annotations(repo: Repository, job: int) -> tuple[Annotation, ...]:
+    """Read *job*'s annotations, degrading to empty where unsupported or unreadable."""
+    try:
+        return repo.checks.job_annotations(job)
+    except (Unsupported, ForgeError):
+        return ()
+
+
 def logs_flow(
     repo: Repository,
     root: Path,
@@ -834,10 +865,14 @@ def logs_flow(
     """Print the head commit's job logs, failed jobs first and by default.
 
     The tail of each log, newest run first, so a red branch explains
-    itself without leaving the terminal; the log's failure lines
-    (livery.workshop._ci_tasks.failure_lines) come first when the tail
-    does not reach them. With *point* the one run read is the newest
-    of that point's workflow.
+    itself without leaving the terminal; structured job diagnostics
+    (``Job.failure_reason`` and, where the forge supports
+    ``job_annotations``, check-run annotations) come first so jobs
+    that failed or were cancelled before producing a log still explain
+    themselves. The log's failure lines
+    (livery.workshop._ci_tasks.failure_lines) come before the tail
+    when the tail does not reach them. With *point* the one run read
+    is the newest of that point's workflow.
     """
     if point:
         runs = point_runs(repo, point, limit=1)
@@ -857,12 +892,28 @@ def logs_flow(
                 continue
             state = job.conclusion or job.status
             print(f"  {run.workflow} / {job.name}: {state}")
+            printed += 1
+            if job.failure_reason:
+                print(f"    failure reason: {job.failure_reason}")
             try:
                 log = repo.checks.job_log(job.id)
             except ForgeError as exc:
                 # A running job's log is not stored yet; github answers
-                # 404 from its blob store until the job completes.
-                print(f"    log not available yet ({exc.status or 'error'})")
+                # 404 from its blob store until the job completes, and a
+                # job that never acquired a runner never writes one.
+                log = ""
+                log_error: int | str | None = exc.status or "error"
+            else:
+                log_error = None
+            if failed or log_error is not None or not log:
+                annotations = _read_annotations(repo, job.id)
+                if annotations:
+                    print("    annotations:")
+                    for annotation in annotations:
+                        for line in _format_annotation(annotation):
+                            print(line)
+            if log_error is not None:
+                print(f"    log not available yet ({log_error})")
                 continue
             tail = log.splitlines()[-lines:]
             named = [line for line in failure_lines(log) if line not in tail]
@@ -873,7 +924,6 @@ def logs_flow(
                 print("    tail:")
             for line in tail:
                 print(f"    {line}")
-            printed += 1
     if not printed:
         which = "failed " if failed_only else ""
         print(f"  no {which}jobs for {subject}")

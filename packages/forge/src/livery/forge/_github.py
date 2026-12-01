@@ -11,7 +11,8 @@ so a machine with a signed-in gh CLI needs no configuration. The token
 belongs to the resolved host and no other.
 
 Capabilities: ``auto_merge``, ``force_cancel``, ``required_contexts``,
-``schedule_events``, and ``min_approvals`` are supported.
+``schedule_events``, ``min_approvals``, ``pages_config``, and
+``job_annotations`` are supported.
 ``ci_secrets`` depends on the
 ``github-secrets`` extra: the secrets API demands sealed-box
 encryption (libsodium), which PyNaCl provides and the standard
@@ -45,6 +46,8 @@ from livery.forge._protocol import (
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
+    Annotation,
+    AnnotationLevel,
     Asset,
     Capability,
     CheckState,
@@ -80,6 +83,12 @@ _CONCLUSIONS: dict[str, Conclusion] = {
     "cancelled": "cancelled",
     "skipped": "skipped",
     "neutral": "skipped",
+}
+
+_ANNOTATION_LEVELS: dict[str, AnnotationLevel] = {
+    "notice": "notice",
+    "warning": "warning",
+    "failure": "failure",
 }
 
 
@@ -255,6 +264,7 @@ class GithubForge:
             "schedule_events",
             "min_approvals",
             "pages_config",
+            "job_annotations",
         )
 
     def repository(self, owner: str, name: str) -> Repository:
@@ -1252,6 +1262,38 @@ class _GithubChecks:
             plain = JsonClient(exc.detail, headers={}, opener=self._forge._opener)
             return plain.text("") or ""
         return text or ""
+
+    def job_annotations(self, job: int) -> tuple[Annotation, ...]:
+        """Structured annotations attached to job *job*.
+
+        A GitHub Actions job id is its check-run id, so the check-runs
+        annotations endpoint serves both runner-level failures (when no
+        log exists) and workflow command annotations.
+        """
+        raw = self._client.paginate(
+            lambda page: (
+                self._client.request(
+                    f"{self._base}/check-runs/{job}/annotations?page={page}&per_page=50"
+                )
+                or []
+            ),
+            subject=f"{self._base}/check-runs/{job}/annotations",
+        )
+        annotations = []
+        for entry in raw:
+            raw_level = str(entry.get("annotation_level") or "")
+            level = _ANNOTATION_LEVELS.get(raw_level, "notice")
+            annotations.append(
+                Annotation(
+                    level=level,
+                    message=str(entry.get("message") or ""),
+                    title=str(entry.get("title") or ""),
+                    path=str(entry.get("path") or ""),
+                    start_line=int(entry.get("start_line") or 0),
+                    end_line=int(entry.get("end_line") or 0),
+                )
+            )
+        return tuple(annotations)
 
     def rerun(self, run: int, *, failed_only: bool = True) -> None:
         """Re-run failed jobs, or the whole run; a live run's refusal passes."""

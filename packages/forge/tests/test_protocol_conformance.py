@@ -26,6 +26,7 @@ def _github_shaped() -> ForgeDriver:
                 "force_cancel",
                 "required_contexts",
                 "schedule_events",
+                "job_annotations",
             )
         )
     )

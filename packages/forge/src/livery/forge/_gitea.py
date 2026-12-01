@@ -37,6 +37,7 @@ from livery.forge._protocol import (
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
+    Annotation,
     Asset,
     Capability,
     CheckState,
@@ -1055,6 +1056,12 @@ class _GiteaChecks:
         """The raw log text of one job."""
         text = self._client.text(f"{self._base}/actions/jobs/{job}/logs")
         return text or ""
+
+    def job_annotations(self, job: int) -> tuple[Annotation, ...]:
+        """Gitea Actions has no check-run annotations API."""
+        raise Unsupported(
+            "gitea exposes no job annotations API (capability: job_annotations)"
+        )
 
     def rerun(self, run: int, *, failed_only: bool = True) -> None:
         """Re-run failed jobs, or the whole run; 409 while live passes through."""

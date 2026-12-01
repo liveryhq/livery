@@ -44,6 +44,7 @@ from livery.forge._protocol import (
     Schedules,
 )
 from livery.forge._types import (
+    Annotation,
     Asset,
     Capability,
     Codeowners,
@@ -1353,6 +1354,7 @@ class _GitlabChecks:
                     conclusion=conclusion,
                     started_at=str(entry.get("started_at") or ""),
                     completed_at=str(entry.get("finished_at") or ""),
+                    failure_reason=str(entry.get("failure_reason") or ""),
                 )
             )
         return tuple(jobs)
@@ -1361,6 +1363,13 @@ class _GitlabChecks:
         """The raw trace of one job."""
         text = self._client.text(f"{self._base}/jobs/{job}/trace")
         return text or ""
+
+    def job_annotations(self, job: int) -> tuple[Annotation, ...]:
+        """GitLab CI has no check-run annotations API; read Job.failure_reason."""
+        raise Unsupported(
+            "gitlab exposes no job annotations API (capability: job_annotations);"
+            " read Job.failure_reason instead"
+        )
 
     def rerun(self, run: int, *, failed_only: bool = True) -> None:
         """Retry the pipeline's failed jobs.
