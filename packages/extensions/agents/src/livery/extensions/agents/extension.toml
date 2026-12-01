@@ -1,0 +1,34 @@
+# The agents extension: what coding agents read in a workspace. While a
+# workspace lists it, the workshop writes each enabled agent's local
+# directory (.claude/ for Claude Code, .agents/ for Antigravity) from
+# this extension's renders, and its plugin carries the hook verbs those
+# settings run.
+
+[extension]
+description = "What coding agents read in a workspace: AGENTS.md for project facts, and the guidance rules, skills, hooks and settings under .claude/ and .agents/, with the hook verbs those settings run."
+api-version = 1
+# The footman plugin that carries the `fm hooks.*` verbs.
+plugin = "livery.extensions.agents"
+
+# The root contract's [agents] table: which coding agents this workspace
+# writes files for. Both claude and antigravity are enabled when absent.
+[contract.root.agents]
+types = ["table"]
+doc = "the coding agents configured for this workspace"
+
+[contract.root.agents.enabled]
+types = ["strs"]
+values = ["claude", "antigravity"]
+doc = "the coding agents this workspace writes files for: claude, antigravity; both when absent"
+
+# Claude Code's local directory: numbered guidance rules, linked skills
+# and hooks, and settings.json. Empty when claude is not enabled.
+[fragments.".claude/"]
+render = "livery.extensions.agents._agent:claude_files"
+local = true
+
+# Antigravity's local directory: numbered guidance rules, linked skills
+# and hooks, and hooks.json. Empty when antigravity is not enabled.
+[fragments.".agents/"]
+render = "livery.extensions.agents._agent:antigravity_files"
+local = true

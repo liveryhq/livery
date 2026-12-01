@@ -1,0 +1,26 @@
+{
+  "fm-hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f ./hooks/fm-hook.sh ]; then bash ./hooks/fm-hook.sh --antigravity pre-bash; else printf '{\"decision\":\"allow\"}\\n'; fi"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f ./hooks/fm-hook.sh ]; then bash ./hooks/fm-hook.sh --antigravity post-edit; else printf '{}\\n'; fi"
+          }
+        ]
+      }
+    ]
+  }
+}

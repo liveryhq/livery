@@ -12,12 +12,13 @@ answers each audience itself, and an empty answer leaves the fragment
 out for that reader. A topic is never named ``agent`` or ``human``: the
 last part of a name spells the audience.
 
-``fm sync`` delivers the agent's set flat under ``.workshop/fragments/``
-with the audience dropped from the name: a shipped fragment byte for
-byte its source, a rendered one under a header naming its origin, each
-through the fragment engine so an edited copy is kept and named. The
-repository's own fragments live in ``fragments/`` at the root under the
-same names, are never copied, and come last. Reach for
+The agents extension delivers the agent's set as numbered rule files
+under each enabled agent's local rules directory: a shipped fragment
+byte for byte its source, a rendered one under a header naming its
+origin, each through the fragment engine so an edited copy is kept and
+named. The repository's own fragments live in ``fragments/`` at the
+root under the same names, are linked rather than copied, and sort
+last. Reach for
 [livery.workshop._prose.fragments][] for the set a reader gets and
 [livery.workshop._shipped_files][] for the delivery.
 """

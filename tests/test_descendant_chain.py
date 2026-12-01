@@ -46,7 +46,7 @@ NATIVE = ("clang-format", "clang-tidy")
 #: The extension that writes the agent's files, which a project lists
 #: when it chooses its agent: the child adds it once it is born, and
 #: the brand's fragment and skill reach the child through it.
-AGENT = "claude"
+AGENT = "agents"
 #: What the child's root lists before it creates its C++ library and its
 #: nanobind extension: what their templates need, cmake for the library
 #: and nanobind, which requires python, cpp and conan, for both. A
@@ -589,9 +589,14 @@ def _chain(
     # The brand's content arrived through sync.
     assert (
         "Always speak plainly."
-        in (child / ".workshop" / "fragments" / f"rules.{BRAND}.md").read_text()
+        in (child / ".claude" / "rules" / f"04-rules.{BRAND}.md").read_text()
+    )
+    assert (
+        "Always speak plainly."
+        in (child / ".agents" / "rules" / f"04-rules.{BRAND}.md").read_text()
     )
     assert (child / ".claude" / "skills" / "hello" / "SKILL.md").exists()
+    assert (child / ".agents" / "skills" / "hello" / "SKILL.md").exists()
 
     # -- 5. phase 12's rung, live: a secret overrides a declared key --
     _run(

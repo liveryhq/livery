@@ -1,45 +1,79 @@
 """The hook verbs, ``fm hooks.*``: the guards an agent session's tooling runs.
 
 The extension's plugin, mounted while a workspace lists the extension.
-Wired from ``.claude/settings.json`` through one shim
-(``.claude/hooks/fm-hook.sh``); each event arrives on stdin and the
-verdict is the exit code: 0 is quiet, 2 blocks the gated action with
-stderr as the agent's feedback. The shim propagates only the hook's
-own 2 and turns every other failure into 0, because a guard that
-cannot run must not deny.
+Wired from ``.claude/settings.json`` (Claude Code) and
+``.agents/hooks.json`` (Antigravity) through one shim (``fm-hook.sh``).
+Under Claude Code each event arrives on stdin and the verdict is the
+exit code: 0 is quiet, 2 blocks the gated action with stderr as
+feedback. Under Antigravity each event arrives on stdin as camelCase
+JSON and the verdict is JSON on stdout. The shim turns infrastructure
+failures into a pass, because a guard that cannot run must not deny.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import livery.footman as footman
-from livery.footman import RunFailed, fail, group, run, stdin
+from livery.footman import RunFailed, Stdout, doc, fail, group, run, stdin
 
 hooks = group("hooks", hidden=True, help="Agent lifecycle hooks (stdin-driven)")
+
+#: The hook protocols ``fm hooks.*`` answers in.
+Harness = Literal["claude", "antigravity"]
 
 
 @dataclass
 class ToolInput:
-    """What the agent handed the tool, as the hook event carries it."""
+    """What Claude Code handed the tool, as the hook event carries it."""
 
     file_path: str = ""
     command: str = ""  # Bash only: what the agent is about to run
 
 
 @dataclass
+class ToolCall:
+    """What Antigravity handed the tool, as the hook event carries it."""
+
+    name: str = ""
+    args: dict[str, object] = dataclasses.field(default_factory=dict)
+
+
+@dataclass
 class HookEvent:
-    """One Claude Code hook event, parsed from stdin."""
+    """One agent hook event, parsed from stdin.
+
+    Accepts both Claude Code's snake_case payload (``tool_input``,
+    ``stop_hook_active``, ``transcript_path``) and Antigravity's
+    camelCase payload (``toolCall``, ``cwd``).
+    """
 
     tool_input: ToolInput = dataclasses.field(default_factory=ToolInput)
+    toolCall: ToolCall = dataclasses.field(default_factory=ToolCall)
     stop_hook_active: bool = False
     session_id: str = ""
     transcript_path: str = ""
+    cwd: str = ""
+
+    def command(self) -> str:
+        """The shell command the tool call is about to run, or empty."""
+        if self.tool_input.command:
+            return self.tool_input.command
+        raw = self.toolCall.args.get("CommandLine", "")
+        return raw if isinstance(raw, str) else ""
+
+    def file_path(self) -> str:
+        """The path the edit or write tool call targets, or empty."""
+        if self.tool_input.file_path:
+            return self.tool_input.file_path
+        raw = self.toolCall.args.get("Path", "")
+        return raw if isinstance(raw, str) else ""
 
 
 _QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
@@ -118,95 +152,117 @@ def _push_conflicts(repo: str | None, ref: str = "HEAD") -> bool:
     return False
 
 
-@hooks.task(name="pre-bash")
-def pre_bash(event: Annotated[HookEvent, stdin]) -> None:
-    """Refuse the Bash commands that succeed while silently breaking state.
-
-    The two: a footman gate piped into tail/head, and a git push of a
-    branch that conflicts with origin/main. Ported from footman's own
-    loop.
-
-    **The pipe guard.** A gate's exit code is its verdict, and a pipe
-    replaces it with the filter's, so `fm check | tail -4` reports 0
-    whatever happened and prints the step summary while the failing step
-    scrolls past above. A red gate has been reported green here exactly
-    that way.
-
-    **The push guard.** Agent sessions share this repository, so main moves
-    while a branch is being built, and a branch pushed from a stale base
-    opens a conflicting pull request for which GitHub cannot build its
-    test-merge and therefore spawns no CI at all: no red X, no checks, just
-    an absence nothing points at. The guard runs the same test-merge
-    locally (git merge-tree --write-tree) before letting the push through.
-    Tag pushes, deletions, and pushes of main itself pass untouched.
-
-    Both are deliberately narrow. Command separators split first, so
-    `fm check && echo done | tail` stays legal; quoted spans are data, so
-    `rg "fm check" | head` passes. Nudges, not a sandbox.
-    """
-    segments = re.split(r";|&&|\|\|", event.tool_input.command)
+def _pre_bash_refusal(event: HookEvent) -> str | None:
+    """The refusal message for *event*'s command, or None when allowed."""
+    segments = re.split(r";|&&|\|\|", event.command())
     blind = [_QUOTED.sub('""', segment) for segment in segments]
     if any(
         _TRUNCATES.search(segment[match.end() :])
         for segment in blind
         if (match := _runs_runner().search(segment)) is not None
     ):
-        fail(
+        return (
             "piping a footman command into tail/head replaces its exit code "
             "with the filter's and hides the failing step - a red gate has "
             "been reported green here that way. Run it unpiped and read the "
             "exit code; to keep the output short, redirect to a file and "
-            "slice the file.",
-            code=2,
+            "slice the file."
         )
     for segment in blind:
         push = _PUSHES.search(segment)
         if push is None or _PUSH_EXEMPT.search(segment):
             continue
         repo = push.group(1)  # a quoted -C path was blinded; probe the cwd then
-        where = None if repo in (None, '""') else repo
+        where = (event.cwd or None) if repo in (None, '""') else repo
         if any(_push_conflicts(where, ref) for ref in _pushed_refs(push.group(2))):
-            fail(
+            return (
                 "git push refused: this branch conflicts with origin/main. A "
                 "conflicting PR spawns no CI at all - GitHub cannot build its "
                 "test-merge, so there is no red X, no checks, just silence. "
                 f"Align the branch with `{footman.prog()} sync`, re-run the gate,"
-                " then push.",
-                code=2,
+                " then push."
             )
+    return None
+
+
+@hooks.task(name="pre-bash")
+def pre_bash(
+    event: Annotated[HookEvent, stdin],
+    harness: Annotated[
+        Harness,
+        doc("the hook protocol to answer in: claude or antigravity"),
+    ] = "claude",
+) -> Stdout[str]:
+    """Refuse shell commands that succeed while silently breaking state.
+
+    Guards two patterns: a footman command piped into ``tail`` or
+    ``head``, and a ``git push`` of a branch that conflicts with
+    ``origin/main``.
+
+    **The pipe guard.** A gate's exit code is its verdict, and a pipe
+    replaces it with the filter's, so ``fm check | tail -4`` reports 0
+    whatever happened and prints the step summary while the failing step
+    scrolls past above.
+
+    **The push guard.** Agent sessions share this repository, so main moves
+    while a branch is being built, and a branch pushed from a stale base
+    opens a conflicting pull request for which GitHub cannot build its
+    test-merge and therefore spawns no CI at all. The guard runs
+    ``git merge-tree --write-tree`` locally before letting the push
+    through. Tag pushes, deletions, and pushes of main itself pass
+    untouched.
+
+    Both are deliberately narrow. Command separators split first, so
+    ``fm check && echo done | tail`` stays legal; quoted spans are data,
+    so ``rg "fm check" | head`` passes.
+    """
+    reason = _pre_bash_refusal(event)
+    if harness == "antigravity":
+        if reason is not None:
+            return json.dumps({"decision": "deny", "reason": reason})
+        return json.dumps({"decision": "allow"})
+    if reason is not None:
+        fail(reason, code=2)
+    return ""
 
 
 @hooks.task(name="post-edit")
-def post_edit(event: Annotated[HookEvent, stdin]) -> None:
+def post_edit(
+    event: Annotated[HookEvent, stdin],
+    harness: Annotated[
+        Harness,
+        doc("the hook protocol to answer in: claude or antigravity"),
+    ] = "claude",
+) -> Stdout[str]:
     """Run the fixers over the edited file; never block an edit.
 
-    Best-effort by design: every outcome exits 0 and says nothing,
-    because a formatter problem must never block an edit. The gate,
-    not the hook, is the arbiter; this only saves round trips.
+    Best-effort by design: every outcome exits 0 and says nothing under
+    Claude Code (or answers ``{}`` under Antigravity), because a
+    formatter problem must never block an edit. The gate, not the hook,
+    is the arbiter; this only saves round trips.
 
     Imports are never removed here: an edit in flight legitimately
     adds an import before the code that uses it, and a hook firing
-    between the two edits would delete it (measured, twice in one
-    session). The full clean, unused imports included, belongs to
-    the stop hook and the gate.
+    between the two edits would delete it. The full clean, unused
+    imports included, belongs to the stop hook and the gate.
     """
     import contextlib
     import io
 
     from livery.workshop import fix_files
 
-    path = event.tool_input.file_path
-    if not path or not Path(path).is_file():
-        return
-    # Through the gate's walk, never a tool: every fixer whose claims
-    # reach the file runs over it, a python formatter's for python,
-    # clang-format's for C++, an extension's for its own files; a file
-    # no claim reaches is the walk's no-op, not the hook's business.
-    with (
-        contextlib.suppress(Exception, SystemExit),
-        contextlib.redirect_stdout(io.StringIO()),
-    ):
-        fix_files((path,), safe=True)
+    path = event.file_path()
+    if path and Path(path).is_file():
+        # Through the gate's walk, never a tool: every fixer whose claims
+        # reach the file runs over it, a python formatter's for python,
+        # clang-format's for C++, an extension's for its own files; a file
+        # no claim reaches is the walk's no-op, not the hook's business.
+        with (
+            contextlib.suppress(Exception, SystemExit),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            fix_files((path,), safe=True)
+    return "{}" if harness == "antigravity" else ""
 
 
 _FAIL = re.compile(
@@ -226,8 +282,6 @@ def _last_bash_result(transcript: Path) -> str:
     guard exists to catch an unreported red verdict, not to make the
     transcript's format a way to trap a session.
     """
-    import json
-
     last_bash_ids: set[str] = set()
     last_result = ""
     try:

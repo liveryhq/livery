@@ -57,8 +57,8 @@ def _build(base: Path) -> None:
 
     apply_project(root)
     (root / "packages").mkdir(exist_ok=True)
-    # The first sync seeds CLAUDE.project.md; committing it makes the
-    # instance current, the state the no-op assertions need.
+    # The first sync seeds AGENTS.md when agents is listed; committing it
+    # makes the instance current, the state the no-op assertions need.
     sync_workspace(root)
     _git(root, "add", "-A")
     _git(root, "commit", "-m", "chore: seed")

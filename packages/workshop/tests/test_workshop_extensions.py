@@ -150,11 +150,11 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
     # through mkdocstrings among it, and python, which the packages' sets
     # hold.
     assert extension_names(ROOT) == (
+        "agents",
         "basedpyright",
         "changelog",
         "clang-format",
         "clang-tidy",
-        "claude",
         "coverage",
         "docs",
         "mkdocstrings",
