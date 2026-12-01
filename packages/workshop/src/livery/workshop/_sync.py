@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
 import livery.footman as footman
 from livery import git
-from livery.footman import Forward, doc, fail, step, task
+from livery.footman import Failed, Forward, doc, fail, step, task
 from livery.workshop import _stack
 from livery.workshop._ci_context import state_store
 
@@ -405,13 +405,23 @@ def require_mounted(
     installed = declared_now(missing)
     # An environment from before the checkout's declares an extension
     # by an entry point whose package ships no declaration file: its
-    # metadata is what `uv sync` brings current.
+    # metadata is what `uv sync` brings current. When a local extension
+    # member was renamed or removed, that first `uv sync` fails against
+    # the stale pyproject.toml; with *install*, fall through to
+    # `_install_listed`, which rewrites the project file first.
+    sync_failed = False
     if installed != missing or stale_declarations(root):
-        run_uv("sync", *flags, root=root)
-        installed = declared_now(missing)
+        try:
+            run_uv("sync", *flags, root=root)
+        except Failed:
+            if not install:
+                raise
+            sync_failed = True
+        else:
+            installed = declared_now(missing)
     absent = [name for name in missing if name not in installed]
     held: dict[str, bytes | None] = {}
-    if absent and install:
+    if (absent or sync_failed) and install:
         held = _install_listed(root, flags)
         installed = declared_now(missing)
         absent = [name for name in missing if name not in installed]
