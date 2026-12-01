@@ -28,6 +28,18 @@ type = "bool"
 default = true
 doc = "run the package's suite across cores; false runs it under -n 0"
 
+# The editor's test explorer runs pytest against the rendered
+# configuration, serially so breakpoints attach cleanly, and passes
+# --as-livery so the guard plugin admits the run.
+[phases.test.pytest.fragments]
+".vscode/settings.json" = '''
+{
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestArgs": ["-c", "pytest.toml", "-n", "0", "--as-livery"]
+}
+'''
+
 [phases.examples.pytest]
 main = "livery.extensions.pytest._steps:judge_examples"
 extensions = ["python"]

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from livery.extensions.pytest._guard import FLAG
 from livery.extensions.pytest._slice import share
 from livery.workshop import (
     PhaseContext,
@@ -129,6 +130,7 @@ def judge_test(ctx: PhaseContext) -> None:
             selection = {p.path: chosen[p.path] for p in packages}
         if packages:
             run(
+                FLAG,
                 *ctx.arguments,
                 *extra,
                 packages=packages,
@@ -172,4 +174,4 @@ def judge_examples(ctx: PhaseContext) -> None:
             if ctx.files
             else ()
         )
-        run(package, ctx.root, named, ctx.arguments)
+        run(package, ctx.root, named, (FLAG, *ctx.arguments))

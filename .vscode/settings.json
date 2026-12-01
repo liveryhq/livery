@@ -14,6 +14,15 @@
   // -- workshop: end settings --
   // What the registered steps and the listed extensions contribute.
   "python.languageServer": "None",
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestArgs": [
+    "-c",
+    "pytest.toml",
+    "-n",
+    "0",
+    "--as-livery"
+  ],
   "[python]": {
     "editor.defaultFormatter": "charliermarsh.ruff"
   },

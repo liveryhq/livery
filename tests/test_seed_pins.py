@@ -307,6 +307,7 @@ COMPOSED = (
     " basedpyright:basedpyright recommendations, ruff:ruff recommendations",
     ".vscode/settings.json: livery.workshop:.vscode/settings.json,"
     " basedpyright:step typecheck.basedpyright settings,"
+    " pytest:step test.pytest settings,"
     " ruff:step format.ruff settings",
     "conanws.yml: conan:conanws.yml",
     "mypy.ini: mypy:mypy.ini",

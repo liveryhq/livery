@@ -52,11 +52,13 @@ Repository = "https://github.com/liveryhq/livery"
 [project.entry-points."workshop.extensions"]
 pytest = "livery.extensions.pytest"
 
-# Every pytest this venv starts carries the context plugin: in a metered
-# CI leg it names each test's coverage context by node id, so the leg
-# splits one run's data per suite; elsewhere it is quiet.
+# Every pytest this venv starts carries the context and guard plugins:
+# in a metered CI leg the context plugin names each test's coverage
+# context by node id, and the guard refuses direct runs outside fm or
+# the rendered VS Code configuration.
 [project.entry-points.pytest11]
 livery-extensions-pytest-contexts = "livery.extensions.pytest._contexts"
+livery-extensions-pytest-guard = "livery.extensions.pytest._guard"
 
 [tool.uv.build-backend]
 # PEP 420 namespace: the importable package is livery.extensions.pytest and
