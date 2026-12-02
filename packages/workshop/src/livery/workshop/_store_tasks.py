@@ -95,23 +95,45 @@ def _compact(fields: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
+def _select_row(rows: tuple[git.Row, ...], name: str, ref: str) -> git.Row:
+    """Pick one row of *ref* by exact *name* or unique prefix, or refuse."""
+    exact = [entry for entry in rows if entry.name == name]
+    if exact:
+        return exact[0]
+    prefix = [entry for entry in rows if entry.name.startswith(name)]
+    if len(prefix) == 1:
+        return prefix[0]
+    if len(prefix) > 1:
+        sample = ", ".join(entry.name for entry in prefix[:5])
+        fail(f"{name!r} matches {len(prefix)} rows in {ref}: {sample}")
+    newest = ", ".join(entry.name for entry in rows[:5])
+    hint = f"; newest: {newest}" if newest else " (series is empty)"
+    fail(f"no row matching {name!r} in {ref}{hint}")
+
+
 def show_flow(
-    root: Path, name: str, *, key: str = "", as_json: bool = False
+    root: Path,
+    name: str,
+    *,
+    key: str = "",
+    row: str = "",
+    limit: int = 0,
+    as_json: bool = False,
 ) -> list[str]:
-    """A series' rows newest first, a family's by its key, or the rows as JSON.
+    """A series' rows newest first, a single row in full, or the rows as JSON.
 
-    Refuses an unknown name (naming the known ones), a family without
-    its key (listing the keys it holds), a key of the wrong shape, and
-    a series the store cannot read (with the store's reason). The
-    read goes through one listing of the remote namespace.
+    Refuses an unknown name (naming the known ones), a negative
+    *limit*, combining *row* and *limit*, a family without its key
+    (listing the keys it holds), a key of the wrong shape, an unknown
+    or ambiguous *row*, and a series the store cannot read (with the
+    store's reason). Local series read directly from the checkout's git
+    directory; remote series go through one listing of the remote
+    namespace.
     """
-    with git.remote_snapshot(state_store(root), fetch=(name,)):
-        return _show_lines(root, name, key=key, as_json=as_json)
-
-
-def _show_lines(
-    root: Path, name: str, *, key: str = "", as_json: bool = False
-) -> list[str]:
+    if limit < 0:
+        fail("limit must be non-negative")
+    if row and limit:
+        fail("cannot combine --row and --limit")
     declared = _declared(root)
     item = next((each for each in declared if each.name == name), None)
     if item is None:
@@ -119,9 +141,26 @@ def _show_lines(
             f"no series named {name!r}; the series are"
             f" {', '.join(each.name for each in declared)}"
         )
+    if item.local:
+        return _show_item(root, item, key=key, row=row, limit=limit, as_json=as_json)
+    with git.remote_snapshot(state_store(root), fetch=(name,)):
+        return _show_item(root, item, key=key, row=row, limit=limit, as_json=as_json)
+
+
+def _show_item(
+    root: Path,
+    item: git.Series | git.Keyed,
+    *,
+    key: str = "",
+    row: str = "",
+    limit: int = 0,
+    as_json: bool = False,
+) -> list[str]:
     parts = tuple(part for part in key.split(",") if part) if key else ()
     if isinstance(item, git.Keyed):
         if not parts:
+            if row:
+                fail(f"{item.name} is keyed; pass --key with --row")
             keys = item.listed(state_store(root))
             if keys is None:
                 fail(f"{item.name}: its keys could not be listed")
@@ -142,13 +181,25 @@ def _show_lines(
     found = series.rows(state_store(root))
     if found.failed:
         fail(found.reason)
+    if row:
+        matched = _select_row(found.rows, row, series.ref)
+        return [
+            _json.dumps(
+                {"name": matched.name, **matched.data}, indent=1, sort_keys=True
+            )
+        ]
+    selected = found.rows[:limit] if limit else found.rows
     if as_json:
-        rows = [{"name": row.name, **row.data} for row in found.rows]
+        rows = [{"name": entry.name, **entry.data} for entry in selected]
         return [_json.dumps(rows, indent=1, sort_keys=True)]
-    lines = [f"  {series.ref}: {len(found.rows)} row(s)"]
-    for row in found.rows:
-        fields = {k: v for k, v in row.data.items() if k not in ("schema", "when")}
-        lines.append(f"  {row.name}  {row.when or '(unstamped)'}")
+    if limit and len(selected) < len(found.rows):
+        header = f"  {series.ref}: showing {len(selected)} of {len(found.rows)} row(s)"
+    else:
+        header = f"  {series.ref}: {len(found.rows)} row(s)"
+    lines = [header]
+    for entry in selected:
+        fields = {k: v for k, v in entry.data.items() if k not in ("schema", "when")}
+        lines.append(f"  {entry.name}  {entry.when or '(unstamped)'}")
         lines.append(f"    {_compact(fields)}")
     lines.extend(f"  {skipped}" for skipped in found.skipped)
     return lines
@@ -170,14 +221,19 @@ def store_ls() -> None:
 def store_show(
     series: Annotated[str, doc("the series' name, as store.ls lists it")],
     key: Annotated[str, doc("a family's key, its parts comma-separated")] = "",
+    row: Annotated[str, doc("one row by name or unique prefix, printed in full")] = "",
+    limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
     json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
 ) -> None:
     """Print a series' rows newest first, through the reader the verdicts use.
 
     Each row prints as its file name and stamp, then its fields on one
-    line with containers by size; ``--json`` prints every field as it
-    is. A family (``store.ls`` shows its key parts) is shown one key at
-    a time, and without ``--key`` lists the keys it holds.
+    line with containers by size; ``--row`` prints one row in full as
+    JSON (by exact name or unique prefix, as the ``diagnostics:`` line
+    names it), ``--limit`` caps how many newest rows print, and
+    ``--json`` prints every selected row as JSON. A family
+    (``store.ls`` shows its key parts) is shown one key at a time, and
+    without ``--key`` lists the keys it holds.
     """
-    for line in show_flow(_root(), series, key=key, as_json=json):
+    for line in show_flow(_root(), series, key=key, row=row, limit=limit, as_json=json):
         print(line)
