@@ -23,6 +23,7 @@ Capability: TypeAlias = Literal[
     "min_approvals",
     "pages_config",
     "pipeline_schedules",
+    "job_annotations",
 ]
 """What livery.forge.Forge.supports answers for, by name.
 
@@ -55,6 +56,11 @@ Capability: TypeAlias = Literal[
   (livery.forge.Repository.schedule). GitLab's pipeline schedules
   are that; GitHub and Gitea decline, since their clock is the
   ``schedule`` trigger in the file.
+- ``job_annotations``: per-job structured annotations can be read
+  back ([livery.forge.Checks.job_annotations][]). Only GitHub exposes
+  check-run annotations; Gitea and GitLab decline by name (GitLab
+  publishes runner-level failure reasons on [livery.forge.Job][]
+  directly).
 """
 
 RegistryKind: TypeAlias = Literal["python", "conan", "container"]
@@ -354,12 +360,46 @@ class Step:
     completed_at: str = ""
 
 
+AnnotationLevel: TypeAlias = Literal["notice", "warning", "failure"]
+"""Severity of a job annotation, in the check-run vocabulary."""
+
+
+@dataclass(frozen=True)
+class Annotation:
+    """One structured annotation attached to a job.
+
+    GitHub attaches runner-level failures (such as runner acquisition
+    timeouts when no job log exists) and workflow commands
+    (``::error::``, ``::warning::``, ``::notice::``) as check-run
+    annotations, read through [livery.forge.Checks.job_annotations][]
+    on forges declaring the ``job_annotations`` capability.
+
+    Attributes:
+        level: Severity of the annotation (``notice``, ``warning``,
+            or ``failure``).
+        message: The annotation text, verbatim from the forge.
+        title: Short heading, or empty when the forge did not set one.
+        path: Repository-relative file path the annotation points at,
+            or empty for job-level annotations.
+        start_line: First 1-based line in ``path``, or 0 when absent.
+        end_line: Last 1-based line in ``path``, or 0 when absent.
+    """
+
+    level: AnnotationLevel
+    message: str
+    title: str = ""
+    path: str = ""
+    start_line: int = 0
+    end_line: int = 0
+
+
 @dataclass(frozen=True)
 class Job:
     """One job of a run.
 
     Attributes:
-        id: The identifier livery.forge.Checks.job_log takes.
+        id: The identifier [livery.forge.Checks.job_log][] and
+            [livery.forge.Checks.job_annotations][] take.
         name: The job name as the workflow declares it.
         status: Where the job is in its life.
         conclusion: How the job ended. Empty until ``status`` is
@@ -369,6 +409,10 @@ class Job:
         completed_at: When it ended, the same way.
         steps: The job's steps with their times, in order; empty on a
             forge that serves none.
+        failure_reason: Structured reason a job failed when the forge
+            publishes one on the job record (GitLab's
+            ``failure_reason``, such as ``runner_system_failure`` or
+            ``script_failure``); empty on forges that do not.
     """
 
     id: int
@@ -378,6 +422,7 @@ class Job:
     started_at: str = ""
     completed_at: str = ""
     steps: tuple[Step, ...] = ()
+    failure_reason: str = ""
 
 
 @dataclass(frozen=True)

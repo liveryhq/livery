@@ -3308,3 +3308,92 @@ def test_a_red_run_is_traced_too(
     assert exited.value.code == EXIT_CI_FAILED
     assert "joins this trace" in capsys.readouterr().out
     assert len(list(box.glob("*.json"))) == 1
+
+
+def test_ci_logs_surfaces_annotations_and_failure_reason_across_forges(
+    rig: tuple[FakeForge, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.forge import Annotation, ForgeError
+    from livery.workshop._ci_tasks import logs_flow
+
+    fake, root = rig
+    repo = _repo(fake)
+    sha = git.head_sha(root)
+    branch = git.current_branch(root)
+
+    # Cancelled GitHub-shaped job whose log 404s (runner never acquired):
+    # annotations still explain the failure, and "no failed jobs" is not printed.
+    fake.push(OWNER, NAME, branch, outcome="hang", sha=sha)
+    run = repo.checks.runs(head_sha=sha)[0]
+    repo.checks.cancel_run(run.id)
+    job = repo.checks.jobs(run.id)[0]
+    fake.add_annotation(
+        OWNER,
+        NAME,
+        job.id,
+        Annotation(
+            level="failure",
+            message="The job was not acquired by Runner of type hosted",
+        ),
+    )
+    fake.add_annotation(
+        OWNER,
+        NAME,
+        job.id,
+        Annotation(
+            level="warning",
+            title="lint",
+            path="src/app.py",
+            start_line=10,
+            end_line=12,
+            message="first line\nsecond line",
+        ),
+    )
+    monkeypatch.setattr(
+        repo.checks,
+        "job_log",
+        lambda _job_id: (_ for _ in ()).throw(ForgeError("Not Found", status=404)),
+    )
+    logs_flow(repo, root)
+    out = capsys.readouterr().out
+    assert "ci.yml / gate: cancelled" in out
+    assert "annotations:" in out
+    assert "[failure] The job was not acquired by Runner of type hosted" in out
+    assert "[warning] src/app.py:10-12: lint: first line" in out
+    assert "      second line" in out
+    assert "log not available yet (404)" in out
+    assert "no failed jobs" not in out
+
+    # GitLab-shaped forge (job_annotations unsupported) with Job.failure_reason:
+    # degrades cleanly without Unsupported escaping and prints failure_reason.
+    gitlab_fake = FakeForge(capabilities=("auto_merge", "ci_secrets"))
+    gitlab_repo = gitlab_fake.create_repo(OWNER, NAME, private=True, description="gl")
+    gitlab_fake.push(OWNER, NAME, branch, outcome="failure", sha=sha)
+    gitlab_fake.settle(OWNER, NAME, sha)
+    gl_run = gitlab_repo.checks.runs(head_sha=sha)[0]
+    gl_job = gitlab_repo.checks.jobs(gl_run.id)[0]
+    gitlab_fake.set_failure_reason(OWNER, NAME, gl_job.id, "runner_system_failure")
+    logs_flow(gitlab_repo, root)
+    gl_out = capsys.readouterr().out
+    assert "ci.yml / gate: failure" in gl_out
+    assert "failure reason: runner_system_failure" in gl_out
+    assert "annotations:" not in gl_out
+    assert f"job {gl_job.id} concluded failure" in gl_out
+
+    # Annotation read failure (ForgeError) degrades cleanly and never hides the log.
+    monkeypatch.setattr(
+        repo.checks,
+        "job_log",
+        lambda _job_id: "step failed\nFAILED tests/test_a.py::test_b\n",
+    )
+    monkeypatch.setattr(
+        repo.checks,
+        "job_annotations",
+        lambda _job_id: (_ for _ in ()).throw(ForgeError("boom", status=500)),
+    )
+    logs_flow(repo, root)
+    degraded_out = capsys.readouterr().out
+    assert "FAILED tests/test_a.py::test_b" in degraded_out
+    assert "annotations:" not in degraded_out

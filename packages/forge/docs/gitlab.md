@@ -46,6 +46,7 @@ connect time. Pass `token=""` to read anonymously on purpose.
 | `ci_secrets` | yes | one variables API serves both; a secret is stored masked where the value satisfies the masking rules |
 | `min_approvals` | per instance | GitLab licence-gates approval rules; `supports` probes a visible project's rules endpoint once per connection (404 on an unlicensed server, the observed CE answer) and caches the answer. An unlicensed instance's `configure` declines by name before anything applies |
 | `schedule_events` | yes | reconstructed: the system notes carry the schedule and the resource state events carry merged, closed, and reopened, merged oldest first by timestamp. The note wording is a parsing contract with the server |
+| `job_annotations` | no | GitLab CI has no check-run annotations API; declined by name; runner-level reasons travel on `Job.failure_reason` |
 
 Approval rules are implemented and licence-probed: on a licensed
 instance `configure` writes the count and the codeowner requirement
@@ -130,8 +131,9 @@ not commit statuses.
 | --- | --- | --- |
 | `status` | `GET /projects/:path/pipelines?sha=` | no pipelines is `none`; the skipped pipelines do not count as contexts (nothing ran); the newest remaining pipeline decides: `success` is `success`, `failed` and `canceled` are `failure`, every other state (`created`, `pending`, `running`, `canceling`, `manual`, and kin) is `pending` |
 | `runs` | `GET /projects/:path/pipelines?sha=&...` | one Run per pipeline, newest first, read only until a limit is met: `id` is the pipeline id, `workflow` is the pipeline's `name`, which only a dispatched pipeline carries, `ref` is the pipeline's `ref`, and `event` is the pipeline `source`. A workflow filter keeps the unnamed pipelines, since any workflow may own them |
-| `jobs` | `GET /projects/:path/pipelines/:id/jobs` | job `id`, `name`, status and conclusion mapped as for pipelines |
+| `jobs` | `GET /projects/:path/pipelines/:id/jobs` | job `id`, `name`, status, conclusion, and `failure_reason` mapped from the job record |
 | `job_log` | `GET /projects/:path/jobs/:id/trace` | plain text |
+| `job_annotations` | none | raises `Unsupported` naming `job_annotations`; runner-level reasons are carried on `Job.failure_reason` |
 | `rerun` | `POST /projects/:path/pipelines/:id/retry` | retries failed and cancelled jobs, which is the `failed_only=True` contract; GitLab cannot re-run a whole pipeline under the same id, so `failed_only=False` also maps to retry and the docstring's "all of them" is best-effort here |
 | `cancel_run` | `POST /projects/:path/pipelines/:id/cancel` | GitLab answers 200 on an already finished pipeline, so the backend probes the pipeline first and raises the protocol's terminal-run `ForgeError` itself; a pipeline reads `canceling` (a live state) until its jobs acknowledge; `force=True` raises `Unsupported` naming `force_cancel` |
 | `dispatch` | `POST /projects/:path/pipeline` | `ref`, plus variables: the protocol's `workflow` travels as the `FORGE_WORKFLOW` variable and `inputs` as further variables, for the pipeline's own rules to route on. GitLab answers with the pipeline it created, and the backend returns its `id` |

@@ -58,6 +58,8 @@ if TYPE_CHECKING:
     from livery.forge._protocol import Repository as Repository
     from livery.forge._protocol import Schedules as Schedules
     from livery.forge._registry import SimpleRegistry as SimpleRegistry
+    from livery.forge._types import Annotation as Annotation
+    from livery.forge._types import AnnotationLevel as AnnotationLevel
     from livery.forge._types import Asset as Asset
     from livery.forge._types import Capability as Capability
     from livery.forge._types import CheckState as CheckState
@@ -89,6 +91,8 @@ if TYPE_CHECKING:
 __version__ = "0.8.0"
 
 __all__ = [
+    "Annotation",
+    "AnnotationLevel",
     "Asset",
     "Capability",
     "CheckState",
@@ -148,6 +152,8 @@ __all__ = [
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "Annotation": "livery.forge._types",
+    "AnnotationLevel": "livery.forge._types",
     "Asset": "livery.forge._types",
     "Capability": "livery.forge._types",
     "CheckState": "livery.forge._types",

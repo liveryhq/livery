@@ -38,6 +38,7 @@ from livery.forge._protocol import (
     Schedules,
 )
 from livery.forge._types import (
+    Annotation,
     Asset,
     Capability,
     Codeowners,
@@ -74,6 +75,7 @@ _ALL_CAPABILITIES: tuple[Capability, ...] = (
     "min_approvals",
     "pages_config",
     "pipeline_schedules",
+    "job_annotations",
 )
 
 
@@ -199,6 +201,8 @@ class _RunState:
     completed_at: str = ""
     steps: tuple[Step, ...] = ()
     ref: str = ""
+    failure_reason: str = ""
+    annotations: list[Annotation] = field(default_factory=list)
 
 
 @dataclass
@@ -361,6 +365,26 @@ class FakeForge:
         """Test helper: record a submitted review on a pull request."""
         pr = self._require_pr(self._require_repo(owner, name), number)
         pr.reviews.append(Review(author=author, state=state))
+
+    def set_failure_reason(self, owner: str, name: str, job: int, reason: str) -> None:
+        """Test helper: set a job's structured failure reason (GitLab-style)."""
+        state = self._require_repo(owner, name)
+        for run in state.runs.values():
+            if run.job_id == job:
+                run.failure_reason = reason
+                return
+        raise ForgeError(f"no job {job} in {owner}/{name}", status=404)
+
+    def add_annotation(
+        self, owner: str, name: str, job: int, annotation: Annotation
+    ) -> None:
+        """Test helper: attach a check-run annotation to a job (GitHub-style)."""
+        state = self._require_repo(owner, name)
+        for run in state.runs.values():
+            if run.job_id == job:
+                run.annotations.append(annotation)
+                return
+        raise ForgeError(f"no job {job} in {owner}/{name}", status=404)
 
     def create_repo(
         self,
@@ -1093,6 +1117,7 @@ class _FakeChecks:
                 started_at=run_state.started_at,
                 completed_at=run_state.completed_at,
                 steps=run_state.steps,
+                failure_reason=run_state.failure_reason,
             ),
         )
 
@@ -1102,6 +1127,18 @@ class _FakeChecks:
         for run in state.runs.values():
             if run.job_id == job:
                 return run.log
+        raise ForgeError(f"no job {job} in {self._owner}/{self._name}", status=404)
+
+    def job_annotations(self, job: int) -> tuple[Annotation, ...]:
+        """Structured annotations of job *job*; capability-gated."""
+        if not self._fake.supports("job_annotations"):
+            raise Unsupported(
+                "this forge exposes no job annotations (capability: job_annotations)"
+            )
+        state = self._state()
+        for run in state.runs.values():
+            if run.job_id == job:
+                return tuple(run.annotations)
         raise ForgeError(f"no job {job} in {self._owner}/{self._name}", status=404)
 
     def rerun(self, run: int, *, failed_only: bool = True) -> None:
@@ -1115,6 +1152,8 @@ class _FakeChecks:
         run_state.status = "queued"
         run_state.conclusion = ""
         run_state.log = ""
+        run_state.failure_reason = ""
+        run_state.annotations.clear()
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
         """Cancel run *run*; ``force`` needs the force_cancel capability."""

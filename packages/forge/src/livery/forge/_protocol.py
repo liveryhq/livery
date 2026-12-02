@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from typing import Protocol
 
 from livery.forge._types import (
+    Annotation,
     Asset,
     Capability,
     Codeowners,
@@ -297,6 +298,17 @@ class Checks(Protocol):
 
         The failure evidence: triage reads this, quotes it verbatim,
         and never reduces it to a boolean.
+        """
+        ...
+
+    def job_annotations(self, job: int) -> tuple[Annotation, ...]:
+        """Structured annotations attached to job *job*, in server order.
+
+        Capability-gated (``job_annotations``): GitHub serves check-run
+        annotations (including runner-level messages when a job failed
+        or was cancelled before producing a log); forges without an
+        annotations API raise [livery.forge.Unsupported][] naming
+        ``job_annotations``. Complete or raising, like every listing.
         """
         ...
 

@@ -160,6 +160,8 @@ EXPORTS: dict[str, list[str]] = {
         "wrap_task",
     ],
     "livery.forge": [
+        "Annotation",
+        "AnnotationLevel",
         "Asset",
         "Capability",
         "CheckState",
