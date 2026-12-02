@@ -31,7 +31,7 @@ from typing import Literal, Protocol, TypeAlias
 
 from livery.forge._errors import ForgeError, Unsupported
 from livery.forge._protocol import Forge, Repository
-from livery.forge._types import Capability, Label, RepoConfig, Run
+from livery.forge._types import Annotation, Capability, Label, RepoConfig, Run
 
 Outcome: TypeAlias = Literal["success", "failure", "hang", "skipped"]
 """What CI will do with a pushed commit.
@@ -781,6 +781,41 @@ def _cancel_run_force_declined(driver: ForgeDriver) -> None:
     assert repo.checks.runs(head_sha=sha)[0].conclusion == "cancelled"
 
 
+def _job_annotations(driver: ForgeDriver) -> None:
+    """job_annotations reads a job's annotations where supported; unknown raises."""
+    repo = driver.fresh_repo()
+    sha = driver.push(repo.owner, repo.name, "feature", outcome="success")
+    driver.settle(repo.owner, repo.name, sha)
+    run = repo.checks.runs(head_sha=sha)[0]
+    jobs = repo.checks.jobs(run.id)
+    assert jobs, "every run has at least one job"
+    annotations = repo.checks.job_annotations(jobs[0].id)
+    assert isinstance(annotations, tuple)
+    assert all(isinstance(item, Annotation) for item in annotations)
+    try:
+        repo.checks.job_annotations(999_999_999)
+    except ForgeError:
+        pass
+    else:
+        raise AssertionError("reading annotations for an unknown job must raise")
+
+
+def _job_annotations_declined(driver: ForgeDriver) -> None:
+    """job_annotations is declined by name where unsupported."""
+    repo = driver.fresh_repo()
+    sha = driver.push(repo.owner, repo.name, "feature", outcome="success")
+    driver.settle(repo.owner, repo.name, sha)
+    run = repo.checks.runs(head_sha=sha)[0]
+    jobs = repo.checks.jobs(run.id)
+    assert jobs, "every run has at least one job"
+    try:
+        repo.checks.job_annotations(jobs[0].id)
+    except Unsupported as exc:
+        assert "job_annotations" in str(exc)
+    else:
+        raise AssertionError("job_annotations on an unsupporting forge must raise")
+
+
 def _dispatch(driver: ForgeDriver) -> None:
     """Dispatch queues a run of the workflow on the ref; a missing ref is refused.
 
@@ -1157,6 +1192,12 @@ SCENARIOS: tuple[Scenario, ...] = (
     ),
     Scenario("status-progression", _status_progression),
     Scenario("runs-jobs-log", _runs_jobs_log),
+    Scenario("job-annotations", _job_annotations, requires=("job_annotations",)),
+    Scenario(
+        "job-annotations-declined",
+        _job_annotations_declined,
+        forbids=("job_annotations",),
+    ),
     Scenario("rerun", _rerun),
     Scenario("cancel-run", _cancel_run),
     Scenario("cancel-run-forced", _cancel_run_forced, requires=("force_cancel",)),

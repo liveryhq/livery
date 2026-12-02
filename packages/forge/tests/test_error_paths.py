@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from livery.forge import (
+    Annotation,
     ForgeError,
     GiteaForge,
     GithubForge,
@@ -704,3 +705,118 @@ def test_a_download_of_something_that_is_not_there_raises_with_the_status() -> N
     with pytest.raises(ForgeError) as refusal:
         client.download("/attachments/7")
     assert refusal.value.status is None and "unreachable" in str(refusal.value)
+
+
+def test_job_annotations_declined_on_gitea_and_gitlab() -> None:
+    gitea = GiteaForge("https://gitea.invalid/api/v1", token="t")
+    gitlab = GitlabForge("https://gitlab.invalid/api/v4", token="t")
+    assert not gitea.supports("job_annotations")
+    assert not gitlab.supports("job_annotations")
+    for forge in (gitea, gitlab):
+        repo = forge.repository("acme", "example")
+        with pytest.raises(Unsupported, match="job_annotations"):
+            repo.checks.job_annotations(42)
+
+
+def test_github_job_annotations_paginates_and_propagates_errors() -> None:
+    url_1 = "https://api.github.com/repos/acme/example/check-runs/42/annotations?page=1&per_page=50"
+    url_2 = "https://api.github.com/repos/acme/example/check-runs/42/annotations?page=2&per_page=50"
+    page_1 = [
+        {
+            "annotation_level": "failure",
+            "message": "The job was not acquired by Runner of type hosted",
+            "title": None,
+            "path": ".github",
+            "start_line": 1,
+            "end_line": 1,
+        },
+        *(
+            {
+                "annotation_level": "warning",
+                "message": f"warn {i}",
+                "title": "lint",
+                "path": "src/app.py",
+                "start_line": i,
+                "end_line": i + 1,
+            }
+            for i in range(2, 51)
+        ),
+    ]
+    page_2 = [
+        {
+            "annotation_level": "unknown-level",
+            "message": "trailing note",
+        }
+    ]
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", url_1, 200, json.dumps(page_1)),
+                _exchange("GET", url_2, 200, json.dumps(page_2)),
+            ]
+        )
+    )
+    forge = GithubForge("https://api.github.com", token="t", opener=opener)
+    assert forge.supports("job_annotations")
+    annotations = forge.repository("acme", "example").checks.job_annotations(42)
+    opener.verify_exhausted()
+    assert len(annotations) == 51
+    assert annotations[0] == Annotation(
+        level="failure",
+        message="The job was not acquired by Runner of type hosted",
+        title="",
+        path=".github",
+        start_line=1,
+        end_line=1,
+    )
+    assert annotations[1] == Annotation(
+        level="warning",
+        message="warn 2",
+        title="lint",
+        path="src/app.py",
+        start_line=2,
+        end_line=3,
+    )
+    assert annotations[-1] == Annotation(
+        level="notice",
+        message="trailing note",
+    )
+
+    missing_url = "https://api.github.com/repos/acme/example/check-runs/99/annotations?page=1&per_page=50"
+    missing_opener = ReplayOpener(
+        Cassette([_exchange("GET", missing_url, 404, '{"message":"Not Found"}')])
+    )
+    missing_forge = GithubForge(
+        "https://api.github.com", token="t", opener=missing_opener
+    )
+    with pytest.raises(ForgeError) as refusal:
+        missing_forge.repository("acme", "example").checks.job_annotations(99)
+    assert refusal.value.status == 404
+
+
+def test_gitlab_jobs_carries_failure_reason() -> None:
+    url = "https://gitlab.invalid/api/v4/projects/acme%2Fexample/pipelines/12/jobs?page=1&per_page=50"
+    payload = [
+        {
+            "id": 101,
+            "name": "test",
+            "status": "failed",
+            "started_at": "2026-01-01T00:00:00Z",
+            "finished_at": "2026-01-01T00:01:00Z",
+            "failure_reason": "runner_system_failure",
+        },
+        {
+            "id": 102,
+            "name": "lint",
+            "status": "success",
+            "failure_reason": None,
+        },
+    ]
+    opener = ReplayOpener(Cassette([_exchange("GET", url, 200, json.dumps(payload))]))
+    forge = GitlabForge("https://gitlab.invalid/api/v4", token="t", opener=opener)
+    jobs = forge.repository("acme", "example").checks.jobs(12)
+    opener.verify_exhausted()
+    assert [(job.id, job.conclusion, job.failure_reason) for job in jobs] == [
+        (101, "failure", "runner_system_failure"),
+        (102, "success", ""),
+    ]

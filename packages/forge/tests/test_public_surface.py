@@ -10,6 +10,8 @@ import livery.forge.testing
 
 def test_the_surface_is_declared() -> None:
     assert livery.forge.__all__ == [
+        "Annotation",
+        "AnnotationLevel",
         "Asset",
         "Capability",
         "CheckState",
