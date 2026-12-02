@@ -116,6 +116,18 @@ class _quiet:
         return True
 
 
+def _forge_root(tree: Path, gitdir: Path) -> Path:
+    """The checkout whose forge contract answers for *tree*.
+
+    A linked worktree's own ``workshop.toml`` may predate a repository
+    move (such as an organisation rename), while its owning checkout
+    holds the current contract; fall back to *tree* when the owning
+    checkout has none.
+    """
+    checkout = gitdir.parent.parent.parent
+    return checkout if (checkout / "workshop.toml").is_file() else tree
+
+
 def _repository(tree: Path) -> Any:
     from livery.workshop._forge_lane import this_repository
 
@@ -123,7 +135,7 @@ def _repository(tree: Path) -> Any:
 
 
 def _done(
-    tree: Path, number: int | None, branch: str, root: Path
+    forge_root: Path, number: int | None, branch: str, tree: Path
 ) -> tuple[bool, str, str]:
     """Whether the work landed, why or why not, and the merged pull request's head.
 
@@ -137,8 +149,8 @@ def _done(
     from livery.workshop._submit import merged_pull_request
 
     try:
-        repo = _repository(tree)
-        pull = merged_pull_request(repo, root, branch)
+        repo = _repository(forge_root)
+        pull = merged_pull_request(repo, tree, branch)
         head = pull.head_sha if pull is not None else ""
         if number is not None:
             work = repo.issue.get(number)
@@ -188,7 +200,9 @@ def sweep_worktrees(home: Path, *, dry_run: bool) -> list[str]:
             except git.GitError as error:
                 lines.append(f"worktree {name}: git could not answer ({error}); kept")
                 continue
-            done, why, merged_head = _done(tree, number, branch, tree)
+            done, why, merged_head = _done(
+                _forge_root(tree, gitdir), number, branch, tree
+            )
             if not done:
                 lines.append(f"worktree {name}: {why}; kept")
                 continue
