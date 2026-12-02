@@ -73,6 +73,17 @@ def _floor_cut(requirement: str) -> str:
     return re.sub(r">=\s*\d[^\s,;]*", ">=<floor>", requirement)
 
 
+def test_the_surface_is_declared() -> None:
+    import livery.extensions.python as python_module
+
+    assert python_module.__all__ == [
+        "__version__",
+        "module_docs",
+        "run_isolated_test",
+        "stamp",
+    ]
+
+
 def test_its_own_distribution_ships_python_and_the_workshop_wheel_none() -> None:
     from livery.workshop._extensions import declaration, shipping_distribution
 
