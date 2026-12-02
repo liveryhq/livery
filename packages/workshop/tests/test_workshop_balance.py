@@ -991,3 +991,86 @@ def test_a_due_change_is_committed_on_the_days_branch_and_submitted_unarmed(
     )
     assert repo.pr.find_by_head(BRANCH) is not None
     assert pr.number == 1
+
+
+def test_folded_sharded_rows_are_read_beside_raw_forge_shards() -> None:
+    # ci.fold folds a sharded leg into one entry carrying shard metadata, the
+    # first shard's steps/task_steps, and the summed packages, while the forge's
+    # per-shard jobs stay alongside it without scope.
+    def _folded_row(n: int, *, raw_conclusion: str = "success") -> dict[str, Any]:
+        folded = _job(
+            fixed=70_000.0,
+            other={"check/typecheck.mypy": 90_000.0},
+            test_ms=200_000.0,
+            packages={"workshop": 1_000_000.0},
+            leg="check-windows-latest-3.14",
+        )
+        folded["shard"] = {
+            "count": 2,
+            "shards": [
+                {
+                    "shard": "1of2",
+                    "leg": "check-windows-latest-3.14-1of2",
+                    "packages": {"workshop": {"tests_ms": 500_000.0, "tests": 100}},
+                },
+                {
+                    "shard": "2of2",
+                    "leg": "check-windows-latest-3.14-2of2",
+                    "packages": {"workshop": {"tests_ms": 500_000.0, "tests": 100}},
+                },
+            ],
+        }
+        return _row(
+            n,
+            {
+                "check (windows-latest, 3.14)": folded,
+                "check (windows-latest, 3.14, 1of2)": {
+                    "conclusion": "success",
+                    "wall_ms": 270_000.0,
+                },
+                "check (windows-latest, 3.14, 2of2)": {
+                    "conclusion": raw_conclusion,
+                    "wall_ms": 260_000.0,
+                },
+            },
+        )
+
+    rows = [_folded_row(0, raw_conclusion="cancelled")] + [
+        _folded_row(n) for n in range(1, 4)
+    ]
+    (reading,) = _balance.readings(rows)
+    assert (reading.os, reading.python) == ("windows-latest", "3.14")
+    assert (reading.seen, reading.rows) == (3, 3)
+    assert (reading.fixed, reading.other, reading.tests) == (70.0, 90.0, 1000.0)
+    # p is shard 1's own test time (500 s) over shard 1's test wall (200 s).
+    assert reading.speed == pytest.approx(2.5)
+
+
+def test_folded_row_without_readable_shard_details_is_seen_not_read() -> None:
+    empty = _job(leg="check-windows-latest-3.14")
+    empty["shard"] = {"count": 2, "shards": []}
+    bad_first = _job(leg="check-windows-latest-3.14")
+    bad_first["shard"] = {"count": 2, "shards": ["not-a-mapping"]}
+    zero_tests = _job(test_ms=0.0, leg="check-windows-latest-3.14")
+    zero_tests["shard"] = {
+        "count": 2,
+        "shards": [{"shard": "1of2", "packages": {"workshop": {"tests_ms": 100.0}}}],
+    }
+    rows = [
+        _row(1, {"check (windows-latest, 3.14)": empty}),
+        _row(2, {"check (windows-latest, 3.14)": bad_first}),
+        _row(3, {"check (windows-latest, 3.14)": zero_tests}),
+    ]
+    (reading,) = _balance.readings(rows)
+    assert (reading.seen, reading.rows) == (3, 0)
+    assert _balance._measure_folded({"shard": "not-a-mapping"}) is None
+
+
+def test_report_preserves_kept_counts_in_the_printed_proposal(work: Path) -> None:
+    _contract(work, 'shards = { "windows-latest" = 4 }\n')
+    _store(work, _measures_files({"ubuntu-latest": SHAPES["ubuntu-latest"]}))
+    lines = _balance.render(work, cap=4)
+    assert "  windows-latest, 3.14: keeps its count: 0 full green row(s), 3 needed" in (
+        lines
+    )
+    assert '  [ci] shards = { "ubuntu-latest" = 3, "windows-latest" = 4 }' in lines
