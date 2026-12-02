@@ -457,3 +457,28 @@ def test_merged_local_branches_of_the_checkout_are_swept(
         "the forge could not be asked" in line and line.endswith("kept")
         for line in lines
     )
+
+
+def test_sweeping_a_worktree_reads_the_owning_checkouts_forge_contract(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A worktree created before an org rename still holds the old owner in its
+    # own workshop.toml; the sweep asks the owning checkout's contract instead,
+    # falling back to the worktree only when the owning checkout has none.
+    home = tmp_path / "home" / "worktrees"
+    tree = _worktree(checkout, home, 12)
+    seen: list[Path] = []
+
+    def _record(path: Path) -> Any:
+        seen.append(path)
+        return _forge()
+
+    monkeypatch.setattr(_sweep, "_repository", _record)
+    _sweep.sweep_worktrees(home, dry_run=True)
+    assert seen == [tree]
+
+    seen.clear()
+    (checkout / "workshop.toml").write_text('[forge]\nowner = "liveryhq"\n', "utf-8")
+    (tree / "workshop.toml").write_text('[forge]\nowner = "old-owner"\n', "utf-8")
+    _sweep.sweep_worktrees(home, dry_run=True)
+    assert seen == [checkout]
