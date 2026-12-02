@@ -511,16 +511,33 @@ def _failure_excerpt(repo: Repository, job_id: int, *, limit: int = 12) -> list[
     return failure_lines(log, limit=limit)
 
 
-def _head_of(repo: Repository, branch: str) -> str:
-    """The pull request's head for *branch*, or empty without one."""
-    pr = repo.pr.find_by_head(branch)
+def _head_of(repo: Repository, branch: str, *, pr_number: int = 0) -> str:
+    """The pull request's head for *branch* (or *pr_number*), or empty without one."""
+    pr = repo.pr.get(pr_number) if pr_number else repo.pr.find_by_head(branch)
     return pr.head_sha if pr is not None else ""
 
 
+def _probe_head(root: Path, pr: PullRequest, *, own: bool) -> str:
+    """The git ref local probes check against ``origin/<base>``, or empty.
+
+    On the pull request's own branch, HEAD is ground truth; from
+    another branch, the pull request's head commit is probed when the
+    clone holds it, and skipped when it does not (e.g. a fork branch).
+    """
+    if own:
+        return "HEAD"
+    return git.sha_of(root, pr.head_sha) or git.sha_of(root, f"origin/{pr.head_branch}")
+
+
 def classify(
-    repo: Repository, branch: str, root: Path, *, grace_spent: bool = False
+    repo: Repository,
+    branch: str,
+    root: Path,
+    *,
+    grace_spent: bool = False,
+    pr: PullRequest | None = None,
 ) -> Verdict:
-    """One reading of the branch, named and coded.
+    """One reading of the branch (or an explicit *pr*), named and coded.
 
     *grace_spent* is the watcher's signal that a green-and-armed pull
     request has already been given time to merge, so the local probes
@@ -530,7 +547,8 @@ def classify(
     """
     from livery.workshop._forge_lane import pull_request_for
 
-    pr = pull_request_for(repo, root, branch)
+    if pr is None:
+        pr = pull_request_for(repo, root, branch)
     if pr is None:
         return Verdict("no-pr", 0, f"no pull request for {branch}")
     if pr.merged:
@@ -548,10 +566,11 @@ def classify(
     # push the forge's pull request read can lag and still report
     # the previous head, and a verdict on that head judges the
     # commit the push replaced. In-flight until the forge catches
-    # up; a branch checked out elsewhere (submit.merge from another
-    # tree) matches by construction.
+    # up; a branch checked out elsewhere (submit.merge or a numbered
+    # status from another tree) matches by construction.
     standing, head = git.position(root)
-    local_head = head if standing == branch else ""
+    own = standing == branch
+    local_head = head if own else ""
     if local_head and pr.head_sha != local_head:
         return Verdict(
             "in-flight",
@@ -581,7 +600,8 @@ def classify(
         # published state decides where the local probe cannot see the
         # conflict.
         git.fetch(root)
-        if git.conflicts_with_base(root, pr.base_branch):
+        probe = _probe_head(root, pr, own=own)
+        if probe and git.conflicts_with_base(root, pr.base_branch, head=probe):
             return Verdict(
                 "conflicts",
                 EXIT_CONFLICTS,
@@ -605,7 +625,8 @@ def classify(
     # request has been given time, because without strict protection an
     # armed behind head still merges.
     git.fetch(root)
-    if git.conflicts_with_base(root, pr.base_branch):
+    probe = _probe_head(root, pr, own=own)
+    if probe and git.conflicts_with_base(root, pr.base_branch, head=probe):
         return Verdict(
             "conflicts",
             EXIT_CONFLICTS,
@@ -621,7 +642,7 @@ def classify(
         current = repo.pr.get(pr.number)
         if current is not None and current.merged:
             return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-        behind = git.behind_base(root, pr.base_branch)
+        behind = git.behind_base(root, pr.base_branch, head=probe) if probe else 0
         if behind:
             # Without this, the parked answer says "merge it" while
             # the merge verb refuses behindness, and the two point at
@@ -645,7 +666,7 @@ def classify(
         )
     if not grace_spent:
         return Verdict("in-flight", 0, "green and armed; awaiting the merge", pr.number)
-    if git.behind_base(root, pr.base_branch) > 0:
+    if probe and git.behind_base(root, pr.base_branch, head=probe) > 0:
         return Verdict(
             "behind",
             EXIT_BEHIND,
@@ -656,7 +677,9 @@ def classify(
     current = repo.pr.get(pr.number)
     if current is not None and current.merged:
         return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-    outstanding = _approvals_outstanding(repo, pr.number, pr.base_branch, root)
+    outstanding = _approvals_outstanding(
+        repo, pr.number, pr.base_branch, root, head=probe
+    )
     if outstanding is not None:
         return Verdict("awaiting-approvals", 0, outstanding, pr.number)
     return Verdict(
@@ -669,7 +692,12 @@ def classify(
 
 
 def _approvals_outstanding(
-    repo: Repository, number: int, base: str, root: Path
+    repo: Repository,
+    number: int,
+    base: str,
+    root: Path,
+    *,
+    head: str = "HEAD",
 ) -> str | None:
     """The awaiting-approvals message, or None when reviews are not it.
 
@@ -697,7 +725,7 @@ def _approvals_outstanding(
     if needed <= 0:
         return None
     author = details.author if details is not None else ""
-    eligible = _eligible_reviewers(root, base) - approved - {author}
+    eligible = _eligible_reviewers(root, base, head=head) - approved - {author}
     who = ", ".join(sorted(eligible)) if eligible else "the declared owners"
     plural = "approval" if needed == 1 else "approvals"
     return (
@@ -707,17 +735,19 @@ def _approvals_outstanding(
     )
 
 
-def _eligible_reviewers(root: Path, base: str) -> set[str]:
+def _eligible_reviewers(root: Path, base: str, *, head: str = "HEAD") -> set[str]:
     """Owners of the touched paths, from the package declarations.
 
     Best effort: an unreadable workspace answers empty and the
     message falls back to naming the declared owners collectively.
     """
+    if not head:
+        return set()
     try:
         from livery.workshop._governance import governance_entries
 
         touched = git.run(
-            root, "diff", "--name-only", f"origin/{base}...HEAD"
+            root, "diff", "--name-only", f"origin/{base}...{head}"
         ).splitlines()
         owners: set[str] = set()
         for entry in governance_entries(root):
@@ -734,6 +764,7 @@ def follow_pull_request(
     branch: str,
     root: Path,
     *,
+    pr_number: int = 0,
     interval: float = 15,
     timeout: float = 1800,
     clock: Callable[[], float] | None = None,
@@ -762,11 +793,20 @@ def follow_pull_request(
     def read() -> Verdict | Pending:
         nonlocal green_polls, confirm_streak, last_state, last_verdict
         grace_spent = green_polls >= _MERGE_GRACE_POLLS
-        verdict = classify(repo, branch, root, grace_spent=grace_spent)
+        current_pr = repo.pr.get(pr_number) if pr_number else None
+        active_branch = current_pr.head_branch if current_pr is not None else branch
+        verdict = classify(
+            repo, active_branch, root, grace_spent=grace_spent, pr=current_pr
+        )
         # Every job's move prints as it happens, before the verdict
         # line it may lead to: a red leg is named while the others
         # run, with its failure lines, so the fix starts at once.
-        jobs.report(repo, _head_of(repo, branch))
+        head_sha = (
+            current_pr.head_sha
+            if current_pr is not None
+            else _head_of(repo, active_branch, pr_number=pr_number)
+        )
+        jobs.report(repo, head_sha)
         last_verdict = verdict
         changed = verdict.state != last_state
         last_state = verdict.state
@@ -800,7 +840,7 @@ def follow_pull_request(
         verdict = follow(
             repo,
             read,
-            subject=lambda: _pull_request_words(repo, branch),
+            subject=lambda: _pull_request_words(repo, branch, pr_number=pr_number),
             interval=interval,
             timeout=timeout,
             quiet=None,
@@ -821,14 +861,19 @@ def follow_pull_request(
     return verdict
 
 
-def _pull_request_words(repo: Repository, branch: str) -> str:
+def _pull_request_words(repo: Repository, branch: str, *, pr_number: int = 0) -> str:
     """The pull request to look at, or the branch when the forge cannot say."""
     try:
-        pr = repo.pr.find_by_head(branch, state="all")
+        pr = (
+            repo.pr.get(pr_number)
+            if pr_number
+            else repo.pr.find_by_head(branch, state="all")
+        )
     except ForgeError:
         pr = None
     if pr is None:
-        return f"the pull request for {branch} could not be read"
+        what = f"PR #{pr_number}" if pr_number else f"the pull request for {branch}"
+        return f"{what} could not be read"
     return f"the pull request: PR #{pr.number} {pr.url}"
 
 

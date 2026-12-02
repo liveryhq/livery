@@ -30,6 +30,7 @@ one write of its row.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Annotated
@@ -41,6 +42,7 @@ from livery.forge import (
     Annotation,
     ForgeError,
     Job,
+    PullRequest,
     Repository,
     Run,
     Unsupported,
@@ -48,6 +50,7 @@ from livery.forge import (
 from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
 from livery.workshop._points import TRACE
+from livery.workshop._submit import PullRef
 from livery.workshop._verdict import (
     EXIT_CI_FAILED,
     EXIT_PENDING,
@@ -87,31 +90,46 @@ def _resolved() -> tuple[Repository, Path]:
     return this_repository(root), root
 
 
-def status_flow(repo: Repository, root: Path) -> int:
-    """Print where the branch stands; return that state's exit code."""
-    verdict = classify(repo, git.current_branch(root), root)
+def _target_pr(
+    repo: Repository, root: Path, ref: str, *, allow_closed: bool = False
+) -> PullRequest | None:
+    """Resolve an explicit pull request number, or None when absent."""
+    if not ref:
+        return None
+    from livery.workshop._submit import pull_request_named
+
+    return pull_request_named(repo, root, ref, allow_closed=allow_closed)
+
+
+def status_flow(repo: Repository, root: Path, *, pr: PullRequest | None = None) -> int:
+    """Print where the branch (or *pr*) stands; return that state's exit code."""
+    branch = pr.head_branch if pr is not None else git.current_branch(root)
+    verdict = classify(repo, branch, root, pr=pr)
     print(f"  {verdict.state}: {verdict.detail}")
     return verdict.exit_code
 
 
 @task
 def status(
+    pr: PullRef = "",
     watch: Annotated[bool, doc("follow until it lands or needs a person")] = False,
     workflow: Annotated[bool, doc("the reserved workflows instead")] = False,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
     timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
 ) -> None:
-    """Say where the branch's pull request stands; exit that state's code.
+    """Say where the branch's pull request (or the one numbered) stands; exit its code.
 
     Exit 0 covers merged, in flight, and no pull request; each blocker
     state keeps its own stable code (see livery.workshop._verdict), and
     the printed sentence always says what to do next. ``--watch``
     follows instead of reading once: the same classification, polled
-    until the branch lands or a person is needed. ``--workflow``
+    until the pull request lands or a person is needed. ``--workflow``
     reads the reserved workflows instead, one line each with its
     state, author, and, for a mid-publish release, the members whose
     receipt tag is already cut.
     """
+    if pr and workflow:
+        fail("name a pull request or --workflow, not both")
     repo, root = _resolved()
     if workflow:
         from livery.workshop._workflow_state import workflow_states
@@ -119,12 +137,18 @@ def status(
 
         render_workflows(workflow_states(repo, root))
         return
+    target = _target_pr(repo, root, pr, allow_closed=True)
     if watch:
         follow_pull_request(
-            repo, git.current_branch(root), root, interval=interval, timeout=timeout
+            repo,
+            target.head_branch if target is not None else git.current_branch(root),
+            root,
+            pr_number=target.number if target is not None else 0,
+            interval=interval,
+            timeout=timeout,
         )
         return
-    code = status_flow(repo, root)
+    code = status_flow(repo, root, pr=target)
     if code:
         raise SystemExit(code)
 
@@ -171,47 +195,90 @@ def _confirm_rerun(
     return after
 
 
+#: A shard suffix in a job display name or leg label (``1of4``, ``2of3``).
+_SHARD_SUFFIX = re.compile(r"(?:,\s*|-)(\d+)of(\d+)\b")
+#: The platform part of a check job display name: ``check (<os>, <python>...)``.
+_CHECK_LEG = re.compile(r"^check \((?P<os>[^,]+),\s*(?P<python>[^,)]+)")
+
+
+def _sharded_failure(red: list[str], sharded: list[str]) -> bool:
+    """Whether any failed job in *red* belongs to a sharded check leg.
+
+    A rerun of one shard keeps the passing shards' per-run refs from the
+    earlier attempt while the rerun shard partitions afresh, which makes
+    ``ci.fold`` refuse. When every failed job is unsharded (for example
+    ``docs`` or an unsharded OS leg), rerunning only the failed jobs
+    leaves the passing shards untouched.
+    """
+    sharded_set = set(sharded)
+    for name in red:
+        suffix = _SHARD_SUFFIX.search(name)
+        if suffix is not None and int(suffix.group(2)) > 1:
+            return True
+        if not sharded_set:
+            continue
+        if name == "check":
+            return True
+        match = _CHECK_LEG.match(name)
+        if match is not None:
+            leg = f"check-{match['os'].strip()}-{match['python'].strip()}"
+            if leg in sharded_set:
+                return True
+    return False
+
+
 def rerun_flow(
     repo: Repository,
     root: Path,
     *,
     failed_only: bool = True,
     settle_interval: float = _RERUN_POLL_INTERVAL,
+    pr: PullRequest | None = None,
 ) -> None:
-    """Re-run the failed runs that hold this branch's verdict.
+    """Re-run the failed runs that hold this branch's (or *pr*'s) verdict.
 
     The verdict is each workflow's newest run on a commit this branch
-    contains. The head commit's runs are the common case, but a
-    workflow triggered on an earlier commit (a merged release squash,
-    a path-filtered job) keeps its verdict until it re-runs, so
-    scoping to the head sha alone would miss it. With *failed_only*
-    the failed jobs alone rerun, except where the contract splits a
-    check leg into shards ([livery.workshop._points.sharded_legs][]):
-    a rerun of one shard partitions afresh and the gate job's fold
-    would read one platform from two attempts, so the whole run reruns
-    and one line says why. Each rerun is read
-    back: a forge that quietly ignores the request is named, never
-    reported as re-running. Off main, a run on a commit main already
-    contains is main's verdict (a scheduled nightly, a merge-point
-    run): it is named and left for a re-run from main.
+    contains (or on *pr*'s head commit when *pr* is given). The head
+    commit's runs are the common case, but a workflow triggered on an
+    earlier commit (a merged release squash, a path-filtered job) keeps
+    its verdict until it re-runs, so scoping to the head sha alone
+    would miss it. With *failed_only* the failed jobs alone rerun,
+    except when a failed job belongs to a sharded check leg
+    ([livery.workshop._points.sharded_legs][]): a rerun of one shard
+    partitions afresh and the gate job's fold would read one platform
+    from two attempts, so the whole run reruns and one line says why.
+    Each rerun is read back: a forge that quietly ignores the request
+    is named, never reported as re-running. Off main, a run on a commit
+    main already contains is main's verdict (a scheduled nightly, a
+    merge-point run): it is named and left for a re-run from main.
     """
-    sha = _head_sha(repo, root)
-    on_main = git.current_branch(root) == "main"
-    newest: dict[str, Run] = {}
-    # The newest hundred, asked of the forge so a repository with a
-    # long run history stays cheap. A run on a sha this clone does not
-    # contain belongs to another branch and is skipped.
-    for run in repo.checks.runs(limit=100):
-        if run.workflow in newest:
-            continue
-        if run.head_sha == sha or git.is_ancestor(root, run.head_sha, "HEAD"):
-            newest[run.workflow] = run
+    if pr is not None:
+        sha = pr.head_sha
+        on_main = False
+        newest: dict[str, Run] = {}
+        for run in repo.checks.runs(head_sha=sha):
+            if run.workflow not in newest:
+                newest[run.workflow] = run
+        scope_label = f"PR #{pr.number}"
+    else:
+        sha = _head_sha(repo, root)
+        on_main = git.current_branch(root) == "main"
+        newest = {}
+        # The newest hundred, asked of the forge so a repository with a
+        # long run history stays cheap. A run on a sha this clone does not
+        # contain belongs to another branch and is skipped.
+        for run in repo.checks.runs(limit=100):
+            if run.workflow in newest:
+                continue
+            if run.head_sha == sha or git.is_ancestor(root, run.head_sha, "HEAD"):
+                newest[run.workflow] = run
+        scope_label = "this branch"
     failed = [
         run
         for run in newest.values()
         if run.status == "completed" and run.conclusion != "success"
     ]
-    from livery.workshop._points import BUILTIN, workflow_of
+    from livery.workshop._points import BUILTIN, sharded_legs, workflow_of
 
     release_workflow = workflow_of("release")
     mains = [
@@ -244,23 +311,10 @@ def rerun_flow(
                 f" re-run needs its verdict first, `{footman.prog()} ci.status --wait`"
             )
         if not running:
-            print(f"  nothing failed on this branch as of {sha[:10]}")
+            print(f"  nothing failed on {scope_label} as of {sha[:10]}")
         return
     verdict_jobs = {entry.job for entry in BUILTIN if entry.task == "ci.verdict"}
-    if failed_only:
-        # A rerun of the failed jobs alone keeps the per-run refs the
-        # first attempt's passing shards left, and the shard that reruns
-        # partitions afresh from the record as it then is; the gate
-        # job's fold reads one platform from two attempts and refuses.
-        from livery.workshop._points import sharded_legs
-
-        sharded = sharded_legs(root)
-        if sharded:
-            print(
-                f"  rerun: every job, since {len(sharded)} check leg(s) run as"
-                " shards and a rerun of one shard partitions afresh"
-            )
-            failed_only = False
+    sharded = sharded_legs(root) if failed_only else []
     for run in failed:
         workflow = (run.workflow or "").rsplit("/", 1)[-1]
         # A release wave is the train's: its recovery re-dispatches
@@ -276,6 +330,8 @@ def rerun_flow(
         if failed_only:
             # The verdict job judges the legs' rows, which the first
             # attempt's collect dropped; re-run alone it can only fail.
+            # Likewise, rerunning a single shard of a sharded leg
+            # partitions afresh against passing shards' refs.
             red = [
                 job.name
                 for job in repo.checks.jobs(run.id)
@@ -286,6 +342,13 @@ def rerun_flow(
                 print(
                     f"  {workflow} (run {run.id}): only the verdict job failed,"
                     " and it judges the legs' rows; the whole run is asked to run again"
+                )
+            elif _sharded_failure(red, sharded):
+                whole = True
+                print(
+                    f"  {workflow} (run {run.id}): rerun every job, since a"
+                    " failed check leg runs as shards and a rerun of one shard"
+                    " partitions afresh"
                 )
         repo.checks.rerun(run.id, failed_only=not whole)
         after = _confirm_rerun(repo, run, interval=settle_interval)
@@ -300,26 +363,36 @@ def rerun_flow(
 
 @ci.task(name="rerun")
 def ci_rerun(
+    pr: PullRef = "",
     failed_only: Annotated[bool, doc("re-run only the failed jobs")] = True,
 ) -> None:
-    """Re-run the head commit's failed runs.
+    """Re-run the head commit's (or a numbered PR's) failed runs.
 
     The failed jobs alone by default; the whole run under
-    ``--no-failed-only``, and whenever the contract splits a check leg
-    into shards, since a rerun of one shard partitions the items
-    afresh and the gate job's fold refuses shards of two attempts.
+    ``--no-failed-only``, when only the verdict job failed, or when a
+    failed job belongs to a sharded check leg, since a rerun of one
+    shard partitions the items afresh and the gate job's fold refuses
+    shards of two attempts.
     """
     repo, root = _resolved()
-    rerun_flow(repo, root, failed_only=failed_only)
+    target = _target_pr(repo, root, pr)
+    rerun_flow(repo, root, failed_only=failed_only, pr=target)
 
 
-def cancel_flow(repo: Repository, root: Path, *, force: bool = False) -> None:
-    """Cancel the head commit's unfinished runs.
+def cancel_flow(
+    repo: Repository,
+    root: Path,
+    *,
+    force: bool = False,
+    pr: PullRequest | None = None,
+) -> None:
+    """Cancel the head commit's (or *pr*'s) unfinished runs.
 
     The relief for a wedged queue; ``force`` reaches the runs a plain
     cancel cannot, where the forge grants the capability.
     """
-    sha = _head_sha(repo, root)
+    sha = pr.head_sha if pr is not None else _head_sha(repo, root)
+    label = f"PR #{pr.number} ({sha[:10]})" if pr is not None else sha[:10]
     cancelled = 0
     for run in repo.checks.runs(head_sha=sha):
         if run.status != "completed":
@@ -327,16 +400,18 @@ def cancel_flow(repo: Repository, root: Path, *, force: bool = False) -> None:
             print(f"  cancelled {run.workflow} (run {run.id})")
             cancelled += 1
     if not cancelled:
-        print(f"  nothing running for {sha[:10]}")
+        print(f"  nothing running for {label}")
 
 
 @ci.task(name="cancel")
 def ci_cancel(
+    pr: PullRef = "",
     force: Annotated[bool, doc("force-cancel a wedged run")] = False,
 ) -> None:
-    """Cancel the head commit's unfinished runs."""
+    """Cancel the head commit's (or a numbered PR's) unfinished runs."""
     repo, root = _resolved()
-    cancel_flow(repo, root, force=force)
+    target = _target_pr(repo, root, pr)
+    cancel_flow(repo, root, force=force, pr=target)
 
 
 #: The run conclusions that are not red.
@@ -733,8 +808,9 @@ def runs_status_flow(
     interval: float = 15,
     timeout: float = 1800,
     point: str = "",
+    pr: PullRequest | None = None,
 ) -> int:
-    """Print the head commit's runs and their state; return that state's exit.
+    """Print the head commit's (or *pr*'s) runs and their state; return its exit.
 
     One line per run, workflow, status or conclusion, event, commit,
     and page, then the word for all of them. With *point* the one run
@@ -746,10 +822,16 @@ def runs_status_flow(
     reaches the budget exits 15. Without *wait* an unreadable forge
     is named in one line and exits 15 at once.
     """
+    if pr is not None and point:
+        fail("name a pull request or --point, not both")
     sha = ""
     if point:
         subject = f"the {point} point"
         nothing = f"no {point} runs yet"
+    elif pr is not None:
+        sha = pr.head_sha
+        subject = f"PR #{pr.number} ({sha[:10]})"
+        nothing = f"no runs yet for {subject}"
     else:
         sha = _head_sha(repo, root)
         subject = sha[:10]
@@ -927,25 +1009,35 @@ def ci_runs(
 
 @ci.task(name="status")
 def ci_status(
+    pr: PullRef = "",
     wait: Annotated[bool, doc("poll until the runs are no longer pending")] = False,
     interval: Annotated[int, doc("poll seconds under --wait")] = 15,
     timeout: Annotated[int, doc("deadline seconds under --wait")] = 1800,
     point: Annotated[str, doc("read the newest run of this point instead")] = "",
 ) -> None:
-    """Say where the head commit's runs stand; exit that state's code.
+    """Say where the head commit's (or a numbered PR's) runs stand; exit its code.
 
     Green exits 0, red 13, pending 18, a wait that runs out 14, and
     a forge unreachable for five polls in a row under the wait 15,
     so a script can ask whether main's push has finished after a
-    merge. The head is the pull request's when the branch has one,
-    else the local HEAD, so on main after a pull it is the merge.
-    ``--point=nightly`` reads the newest nightly run instead, by
-    workflow rather than by commit, so a failure only the nightly
-    meets reaches a person here.
+    merge. The head is the pull request's when one is named or the
+    branch has one, else the local HEAD, so on main after a pull it
+    is the merge. ``--point=nightly`` reads the newest nightly run
+    instead, by workflow rather than by commit, so a failure only the
+    nightly meets reaches a person here.
     """
+    if pr and point:
+        fail("name a pull request or --point, not both")
     repo, root = _resolved()
+    target = _target_pr(repo, root, pr, allow_closed=True)
     code = runs_status_flow(
-        repo, root, wait=wait, interval=interval, timeout=timeout, point=point
+        repo,
+        root,
+        wait=wait,
+        interval=interval,
+        timeout=timeout,
+        point=point,
+        pr=target,
     )
     if code:
         raise SystemExit(code)
@@ -1008,8 +1100,9 @@ def logs_flow(
     lines: int = 80,
     failed_only: bool = True,
     point: str = "",
+    pr: PullRequest | None = None,
 ) -> None:
-    """Print the head commit's job logs, failed jobs first and by default.
+    """Print the head commit's (or *pr*'s) job logs, failed jobs first and by default.
 
     The tail of each log, newest run first, so a red branch explains
     itself without leaving the terminal; structured job diagnostics
@@ -1021,9 +1114,15 @@ def logs_flow(
     when the tail does not reach them. With *point* the one run read
     is the newest of that point's workflow.
     """
+    if pr is not None and point:
+        fail("name a pull request or --point, not both")
     if point:
         runs = point_runs(repo, point, limit=1)
         subject = f"the {point} point"
+    elif pr is not None:
+        sha = pr.head_sha
+        runs = repo.checks.runs(head_sha=sha)
+        subject = f"PR #{pr.number} ({sha[:10]})"
     else:
         sha = _head_sha(repo, root)
         runs = repo.checks.runs(head_sha=sha)
@@ -1078,16 +1177,27 @@ def logs_flow(
 
 @ci.task(name="logs")
 def ci_logs(
+    pr: PullRef = "",
     lines: Annotated[int, doc("log lines per job, from the tail")] = 80,
     failed_only: Annotated[bool, doc("only jobs that did not succeed")] = True,
     point: Annotated[str, doc("read the newest run of this point instead")] = "",
 ) -> None:
-    """Print the head commit's job logs, failed jobs by default.
+    """Print the head commit's (or a numbered PR's) job logs, failed jobs by default.
 
     ``--point=nightly`` prints the newest nightly run's logs instead.
     """
+    if pr and point:
+        fail("name a pull request or --point, not both")
     repo, root = _resolved()
-    logs_flow(repo, root, lines=lines, failed_only=failed_only, point=point)
+    target = _target_pr(repo, root, pr, allow_closed=True)
+    logs_flow(
+        repo,
+        root,
+        lines=lines,
+        failed_only=failed_only,
+        point=point,
+        pr=target,
+    )
 
 
 @ci.task(name="run")

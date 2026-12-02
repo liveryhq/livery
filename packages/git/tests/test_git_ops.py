@@ -771,3 +771,23 @@ def test_tag_dates_pair_each_tag_with_its_day(repo: tuple[Path, Path]) -> None:
         "packages/y/v0.2.0",
         "packagesx/v0.3.0",
     ]
+
+
+def test_behind_and_conflicts_accept_an_explicit_head_ref(
+    repo: tuple[Path, Path],
+) -> None:
+    clone, _ = repo
+    _git(clone, "checkout", "-b", "feat/other")
+    (clone / "shared.txt").write_text("branch\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-m", "feat: branch change")
+    branch_sha = git.head_sha(clone)
+    _git(clone, "checkout", "main")
+    (clone / "shared.txt").write_text("main\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-m", "chore: main change")
+    _git(clone, "push", "origin", "main")
+    assert git.behind_base(clone, "main") == 0
+    assert git.behind_base(clone, "main", head=branch_sha) == 1
+    assert not git.conflicts_with_base(clone, "main")
+    assert git.conflicts_with_base(clone, "main", head=branch_sha)
