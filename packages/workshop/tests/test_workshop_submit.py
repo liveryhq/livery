@@ -144,7 +144,7 @@ def _submit(fake: FakeForge, root: Path, **kwargs: object):
     # The deadline only has to outlast the polls a test forces; a test
     # that wants the deadline passes its own short timeout.
     defaults: dict[str, object] = {
-        "gate": False,
+        "local_check": False,
         "interval": 0,
         "timeout": 60,
     }
@@ -1256,7 +1256,7 @@ def test_a_lock_that_is_not_current_refuses_before_the_gate_and_the_push(
         lambda root: ["uv.lock is not current (the lockfile needs to be updated)"],
     )
     with pytest.raises(_FAILURES) as caught:
-        _submit(fake, root, armed=False, follow_to_verdict=False, gate=True)
+        _submit(fake, root, armed=False, follow_to_verdict=False, local_check=True)
     assert "uv.lock is not current" in str(caught.value)
     assert "sync` writes it" in str(caught.value)
     assert gates == []
@@ -1288,7 +1288,7 @@ def test_an_ambiguous_title_default_refuses_on_first_open(
         lambda fix=False, *, root, base="main": gates.append(True),
     )
     with pytest.raises(_FAILURES) as caught:
-        _submit(fake, root, armed=False, follow_to_verdict=False, gate=True)
+        _submit(fake, root, armed=False, follow_to_verdict=False, local_check=True)
     assert "2 commits ahead" in str(caught.value)
     assert "the first change" in str(caught.value)
     assert gates == []
@@ -1363,7 +1363,9 @@ def test_submit_fix_amends_rewrites_into_an_unpushed_head(
         "livery.workshop._submit._gate",
         lambda fix, **_: (root / "work.txt").write_text("healed\n"),
     )
-    _submit(fake, root, gate=True, fix=True, armed=False, follow_to_verdict=False)
+    _submit(
+        fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
+    )
     assert git.is_clean(root)
     assert git.subjects_ahead(root, "main") == ["feat: the first change"]
     show = _git(root, "show", "HEAD:work.txt")
@@ -1379,7 +1381,9 @@ def test_submit_fix_commits_rewrites_on_a_pushed_head(
         "livery.workshop._submit._gate",
         lambda fix, **_: (root / "work.txt").write_text("healed\n"),
     )
-    _submit(fake, root, gate=True, fix=True, armed=False, follow_to_verdict=False)
+    _submit(
+        fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
+    )
     # A pushed commit is never amended: the fixes ride a follow-up
     # commit the squash merge collapses away.
     assert git.subjects_ahead(root, "main") == [
@@ -2323,7 +2327,7 @@ def test_fix_applies_the_rename_and_rereruns_quietly(
         fake,
         root,
         fix=True,
-        gate=False,
+        local_check=False,
         follow_to_verdict=False,
         title="feat: rename the required context",
     )
@@ -2339,7 +2343,7 @@ def test_fix_applies_the_rename_and_rereruns_quietly(
         fake,
         root,
         fix=True,
-        gate=False,
+        local_check=False,
         follow_to_verdict=False,
         title="feat: rename the required context",
     )
@@ -2383,7 +2387,7 @@ def test_a_refused_admin_write_teaches_instead_of_half_healing(
             fake,
             root,
             fix=True,
-            gate=False,
+            local_check=False,
             follow_to_verdict=False,
             title="feat: rename the required context",
         )
@@ -2475,13 +2479,15 @@ def test_the_gate_is_the_reflex_whatever_the_contract_declares(
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("livery.workshop._quality.check", _recording_check(calls))
     _declare(root, '[workspace]\n\n[ci]\nrunners = ["ubuntu-latest"]\n')
-    _submit(fake, root, gate=True, armed=False, follow_to_verdict=False)
+    _submit(fake, root, local_check=True, armed=False, follow_to_verdict=False)
     assert calls == [{"full": False, "fix": False, "base": "main"}]
     out = capsys.readouterr().out
     assert "gate: no chain of green gates reaches tree" in out
     assert "running the gate" in out
     calls.clear()
-    _submit(fake, root, gate=True, fix=True, armed=False, follow_to_verdict=False)
+    _submit(
+        fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
+    )
     assert calls == [{"full": False, "fix": True, "base": "main"}]
 
 
@@ -2499,20 +2505,22 @@ def test_the_gate_skips_a_tree_this_machines_check_proved(
     _declare(root, "[workspace]\n\n[ci]\naffected-legs = true\n")
     # No row: the gate runs. A full row for this tree: the gate is
     # skipped, with and without --fix, and the line names the check.
-    _submit(fake, root, gate=True, armed=False, follow_to_verdict=False)
+    _submit(fake, root, local_check=True, armed=False, follow_to_verdict=False)
     assert len(calls) == 1
     from livery.workshop._verified import tree_id
 
     assert "recorded" in _gate_record.remember(root, tree=tree_id(root), packages=None)
     calls.clear()
-    _submit(fake, root, gate=True, fix=True, armed=False, follow_to_verdict=False)
+    _submit(
+        fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
+    )
     assert calls == []
     assert "proved green by fm check (a full gate of" in capsys.readouterr().out
     # A new commit is another tree: the gate runs again.
     (root / "more.txt").write_text("more\n")
     _git(root, "add", ".")
     _git(root, "commit", "-m", "feat: more")
-    _submit(fake, root, gate=True, armed=False, follow_to_verdict=False)
+    _submit(fake, root, local_check=True, armed=False, follow_to_verdict=False)
     assert len(calls) == 1
 
 
@@ -2531,7 +2539,7 @@ def test_the_gate_narrows_against_the_base_when_the_legs_do(
     _submit(
         fake,
         root,
-        gate=True,
+        local_check=True,
         fix=True,
         armed=False,
         follow_to_verdict=False,
@@ -2579,7 +2587,7 @@ def test_the_self_heal_gate_narrows_the_same_way(
 
     monkeypatch.setattr("livery.workshop._submit.follow_pull_request", _follow)
     pushes.auto_settle = False  # CI never settles, so the PR waits for the heal
-    _submit(fake, root, gate=True, armed=True)
+    _submit(fake, root, local_check=True, armed=True)
     assert answered == [EXIT_BEHIND]
     assert calls == [{"full": False, "fix": False, "base": "main"}] * 2
     assert git.behind_base(root, "main") == 0  # the heal integrated the advance
@@ -2627,7 +2635,7 @@ def test_the_self_heal_hands_the_merged_checkout_to_a_fresh_submit(
     pushes.auto_settle = False
     before = git.head_sha(root)
     with pytest.raises(SystemExit) as caught:
-        _submit(fake, root, gate=True, armed=True)
+        _submit(fake, root, local_check=True, armed=True)
     assert caught.value.code == 0
     assert answered == [EXIT_BEHIND]
     assert handed == [root]
@@ -2721,7 +2729,7 @@ def test_a_merged_submit_in_a_linked_worktree_keeps_a_dirty_tree_and_names_it(
 
     monkeypatch.setattr("livery.workshop._submit.follow_pull_request", dirty_follow)
     number = submit_flow(
-        _repo(fake), linked, gate=False, armed=True, interval=0, timeout=5
+        _repo(fake), linked, local_check=False, armed=True, interval=0, timeout=5
     )
     out = capsys.readouterr().out
     pr = _repo(fake).pr.get(number)
@@ -2772,7 +2780,7 @@ def test_a_merged_submit_whose_worktree_was_swept_meanwhile_finishes_clean(
 
     monkeypatch.setattr("livery.workshop._submit.follow_pull_request", swept_follow)
     number = submit_flow(
-        _repo(fake), linked, gate=False, armed=True, interval=0, timeout=5
+        _repo(fake), linked, local_check=False, armed=True, interval=0, timeout=5
     )
     pr = _repo(fake).pr.get(number)
     assert pr is not None and pr.merged
@@ -2802,7 +2810,7 @@ def test_a_worktree_swept_while_the_tidy_runs_still_finishes_clean(
 
     monkeypatch.setattr(_submit, "only_local_work", swept_mid_tidy)
     number = submit_flow(
-        _repo(fake), linked, gate=False, armed=True, interval=0, timeout=5
+        _repo(fake), linked, local_check=False, armed=True, interval=0, timeout=5
     )
     pr = _repo(fake).pr.get(number)
     assert pr is not None and pr.merged
@@ -2864,7 +2872,7 @@ def test_a_merged_submit_in_a_linked_worktree_removes_the_worktree(
     monkeypatch.chdir(wt)
     linked = wt
     number = submit_flow(
-        _repo(fake), linked, gate=False, armed=True, interval=0, timeout=5
+        _repo(fake), linked, local_check=False, armed=True, interval=0, timeout=5
     )
     out = capsys.readouterr().out
     pr = _repo(fake).pr.get(number)
@@ -2979,14 +2987,16 @@ def test_a_refused_arm_on_a_running_pull_request_follows_ci_and_merges_when_gree
     # Red after the wait: refused, naming the refusal and the state.
     pushes.outcome = "failure"
     with pytest.raises(_FAILURES, match=r"arming was refused \(Commit title is too"):
-        submit_flow(repo, root, gate=False, armed=True, interval=0, timeout=5)
+        submit_flow(repo, root, local_check=False, armed=True, interval=0, timeout=5)
     # Green after the wait: followed and merged. A new head, since the
     # fake keeps the red verdict of the old one.
     verdicts = iter(["pending", "pending"])
     pushes.outcome = "success"
     (root / "more.txt").write_text("m\n")
     git.commit_all(root, "feat: more work")
-    number = submit_flow(repo, root, gate=False, armed=True, interval=0, timeout=5)
+    number = submit_flow(
+        repo, root, local_check=False, armed=True, interval=0, timeout=5
+    )
     out = capsys.readouterr().out
     assert "CI is still running, so the submit follows it" in out
     # Merged here, so the submit says merged, never armed.
@@ -3015,13 +3025,15 @@ def test_arming_a_green_pull_request_merges_it_when_the_forge_refuses_to_arm(
     # Red: refused, naming the forge's own error.
     pushes.outcome = "failure"
     with pytest.raises(_FAILURES, match="clean status"):
-        submit_flow(repo, root, gate=False, armed=True, interval=0, timeout=5)
+        submit_flow(repo, root, local_check=False, armed=True, interval=0, timeout=5)
     # Green: merged when green was the intent, and it is green. A new
     # head, since the fake keeps the red verdict of the old one.
     pushes.outcome = "success"
     (root / "more.txt").write_text("m\n")
     git.commit_all(root, "feat: more work")
-    number = submit_flow(repo, root, gate=False, armed=True, interval=0, timeout=5)
+    number = submit_flow(
+        repo, root, local_check=False, armed=True, interval=0, timeout=5
+    )
     out = capsys.readouterr().out
     assert "arming refused" in out and "merged now" in out
     assert f"  merged: PR #{number}" in out

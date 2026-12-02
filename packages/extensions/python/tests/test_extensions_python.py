@@ -1113,6 +1113,79 @@ def test_a_red_suite_inside_ci_prints_its_words_and_each_package_s_time(
     assert kwargs["env"][_backend.METER] == str(tmp_path / _backend.COVERAGE_CONFIG)
 
 
+def test_run_test_omits_default_dirs_when_pytest_args_name_explicit_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    directory = tmp_path / "packages" / "core"
+    test_file = directory / "tests" / "test_one.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_ok() -> None:\n    assert True\n")
+    (tmp_path / "pytest.toml").write_text("[pytest]\n")
+    package = Package(
+        directory=directory,
+        path="packages/core",
+        name="acme-core",
+        depends=(),
+        extensions=("python",),
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def _opts(**kwargs: object) -> object:
+        def _run(*args: str) -> object:
+            calls.append(args)
+            return SimpleNamespace(code=0, stdout="", stderr="")
+
+        return _run
+
+    monkeypatch.setattr(_backend, "pytest", SimpleNamespace(opts=_opts))
+    monkeypatch.setattr(ci_context, "ci_run", lambda: None)
+
+    # Options (including space-separated path options like `-c pytest.toml`
+    # and `-k test_ok`) keep the package directory.
+    _backend.run_test(
+        "--as-livery",
+        "-c",
+        "pytest.toml",
+        "-k",
+        "test_ok",
+        "-v",
+        "::empty",
+        "not_a_path",
+        packages=(package,),
+        root=tmp_path,
+        measured=False,
+    )
+    assert calls[-1][0] == "packages/core/tests"
+
+    # An explicit test file after `--` replaces the package directory.
+    calls.clear()
+    _backend.run_test(
+        "--as-livery",
+        "packages/core/tests/test_one.py",
+        packages=(package,),
+        root=tmp_path,
+        measured=False,
+    )
+    assert calls == [("--as-livery", "packages/core/tests/test_one.py")]
+
+    # A node id (`file::test_fn`) replaces the package directory too.
+    calls.clear()
+    _backend.run_test(
+        "--as-livery",
+        "packages/core/tests/test_one.py::test_ok",
+        packages=(package,),
+        root=tmp_path,
+        measured=False,
+    )
+    assert calls == [("--as-livery", "packages/core/tests/test_one.py::test_ok")]
+
+
 # The venv's meter: coverage.py's own startup hook, armed by the runner.
 
 

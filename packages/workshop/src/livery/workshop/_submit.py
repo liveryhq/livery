@@ -948,7 +948,7 @@ def submit_flow(
     close: bool = True,
     armed: bool = False,
     armed_reason: str = "",
-    gate: bool = True,
+    local_check: bool = True,
     fix: bool = False,
     force: bool = False,
     every_runner: bool = False,
@@ -1001,12 +1001,12 @@ def submit_flow(
             f" `{footman.prog()} sync` writes it; commit it, then re-run"
             f" `{footman.prog()} submit`"
         )
-    if gate:
+    if local_check:
         _gate(fix, root=root, base=base)
         if fix and not git.is_clean(root):
             _fold_fixes(root, base)
     else:
-        print("  gate skipped (--no-gate): CI is now the first verifier")
+        print("  local check skipped (--no-local-check): CI is now the first verifier")
     _heal_context_rename(repo, root, plan, fix=fix)
     linked = resolve_closes(repo, plan.branch, closes) if close else None
     if linked is not None:
@@ -1086,7 +1086,7 @@ def submit_flow(
                 from livery.workshop._sync import continue_on_moved_code
 
                 continue_on_moved_code(root, before, git.head_sha(root), verb="submit")
-                if gate:
+                if local_check:
                     _gate(root=root, base=plan.base)
                 number = push_and_pr(
                     repo,
@@ -1170,7 +1170,9 @@ def submit_default(
         footman.default(ci_automerge),
         doc("arm auto-merge (ladder: flag, WORKSHOP_AUTOMERGE, [ci] automerge)"),
     ] = False,
-    gate: Annotated[bool, doc(f"run `{footman.prog()} check` first")] = True,
+    local_check: Annotated[
+        bool, doc(f"run `{footman.prog()} check` locally before pushing")
+    ] = True,
     fix: Annotated[bool, doc("heal mechanical gate findings, fold into HEAD")] = False,
     force: Annotated[
         bool, doc("force-push with a lease after a deliberate history rewrite")
@@ -1219,7 +1221,7 @@ def submit_default(
             close=close,
             armed=armed,
             armed_reason=reason,
-            gate=gate,
+            local_check=local_check,
             force=force,
             fix=fix,
             every_runner=every_runner,

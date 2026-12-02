@@ -300,6 +300,59 @@ PREVIEW: Query[Callable[[Path, tuple[Package, ...]], None] | None] = Query(
 )
 
 
+#: Pytest options that consume the next word as a value or path rather
+#: than a test target when spelled with a space instead of ``=``.
+_PYTEST_VALUE_OPTIONS = frozenset(
+    {
+        "-c",
+        "-k",
+        "-m",
+        "-n",
+        "-o",
+        "-p",
+        "-r",
+        "-W",
+        "--basetemp",
+        "--capture",
+        "--color",
+        "--confcutdir",
+        "--cov",
+        "--cov-config",
+        "--cov-report",
+        "--deselect",
+        "--durations",
+        "--durations-min",
+        "--ignore",
+        "--ignore-glob",
+        "--import-mode",
+        "--junitxml",
+        "--log-cli-level",
+        "--log-level",
+        "--maxfail",
+        "--override-ini",
+        "--rootdir",
+        "--tb",
+        "--verbosity",
+    }
+)
+
+
+def _has_explicit_targets(root: Path, args: tuple[str, ...]) -> bool:
+    """Whether *args* already names a test path or node id under *root*."""
+    skip = False
+    for word in args:
+        if skip:
+            skip = False
+            continue
+        if word.startswith("-"):
+            skip = "=" not in word and word in _PYTEST_VALUE_OPTIONS
+            continue
+        target = word.split("::", 1)[0]
+        if target and (root / target).exists():
+            return True
+    return False
+
+
 def run_test(
     *pytest_args: str,
     packages: tuple[Package, ...],
@@ -314,7 +367,10 @@ def run_test(
     workspace's own tests when their unit is among *packages*, and
     nothing else, so a package a run leaves out is never collected;
     *selection* names, per package path, the test files that stand for
-    the package's directory. *point* selects that CI point's tests,
+    the package's directory. When *pytest_args* already names an
+    explicit test path or node id under *root*, those targets stand in
+    for the package directories so pytest collects only what was named.
+    *point* selects that CI point's tests,
     through the workshop's points plugin. A *measured* run measures
     coverage over the namespace the configuration names: inside CI the
     tests run metered for the gate job's union, and on a machine the
@@ -342,8 +398,9 @@ def run_test(
         if tests.is_dir():
             own = package.path if unit else f"{package.path}/tests"
             picked.extend(chosen.get(package.path) or (own,))
-    dirs = tuple(picked)
-    if not dirs:
+    explicit = _has_explicit_targets(root, pytest_args)
+    dirs = () if explicit else tuple(picked)
+    if not dirs and not explicit:
         names = ", ".join(package.path for package in packages)
         print(f"  tests: no test directory in {names}; nothing to collect")
         return

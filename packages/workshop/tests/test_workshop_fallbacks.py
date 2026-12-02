@@ -233,7 +233,7 @@ def test_the_clean_heal_reships_and_lands(
         repo,
         tmp_path,
         armed=True,
-        gate=False,
+        local_check=False,
         interval=0,
         timeout=5,
     )
