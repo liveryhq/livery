@@ -36,6 +36,7 @@ from livery import git
 from livery.forge import (
     CombinedStatus,
     ForgeError,
+    Job,
     PullRequest,
     RateBudget,
     RateLimited,
@@ -494,21 +495,39 @@ class JobWatch:
                 lines.append(f"{stamp}{workflow} / {job.name}: {word}")
                 if job.conclusion not in _GREEN_CONCLUSIONS:
                     pad = " " * len(stamp)
-                    lines += [pad + line for line in _failure_excerpt(repo, job.id)]
+                    lines += [pad + line for line in _failure_excerpt(repo, job)]
         for line in lines:
             print(line)
         return lines
 
 
-def _failure_excerpt(repo: Repository, job_id: int, *, limit: int = 12) -> list[str]:
-    """The failure lines of a job's log; nothing while the log is unstored."""
-    from livery.workshop._ci_tasks import failure_lines
+def _failure_excerpt(repo: Repository, job: Job, *, limit: int = 12) -> list[str]:
+    """The failure lines of a job's log, falling back to structured diagnostics.
+
+    When the log is unavailable (a cancelled job that never acquired a
+    runner) or carries no failure marks, ``job.failure_reason`` and
+    check-run annotations (where supported) surface instead so a watch
+    explains the red or cancelled leg inline.
+    """
+    from livery.workshop._ci_tasks import (
+        _format_annotation,
+        _read_annotations,
+        failure_lines,
+    )
 
     try:
-        log = repo.checks.job_log(job_id)
+        log = repo.checks.job_log(job.id)
     except ForgeError:
-        return []
-    return failure_lines(log, limit=limit)
+        log = ""
+    lines = failure_lines(log, limit=limit) if log else []
+    if lines:
+        return lines
+    fallback: list[str] = []
+    if job.failure_reason:
+        fallback.append(f"failure reason: {job.failure_reason}")
+    for annotation in _read_annotations(repo, job.id):
+        fallback.extend(_format_annotation(annotation, indent=""))
+    return fallback[:limit]
 
 
 def _head_of(repo: Repository, branch: str, *, pr_number: int = 0) -> str:
@@ -883,6 +902,9 @@ def _record_ending(repo: Repository, verdict: Verdict, branch: str, root: Path) 
 
     name, why = record(root, repo, verdict, branch=branch)
     if name:
-        print(f"  diagnostics: {name} on {SERIES.ref}")
+        print(
+            f"  diagnostics: {name} on {SERIES.ref}"
+            f" (`{footman.prog()} store.show {SERIES.name} --row={name}`)"
+        )
     else:
         print(f"  diagnostics: not recorded ({why})")

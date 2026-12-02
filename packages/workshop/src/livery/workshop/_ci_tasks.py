@@ -1063,8 +1063,8 @@ def failure_lines(log: str, *, limit: int = 40) -> list[str]:
     return found[:limit]
 
 
-def _format_annotation(annotation: Annotation) -> list[str]:
-    """Format one job annotation as indented lines for ``fm ci.logs``."""
+def _format_annotation(annotation: Annotation, *, indent: str = "    ") -> list[str]:
+    """Format one job annotation as lines, prefixed by *indent*."""
     location = ""
     if annotation.path:
         if annotation.start_line:
@@ -1080,8 +1080,8 @@ def _format_annotation(annotation: Annotation) -> list[str]:
     prefix = f"[{annotation.level}] {location}{heading}"
     message_lines = annotation.message.splitlines() or [""]
     return [
-        f"    {prefix}{message_lines[0]}",
-        *(f"      {extra}" for extra in message_lines[1:]),
+        f"{indent}{prefix}{message_lines[0]}",
+        *(f"{indent}  {extra}" for extra in message_lines[1:]),
     ]
 
 

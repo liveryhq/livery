@@ -314,6 +314,40 @@ def _measure(shards: Sequence[Mapping[str, Any]]) -> _Measures | None:
     )
 
 
+def _measure_folded(job: Mapping[str, Any]) -> _Measures | None:
+    """One row's measures from a folded sharded leg.
+
+    ``ci.fold`` keeps the first shard's ``task_steps`` and ``steps`` on
+    the folded entry, sums ``packages`` across every shard, and lists
+    each shard's own ``packages`` under ``shard.shards``. The total test
+    time comes from the folded ``packages``; ``p`` comes from the first
+    shard's own ``packages`` over its test step wall so the ratio stays
+    on one shard's scale.
+    """
+    shard_meta = job.get("shard")
+    if not isinstance(shard_meta, Mapping):
+        return None
+    sub_shards = shard_meta.get("shards")
+    if not isinstance(sub_shards, list | tuple) or not sub_shards:
+        return None
+    first_sub = sub_shards[0]
+    if not isinstance(first_sub, Mapping):
+        return None
+    steps = gate_steps(job)
+    test_ms = sum(ms for key, ms in steps.items() if key.startswith(TEST_PHASE))
+    total = tests_ms(job.get("packages"))
+    first_tests = tests_ms(first_sub.get("packages"))
+    if test_ms <= 0 or total <= 0 or first_tests <= 0:
+        return None
+    other = sum(ms for key, ms in steps.items() if not key.startswith(TEST_PHASE))
+    return _Measures(
+        _fixed_ms(job) / 1000.0,
+        other / 1000.0,
+        total / 1000.0,
+        first_tests / test_ms,
+    )
+
+
 def readings(rows: Sequence[Mapping[str, Any]]) -> list[Reading]:
     """Each platform's reading from *rows*, newest first; the platforms in name order.
 
@@ -340,6 +374,23 @@ def readings(rows: Sequence[Mapping[str, Any]]) -> list[Reading]:
                 by_platform[found[:2]].append((found[2], job))
         for key, shards in by_platform.items():
             if seen[key] >= ROWS_READ:
+                continue
+            folded = [job for _, job in shards if isinstance(job.get("shard"), Mapping)]
+            if folded:
+                row_job = folded[0]
+                raw_shards = [
+                    job
+                    for _, job in shards
+                    if not isinstance(job.get("shard"), Mapping)
+                ]
+                if not _full_green(row_job) or any(
+                    job.get("conclusion") != "success" for job in raw_shards
+                ):
+                    continue
+                seen[key] += 1
+                measured = _measure_folded(row_job)
+                if measured is not None:
+                    measures[key].append(measured)
                 continue
             shards.sort(key=itemgetter(0))
             if not all(_full_green(job) for _, job in shards):
@@ -391,14 +442,27 @@ def _platform_lines(reading: Reading, cap: int) -> list[str]:
     return lines
 
 
-def _toml_line(key: str, proposal: Proposal, runners: Sequence[str]) -> str:
+def _toml_line(
+    key: str,
+    proposal: Proposal,
+    runners: Sequence[str],
+    current: Mapping[str, int] | None = None,
+) -> str:
     """The TOML the contract would hold for *key*, or why there is none."""
     if not proposal.counts:
         return (
             f"  nothing proposed: no platform has {ROWS_NEEDED} full green rows"
             " with the test steps' wall"
         )
-    sharded = _ordered(proposal.counts, runners)
+    merged = (
+        {
+            runner: proposal.counts.get(runner, current.get(runner, 1))
+            for runner in runners
+        }
+        if current is not None
+        else proposal.counts
+    )
+    sharded = _ordered(merged, runners)
     if not sharded:
         return f"  [ci] {key}: none, every platform runs as one shard"
     return f"  [ci] {key} = {spell(sharded)}"
@@ -431,6 +495,8 @@ def report(
     cap: int,
     runners: Sequence[str],
     pull_request_runners: Sequence[str] | None = None,
+    current: Mapping[str, int] | None = None,
+    pull_request_current: Mapping[str, int] | None = None,
 ) -> list[str]:
     """The lines the verb prints below the window line: the tables, then the proposal.
 
@@ -438,7 +504,9 @@ def report(
     without a reading keeps its count and says so. The proposal is
     over the readings of *runners*; the pull request proposal over
     *pull_request_runners* when that list is shorter, else the counts
-    are the same and say so.
+    are the same and say so. When *current* (or *pull_request_current*)
+    is given, runners that kept their count retain their contract count
+    in the printed TOML line.
     """
     cap = max(1, cap)
     lines: list[str] = []
@@ -452,7 +520,7 @@ def report(
     )
     full = propose([r for r in readings if r.os in runners], cap=cap)
     lines.extend(_named_capped(readings, full, cap))
-    lines.append(_toml_line("shards", full, runners))
+    lines.append(_toml_line("shards", full, runners, current))
     narrower = pull_request_runners is not None and len(pull_request_runners) < len(
         runners
     )
@@ -464,7 +532,12 @@ def report(
     if pulls is not None:
         lines.extend(_named_capped(readings, pulls, cap))
         lines.append(
-            _toml_line("pull-request-shards", pulls, pull_request_runners or ())
+            _toml_line(
+                "pull-request-shards",
+                pulls,
+                pull_request_runners or (),
+                pull_request_current,
+            )
         )
     elif full.counts:
         lines.append("  [ci] pull-request-shards: the same")
@@ -662,8 +735,10 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     pulls = pull_request_runners(ci)
     cap = _cap(ci, cap)
     measured = readings(entries)
-    lines.extend(report(measured, cap=cap, runners=runners, pull_request_runners=pulls))
     if not any(r.enough and r.os in runners for r in measured):
+        lines.extend(
+            report(measured, cap=cap, runners=runners, pull_request_runners=pulls)
+        )
         return Balance(
             lines,
             reason=(
@@ -674,6 +749,7 @@ def read(root: Path, *, cap: int = 0) -> Balance:
     current = shard_counts(ci, key="shards", runners=runners, listed="[ci] runners")
     shards = counts(measured, key="shards", runners=runners, current=current, cap=cap)
     pull_request = None
+    held: dict[str, int] | None = None
     if len(pulls) < len(runners):
         if ci.get("pull-request-shards") is None:
             held = {runner: current[runner] for runner in pulls}
@@ -687,6 +763,16 @@ def read(root: Path, *, cap: int = 0) -> Balance:
         pull_request = counts(
             measured, key="pull-request-shards", runners=pulls, current=held, cap=cap
         )
+    lines.extend(
+        report(
+            measured,
+            cap=cap,
+            runners=runners,
+            pull_request_runners=pulls,
+            current=current,
+            pull_request_current=held,
+        )
+    )
     return Balance(lines, shards, pull_request)
 
 

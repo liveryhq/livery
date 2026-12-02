@@ -75,6 +75,18 @@ def test_the_entry_module_serves_no_nav_block_helper() -> None:
     # reads; the extension serves no code for it.
     import livery.extensions.docs as docs_module
 
+    assert docs_module.__all__ == [
+        "ALL_MEMBERS",
+        "MEMBERS",
+        "PUBLIC_MEMBERS",
+        "SITE_TREES",
+        "TASK_REFERENCE",
+        "Scope",
+        "Writer",
+        "__version__",
+        "advertised_providers",
+        "task_page",
+    ]
     for name in ("write_nav_block", "nav_block_file", "GENERATED_DIR"):
         with pytest.raises(
             AttributeError,

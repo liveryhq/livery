@@ -3572,3 +3572,69 @@ def test_status_and_ci_verbs_target_another_pr_by_number(
         ["check (macos-latest, 3.14)", "gate"], ["check-windows-latest-3.14"]
     )
     assert not _sharded_failure(["docs"], [])
+
+
+def test_job_watch_falls_back_to_annotations_and_failure_reason_when_log_missing(
+    rig: tuple[FakeForge, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.forge import Annotation, ForgeError
+    from livery.workshop._verdict import EXIT_CI_FAILED, JobWatch, follow_pull_request
+
+    fake, root = rig
+    repo = _repo(fake)
+    sha = git.head_sha(root)
+    branch = git.current_branch(root)
+    fake.push(OWNER, NAME, branch, outcome="hang", sha=sha)
+    repo.pr.open(branch, "main", "feat: first")
+    run = repo.checks.runs(head_sha=sha)[0]
+    repo.checks.cancel_run(run.id)
+    job = repo.checks.jobs(run.id)[0]
+    fake.add_annotation(
+        OWNER,
+        NAME,
+        job.id,
+        Annotation(
+            level="failure",
+            path=".github",
+            start_line=1,
+            end_line=1,
+            message="The job was not acquired by Runner of type hosted",
+        ),
+    )
+    monkeypatch.setattr(
+        repo.checks,
+        "job_log",
+        lambda _job_id: (_ for _ in ()).throw(ForgeError("Not Found", status=404)),
+    )
+    watch = JobWatch(clock=lambda: 0.0)
+    lines = watch.report(repo, sha)
+    assert lines == [
+        "      0s  ci.yml / gate: cancelled",
+        "          [failure] .github:1:"
+        " The job was not acquired by Runner of type hosted",
+    ]
+    # A log with no failure marks also falls back to annotations.
+    monkeypatch.setattr(repo.checks, "job_log", lambda _job_id: "plain output only\n")
+    assert JobWatch(clock=lambda: 0.0).report(repo, sha) == lines
+    # A non-merged watch ending names the exact store.show --row command.
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as caught:
+        follow_pull_request(repo, branch, root, interval=0, timeout=1)
+    assert caught.value.code == EXIT_CI_FAILED
+    out = capsys.readouterr().out
+    assert "store.show diagnostics --row=" in out
+
+    # GitLab-shaped forge (job_annotations unsupported) surfaces Job.failure_reason.
+    gitlab_fake = FakeForge(capabilities=("auto_merge", "ci_secrets"))
+    gitlab_repo = gitlab_fake.create_repo(OWNER, NAME, private=True, description="gl")
+    gitlab_fake.push(OWNER, NAME, branch, outcome="failure", sha=sha)
+    gitlab_fake.settle(OWNER, NAME, sha)
+    gl_run = gitlab_repo.checks.runs(head_sha=sha)[0]
+    gl_job = gitlab_repo.checks.jobs(gl_run.id)[0]
+    gitlab_fake.set_failure_reason(OWNER, NAME, gl_job.id, "runner_system_failure")
+    assert JobWatch(clock=lambda: 0.0).report(gitlab_repo, sha) == [
+        "      0s  ci.yml / gate: failed",
+        "          failure reason: runner_system_failure",
+    ]
