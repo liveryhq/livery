@@ -160,3 +160,76 @@ def test_show_prints_rows_newest_first_compactly_or_as_json(work: Path) -> None:
     shown = _store_tasks.show_flow(work, "run", key="7,check-a")
     assert shown[0] == f"  {_metrics.run_ref(_RUN, 'check-a')}: 1 row(s)"
     assert shown[2] == "    job: check"
+
+
+def test_show_row_and_limit_refuse_bad_inputs_and_read_local_rows_in_full(
+    work: Path, tmp_path: Path
+) -> None:
+    from livery.workshop import _diagnostics
+
+    # Refusals first: negative limit, combining --row and --limit,
+    # --row on a keyed family without --key, and missing row on an empty series.
+    with pytest.raises(_FAILURES, match="limit must be non-negative"):
+        _store_tasks.show_flow(work, "diagnostics", limit=-1)
+    with pytest.raises(_FAILURES, match="cannot combine --row and --limit"):
+        _store_tasks.show_flow(work, "diagnostics", row="abc", limit=1)
+    with pytest.raises(_FAILURES, match="run is keyed; pass --key with --row"):
+        _store_tasks.show_flow(work, "run", row="row.json")
+    with pytest.raises(_FAILURES, match=r"no row matching 'missing'.*series is empty"):
+        _store_tasks.show_flow(work, "diagnostics", row="missing")
+
+    # Write two local diagnostic bundles and break origin: local series
+    # still read cleanly without touching the remote.
+    assert (
+        _diagnostics.SERIES.put(
+            state_store(work),
+            {
+                "20261201T210000Z-feat-a-ci-failed": {
+                    "branch": "feat/a",
+                    "verdict": {"state": "ci-failed", "exit_code": 13},
+                }
+            },
+            message="diag 1",
+        )
+        == ""
+    )
+    assert (
+        _diagnostics.SERIES.put(
+            state_store(work),
+            {
+                "20261201T220000Z-feat-b-stalled": {
+                    "branch": "feat/b",
+                    "verdict": {"state": "stalled", "exit_code": 16},
+                }
+            },
+            message="diag 2",
+        )
+        == ""
+    )
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+
+    # Ambiguous prefix and unknown row name both refuse with useful hints.
+    with pytest.raises(_FAILURES, match=r"'20261201T' matches 2 rows"):
+        _store_tasks.show_flow(work, "diagnostics", row="20261201T")
+    with pytest.raises(_FAILURES, match=r"no row matching 'nope'.*newest:"):
+        _store_tasks.show_flow(work, "diagnostics", row="nope")
+
+    # --row by unique prefix or exact name prints the full JSON payload.
+    (full_by_prefix,) = _store_tasks.show_flow(
+        work, "diagnostics", row="20261201T220000Z"
+    )
+    (full_by_exact,) = _store_tasks.show_flow(
+        work, "diagnostics", row="20261201T220000Z-feat-b-stalled"
+    )
+    assert full_by_prefix == full_by_exact
+    parsed = json.loads(full_by_prefix)
+    assert parsed["branch"] == "feat/b"
+    assert parsed["verdict"] == {"exit_code": 16, "state": "stalled"}
+
+    # --limit caps both compact and --json listings.
+    capped = _store_tasks.show_flow(work, "diagnostics", limit=1)
+    assert capped[0] == "  refs/workshop-local/diagnostics: showing 1 of 2 row(s)"
+    assert "feat-b-stalled" in capped[1]
+    assert not any("feat-a" in line for line in capped)
+    (capped_json,) = _store_tasks.show_flow(work, "diagnostics", limit=1, as_json=True)
+    assert [entry["branch"] for entry in json.loads(capped_json)] == ["feat/b"]
