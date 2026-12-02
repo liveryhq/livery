@@ -1707,9 +1707,44 @@ def test_rerun_names_a_forge_that_ignored_the_request(
     _submit(fake, root, armed=False, follow_to_verdict=False)
     repo = _repo(fake)
     monkeypatch.setattr(repo.checks, "rerun", lambda run, failed_only=True: None)
-    rerun_flow(repo, root)
+    rerun_flow(repo, root, settle_interval=0)
     out = capsys.readouterr().out
     assert "did not restart it" in out and "re-running" not in out
+
+
+def test_rerun_polls_until_an_async_forge_flips_the_run_out_of_completed(
+    rig: tuple[FakeForge, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pushes: ForgePushes,
+) -> None:
+    from dataclasses import replace
+
+    fake, root = rig
+    pushes.outcome = "failure"
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    repo = _repo(fake)
+    real_runs = repo.checks.runs
+    polls = 0
+    slept: list[float] = []
+
+    def delayed_runs(*, head_sha: str = "", limit: int = 50) -> list[Run]:
+        nonlocal polls
+        runs = list(real_runs(head_sha=head_sha, limit=limit))
+        if not head_sha:
+            return runs
+        polls += 1
+        if polls < 3:
+            return [replace(r, status="completed", conclusion="failure") for r in runs]
+        return runs
+
+    monkeypatch.setattr(repo.checks, "runs", delayed_runs)
+    monkeypatch.setattr("livery.workshop._ci_tasks.time.sleep", slept.append)
+    rerun_flow(repo, root, settle_interval=0.25)
+    out = capsys.readouterr().out
+    assert "re-running ci.yml" in out and "did not restart it" not in out
+    assert polls == 3
+    assert slept == [0.25, 0.25]
 
 
 def test_the_stalled_and_behind_verdicts_discriminate(

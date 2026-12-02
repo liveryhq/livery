@@ -30,6 +30,7 @@ one write of its row.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -137,7 +138,45 @@ def _head_sha(repo: Repository, root: Path) -> str:
     return pr.head_sha if pr is not None else git.head_sha(root)
 
 
-def rerun_flow(repo: Repository, root: Path, *, failed_only: bool = True) -> None:
+#: How many times `rerun_flow` reads a rerun back, and the pause between
+#: reads, while an asynchronous forge (GitHub Actions) transitions the
+#: run from ``completed`` to ``queued``.
+_RERUN_POLLS = 6
+_RERUN_POLL_INTERVAL = 1.5
+
+
+def _confirm_rerun(
+    repo: Repository,
+    run: Run,
+    *,
+    polls: int = _RERUN_POLLS,
+    interval: float = _RERUN_POLL_INTERVAL,
+) -> Run | None:
+    """Read *run* back until it leaves ``completed`` or *polls* reads expire."""
+    after: Run | None = None
+    for attempt in range(max(1, polls)):
+        if attempt > 0 and interval > 0:
+            time.sleep(interval)
+        after = next(
+            (
+                candidate
+                for candidate in repo.checks.runs(head_sha=run.head_sha)
+                if candidate.id == run.id
+            ),
+            None,
+        )
+        if after is None or after.status != "completed":
+            return after
+    return after
+
+
+def rerun_flow(
+    repo: Repository,
+    root: Path,
+    *,
+    failed_only: bool = True,
+    settle_interval: float = _RERUN_POLL_INTERVAL,
+) -> None:
     """Re-run the failed runs that hold this branch's verdict.
 
     The verdict is each workflow's newest run on a commit this branch
@@ -248,14 +287,7 @@ def rerun_flow(repo: Repository, root: Path, *, failed_only: bool = True) -> Non
                     " and it judges the legs' rows; the whole run is asked to run again"
                 )
         repo.checks.rerun(run.id, failed_only=not whole)
-        after = next(
-            (
-                candidate
-                for candidate in repo.checks.runs(head_sha=run.head_sha)
-                if candidate.id == run.id
-            ),
-            None,
-        )
+        after = _confirm_rerun(repo, run, interval=settle_interval)
         if after is not None and after.status == "completed":
             print(
                 f"  {run.workflow} (run {run.id}): the forge did not"
