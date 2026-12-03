@@ -131,6 +131,17 @@ class RegistryTarget:
             releases=_flag(table, "releases"),
         )
 
+    def to_table(self) -> dict[str, object]:
+        """This target as the ``publish`` phase's ``registry-target`` table."""
+        return {
+            "kind": self.kind,
+            "url": self.url,
+            "publish_url": self.publish_url,
+            "local": self.local,
+            "token": self.token,
+            "releases": self.releases,
+        }
+
 
 def _text(table: Mapping[str, object], name: str) -> str:
     """*table*'s string at *name*; empty when the table has none."""
@@ -158,14 +169,7 @@ def _wrong_type(name: str, wanted: str, value: object) -> str:
 
 def target_table(target: RegistryTarget) -> dict[str, object]:
     """*target* as the ``publish`` phase's ``registry-target``: its fields by name."""
-    return {
-        "kind": target.kind,
-        "url": target.url,
-        "publish_url": target.publish_url,
-        "local": target.local,
-        "token": target.token,
-        "releases": target.releases,
-    }
+    return target.to_table()
 
 
 def _is_local(value: str) -> bool:

@@ -19,22 +19,11 @@ from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery import git
+from livery.workshop._pytest_common import LEG_VARIABLE as LEG_VARIABLE
+from livery.workshop._pytest_common import POINT_VARIABLE as POINT_VARIABLE
 
 if TYPE_CHECKING:
     from livery.workshop._shard import Shard
-
-#: The variable the job runner sets for every entry it spawns, naming
-#: the check leg (``check-ubuntu-latest-3.14``): the key of the leg's
-#: rows and stamps.
-LEG_VARIABLE = "WORKSHOP_LEG"
-
-#: The environment variable naming the CI point a process runs at:
-#: ``gate``, ``merge``, ``nightly`` or ``release``. The job runner sets
-#: it for every entry it spawns. The points plugin selects the tests of
-#: that point by it, and a verb reads it to learn where it runs; a
-#: process without it runs at the gate. It lives in a module that
-#: imports no pytest, so a verb reads it without pytest.
-POINT_VARIABLE = "WORKSHOP_POINT"
 
 #: The variable a published snapshot's file is named in: the job
 #: runner takes one listing for the whole job and every entry it
