@@ -223,6 +223,91 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
         print(f"  proved: recording failed ({error})")
 
 
+def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
+    """Every judge unit owned by this shard for *ctx*'s judged packages."""
+    units: list[tuple[_steps.StepRecord, str]] = []
+    for name in _steps.on_this_shard(_steps.judges(ctx), ctx):
+        record = _steps.step_for(name)
+        if record.scope == _steps.PACKAGE or record.extensions:
+            matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
+            for package in matched:
+                units.append((record, package.path))
+        else:
+            units.append((record, "."))
+    return units
+
+
+def _planned_units(ctx: PhaseContext) -> frozenset[str]:
+    """Canonical unit ids that today's gate decision will execute for *ctx*."""
+    from livery.workshop._proved import unit_id
+
+    running: set[str] = set()
+    active = _steps.on_this_shard(_steps.with_files(_steps.judges(ctx), ctx), ctx)
+    for name in active:
+        record = _steps.step_for(name)
+        if record.scope == _steps.PACKAGE or record.extensions:
+            matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
+            for package in matched:
+                running.add(unit_id(record.name, package.path))
+        else:
+            running.add(unit_id(record.name, "."))
+    return frozenset(running)
+
+
+def _shadow_compare(
+    root: Path,
+    *,
+    today_ctx: PhaseContext | None,
+    run: RunContext | None,
+    point: str,
+    shard: Shard,
+) -> None:
+    """Compare today's gate decision against the proved record in shadow.
+
+    Never alters what runs and never fails the gate; prints where the
+    proved record differs from today and records the comparison on
+    ``proved/differences`` inside CI. When *today_ctx* is ``None``,
+    today's decision skips every unit on this shard.
+    """
+    from livery.workshop import _proved
+
+    try:
+        ctx_all = _context(point=point, shard=shard)
+        candidates = _candidate_units(ctx_all)
+        if not candidates:
+            return
+        plat = _proved.current_platform(run.leg if run is not None else "")
+        rows_by_unit, why = _proved.lookup_proved_rows(root, run=run, platform=plat)
+        if why and not rows_by_unit:
+            if run is not None:
+                print(f"  proved (shadow): {why}")
+            return
+        today_running = frozenset() if today_ctx is None else _planned_units(today_ctx)
+        report = _proved.evaluate_shadow(
+            ctx_all,
+            today_running=today_running,
+            candidate_units=candidates,
+            rows_by_unit=rows_by_unit,
+            platform=plat,
+            exact_image=run is not None,
+        )
+        for line in report.format_lines():
+            print(line)
+        if run is not None:
+            write_why = _proved.write_shadow_report(
+                root,
+                report,
+                run=run,
+                leg=_proved.leg_key(run),
+                trigger=_current_point(),
+                platform=plat,
+            )
+            if write_why:
+                print(f"  proved (shadow): {write_why}")
+    except Exception as error:
+        print(f"  proved (shadow): comparison failed ({error})")
+
+
 def _refuse_both(fix: bool, safe_fix: bool) -> None:
     if fix and safe_fix:
         fail(
@@ -760,6 +845,13 @@ def _run_check(
                 root_for_ci, leg=run.leg, before=_shared_bound(root_for_ci, run)
             )
             if proved is not None:
+                _shadow_compare(
+                    root_for_ci,
+                    today_ctx=None,
+                    run=run,
+                    point=point,
+                    shard=shard,
+                )
                 _verified.write_marker(root_for_ci, _verified.VERIFIED, leg=run.leg)
                 return
     ci_base = push_base = ""
@@ -783,12 +875,27 @@ def _run_check(
             if not subset:
                 # The same walk as a local run: the workspace steps whose
                 # inputs changed judge, and no package's steps run.
-                if _steps.workspace_selected(_context(subset=(), changes=changes)):
+                ws_ctx = _context(subset=(), changes=changes, point=point, shard=shard)
+                if _steps.workspace_selected(ws_ctx):
+                    _shadow_compare(
+                        root_for_ci,
+                        today_ctx=ws_ctx,
+                        run=run,
+                        point=point,
+                        shard=shard,
+                    )
                     print("  no package affected: the workspace steps run")
                     _scoped_check(
                         (), fix=fix, point=point, shard=shard, changes=changes
                     )
                 else:
+                    _shadow_compare(
+                        root_for_ci,
+                        today_ctx=None,
+                        run=run,
+                        point=point,
+                        shard=shard,
+                    )
                     say_skipped(f"nothing affected: {_nothing_reason(step.paths)}")
                 _verified.write_marker(
                     root_for_ci,
@@ -803,6 +910,18 @@ def _run_check(
             if len(members) < len(packages):
                 names = ", ".join(package.path for package in subset)
                 print(f"  affected: {names}")
+                _shadow_compare(
+                    root_for_ci,
+                    today_ctx=_context(
+                        subset=subset,
+                        changes=changes,
+                        point=point,
+                        shard=shard,
+                    ),
+                    run=run,
+                    point=point,
+                    shard=shard,
+                )
                 _verified.write_marker(
                     root_for_ci,
                     _verified.AFFECTED,
@@ -826,6 +945,13 @@ def _run_check(
             reflex = _gate_record.plan(root_for_ci, base=base)
             proved_tree = reflex.tree
             if reflex.mode == "proved":
+                _shadow_compare(
+                    root_for_ci,
+                    today_ctx=None,
+                    run=None,
+                    point=point,
+                    shard=shard,
+                )
                 say_skipped(
                     f"proved: tree {reflex.tree[:12]} is green already"
                     f" ({reflex.why}); nothing to run"
@@ -855,14 +981,29 @@ def _run_check(
                     if not subset:
                         # No package's steps: the workspace steps whose
                         # inputs changed still judge what changed.
-                        if not _steps.workspace_selected(
-                            _context(subset=(), changes=changes)
-                        ):
+                        ws_ctx = _context(
+                            subset=(), changes=changes, point=point, shard=shard
+                        )
+                        if not _steps.workspace_selected(ws_ctx):
+                            _shadow_compare(
+                                root_for_ci,
+                                today_ctx=None,
+                                run=None,
+                                point=point,
+                                shard=shard,
+                            )
                             say_skipped(
                                 "nothing affected: no file a step reads changed"
                                 " since the proved tree"
                             )
                         else:
+                            _shadow_compare(
+                                root_for_ci,
+                                today_ctx=ws_ctx,
+                                run=None,
+                                point=point,
+                                shard=shard,
+                            )
                             print("  no package affected: the workspace steps run")
                             _scoped_check(
                                 (),
@@ -883,6 +1024,20 @@ def _run_check(
                     if len(members) < len(packages) or scope.tests:
                         names = ", ".join(package.path for package in subset)
                         print(f"  affected: {names}")
+                        _shadow_compare(
+                            root_for_ci,
+                            today_ctx=_context(
+                                subset=subset,
+                                tests=scope.tests,
+                                examples=scope.examples,
+                                changes=changes,
+                                point=point,
+                                shard=shard,
+                            ),
+                            run=None,
+                            point=point,
+                            shard=shard,
+                        )
                         for path, files in sorted(scope.tests.items()):
                             print(
                                 f"  {path}: {len(files)} test file(s) changed and"
@@ -929,6 +1084,15 @@ def _run_check(
     # as a root change on the next affected gate.
     if root_for_ci is not None and run is not None:
         _verified.write_marker(root_for_ci, _verified.FULL, leg=run.leg)
+
+    if root_for_ci is not None and not (nightly or dispatched or full):
+        _shadow_compare(
+            root_for_ci,
+            today_ctx=_context(point=point, shard=shard),
+            run=run,
+            point=point,
+            shard=shard,
+        )
 
     # The whole gate is the registry's walk, the tree measured between
     # the fixers and the judges so the row names what the judges read.

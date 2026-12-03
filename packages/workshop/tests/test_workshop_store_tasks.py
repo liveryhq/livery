@@ -98,7 +98,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
     from livery.workshop._series import declared, mirrored, mirrored_series
 
     names = mirrored_series(work)
-    assert names == ("metrics", "speed/marks", "verified")
+    assert names == ("metrics", "proved/differences", "speed/marks", "verified")
     for item in declared(work):
         if isinstance(item, git.Keyed) or item.local or item.namespace:
             assert not mirrored(item) and item.name not in names
@@ -110,6 +110,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
     assert mirrored_series(work) == (
         "coverage/marks",
         "metrics",
+        "proved/differences",
         "speed/marks",
         "verified",
     )

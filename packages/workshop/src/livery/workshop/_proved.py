@@ -76,6 +76,37 @@ class Platform:
     image: str
     python: str
 
+    @property
+    def os_family(self) -> str:
+        """Normalized OS family (``linux``, ``macos``, ``windows``, or raw lower)."""
+        low = self.os.strip().lower()
+        if low.startswith(("linux", "ubuntu")):
+            return "linux"
+        if low.startswith(("darwin", "macos")):
+            return "macos"
+        if low.startswith(("win", "msys", "cygwin")):
+            return "windows"
+        return low
+
+    @property
+    def python_minor(self) -> str:
+        """Major.minor interpreter version (e.g. ``3.14`` from ``3.14.6``)."""
+        parts = self.python.strip().split(".")
+        return ".".join(parts[:2]) if len(parts) >= 2 else self.python.strip()
+
+    def matches(self, other: Platform, *, exact_image: bool) -> bool:
+        """Whether *self* proves work for *other*.
+
+        CI requires an exact OS family, runner image, and exact interpreter
+        version; a desk reading CI's mirrored rows matches OS family and
+        major.minor interpreter version.
+        """
+        if self.os_family != other.os_family:
+            return False
+        if exact_image:
+            return self.image == other.image and self.python == other.python
+        return self.python_minor == other.python_minor
+
     def to_dict(self) -> dict[str, str]:
         """Serialize as a JSON-compatible dictionary."""
         return {"image": self.image, "os": self.os, "python": self.python}
@@ -333,6 +364,14 @@ LOCAL: git.Series = git.Series(
     schema=SCHEMA,
 )
 
+#: Shadow comparison series: one compact row per CI leg recording where the
+#: proved record differed from today's decision (empty list when they agree).
+SHADOW_DIFFS: git.Series = git.Series(
+    "proved/differences",
+    window=400,
+    schema=SCHEMA,
+)
+
 #: Bounded family prefix mirrored into checkouts by ``fm sync`` and ``fm start``
 #: so desks read main's proved rows offline in the same fetch round trip.
 MAIN_PREFIX = f"{FAMILY.name}/{MAIN}/"
@@ -560,6 +599,309 @@ def rows_for_run(
                     matched.append((base, leg, unit_row, entry))
     matched.sort(key=lambda item: (item[0], item[1], item[2].unit))
     return tuple(matched), ""
+
+
+# --- Shadow reader and differences --------------------------------------------
+
+
+@dataclass(frozen=True)
+class ShadowDiff:
+    """One disagreement between today's decision and the proved record.
+
+    Attributes:
+        unit: Canonical unit identifier (``<step>@<target>``).
+        today: Today's decision for this unit (``run`` or ``skip``).
+        proved: What the proved record would decide (``run`` or ``skip``).
+        reason: Why the proved record made its decision.
+    """
+
+    unit: str
+    today: str
+    proved: str
+    reason: str
+
+    def to_dict(self) -> dict[str, str]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "proved": self.proved,
+            "reason": self.reason,
+            "today": self.today,
+            "unit": self.unit,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ShadowDiff:
+        """Deserialize one difference entry."""
+        return cls(
+            unit=str(data.get("unit", "")),
+            today=str(data.get("today", "")),
+            proved=str(data.get("proved", "")),
+            reason=str(data.get("reason", "")),
+        )
+
+
+@dataclass(frozen=True)
+class ShadowReport:
+    """Result of comparing today's gate decision with the proved record."""
+
+    checked: int
+    would_skip: int
+    today_skip: int
+    differences: tuple[ShadowDiff, ...]
+
+    def format_lines(self, *, max_items: int = 20) -> list[str]:
+        """Concise human-readable lines for gate logs."""
+        if not self.differences:
+            return [
+                f"  proved (shadow): agrees with today"
+                f" ({self.checked} unit(s), {self.would_skip} would skip)"
+            ]
+        lines = [
+            f"  proved (shadow): {len(self.differences)} difference(s)"
+            f" across {self.checked} unit(s)"
+            f" (today skips {self.today_skip}, proved skips {self.would_skip})"
+        ]
+        for diff in self.differences[:max_items]:
+            lines.append(
+                f"    {diff.unit}: today={diff.today},"
+                f" proved={diff.proved} ({diff.reason})"
+            )
+        extra = len(self.differences) - max_items
+        if extra > 0:
+            lines.append(f"    ... and {extra} more")
+        return lines
+
+
+def is_proved_unit(
+    row: UnitRow | None,
+    fingerprint: str,
+    platform: Platform,
+    *,
+    exact_image: bool,
+) -> tuple[bool, str]:
+    """Whether *row* proves *fingerprint* on *platform*, and the reason.
+
+    Refuses absence, platform mismatch, fingerprint mismatch, flaky units
+    (both green and red observed for the same fingerprint), and any
+    non-green verdict (``skipped``, ``red``, ``unfinished``).
+    """
+    if row is None:
+        return False, "no row"
+    if not row.platform.matches(platform, exact_image=exact_image):
+        return False, "platform differs"
+    matched = next(
+        (entry for entry in row.entries if entry.fingerprint == fingerprint), None
+    )
+    if matched is None:
+        return False, "fingerprint changed"
+    if matched.flaky:
+        return False, "flaky"
+    if matched.verdict != GREEN:
+        return False, f"verdict is {matched.verdict}"
+    return True, "proved"
+
+
+def is_proved_from_rows(
+    rows: Sequence[UnitRow],
+    fingerprint: str,
+    platform: Platform,
+    *,
+    exact_image: bool,
+) -> tuple[bool, str]:
+    """Whether candidate *rows* for one unit prove *fingerprint* on *platform*.
+
+    Combines verdict counts across all matching-platform rows for the
+    same fingerprint so a red on one ref and a green on another still
+    surface as flaky rather than silently proving the unit.
+    """
+    if not rows:
+        return False, "no row"
+    compatible = [
+        row for row in rows if row.platform.matches(platform, exact_image=exact_image)
+    ]
+    if not compatible:
+        return False, "platform differs"
+    matching_entries = [
+        entry
+        for row in compatible
+        for entry in row.entries
+        if entry.fingerprint == fingerprint
+    ]
+    if not matching_entries:
+        return False, "fingerprint changed"
+    counts = {
+        v: sum(entry.counts.get(v, 0) for entry in matching_entries) for v in VERDICTS
+    }
+    if counts[GREEN] > 0 and counts[RED] > 0:
+        return False, "flaky"
+    latest = max(matching_entries, key=lambda entry: entry.when)
+    if latest.verdict != GREEN:
+        return False, f"verdict is {latest.verdict}"
+    return True, "proved"
+
+
+def lookup_proved_rows(
+    root: Path,
+    *,
+    run: RunContext | None,
+    platform: Platform,
+    store: git.StateStore | None = None,
+) -> tuple[dict[str, list[UnitRow]], str]:
+    """Load candidate proved unit rows for *run* (CI) or offline mirror (desk).
+
+    In CI, fetches only the branch's leg ref (when not on main) and main's
+    leg ref in one snapshot. On a desk, reads local ``proved-local`` rows
+    and every mirrored ``proved/main/*`` ref without touching origin.
+    """
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    grouped: dict[str, list[UnitRow]] = {}
+
+    def _collect(rows: Sequence[UnitRow]) -> None:
+        for row in rows:
+            grouped.setdefault(row.unit, []).append(row)
+
+    if run is not None:
+        base = leg_base(run)
+        leg = leg_key(run)
+        targets: list[tuple[str, str]] = []
+        if base != MAIN:
+            targets.append((base, leg))
+        targets.append((MAIN, leg))
+        prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
+        with git.remote_snapshot(target_store, fetch=prefixes):
+            for b, lg in targets:
+                rows, reason = read_unit_rows(root, base=b, leg=lg, store=target_store)
+                if reason:
+                    return grouped, reason
+                _collect(rows)
+        return grouped, ""
+
+    # Desk: local rows first, then mirrored proved/main/* refs matching platform.
+    local_rows, local_reason = read_unit_rows(root, local=True, store=target_store)
+    if not local_reason:
+        _collect(local_rows)
+    main_keys = FAMILY.listed(target_store, MAIN)
+    if main_keys is None:
+        return grouped, "proved mirror unavailable"
+    for key in main_keys:
+        found = FAMILY.at(*key).rows(target_store)
+        if found.failed:
+            return grouped, found.reason
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            if row.platform.matches(platform, exact_image=False):
+                grouped.setdefault(row.unit, []).append(row)
+    return grouped, ""
+
+
+def evaluate_shadow(
+    ctx: PhaseContext,
+    *,
+    today_running: frozenset[str],
+    candidate_units: Sequence[tuple[StepRecord, str]],
+    rows_by_unit: Mapping[str, Sequence[UnitRow]],
+    platform: Platform,
+    exact_image: bool,
+    fp_cache: FingerprintContext | None = None,
+) -> ShadowReport:
+    """Compare *today_running* against what *rows_by_unit* would skip."""
+    cache = (
+        fp_cache
+        if fp_cache is not None
+        else FingerprintContext.for_root(ctx.root, ctx.packages)
+    )
+    diffs: list[ShadowDiff] = []
+    would_skip = 0
+    today_skip = 0
+    for record, target in candidate_units:
+        unit = unit_id(record.name, target)
+        fp = step_fingerprint(record, ctx, target, cache=cache)
+        proved, reason = is_proved_from_rows(
+            rows_by_unit.get(unit, ()),
+            fp,
+            platform,
+            exact_image=exact_image,
+        )
+        proved_action = "skip" if proved else "run"
+        today_action = "run" if unit in today_running else "skip"
+        if proved:
+            would_skip += 1
+        if today_action == "skip":
+            today_skip += 1
+        if proved_action != today_action:
+            diffs.append(
+                ShadowDiff(
+                    unit=unit,
+                    today=today_action,
+                    proved=proved_action,
+                    reason=reason,
+                )
+            )
+    return ShadowReport(
+        checked=len(candidate_units),
+        would_skip=would_skip,
+        today_skip=today_skip,
+        differences=tuple(diffs),
+    )
+
+
+def write_shadow_report(
+    root: Path,
+    report: ShadowReport,
+    *,
+    run: RunContext,
+    leg: str,
+    trigger: str,
+    platform: Platform,
+    store: git.StateStore | None = None,
+) -> str:
+    """Record one CI leg's shadow comparison on ``proved/differences``."""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    attempt_part = f"-{git.slug(run.attempt)}" if run.attempt else ""
+    filename = f"{git.slug(run.run_id)}{attempt_part}-{git.slug(leg)}.json"
+    branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    payload: dict[str, Any] = {
+        "attempt": run.attempt,
+        "branch": branch,
+        "checked": report.checked,
+        "differences": [diff.to_dict() for diff in report.differences],
+        "leg": leg,
+        "platform": platform.to_dict(),
+        "run": run.run_id,
+        "sha": run.head_sha,
+        "today-skip": report.today_skip,
+        "trigger": trigger,
+        "would-skip": report.would_skip,
+    }
+    return SHADOW_DIFFS.put(
+        target_store,
+        {filename: payload},
+        message=f"proved shadow: run {run.run_id} ({leg})",
+    )
+
+
+def read_shadow_differences(
+    root: Path,
+    *,
+    limit: int = 0,
+    store: git.StateStore | None = None,
+) -> tuple[int, tuple[dict[str, Any], ...], str]:
+    """Read shadow comparison rows newest first: ``(total_runs, non_empty, reason)``."""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    found = SHADOW_DIFFS.rows(target_store)
+    if found.failed:
+        return 0, (), found.reason
+    total = len(found.rows)
+    non_empty = [dict(row.data) for row in found.rows if row.data.get("differences")]
+    if limit > 0:
+        non_empty = non_empty[:limit]
+    return total, tuple(non_empty), ""
 
 
 # --- Step fingerprinting ------------------------------------------------------

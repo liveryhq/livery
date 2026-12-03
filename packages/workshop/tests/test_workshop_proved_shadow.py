@@ -1,0 +1,554 @@
+"""Shadow comparison for the proved record (Phase B3): refusals first."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from livery import git
+from livery.footman import Failed
+from livery.workshop import _proved, _quality, _store_tasks
+from livery.workshop._ci_context import RunContext
+from livery.workshop._packages import discover_packages
+from livery.workshop._phases import PhaseContext
+from livery.workshop._shard import ONE
+from livery.workshop._steps import PACKAGE, StepRecord
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_ENV,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _bare_and_clone(tmp_path: Path) -> tuple[Path, Path]:
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-q", "-b", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    (clone / "workshop.toml").write_text("[workspace]\n")
+    _git(clone, "add", "workshop.toml")
+    _git(clone, "commit", "-q", "-m", "seed")
+    _git(clone, "push", "-q", "-u", "origin", "main")
+    return bare, clone
+
+
+def _ci_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _desk_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=False,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _platform(
+    os_name: str = "ubuntu-latest",
+    image: str = "ubuntu24:20261201.1",
+    py: str = "3.14.6",
+) -> _proved.Platform:
+    return _proved.Platform(os=os_name, image=image, python=py)
+
+
+def _obs(
+    step: str,
+    target: str,
+    verdict: str,
+    *,
+    fingerprint: str = "a" * 64,
+    platform: _proved.Platform | None = None,
+    run: str = "5001",
+    branch: str = "main",
+    when: str = "2026-12-03T12:00:00.000000+00:00",
+) -> _proved.Observation:
+    return _proved.Observation(
+        step=step,
+        target=target,
+        verdict=verdict,
+        fingerprint=fingerprint,
+        platform=platform or _platform(),
+        run=run,
+        sha="1" * 40,
+        branch=branch,
+        attempt="1",
+        trigger="gate",
+        when=when,
+    )
+
+
+# --- Refusals and fallbacks first --------------------------------------------
+
+
+def test_store_show_differences_refuses_wrong_series_and_conflicting_flags(
+    tmp_path: Path,
+) -> None:
+    """--differences belongs to proved alone and refuses key/row/run combinations."""
+    _, clone = _bare_and_clone(tmp_path)
+
+    with pytest.raises(Failed, match="--differences applies only to the proved family"):
+        _store_tasks.show_flow(clone, "metrics", differences=True)
+
+    with pytest.raises(Failed, match="cannot combine --differences"):
+        _store_tasks.show_flow(clone, "proved", differences=True, key="main,ubuntu")
+    with pytest.raises(Failed, match="cannot combine --differences"):
+        _store_tasks.show_flow(clone, "proved", differences=True, row="some-row")
+    with pytest.raises(Failed, match="cannot combine --differences"):
+        _store_tasks.show_flow(clone, "proved", differences=True, run="5001")
+
+
+def test_flaky_non_green_and_mismatched_platform_units_are_never_proved() -> None:
+    """Fallbacks: absent, platform mismatch, changed fp, flaky, or non-green refuse."""
+    ci_plat = _platform("ubuntu-latest", "ubuntu24:20261201.1", "3.14.6")
+    fp = "f" * 64
+
+    # 1. Missing row.
+    assert _proved.is_proved_unit(None, fp, ci_plat, exact_image=True) == (
+        False,
+        "no row",
+    )
+    assert _proved.is_proved_from_rows((), fp, ci_plat, exact_image=True) == (
+        False,
+        "no row",
+    )
+
+    def _row(
+        *,
+        verdict: str = "green",
+        counts: dict[str, int] | None = None,
+        plat: _proved.Platform = ci_plat,
+        entry_fp: str = fp,
+        when: str = "2026-12-03T12:00:00+00:00",
+    ) -> _proved.UnitRow:
+        actual_counts = counts or {
+            v: (1 if v == verdict else 0) for v in _proved.VERDICTS
+        }
+        return _proved.UnitRow(
+            unit="lint.ruff@packages/one",
+            step="lint.ruff",
+            target="packages/one",
+            platform=plat,
+            entries=(
+                _proved.ReadSetEntry(
+                    fingerprint=entry_fp,
+                    verdict=verdict,
+                    counts=actual_counts,
+                    when=when,
+                ),
+            ),
+        )
+
+    # 2. Platform mismatches.
+    other_image = _platform("ubuntu-latest", "ubuntu24:20261202.1", "3.14.6")
+    assert _proved.is_proved_unit(
+        _row(plat=other_image), fp, ci_plat, exact_image=True
+    ) == (False, "platform differs")
+    # Desk matches OS family + Python major.minor across image versions.
+    desk_linux = _platform("linux", "6.8.0", "3.14.1")
+    assert _proved.is_proved_unit(
+        _row(plat=other_image), fp, desk_linux, exact_image=False
+    ) == (True, "proved")
+    # Different Python minor or different OS family never matches on desk either.
+    desk_py313 = _platform("linux", "6.8.0", "3.13.9")
+    assert _proved.is_proved_unit(
+        _row(plat=other_image), fp, desk_py313, exact_image=False
+    ) == (False, "platform differs")
+    desk_macos = _platform("darwin", "24.0.0", "3.14.6")
+    assert _proved.is_proved_unit(
+        _row(plat=other_image), fp, desk_macos, exact_image=False
+    ) == (False, "platform differs")
+    # Windows OS family normalization.
+    assert _platform("windows-latest", "win22", "3.14.6").os_family == "windows"
+    assert _platform("win32", "10", "3.14.6").os_family == "windows"
+    assert _platform("freebsd", "14", "3.14").os_family == "freebsd"
+    assert _platform("linux", "6", "3").python_minor == "3"
+
+    # 3. Fingerprint mismatch.
+    assert _proved.is_proved_unit(
+        _row(entry_fp="0" * 64), fp, ci_plat, exact_image=True
+    ) == (
+        False,
+        "fingerprint changed",
+    )
+
+    # 4. Flaky unit (both green and red on one row).
+    flaky_row = _row(
+        verdict="green",
+        counts={"green": 1, "red": 1, "skipped": 0, "unfinished": 0},
+    )
+    assert _proved.is_proved_unit(flaky_row, fp, ci_plat, exact_image=True) == (
+        False,
+        "flaky",
+    )
+
+    # 5. Cross-ref flaky: green on main + red on branch for the same fingerprint!
+    green_main = _row(verdict="green", when="2026-12-03T11:00:00+00:00")
+    red_branch = _row(verdict="red", when="2026-12-03T12:00:00+00:00")
+    assert _proved.is_proved_from_rows(
+        (green_main, red_branch), fp, ci_plat, exact_image=True
+    ) == (False, "flaky")
+
+    # 6. Non-green verdicts never prove a unit.
+    for verdict in ("skipped", "red", "unfinished"):
+        assert _proved.is_proved_unit(
+            _row(verdict=verdict), fp, ci_plat, exact_image=True
+        ) == (False, f"verdict is {verdict}")
+        assert _proved.is_proved_from_rows(
+            (_row(verdict=verdict),), fp, ci_plat, exact_image=True
+        ) == (False, f"verdict is {verdict}")
+
+    # 7. Clean non-flaky green proves the unit.
+    assert _proved.is_proved_unit(
+        _row(verdict="green"), fp, ci_plat, exact_image=True
+    ) == (
+        True,
+        "proved",
+    )
+    assert _proved.is_proved_from_rows(
+        (_row(verdict="green"),), fp, ci_plat, exact_image=True
+    ) == (True, "proved")
+
+
+def test_shadow_compare_degrades_gracefully_on_unavailable_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A store failure or exception during shadow never fails the gate."""
+    _, clone = _bare_and_clone(tmp_path)
+    step = StepRecord("fake", "lint", lambda ctx: None, scope=PACKAGE)
+    ctx = PhaseContext(root=clone, packages=())
+
+    monkeypatch.setattr(_quality, "_context", lambda **kw: ctx)
+    monkeypatch.setattr(_quality, "_candidate_units", lambda c: [(step, ".")])
+
+    # Desk with unmirrored store: silent return.
+    monkeypatch.setattr(
+        _proved,
+        "lookup_proved_rows",
+        lambda root, **kw: ({}, "proved mirror unavailable"),
+    )
+    _quality._shadow_compare(clone, today_ctx=None, run=None, point="", shard=ONE)
+    assert capsys.readouterr().out == ""
+
+    # CI with unreachable store: prints reason, does not raise.
+    run = RunContext("github", "6001", "pull_request", "refs/pull/1/merge", leg="u")
+    _quality._shadow_compare(clone, today_ctx=None, run=run, point="gate", shard=ONE)
+    assert "proved (shadow): proved mirror unavailable" in capsys.readouterr().out
+
+    # Unexpected exception: prints failure message, does not raise.
+    monkeypatch.setattr(
+        _proved,
+        "lookup_proved_rows",
+        lambda root, **kw: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    _quality._shadow_compare(clone, today_ctx=None, run=run, point="gate", shard=ONE)
+    assert "proved (shadow): comparison failed (boom)" in capsys.readouterr().out
+
+
+# --- Shadow evaluation, storage, and store.show proved --differences ---------
+
+
+def test_shadow_evaluation_recording_and_store_show_differences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shadow diffs record on proved/differences and surface via store.show."""
+    _, clone = _bare_and_clone(tmp_path)
+    pkg = clone / "packages" / "one"
+    (pkg / "src" / "one").mkdir(parents=True)
+    (pkg / "src" / "one" / "mod.py").write_text("x = 1\n")
+    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-one"\n')
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "add pkg")
+
+    store = _ci_store(clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+
+    # Before any shadow run is recorded: clear empty message.
+    empty_lines = _store_tasks.show_flow(clone, "proved", differences=True)
+    assert empty_lines == ["  proved: no shadow runs recorded yet"]
+    assert (
+        json.loads(
+            _store_tasks.show_flow(clone, "proved", differences=True, as_json=True)[0]
+        )
+        == []
+    )
+
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    s_lint = StepRecord("fake", "lint", lambda c: None, scope=PACKAGE)
+    s_test = StepRecord("fake", "test", lambda c: None, scope=PACKAGE)
+    candidates = [(s_lint, "packages/one"), (s_test, "packages/one")]
+
+    plat = _platform()
+    fp_lint = _proved.step_fingerprint(s_lint, ctx, "packages/one")
+    fp_test = _proved.step_fingerprint(s_test, ctx, "packages/one")
+
+    # Write green row for lint.fake only; test.fake has no row.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "lint.fake",
+                    "packages/one",
+                    "green",
+                    fingerprint=fp_lint,
+                    platform=plat,
+                )
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    # Case 1: today agrees with proved (lint skipped, test runs).
+    run1 = RunContext(
+        "github",
+        "7001",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_sha="a" * 40,
+        head_ref="feat/clean",
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    rows_by_unit, why = _proved.lookup_proved_rows(
+        clone, run=run1, platform=plat, store=store
+    )
+    assert why == ""
+    report_agree = _proved.evaluate_shadow(
+        ctx,
+        today_running=frozenset({"test.fake@packages/one"}),
+        candidate_units=candidates,
+        rows_by_unit=rows_by_unit,
+        platform=plat,
+        exact_image=True,
+    )
+    assert report_agree.differences == ()
+    assert report_agree.would_skip == 1
+    assert report_agree.today_skip == 1
+    assert (
+        "agrees with today (2 unit(s), 1 would skip)" in report_agree.format_lines()[0]
+    )
+    assert (
+        _proved.write_shadow_report(
+            clone,
+            report_agree,
+            run=run1,
+            leg="check-ubuntu-latest-3-14",
+            trigger="gate",
+            platform=plat,
+            store=store,
+        )
+        == ""
+    )
+    agree_lines = _store_tasks.show_flow(clone, "proved", differences=True)
+    assert agree_lines == ["  proved: 0 differences across 1 run(s)"]
+
+    # Case 2: today runs both while proved would skip lint.fake.
+    report_diff = _proved.evaluate_shadow(
+        ctx,
+        today_running=frozenset({"lint.fake@packages/one", "test.fake@packages/one"}),
+        candidate_units=candidates,
+        rows_by_unit=rows_by_unit,
+        platform=plat,
+        exact_image=True,
+    )
+    assert len(report_diff.differences) == 1
+    diff = report_diff.differences[0]
+    assert diff == _proved.ShadowDiff(
+        unit="lint.fake@packages/one",
+        today="run",
+        proved="skip",
+        reason="proved",
+    )
+    assert _proved.ShadowDiff.from_dict(diff.to_dict()) == diff
+    formatted = report_diff.format_lines()
+    assert "1 difference(s) across 2 unit(s)" in formatted[0]
+    assert "lint.fake@packages/one: today=run, proved=skip (proved)" in formatted[1]
+
+    run2 = RunContext(
+        "github",
+        "7002",
+        "pull_request",
+        "refs/pull/10/merge",
+        head_sha="b" * 40,
+        head_ref="feat/diff",
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    assert (
+        _proved.write_shadow_report(
+            clone,
+            report_diff,
+            run=run2,
+            leg="check-ubuntu-latest-3-14",
+            trigger="gate",
+            platform=plat,
+            store=store,
+        )
+        == ""
+    )
+
+    shown = _store_tasks.show_flow(clone, "proved", differences=True)
+    assert any(
+        "1 run(s) with differences (of 2 shadow run(s))" in line for line in shown
+    )
+    assert any(
+        "lint.fake@packages/one: today=run, proved=skip (proved)" in line
+        for line in shown
+    )
+
+    shown_json = json.loads(
+        _store_tasks.show_flow(
+            clone, "proved", differences=True, limit=1, as_json=True
+        )[0]
+    )
+    assert len(shown_json) == 1
+    assert shown_json[0]["run"] == "7002"
+    assert shown_json[0]["differences"][0]["unit"] == "lint.fake@packages/one"
+
+    # Also check truncation formatting when differences exceed max_items.
+    many = _proved.ShadowReport(
+        checked=3,
+        would_skip=3,
+        today_skip=0,
+        differences=(
+            _proved.ShadowDiff("a@.", "run", "skip", "proved"),
+            _proved.ShadowDiff("b@.", "run", "skip", "proved"),
+            _proved.ShadowDiff("c@.", "run", "skip", "proved"),
+        ),
+    )
+    trunc = many.format_lines(max_items=2)
+    assert trunc[-1] == "    ... and 1 more"
+
+    # Also verify fp_test differs when file content changes.
+    (pkg / "src" / "one" / "mod.py").write_text("x = 2\n")
+    assert _proved.step_fingerprint(s_test, ctx, "packages/one") != fp_test
+
+
+def test_ci_lookup_combines_branch_and_main_and_desk_reads_offline_mirror(
+    tmp_path: Path,
+) -> None:
+    """CI checks branch+main refs; desk reads local + mirrored proved/main/* offline."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    ci_plat = _platform("ubuntu-latest", "ubuntu24:20261201.1", "3.14.6")
+
+    # Main proves unit A; feature branch proves unit B.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "lint.a",
+                    "packages/one",
+                    "green",
+                    fingerprint="a" * 64,
+                    platform=ci_plat,
+                )
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "lint.b",
+                    "packages/one",
+                    "green",
+                    fingerprint="b" * 64,
+                    platform=ci_plat,
+                )
+            ],
+            base="feat-x",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    pr_run = RunContext(
+        "github",
+        "8001",
+        "pull_request",
+        "refs/pull/5/merge",
+        head_ref="feat/x",
+        leg="check-ubuntu-latest-3.14",
+    )
+    ci_rows, why = _proved.lookup_proved_rows(
+        clone, run=pr_run, platform=ci_plat, store=store
+    )
+    assert why == ""
+    assert "lint.a@packages/one" in ci_rows
+    assert "lint.b@packages/one" in ci_rows
+
+    # Desk: mirror proved/main/* via fetch_store, write local proved-local row
+    # for unit C, then read offline inside fetched_snapshot (no feature branch).
+    desk_store = _desk_store(clone)
+    desk_plat = _platform("linux", "6.8.0", "3.14.1")
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "lint.c",
+                    "packages/one",
+                    "green",
+                    fingerprint="c" * 64,
+                    platform=desk_plat,
+                )
+            ],
+            local=True,
+            store=desk_store,
+        )
+        == ""
+    )
+    fetched = git.fetch_store(
+        desk_store, series=("verified",), prefixes=(_proved.MAIN_PREFIX,)
+    )
+    assert fetched.why == ""
+    with git.fetched_snapshot(desk_store):
+        desk_rows, desk_why = _proved.lookup_proved_rows(
+            clone, run=None, platform=desk_plat, store=desk_store
+        )
+    assert desk_why == ""
+    assert "lint.a@packages/one" in desk_rows
+    assert "lint.c@packages/one" in desk_rows
+    assert "lint.b@packages/one" not in desk_rows
+    assert _proved.is_proved_from_rows(
+        desk_rows["lint.a@packages/one"], "a" * 64, desk_plat, exact_image=False
+    ) == (True, "proved")
