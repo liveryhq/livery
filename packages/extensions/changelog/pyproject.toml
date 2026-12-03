@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-changelog"
-version = "0.1.0"
+version = "0.1.1"
 description = "Changelogs for the livery workshop: git-cliff writes each package's CHANGELOG.md entry as the release train releases it."
 readme = "README.md"
 license = "MIT"
@@ -22,19 +22,19 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-footman>=0.61.0",
-    "livery-forge>=0.8.0",
-    "livery-toolroom>=0.12.0",
-    "livery-workshop>=0.11.0",
+    "livery-footman>=0.62.0",
+    "livery-forge>=0.9.0",
+    "livery-toolroom>=0.12.1",
+    "livery-workshop>=0.12.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-extensions-cmake>=0.0.0",
-    "livery-extensions-conan>=0.0.0",
-    "livery-extensions-python>=0.0.0",
+    "livery-extensions-cmake>=0.1.0",
+    "livery-extensions-conan>=0.0.1",
+    "livery-extensions-python>=0.1.0",
 ]
 
 [project.urls]

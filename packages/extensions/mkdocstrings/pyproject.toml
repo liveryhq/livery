@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-mkdocstrings"
-version = "0.0.0"
+version = "0.1.0"
 description = "The python API reference on the livery workshop's docs site, a page per module, and the lint steps that judge the docstrings it publishes and the cross-references in them."
 readme = "README.md"
 license = "MIT"
@@ -21,9 +21,9 @@ classifiers = [
 dependencies = [
     # The docs extension this one requires: its pages and its tables are
     # the docs extension's site's.
-    "livery-extensions-docs>=0.0.0",
-    "livery-footman>=0.61.0",
-    "livery-workshop>=0.11.0",
+    "livery-extensions-docs>=0.1.0",
+    "livery-footman>=0.62.0",
+    "livery-workshop>=0.12.0",
 ]
 
 [project.optional-dependencies]
@@ -35,7 +35,7 @@ dependencies = [
 # isolated legs install the wheel with this extra. The floor is the
 # lock's. The suite also reads the module roots python answers, at the
 # floor of its test edge.
-test = ["griffelib>=2.2.0", "livery-extensions-python>=0.0.0"]
+test = ["griffelib>=2.2.0", "livery-extensions-python>=0.1.0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- Replace claude extension with configurable agents extension by @willemkokke
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- The moved extensions' coverage floors go back to 100 by @willemkokke
+- Pin each root's public surface once in its own package tests by @willemkokke
+- Guard monorepo zensical_config test when workspace extensions are absent by @willemkokke
+
 ## [0.0.0] - 2026-10-17
 
 ### Fixed

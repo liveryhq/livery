@@ -1,136 +1,141 @@
 {
  "schema": 1,
- "mined-at": "c8713647afe4b9d090f806f7db382aa787db36d4",
+ "mined-at": "d5ee2d29be3c0407b1cb20e3d4cca1e44b09909f",
  "members": [
   {
    "dir": "footman",
    "name": "livery-footman",
-   "version": "0.61.0"
+   "version": "0.62.0"
   },
   {
    "dir": "forge",
    "name": "livery-forge",
-   "version": "0.8.0"
+   "version": "0.9.0"
   },
   {
    "dir": "strongroom",
    "name": "livery-strongroom",
-   "version": "0.5.0"
+   "version": "0.5.1"
   },
   {
    "dir": "toolroom",
    "name": "livery-toolroom",
-   "version": "0.12.0"
+   "version": "0.12.1"
   },
   {
    "dir": "git",
    "name": "livery-git",
-   "version": "0.3.0"
+   "version": "0.4.0"
   },
   {
    "dir": "toolroom-store",
    "name": "livery-toolroom-store",
-   "version": "0.5.0"
+   "version": "0.5.1"
   },
   {
    "dir": "toolroom-bench",
    "name": "livery-toolroom-bench",
-   "version": "0.4.0"
+   "version": "0.5.0"
   },
   {
    "dir": "workshop",
    "name": "livery-workshop",
-   "version": "0.11.0"
+   "version": "0.12.0"
   },
   {
    "dir": "extensions/cpp",
    "name": "livery-extensions-cpp",
-   "version": "0.0.0"
+   "version": "0.0.1"
   },
   {
    "dir": "extensions/conan",
    "name": "livery-extensions-conan",
-   "version": "0.0.0"
+   "version": "0.0.1"
   },
   {
    "dir": "extensions/lfs",
    "name": "livery-extensions-lfs",
-   "version": "0.0.0"
+   "version": "0.0.1"
   },
   {
    "dir": "extensions/mypy",
    "name": "livery-extensions-mypy",
-   "version": "0.2.0"
+   "version": "0.3.0"
   },
   {
    "dir": "extensions/pyrefly",
    "name": "livery-extensions-pyrefly",
-   "version": "0.2.0"
+   "version": "0.3.0"
   },
   {
    "dir": "extensions/python",
    "name": "livery-extensions-python",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/agents",
+   "name": "livery-extensions-agents",
    "version": "0.0.0"
   },
   {
    "dir": "extensions/coverage",
    "name": "livery-extensions-coverage",
-   "version": "0.0.0"
+   "version": "0.1.0"
   },
   {
    "dir": "extensions/nanobind",
    "name": "livery-extensions-nanobind",
-   "version": "0.0.0"
+   "version": "0.1.0"
   },
   {
    "dir": "extensions/cmake",
    "name": "livery-extensions-cmake",
-   "version": "0.0.0"
+   "version": "0.1.0"
   },
   {
    "dir": "extensions/basedpyright",
    "name": "livery-extensions-basedpyright",
-   "version": "0.3.0"
+   "version": "0.4.0"
   },
   {
    "dir": "extensions/changelog",
    "name": "livery-extensions-changelog",
-   "version": "0.1.0"
+   "version": "0.1.1"
   },
   {
    "dir": "extensions/clang-format",
    "name": "livery-extensions-clang-format",
-   "version": "0.2.0"
+   "version": "0.3.0"
   },
   {
    "dir": "extensions/clang-tidy",
    "name": "livery-extensions-clang-tidy",
-   "version": "0.1.0"
+   "version": "0.2.0"
   },
   {
    "dir": "extensions/docs",
    "name": "livery-extensions-docs",
-   "version": "0.0.0"
+   "version": "0.1.0"
   },
   {
    "dir": "extensions/mkdocstrings",
    "name": "livery-extensions-mkdocstrings",
-   "version": "0.0.0"
+   "version": "0.1.0"
   },
   {
    "dir": "extensions/pytest",
    "name": "livery-extensions-pytest",
-   "version": "0.1.0"
+   "version": "0.2.0"
   },
   {
    "dir": "extensions/ruff",
    "name": "livery-extensions-ruff",
-   "version": "0.2.0"
+   "version": "0.3.0"
   },
   {
    "dir": "extensions/ty",
    "name": "livery-extensions-ty",
-   "version": "0.2.0"
+   "version": "0.3.0"
   }
  ]
 }

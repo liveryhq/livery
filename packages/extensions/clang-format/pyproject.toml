@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-clang-format"
-version = "0.2.0"
+version = "0.3.0"
 description = "clang-format as a check of the livery workshop: each native package's C and C++ sources, formatted by its own .clang-format."
 readme = "README.md"
 license = "MIT"
@@ -22,18 +22,18 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-footman>=0.61.0",
-    "livery-toolroom>=0.12.0",
-    "livery-workshop>=0.11.0",
+    "livery-footman>=0.62.0",
+    "livery-toolroom>=0.12.1",
+    "livery-workshop>=0.12.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-extensions-cmake>=0.0.0",
-    "livery-extensions-conan>=0.0.0",
-    "livery-extensions-cpp>=0.0.0",
+    "livery-extensions-cmake>=0.1.0",
+    "livery-extensions-conan>=0.0.1",
+    "livery-extensions-cpp>=0.0.1",
 ]
 
 [project.urls]

@@ -9,32 +9,32 @@ dev-extras = ["dev"]
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.12.0"
+floor = "0.12.1"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.3.0"
+floor = "0.4.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.61.0"
+floor = "0.62.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "build"
-floor = "0.8.0"
+floor = "0.9.0"
 
 [[depends]]
 path = "packages/toolroom-store"
 kind = "runtime"
-floor = "0.5.0"
+floor = "0.5.1"
 
 [[depends]]
 path = "packages/strongroom"
 kind = "runtime"
-floor = "0.5.0"
+floor = "0.5.1"
 
 [docs]
 extra-css = ["assets/workshop.css"]

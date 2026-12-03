@@ -5,6 +5,18 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.12.1] - 2026-12-03
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- Footman's and toolroom's links point at livery.willem.net and liveryhq/livery by @willemkokke
+- Pin each root's public surface once in its own package tests by @willemkokke
+- Bring toolroom and toolroom-bench docstrings and tests to house rules by @willemkokke
+
 ## [0.12.0] - 2026-10-17
 
 ### Added

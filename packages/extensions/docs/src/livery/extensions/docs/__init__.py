@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     )
     from livery.extensions.docs._taskref import task_page as task_page
 
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 
 __all__ = [
     "ALL_MEMBERS",

@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-lfs"
-version = "0.0.0"
+version = "0.0.1"
 description = "Git LFS for the livery workshop: the git-lfs tool locked, its hooks installed by every sync, and the LFS objects fetched by the rendered CI checkout."
 readme = "README.md"
 license = "MIT"
@@ -19,9 +19,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.61.0",
-    "livery-toolroom>=0.12.0",
-    "livery-workshop>=0.11.0",
+    "livery-footman>=0.62.0",
+    "livery-toolroom>=0.12.1",
+    "livery-workshop>=0.12.0",
 ]
 
 [project.urls]
