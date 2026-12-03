@@ -7,7 +7,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-cmake"
-version = "0.0.0"
+version = "0.1.0"
 description = "CMake as an extension of the livery workshop: a package's gate build, configured and compiled with Ninja, its tests run through ctest, and its native suites measured for coverage."
 readme = "README.md"
 license = "MIT"
