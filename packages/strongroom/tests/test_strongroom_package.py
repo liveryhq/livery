@@ -52,10 +52,15 @@ def test_no_module_imports_beyond_the_stdlib_and_itself() -> None:
 
 def test_importing_loads_no_other_first_party_module() -> None:
     # A fresh interpreter, so this suite's own imports do not count.
+    # Snapshot sys.modules before the import so startup .pth hooks
+    # (such as the pytest read-observer) do not count as imports of
+    # livery.strongroom.
     script = (
-        "import sys, livery.strongroom;"
-        " print(sorted(m for m in sys.modules if m.startswith('livery.')"
-        " and not m.startswith('livery.strongroom')))"
+        "import sys;"
+        " before = set(sys.modules);"
+        " import livery.strongroom;"
+        " print(sorted(m for m in set(sys.modules) - before"
+        " if m.startswith('livery.') and not m.startswith('livery.strongroom')))"
     )
     result = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, check=True

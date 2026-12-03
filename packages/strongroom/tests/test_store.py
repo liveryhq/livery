@@ -509,6 +509,15 @@ def test_the_windows_probe_reads_the_handle_and_the_exit_code() -> None:
 def test_liveness_probes_read_the_kernel_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Windows interprets os.kill(pid, 0) as CTRL_C_EVENT to the shared
+    # console, interrupting the parent runner; stub os.kill there and
+    # probe the real kernel on POSIX.
+    if os.name == "nt":
+
+        def noop(pid: int, signal: int) -> None:
+            return None
+
+        monkeypatch.setattr(os, "kill", noop)
     assert _store._pid_alive_posix(os.getpid()) is True
     assert _store._pid_alive_unknown(1) is True
 
