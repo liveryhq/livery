@@ -18,6 +18,21 @@ on:
         default: ""
 
 jobs:
+  # Decide which scheduled jobs are due on this run. A job whose tasks are
+  # off cadence or whose if-changed head has not moved since the last
+  # verdict does not start; a dispatch by hand runs regardless.
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      nightly: ${{ steps.due.outputs.nightly }}
+      suite: ${{ steps.due.outputs.suite }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - id: due
+        name: Check due tasks
+        run: fm ci.due --point=nightly --output="$GITHUB_OUTPUT"
   # A verification checks the tree out at a release tag. A pull request a
   # scheduled task opens with the job token starts no workflow and cannot
   # push a workflow file, so the repository's token carries the checkout
@@ -25,6 +40,8 @@ jobs:
   # state store at its end, which needs the write grant as the check legs'
   # puts do.
   nightly:
+    if: needs.due.outputs.nightly == 'true'
+    needs: [due]
     strategy:
       fail-fast: false
       matrix:
@@ -45,3 +62,28 @@ jobs:
         run: >-
           fm ci.run --point=nightly --job=nightly
           --python="${{ matrix.python }}"
+  # The scheduled full run of every test across every platform. Skipped by
+  # the due job when the head has not moved since the last verdict.
+  suite:
+    if: needs.due.outputs.suite == 'true'
+    needs: [due]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Enter the workspace
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+        run: bash setup.sh github
+      - name: Suite
+        env:
+          FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          fm ci.run --point=nightly --job=suite
+          --os="${{ matrix.os }}" --python="${{ matrix.python }}"
