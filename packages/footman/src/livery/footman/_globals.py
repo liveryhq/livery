@@ -925,7 +925,7 @@ def named_lanes(lanes: tuple[Lane, ...], name: str = "") -> Any:
         # run deterministically.
         from livery.footman._context import current
 
-        mine = bool(getattr(current(), "serial_active", False))
+        mine = getattr(current(), "serial_active", False)
         with _arb_cv:
             # Inside the lock on purpose: the clock must cover only the
             # predicate wait. Started outside, a claim granted on arrival

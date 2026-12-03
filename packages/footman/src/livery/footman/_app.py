@@ -1957,7 +1957,7 @@ def _script_source(g: dict[str, object], probe: Path) -> Path | None:
     """
     try:
         found = resolve_task_files(g, on_warning=lambda _: None, cwd=probe)
-    except (_config.ConfigError, _config.CascadeError):
+    except _config.ConfigError:
         return None  # the real run reports these properly
     # The user rung never disables a project's script environment: project
     # files answer first, and only a machine with nothing but the user file
