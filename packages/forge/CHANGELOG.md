@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- The forge protocol lists pull requests, so the pull request verbs complete a number the way the issue verbs do by @willemkokke
+- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
+- Surface job failure_reason and annotations in forge and fm ci.logs by @willemkokke
+
+### Fixed
+
+- The GitHub arm cuts a squash headline over 320 bytes by @willemkokke
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
 ## [0.8.0] - 2026-10-17
 
 ### Added
