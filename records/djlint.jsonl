@@ -62,3 +62,110 @@
 {"verb": "", "option": "allow_empty_input", "flags": ["--allow-empty-input"], "negation": "", "help": "Exit with 0 instead of 2 when the given paths match no files", "type": "bool", "default": null, "choices": []}
 {"version": "1.44.1", "date": "2026-08-07", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
 {"version": "1.44.2", "date": "2026-08-08", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
+{"version": "1.45.0", "date": "2026-09-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "keep_br_inline", "flags": ["--keep-br-inline"], "negation": "", "help": "Keep <br> on the line of the text it breaks", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "name_endblocks", "flags": ["--name-endblocks"], "negation": "", "help": "Name the endblock of a block written across lines", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_entity_formatting", "flags": ["--no-entity-formatting"], "negation": "", "help": "Do not rewrite entity references as characters", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_indent_inner_html", "flags": ["--no-indent-inner-html"], "negation": "", "help": "Do not indent <head> and <body> below <html>", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "prefer_configuration", "flags": ["--prefer-configuration"], "negation": "", "help": "Let --configuration override the project's own config file, rather than the other way round", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "quote_style", "flags": ["--quote-style"], "negation": "", "help": "Quotes to use for strings inside template tags", "type": "str", "default": "double", "choices": []}
+{"verb": "", "option": "sort_attributes", "flags": ["--sort-attributes"], "negation": "", "help": "Sort attributes by name, with id first and class second", "type": "bool", "default": null, "choices": []}
+{"version": "1.45.1", "date": "2026-09-04", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.45.2", "date": "2026-09-04", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.0", "date": "2026-09-07", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "sarif", "flags": ["--sarif"], "negation": "", "help": "Output findings as SARIF 2.1.0 json, for GitHub code scanning and other tools", "type": "bool", "default": null, "choices": []}
+{"version": "1.46.1", "date": "2026-09-08", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.2", "date": "2026-09-20", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.3", "date": "2026-09-28", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.4", "date": "2026-10-01", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.5", "date": "2026-10-14", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.46.6", "date": "2026-10-15", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.47.0", "date": "2026-10-22", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "sort_load_tags", "flags": ["--sort-load-tags"], "negation": "", "help": "Sort the libraries in {% load %} tags", "type": "bool", "default": null, "choices": []}
+{"version": "1.47.1", "date": "2026-10-26", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.48.0", "date": "2026-10-31", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.48.1", "date": "2026-10-31", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.0", "date": "2026-11-01", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "lsp", "flags": ["--lsp"], "negation": "", "help": "Run as a language server over stdio, for editors", "type": "bool", "default": null, "choices": []}
+{"version": "1.49.1", "date": "2026-11-01", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.2", "date": "2026-11-01", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.3", "date": "2026-11-02", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.4", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.5", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "blank_line_after_tag", "flags": ["--blank-line-after-tag"], "negation": "", "help": "Template tags to follow with a blank line, comma-separated, for example load,extends", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "blank_line_before_tag", "flags": ["--blank-line-before-tag"], "negation": "", "help": "Template tags to precede with a blank line, comma-separated, for example load,extends", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "check", "flags": ["--check"], "negation": "", "help": "Show what formatting would change, without changing the files", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "close_void_tags", "flags": ["--close-void-tags"], "negation": "", "help": "Close void tags with a slash, so <img> becomes <img />", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "configuration", "flags": ["--configuration"], "negation": "", "help": "Global config file: a pyproject.toml, djlint.toml or .djlintrc", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "custom_blocks", "flags": ["--custom-blocks"], "negation": "", "help": "Names of the custom template blocks to indent, comma-separated, for example toc", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "custom_html", "flags": ["--custom-html"], "negation": "", "help": "Names of the custom HTML tags to indent, comma-separated, for example mjml", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "exclude", "flags": ["--exclude"], "negation": "", "help": "Paths to skip, comma-separated, in place of the default list", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "extend_exclude", "flags": ["--extend-exclude"], "negation": "", "help": "Paths to skip on top of the default list, comma-separated", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "extension", "flags": ["--extension", "-e"], "negation": "", "help": "Extension of the files to look for in folders", "type": "str", "default": "html", "choices": []}
+{"verb": "", "option": "format_attribute_js_json", "flags": ["--format-attribute-js-json"], "negation": "", "help": "Also format JavaScript and JSON in attributes such as onclick and x-data", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "format_attribute_js_json_min_props", "flags": ["--format-attribute-js-json-min-props"], "negation": "", "help": "Format an object only when it has at least this many properties", "type": "str", "default": "2", "choices": []}
+{"verb": "", "option": "format_attribute_js_json_pattern", "flags": ["--format-attribute-js-json-pattern"], "negation": "", "help": "Regex for the names of the attributes to format as JavaScript or JSON", "type": "str", "default": "on* event handlers and Alpine, Vue, Angular and Aurelia bindings", "choices": []}
+{"verb": "", "option": "format_attribute_template_tags", "flags": ["--format-attribute-template-tags"], "negation": "", "help": "Format template syntax inside tag attributes", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "format_css", "flags": ["--format-css"], "negation": "", "help": "Also format the contents of <style> tags, with css-beautify", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "format_js", "flags": ["--format-js"], "negation": "", "help": "Also format JavaScript and JSON in <script> tags, with js-beautify", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "github_output", "flags": ["--no-github-output", "--github-output"], "negation": "", "help": "Print results as GitHub Actions annotations", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "ignore", "flags": ["--ignore", "-i"], "negation": "", "help": "Linter codes to skip, comma-separated, for example H014,H017", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "ignore_blocks", "flags": ["--ignore-blocks"], "negation": "", "help": "Template blocks that do not indent their contents, comma-separated", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "ignore_case", "flags": ["--ignore-case"], "negation": "", "help": "Do not fix the case of known HTML tags", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "include", "flags": ["--include"], "negation": "", "help": "Linter codes to turn on that are off by default, comma-separated, for example H017", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "indent", "flags": ["--indent"], "negation": "", "help": "Spaces per indent level", "type": "str", "default": "4, or indent_size from .editorconfig", "choices": []}
+{"verb": "", "option": "indent_css", "flags": ["--indent-css"], "negation": "", "help": "Indent width inside <style> tags, for --format-css", "type": "str", "default": "4", "choices": []}
+{"verb": "", "option": "indent_js", "flags": ["--indent-js"], "negation": "", "help": "Indent width inside <script> tags, for --format-js", "type": "str", "default": "4", "choices": []}
+{"verb": "", "option": "line_break_after_multiline_tag", "flags": ["--line-break-after-multiline-tag"], "negation": "", "help": "When a tag's attributes are spread over lines, start its content on a new line", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "lint", "flags": ["--lint"], "negation": "", "help": "Lint the files", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "linter_output_format", "flags": ["--linter-output-format"], "negation": "", "help": "Layout of each lint message, from {filename}, {line}, {end}, {code}, {message} and {match}", "type": "str", "default": "{code} {line} {message} {match}", "choices": []}
+{"verb": "", "option": "max_attribute_length", "flags": ["--max-attribute-length"], "negation": "", "help": "Spread a tag's attributes over lines once they are longer than this", "type": "str", "default": "70", "choices": []}
+{"verb": "", "option": "max_blank_lines", "flags": ["--max-blank-lines"], "negation": "", "help": "Keep at most this many blank lines in a row", "type": "str", "default": "0", "choices": []}
+{"verb": "", "option": "max_line_length", "flags": ["--max-line-length"], "negation": "", "help": "Join tags onto one line only when the line fits within this length", "type": "str", "default": "120, or max_line_length from .editorconfig", "choices": []}
+{"verb": "", "option": "name_endblocks", "flags": ["--name-endblocks"], "negation": "", "help": "Name the block in its {% endblock %} when the block spans lines", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_entity_formatting", "flags": ["--no-entity-formatting"], "negation": "", "help": "Do not rewrite entity references such as &copy; as the characters they name", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_function_formatting", "flags": ["--no-function-formatting"], "negation": "", "help": "Do not format the arguments of function calls inside {{ }}", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_indent_inner_html", "flags": ["--no-indent-inner-html"], "negation": "", "help": "Do not indent <head> and <body> inside <html>", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_line_after_yaml", "flags": ["--no-line-after-yaml"], "negation": "", "help": "Do not add a blank line after YAML front matter", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "no_set_formatting", "flags": ["--no-set-formatting"], "negation": "", "help": "Do not format the contents of {% set %} tags", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "per_file_ignores", "flags": ["--per-file-ignores"], "negation": "", "help": "Skip linter codes in the files whose path matches a regex", "type": "list[str]", "default": null, "choices": []}
+{"verb": "", "option": "prefer_configuration", "flags": ["--prefer-configuration"], "negation": "", "help": "Let the --configuration file win over the project's own config file", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "preserve_blank_lines", "flags": ["--preserve-blank-lines"], "negation": "", "help": "Keep blank lines where possible", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "preserve_class_newlines", "flags": ["--preserve-class-newlines"], "negation": "", "help": "Keep the line breaks in class attributes written across lines", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "preserve_leading_space", "flags": ["--preserve-leading-space"], "negation": "", "help": "Keep the leading spaces of text lines where possible", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "profile", "flags": ["--profile"], "negation": "", "help": "Template language: html, django, jinja, nunjucks, handlebars, liquid, golang, angular, tera, askama or all", "type": "str", "default": "html", "choices": []}
+{"verb": "", "option": "quiet", "flags": ["--quiet"], "negation": "", "help": "Do not print diffs, the progress bar or the summary", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "quote_style", "flags": ["--quote-style"], "negation": "", "help": "Quotes for strings inside template tags", "type": "str", "default": "double", "choices": []}
+{"verb": "", "option": "reformat", "flags": ["--reformat"], "negation": "", "help": "Format the files in place", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "require_pragma", "flags": ["--require-pragma"], "negation": "", "help": "Only format or lint files whose first line is a djlint:on comment", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "rules", "flags": ["--rules"], "negation": "", "help": "Custom linter rules, in the .djlint_rules.yaml format", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "sarif", "flags": ["--sarif"], "negation": "", "help": "Print findings as a SARIF 2.1.0 JSON document, for GitHub code scanning and other tools", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "sort_load_tags", "flags": ["--sort-load-tags"], "negation": "", "help": "Sort the libraries in {% load %} tags and drop repeated ones", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "statistics", "flags": ["--statistics"], "negation": "", "help": "After linting, print how many times each code was found", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "stdin_filename", "flags": ["--stdin-filename"], "negation": "", "help": "Path that stands for stdin in messages, excludes and per-file ignores", "type": "str", "default": "-", "choices": []}
+{"verb": "", "option": "use_gitignore", "flags": ["--use-gitignore"], "negation": "", "help": "Also skip the paths that .gitignore lists", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "warn", "flags": ["--warn"], "negation": "", "help": "Exit with 0 instead of 1 when there are lint errors or files to reformat", "type": "bool", "default": null, "choices": []}
+{"version": "1.49.6", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.7", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.8", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "profile", "flags": ["--profile"], "negation": "", "help": "Template language: html, django, jinja, nunjucks, handlebars, liquid, golang, angular, tera, askama, mako or all", "type": "str", "default": "html", "choices": []}
+{"version": "1.49.9", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.49.10", "date": "2026-11-07", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.50.0", "date": "2026-11-11", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.50.1", "date": "2026-11-14", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.50.2", "date": "2026-11-15", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.50.3", "date": "2026-11-15", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.50.4", "date": "2026-11-15", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "include", "flags": ["--include"], "negation": "", "help": "Linter codes to turn on, comma-separated, for example H017", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "profile", "flags": ["--profile"], "negation": "", "help": "Template language: html, django, jinja, nunjucks, handlebars, liquid, golang, angular, tera, askama, mako or all", "type": "str", "default": null, "choices": []}
+{"version": "1.51.0", "date": "2026-11-16", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.52.0", "date": "2026-11-17", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.52.2", "date": "2026-11-17", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "exclude", "flags": ["--exclude"], "negation": "", "help": "Regexes of the paths to skip, comma- separated, in place of the default list", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "extend_exclude", "flags": ["--extend-exclude"], "negation": "", "help": "Regexes of the paths to skip on top of the exclude list, comma-separated", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "use_gitignore", "flags": ["--use-gitignore"], "negation": "", "help": "Also skip the paths that the .gitignore in the project root lists", "type": "bool", "default": null, "choices": []}
+{"version": "1.53.0", "date": "2026-11-17", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.53.1", "date": "2026-11-17", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.54.0", "date": "2026-11-18", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.54.2", "date": "2026-11-26", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "1.54.3", "date": "2026-12-02", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}

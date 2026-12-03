@@ -30,3 +30,17 @@
 {"verb": "", "option": "verify_config", "flags": ["--verify-config"], "negation": "", "help": "- Check the config files to ensure each check and option is recognized", "type": "bool", "default": null, "choices": []}
 {"verb": "", "option": "vfsoverlay", "flags": ["--vfsoverlay"], "negation": "", "help": "- Overlay the virtual filesystem described by file over the real file system", "type": "str", "default": null, "choices": []}
 {"verb": "", "option": "warnings_as_errors", "flags": ["--warnings-as-errors"], "negation": "", "help": "- Upgrades warnings to errors", "type": "str", "default": null, "choices": []}
+{"version": "21.1.0", "date": "2025-08-31", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "verify_config", "flags": ["--verify-config"], "negation": "", "help": "- Check the config files to ensure each check and option is recognized without running any checks", "type": "bool", "default": null, "choices": []}
+{"version": "21.1.1", "date": "2025-09-25", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "21.1.6", "date": "2025-11-24", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "22.1.0", "date": "2026-03-06", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "experimental_custom_checks", "flags": ["--experimental-custom-checks"], "negation": "", "help": "- Enable experimental clang-query based custom checks", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "line_filter", "flags": ["--line-filter"], "negation": "", "help": "- List of files and line ranges to output diagnostics from", "type": "list[str]", "default": null, "choices": []}
+{"verb": "", "option": "removed_arg", "flags": ["--removed-arg"], "negation": "", "help": "- List of arguments to remove from the command line sent to the compiler", "type": "str", "default": null, "choices": []}
+{"version": "22.1.0.1", "date": "2026-03-30", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "22.1.7", "date": "2026-06-14", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "22.1.8", "date": "2026-07-14", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "23.1.3", "date": "2026-10-18", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "23.1.4", "date": "2026-10-26", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "23.1.6", "date": "2026-11-30", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
