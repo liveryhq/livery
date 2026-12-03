@@ -170,6 +170,7 @@ class ReadSetEntry:
     attempt: str = ""
     trigger: str = ""
     when: str = ""
+    platform: Platform | None = None
 
     @property
     def flaky(self) -> bool:
@@ -178,7 +179,7 @@ class ReadSetEntry:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
-        return {
+        out: dict[str, Any] = {
             "attempt": self.attempt,
             "branch": self.branch,
             "counts": {v: self.counts.get(v, 0) for v in VERDICTS},
@@ -189,15 +190,26 @@ class ReadSetEntry:
             "verdict": self.verdict,
             "when": self.when,
         }
+        if self.platform is not None:
+            out["platform"] = self.platform.to_dict()
+        return out
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> ReadSetEntry:
+    def from_dict(
+        cls, data: Mapping[str, Any], *, default_platform: Platform | None = None
+    ) -> ReadSetEntry:
         """Deserialize one entry from a unit row's ``entries`` list."""
         raw_counts = data.get("counts")
         counts = {
             v: int(raw_counts.get(v, 0)) if isinstance(raw_counts, dict) else 0
             for v in VERDICTS
         }
+        raw_plat = data.get("platform")
+        plat = (
+            Platform.from_dict(raw_plat)
+            if isinstance(raw_plat, Mapping)
+            else default_platform
+        )
         return cls(
             fingerprint=str(data.get("fingerprint", "")),
             verdict=str(data.get("verdict", "")),
@@ -208,6 +220,7 @@ class ReadSetEntry:
             attempt=str(data.get("attempt", "")),
             trigger=str(data.get("trigger", "")),
             when=str(data.get("when", "")),
+            platform=plat,
         )
 
 
@@ -256,7 +269,7 @@ class UnitRow:
         raw_entries = data.get("entries")
         entries = (
             tuple(
-                ReadSetEntry.from_dict(item)
+                ReadSetEntry.from_dict(item, default_platform=plat)
                 for item in raw_entries
                 if isinstance(item, Mapping)
             )
@@ -398,41 +411,58 @@ def leg_key(run: RunContext) -> str:
     return git.slug(f"{plat.os}-{sys.version_info.major}.{sys.version_info.minor}")
 
 
+_DECISIVE: frozenset[str] = frozenset({GREEN, RED})
+
+
 def _merge_entries(
     left: Sequence[ReadSetEntry],
     right: Sequence[ReadSetEntry],
     *,
     keep: int = KEEP_READ_SETS,
 ) -> tuple[ReadSetEntry, ...]:
-    """Merge read-set entries by fingerprint, accumulating verdict counts."""
-    by_fp: dict[str, ReadSetEntry] = {}
+    """Merge entries by ``(fingerprint, platform)``, keeping decisive verdicts.
+
+    A later ``skipped`` or ``unfinished`` observation increments its count
+    without downgrading an already-observed ``green`` or ``red`` verdict
+    for the same fingerprint and platform.
+    """
+    by_key: dict[tuple[str, Platform | None], ReadSetEntry] = {}
     for entry in (*left, *right):
-        existing = by_fp.get(entry.fingerprint)
+        key = (entry.fingerprint, entry.platform)
+        existing = by_key.get(key)
         if existing is None:
-            by_fp[entry.fingerprint] = entry
+            by_key[key] = entry
             continue
         merged_counts = {
             v: existing.counts.get(v, 0) + entry.counts.get(v, 0) for v in VERDICTS
         }
-        newer = (
-            entry
+        newer, older = (
+            (entry, existing)
             if (entry.when, entry.run, entry.attempt)
             >= (existing.when, existing.run, existing.attempt)
-            else existing
+            else (existing, entry)
         )
-        by_fp[entry.fingerprint] = ReadSetEntry(
+        # Never let a later skipped/unfinished observation overwrite an
+        # existing green or red proof for the same fingerprint.
+        chosen = (
+            older
+            if newer.verdict not in _DECISIVE and older.verdict in _DECISIVE
+            else newer
+        )
+        by_key[key] = ReadSetEntry(
             fingerprint=entry.fingerprint,
-            verdict=newer.verdict,
+            verdict=chosen.verdict,
             counts=merged_counts,
-            run=newer.run,
-            sha=newer.sha,
-            branch=newer.branch,
-            attempt=newer.attempt,
-            trigger=newer.trigger,
-            when=newer.when,
+            run=chosen.run,
+            sha=chosen.sha,
+            branch=chosen.branch,
+            attempt=chosen.attempt,
+            trigger=chosen.trigger,
+            when=max(existing.when, entry.when),
+            platform=entry.platform or existing.platform,
         )
     ordered = sorted(
-        by_fp.values(),
+        by_key.values(),
         key=lambda e: (e.when, e.run, e.fingerprint),
         reverse=True,
     )
@@ -504,6 +534,7 @@ def _rows_from_observations(
             attempt=obs.attempt,
             trigger=obs.trigger,
             when=when,
+            platform=obs.platform,
         )
         held = grouped.get(fname)
         if held is None:
@@ -672,6 +703,11 @@ class ShadowReport:
         return lines
 
 
+def _entry_platform(entry: ReadSetEntry, row: UnitRow) -> Platform:
+    """Platform carried by *entry*, falling back to its containing *row*."""
+    return entry.platform if entry.platform is not None else row.platform
+
+
 def is_proved_unit(
     row: UnitRow | None,
     fingerprint: str,
@@ -687,18 +723,7 @@ def is_proved_unit(
     """
     if row is None:
         return False, "no row"
-    if not row.platform.matches(platform, exact_image=exact_image):
-        return False, "platform differs"
-    matched = next(
-        (entry for entry in row.entries if entry.fingerprint == fingerprint), None
-    )
-    if matched is None:
-        return False, "fingerprint changed"
-    if matched.flaky:
-        return False, "flaky"
-    if matched.verdict != GREEN:
-        return False, f"verdict is {matched.verdict}"
-    return True, "proved"
+    return is_proved_from_rows((row,), fingerprint, platform, exact_image=exact_image)
 
 
 def is_proved_from_rows(
@@ -710,22 +735,24 @@ def is_proved_from_rows(
 ) -> tuple[bool, str]:
     """Whether candidate *rows* for one unit prove *fingerprint* on *platform*.
 
-    Combines verdict counts across all matching-platform rows for the
-    same fingerprint so a red on one ref and a green on another still
-    surface as flaky rather than silently proving the unit.
+    Matches each entry's own platform (falling back to the row's platform),
+    and combines verdict counts across all matching entries for the same
+    fingerprint so a red on one ref and a green on another still surface
+    as flaky, while a later ``skipped`` observation never erases an
+    existing green proof.
     """
     if not rows:
         return False, "no row"
-    compatible = [
-        row for row in rows if row.platform.matches(platform, exact_image=exact_image)
+    platform_entries = [
+        entry
+        for row in rows
+        for entry in row.entries
+        if _entry_platform(entry, row).matches(platform, exact_image=exact_image)
     ]
-    if not compatible:
+    if not platform_entries:
         return False, "platform differs"
     matching_entries = [
-        entry
-        for row in compatible
-        for entry in row.entries
-        if entry.fingerprint == fingerprint
+        entry for entry in platform_entries if entry.fingerprint == fingerprint
     ]
     if not matching_entries:
         return False, "fingerprint changed"
@@ -734,10 +761,10 @@ def is_proved_from_rows(
     }
     if counts[GREEN] > 0 and counts[RED] > 0:
         return False, "flaky"
+    if counts[GREEN] > 0:
+        return True, "proved"
     latest = max(matching_entries, key=lambda entry: entry.when)
-    if latest.verdict != GREEN:
-        return False, f"verdict is {latest.verdict}"
-    return True, "proved"
+    return False, f"verdict is {latest.verdict}"
 
 
 def lookup_proved_rows(
@@ -791,7 +818,10 @@ def lookup_proved_rows(
             return grouped, found.reason
         for raw in found.rows:
             row = UnitRow.from_dict(raw.data)
-            if row.platform.matches(platform, exact_image=False):
+            if any(
+                _entry_platform(entry, row).matches(platform, exact_image=False)
+                for entry in row.entries
+            ) or row.platform.matches(platform, exact_image=False):
                 grouped.setdefault(row.unit, []).append(row)
     return grouped, ""
 
