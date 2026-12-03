@@ -118,6 +118,7 @@ def show_flow(
     key: str = "",
     row: str = "",
     run: str = "",
+    differences: bool = False,
     limit: int = 0,
     as_json: bool = False,
 ) -> list[str]:
@@ -125,8 +126,8 @@ def show_flow(
 
     Refuses an unknown name (naming the known ones), a negative
     *limit*, combining *row* and *limit*, a family without its key
-    (listing the keys it holds, unless *run* filters the ``proved``
-    family's rows across keys), a key of the wrong shape, an unknown
+    (listing the keys it holds, unless *run* or *differences* inspects
+    the ``proved`` family), a key of the wrong shape, an unknown
     or ambiguous *row*, and a series the store cannot read (with the
     store's reason). Local series read directly from the checkout's git
     directory; remote series go through one listing of the remote
@@ -145,6 +146,15 @@ def show_flow(
         )
     if run and name != "proved":
         fail("--run applies only to the proved family")
+    if differences and name != "proved":
+        fail("--differences applies only to the proved family")
+    if differences and (key or row or run):
+        fail("cannot combine --differences with --key, --row, or --run")
+    if differences:
+        from livery.workshop._proved import SHADOW_DIFFS
+
+        with git.remote_snapshot(state_store(root), fetch=(SHADOW_DIFFS.name,)):
+            return _show_proved_differences(root, limit=limit, as_json=as_json)
     if item.local:
         return _show_item(
             root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
@@ -153,6 +163,39 @@ def show_flow(
         return _show_item(
             root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
         )
+
+
+def _show_proved_differences(root: Path, *, limit: int, as_json: bool) -> list[str]:
+    """Format recorded shadow differences across CI runs."""
+    from livery.workshop._proved import read_shadow_differences
+
+    total, rows, why = read_shadow_differences(root, limit=limit)
+    if why:
+        fail(why)
+    if as_json:
+        return [_json.dumps(list(rows), indent=1, sort_keys=True)]
+    if total == 0:
+        return ["  proved: no shadow runs recorded yet"]
+    if not rows:
+        return [f"  proved: 0 differences across {total} run(s)"]
+    lines = [
+        f"  proved: {len(rows)} run(s) with differences (of {total} shadow run(s))"
+    ]
+    for entry in rows:
+        diffs = entry.get("differences") or []
+        lines.append(
+            f"  run {entry.get('run', '?')}  [{entry.get('leg', '?')}]"
+            f"  branch={entry.get('branch', '?')}"
+            f"  {len(diffs)} difference(s)  {entry.get('when', '(unstamped)')}"
+        )
+        for diff in diffs:
+            if not isinstance(diff, dict):
+                continue
+            lines.append(
+                f"    {diff.get('unit', '?')}: today={diff.get('today', '?')},"
+                f" proved={diff.get('proved', '?')} ({diff.get('reason', '')})"
+            )
+    return lines
 
 
 def _show_proved_run(
@@ -275,6 +318,9 @@ def store_show(
     key: Annotated[str, doc("a family's key, its parts comma-separated")] = "",
     row: Annotated[str, doc("one row by name or unique prefix, printed in full")] = "",
     run: Annotated[str, doc("filter proved rows to one forge run id")] = "",
+    differences: Annotated[
+        bool, doc("list shadow comparison differences for the proved family")
+    ] = False,
     limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
     json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
 ) -> None:
@@ -284,12 +330,20 @@ def store_show(
     line with containers by size; ``--row`` prints one row in full as
     JSON (by exact name or unique prefix, as the ``diagnostics:`` line
     names it), ``--run`` lists every row written by one run in the
-    ``proved`` family, ``--limit`` caps how many newest rows print, and
-    ``--json`` prints every selected row as JSON. A family
-    (``store.ls`` shows its key parts) is shown one key at a time, and
-    without ``--key`` lists the keys it holds.
+    ``proved`` family, ``--differences`` lists shadow comparison
+    disagreements recorded for the ``proved`` family, ``--limit`` caps
+    how many newest rows print, and ``--json`` prints every selected
+    row as JSON. A family (``store.ls`` shows its key parts) is shown
+    one key at a time, and without ``--key`` lists the keys it holds.
     """
     for line in show_flow(
-        _root(), series, key=key, row=row, run=run, limit=limit, as_json=json
+        _root(),
+        series,
+        key=key,
+        row=row,
+        run=run,
+        differences=differences,
+        limit=limit,
+        as_json=json,
     ):
         print(line)
