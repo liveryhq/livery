@@ -447,7 +447,10 @@ def test_a_shards_label_reads_its_platforms_record(work: Path) -> None:
     base, top = _packages(work)
     key = coverage_record.closure_id(work, (base, top), base)
     fresh = {"packages/base": _unit("packages/base", closure=key)}
-    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=fresh) == ""
+    from livery.workshop import checkout_time
+
+    prior = checkout_time(work) - timedelta(seconds=10)
+    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=fresh, now=prior) == ""
     # The record is the platform leg's, the key the gate job's fold
     # writes under; a shard reads it by its own label.
     held = coverage_record.recorded(work, leg=f"{LEG}-2of2")
@@ -1469,3 +1472,181 @@ def test_the_workspace_tests_are_a_unit_keyed_by_the_tree(work: Path) -> None:
     assert coverage_record.in_closure((base, top), unit, "tests/test_x.py")
     assert isinstance(unit, Package)
     assert coverage_record.row_name(unit.path) == "tests.json"
+
+
+def test_recorded_before_bound_replays_snapshot_across_concurrent_writes(
+    work: Path,
+) -> None:
+    # A sharded leg reads main's record under one bound, checkout_time(root),
+    # so shards starting before and after another merge's write agree on every
+    # unit: untouched, replaced once or twice, re-measured at the same closure,
+    # added after the bound, or dropped after the bound.
+    t0 = datetime(2026, 12, 1, 21, 20, 0, tzinfo=UTC)
+    bound = datetime(2026, 12, 1, 21, 30, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 1, 21, 41, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 1, 21, 45, 0, tzinfo=UTC)
+    c0, c1, c2 = "a" * 64, "b" * 64, "c" * 64
+
+    untouched = _unit("packages/untouched", closure=c0, run="1")
+    moved = _unit("packages/moved", closure=c0, run="1")
+    same = _unit("packages/same", closure=c0, run="1")
+    dropped = _unit("packages/dropped", closure=c0, run="1")
+    first = {
+        "packages/untouched": untouched,
+        "packages/moved": moved,
+        "packages/same": same,
+        "packages/dropped": dropped,
+    }
+    assert coverage_record.put_record(work, RUN, leg=LEG, fresh=first, now=t0) == ""
+
+    # Post-bound write 1: moved changes closure c0 -> c1, same is re-measured at c0,
+    # dropped is removed, added appears for the first time.
+    run2 = _ci_context.RunContext("gitea", "2", "push", "refs/heads/main", leg=LEG)
+    held = coverage_record.recorded(work, leg=LEG)
+    moved_c1 = _unit("packages/moved", closure=c1, run="2")
+    same_again = _unit("packages/same", closure=c0, run="2")
+    added = _unit("packages/added", closure=c1, run="2")
+    assert (
+        coverage_record.put_record(
+            work,
+            run2,
+            leg=LEG,
+            fresh={
+                "packages/moved": moved_c1,
+                "packages/same": same_again,
+                "packages/added": added,
+            },
+            remove=held.stale(
+                ["packages/untouched", "packages/moved", "packages/same"]
+            ),
+            held=held,
+            now=t1,
+        )
+        == ""
+    )
+
+    # Post-bound write 2: moved changes closure again c1 -> c2, added moves c1 -> c2.
+    run3 = _ci_context.RunContext("gitea", "3", "push", "refs/heads/main", leg=LEG)
+    held = coverage_record.recorded(work, leg=LEG)
+    moved_c2 = _unit("packages/moved", closure=c2, run="3")
+    added_c2 = _unit("packages/added", closure=c2, run="3")
+    assert (
+        coverage_record.put_record(
+            work,
+            run3,
+            leg=LEG,
+            fresh={"packages/moved": moved_c2, "packages/added": added_c2},
+            held=held,
+            now=t2,
+        )
+        == ""
+    )
+
+    # Unbounded read sees the latest state (t2).
+    latest = coverage_record.recorded(work, leg=LEG)
+    assert set(latest.units) == {
+        "packages/untouched",
+        "packages/moved",
+        "packages/same",
+        "packages/added",
+    }
+    assert latest.units["packages/moved"].closure == c2
+
+    # Bounded read at *bound* reproduces the exact pre-bound snapshot (t0):
+    # moved reverts to c0, dropped is restored, same stays live via its preserved
+    # since stamp, and added (born after bound, then replaced) stays absent.
+    snap = coverage_record.recorded(work, leg=LEG, before=bound)
+    assert set(snap.units) == {
+        "packages/untouched",
+        "packages/moved",
+        "packages/same",
+        "packages/dropped",
+    }
+    assert snap.units["packages/moved"].closure == c0
+    assert snap.units["packages/same"].closure == c0
+    assert snap.units["packages/dropped"].closure == c0
+    assert "packages/added" not in snap.units
+
+    # A naive bound, an earlier kept row (skipped), and a corrupt post-bound
+    # kept row (skipped) all behave safely alongside valid rows.
+    ref = coverage_record.record_ref(LEG)
+    earlier = coverage_record.kept_name("packages/moved", "0" * 64, t0)
+    corrupt = coverage_record.kept_name(
+        "packages/moved", "9" * 64, bound + timedelta(seconds=1)
+    )
+    naive_row = coverage_record.row_name("packages/naive")
+    bad_row = coverage_record.row_name("packages/badstamp")
+    naive_unit = coverage_record.Unit("packages/naive", c0, "1", "0" * 40)
+    bad_unit = coverage_record.Unit("packages/badstamp", c0, "1", "0" * 40)
+    assert (
+        git.put(
+            state_store(work),
+            ref,
+            {
+                earlier: json.dumps(coverage_record.unit_fields(moved)),
+                corrupt: "not-json",
+                naive_row: json.dumps(
+                    {
+                        "schema": coverage_record.SCHEMA,
+                        **coverage_record.unit_fields(naive_unit),
+                        "since": "2026-04-01T10:00:00",
+                    }
+                ),
+                bad_row: json.dumps(
+                    {
+                        "schema": coverage_record.SCHEMA,
+                        **coverage_record.unit_fields(bad_unit),
+                        "since": "not-a-timestamp",
+                    }
+                ),
+            },
+            message="edge cases",
+        )
+        == ""
+    )
+    naive_snap = coverage_record.recorded(
+        work, leg=LEG, before=bound.replace(tzinfo=None)
+    )
+    assert naive_snap.units["packages/moved"].closure == c0
+    assert "packages/naive" in naive_snap.units
+    assert "packages/badstamp" not in naive_snap.units
+
+
+def test_unrecorded_bounds_sharded_leg_reads_by_checkout_time(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.coverage import _leg
+    from livery.workshop import checkout_time
+
+    base, top = _packages(work)
+    seen: list[datetime | None] = []
+    real_recorded = coverage_record.recorded
+
+    def spy_recorded(
+        root: Path,
+        *,
+        leg: str,
+        base: str = coverage_record.MAIN,
+        before: datetime | None = None,
+    ) -> coverage_record.Record:
+        seen.append(before)
+        return real_recorded(root, leg=leg, base=base, before=before)
+
+    monkeypatch.setattr(coverage_record, "recorded", spy_recorded)
+
+    unsharded = _ci_context.RunContext(
+        "github", "10", "pull_request", "refs/pull/1/merge", leg=LEG
+    )
+    _leg.unrecorded(work, unsharded, (base, top), (base,), bases=("main",))
+    assert seen == [None]
+
+    seen.clear()
+    sharded = _ci_context.RunContext(
+        "github",
+        "10",
+        "pull_request",
+        "refs/pull/1/merge",
+        leg=f"{LEG}-1of3",
+    )
+    _leg.unrecorded(work, sharded, (base, top), (base,), bases=("main",))
+    assert seen == [checkout_time(work)]
