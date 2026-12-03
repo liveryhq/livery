@@ -42,6 +42,7 @@ The rules, each saying what went or why it stayed:
 
 from __future__ import annotations
 
+import os
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -173,61 +174,106 @@ def _done(
     return False, f"issue #{number} is open", ""
 
 
-def sweep_worktrees(home: Path, *, dry_run: bool) -> list[str]:
-    """Sweep every ``<repo>/<number>-<slug>`` worktree under *home*; the lines."""
+def _in_tree(path: Path, tree: Path) -> bool:
+    """Whether *path* is *tree* or lies inside it."""
+    try:
+        path.resolve().relative_to(tree.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def finish_worktree(
+    tree: Path,
+    *,
+    name: str = "",
+    dry_run: bool = False,
+    allow_chdir: bool = False,
+) -> tuple[bool, str]:
+    """Remove linked worktree *tree* and its local branch when its work landed.
+
+    The one keep-or-drop rule shared by ``fm finish``, ``fm janitor``,
+    and ``fm start``: queries the owning checkout's forge contract
+    (`_forge_root`), verifies the issue closed or PR merged with no
+    open PR remaining, and confirms `only_local_work` is empty before
+    touching anything. When *allow_chdir* is set and the process stands
+    inside *tree*, moves to the owning checkout first and prints the
+    ``cd`` hint.
+    """
     from livery.workshop._submit import only_local_work
 
+    label = name or f"{tree.parent.name}/{tree.name}"
+    verb = "would remove" if dry_run else "removed"
+    gitdir = _gitdir(tree)
+    if gitdir is None:
+        return False, f"worktree {label}: not a linked worktree; kept"
+    if not gitdir.exists():
+        if not dry_run:
+            _remove_worktree(tree, None)
+        return True, f"worktree {label}: its checkout is gone; {verb}"
+    head, _, _rest = tree.name.partition("-")
+    number = int(head) if head.isdigit() else None
+    try:
+        branch = git.current_branch(tree)
+    except git.GitError as error:
+        return False, f"worktree {label}: git could not answer ({error}); kept"
+    done, why, merged_head = _done(_forge_root(tree, gitdir), number, branch, tree)
+    if not done:
+        return False, f"worktree {label}: {why}; kept"
+    try:
+        only_local = only_local_work(tree, branch, merged_head=merged_head)
+    except git.GitError as error:
+        return False, f"worktree {label}: git could not answer ({error}); kept"
+    if only_local:
+        return False, f"worktree {label}: {why}, but it holds {only_local}; kept"
+    try:
+        standing_here = _in_tree(Path.cwd(), tree)
+    except OSError:
+        standing_here = False
+    if standing_here and not allow_chdir:
+        return (
+            False,
+            f"worktree {label}: {why}, but this process stands inside it;"
+            f" `{footman.prog()} finish` removes it",
+        )
+    if not dry_run:
+        checkout = gitdir.parent.parent.parent
+        moved = False
+        if standing_here:
+            os.chdir(checkout)
+            moved = True
+        _remove_worktree(tree, gitdir)
+        if branch and branch != "main" and git.local_branch_exists(checkout, branch):
+            git.delete_branch(checkout, branch)
+        if moved:
+            print(f"  this shell's directory is gone: cd {checkout}")
+    return True, f"worktree {label}: {why}, nothing only here; {verb}"
+
+
+def sweep_worktrees(home: Path, *, dry_run: bool) -> list[str]:
+    """Sweep every ``<repo>/<number>-<slug>`` worktree under *home*; the lines."""
     lines: list[str] = []
     if not home.is_dir():
         return lines
-    verb = "would remove" if dry_run else "removed"
     for repo_dir in sorted(p for p in home.iterdir() if p.is_dir()):
         for tree in sorted(p for p in repo_dir.iterdir() if p.is_dir()):
-            name = f"{repo_dir.name}/{tree.name}"
-            gitdir = _gitdir(tree)
-            if gitdir is None:
-                lines.append(f"worktree {name}: not a linked worktree; kept")
-                continue
-            if not gitdir.exists():
-                lines.append(f"worktree {name}: its checkout is gone; {verb}")
-                if not dry_run:
-                    _remove_worktree(tree, None)
-                continue
-            head, _, _rest = tree.name.partition("-")
-            number = int(head) if head.isdigit() else None
-            try:
-                branch = git.current_branch(tree)
-            except git.GitError as error:
-                lines.append(f"worktree {name}: git could not answer ({error}); kept")
-                continue
-            done, why, merged_head = _done(
-                _forge_root(tree, gitdir), number, branch, tree
+            _went, line = finish_worktree(
+                tree, name=f"{repo_dir.name}/{tree.name}", dry_run=dry_run
             )
-            if not done:
-                lines.append(f"worktree {name}: {why}; kept")
-                continue
-            try:
-                only_local = only_local_work(tree, branch, merged_head=merged_head)
-            except git.GitError as error:
-                lines.append(f"worktree {name}: git could not answer ({error}); kept")
-                continue
-            if only_local:
-                lines.append(f"worktree {name}: {why}, but it holds {only_local}; kept")
-                continue
-            lines.append(f"worktree {name}: {why}, nothing only here; {verb}")
-            if not dry_run:
-                _remove_worktree(tree, gitdir)
+            lines.append(line)
     return lines
 
 
-def sweep_branches(root: Path | None, *, dry_run: bool) -> list[str]:
+def sweep_branches(
+    root: Path | None, *, dry_run: bool, allow_switch: bool = False
+) -> list[str]:
     """Drop the checkout's local branches whose pull request merged and took their tip.
 
     A branch a linked worktree holds is the worktree rule's; the base
     branch is never touched; the branch the checkout stands on is
-    named, since a sweep never moves a person's HEAD. Asks the forge,
-    since asking is what proves the removal safe. The lines say what
-    went and why the rest stayed.
+    named when *allow_switch* is False, since a sweep never moves a
+    person's HEAD. Asks the forge, since asking is what proves the
+    removal safe. The lines say what went and why the rest stayed.
     """
     if root is None:
         return []
@@ -242,35 +288,45 @@ def sweep_branches(root: Path | None, *, dry_run: bool) -> list[str]:
     for branch in branches:
         if branch == "main" or worktree_for(root, branch):
             continue
-        _went, line = sweep_branch(root, branch, current=current, dry_run=dry_run)
+        _went, line = finish_branch(
+            root,
+            branch,
+            current=current,
+            dry_run=dry_run,
+            allow_switch=allow_switch,
+        )
         lines.append(line)
     return lines
 
 
-def sweep_branch(
+def finish_branch(
     root: Path,
     branch: str,
     *,
     current: str,
     dry_run: bool,
+    allow_switch: bool = False,
     repo: Any = None,
 ) -> tuple[bool, str]:
     """Drop *branch* when its pull request merged and took its tip; whether it went.
 
-    The rule `sweep_branches` applies to each of the checkout's
-    branches, for one. ``fm start`` asks it before it re-enters a
-    branch that has no worktree, since a merged branch is finished work
-    and a start begins fresh. The branch the checkout stands on
-    (*current*) stays, named for ``fm sync`` to step off, and so does
-    one whose forge cannot be asked. *repo* is the forge's repository,
-    asked for when absent. The line says what went, or why it stayed.
+    The one branch cleanup rule shared by ``fm finish``, ``fm janitor``,
+    ``fm sync``, and ``fm start``. When *branch* is checked out
+    (*current*), *allow_switch* steps onto an up-to-date ``main`` and
+    deletes it through ``teardown_branch``; without *allow_switch*, the
+    branch stays and is named for ``fm sync`` to step off. *repo* is the
+    forge's repository, asked for when absent. The line says what went,
+    or why it stayed.
     """
-    from livery.workshop._submit import merged_pull_request, only_local_work
+    from livery.workshop._submit import (
+        merged_pull_request,
+        only_local_work,
+        teardown_branch,
+    )
 
     try:
-        found = merged_pull_request(
-            repo if repo is not None else _repository(root), root, branch
-        )
+        resolved = repo if repo is not None else _repository(root)
+        found = merged_pull_request(resolved, root, branch)
     except Exception as error:
         return False, f"branch {branch}: the forge could not be asked ({error}); kept"
     if found is None:
@@ -282,9 +338,22 @@ def sweep_branch(
             f" {only_local}; kept"
         )
     if branch == current:
-        return False, (
-            f"branch {branch}: PR #{found.number} merged, but the checkout"
-            f" stands on it; `{footman.prog()} sync` steps off it"
+        if not allow_switch:
+            return False, (
+                f"branch {branch}: PR #{found.number} merged, but the checkout"
+                f" stands on it; `{footman.prog()} sync` steps off it"
+            )
+        if dry_run:
+            return (
+                True,
+                f"branch {branch}: PR #{found.number} merged, nothing only here;"
+                " would step off onto main and remove",
+            )
+        teardown_branch(resolved, root, branch, "main")
+        return (
+            True,
+            f"branch {branch}: PR #{found.number} merged, nothing only here;"
+            " stepped off onto main and removed",
         )
     if not dry_run:
         git.delete_branch(root, branch)
@@ -293,6 +362,150 @@ def sweep_branch(
         True,
         f"branch {branch}: PR #{found.number} merged, nothing only here; {verb}",
     )
+
+
+sweep_branch = finish_branch
+
+
+def _is_linked_worktree(root: Path) -> bool:
+    """Whether *root* is a linked worktree rather than the main checkout."""
+    try:
+        git_dir = git.run(root, "rev-parse", "--git-dir").strip()
+        common_dir = git.run(root, "rev-parse", "--git-common-dir").strip()
+    except git.GitError:
+        return False
+    return git_dir != common_dir
+
+
+def _matching_worktree(home: Path, ref: str, number: int | None) -> Path | None:
+    """The linked worktree under *home* matching *ref* or issue/PR *number*."""
+    if not home.is_dir():
+        return None
+    for tree in sorted(p for p in home.iterdir() if p.is_dir()):
+        if tree.name == ref:
+            return tree
+        if number is not None and tree.name.startswith(f"{number}-"):
+            return tree
+        try:
+            if git.current_branch(tree) == ref:
+                return tree
+        except git.GitError:
+            continue
+    return None
+
+
+def _matching_branch(root: Path, ref: str, number: int | None) -> str:
+    """The local branch in *root* matching *ref* or issue/PR *number*, or empty."""
+    branches = git.local_branches(root, "")
+    if ref in branches:
+        return ref
+    if number is not None:
+        needle = f"/{number}-"
+        for branch in branches:
+            if needle in branch:
+                return branch
+    return ""
+
+
+def finish_flow(
+    root: Path,
+    ref: str = "",
+    *,
+    all_: bool = False,
+    dry_run: bool = False,
+) -> None:
+    """Clean up finished work: one branch/worktree, or every landed one with *all_*."""
+    from livery.footman import fail
+    from livery.workshop._issue_tasks import worktree_home
+    from livery.workshop._submit import parse_number
+
+    if ref and all_:
+        fail("name a branch or issue, or pass --all, not both")
+    linked = _is_linked_worktree(root)
+    main_root = git.main_checkout(root) if linked else root
+    home = worktree_home(main_root)
+
+    if all_:
+        lines: list[str] = []
+        if home.is_dir():
+            for tree in sorted(p for p in home.iterdir() if p.is_dir()):
+                if linked and tree.resolve() == root.resolve():
+                    continue
+                _went, line = finish_worktree(
+                    tree,
+                    name=f"{home.name}/{tree.name}",
+                    dry_run=dry_run,
+                )
+                lines.append(line)
+        if linked:
+            _went, line = finish_worktree(
+                root,
+                name=f"{root.parent.name}/{root.name}",
+                dry_run=dry_run,
+                allow_chdir=True,
+            )
+            lines.append(line)
+        lines.extend(
+            sweep_branches(main_root, dry_run=dry_run, allow_switch=not linked)
+        )
+        if not lines:
+            print("  nothing finished to clean up")
+            return
+        for line in lines:
+            print(f"  {line}")
+        return
+
+    if ref:
+        number = parse_number(ref)
+        matched_tree = _matching_worktree(home, ref, number)
+        if matched_tree is not None:
+            went, line = finish_worktree(
+                matched_tree,
+                name=f"{matched_tree.parent.name}/{matched_tree.name}",
+                dry_run=dry_run,
+                allow_chdir=linked and matched_tree.resolve() == root.resolve(),
+            )
+            if not went:
+                fail(line)
+            print(f"  {line}")
+            return
+        branch = _matching_branch(main_root, ref, number)
+        if branch:
+            current = git.current_branch(main_root)
+            went, line = finish_branch(
+                main_root,
+                branch,
+                current=current,
+                dry_run=dry_run,
+                allow_switch=not linked,
+            )
+            if not went:
+                fail(line)
+            print(f"  {line}")
+            return
+        fail(f"no worktree or local branch matches {ref!r}")
+
+    if linked:
+        went, line = finish_worktree(
+            root,
+            name=f"{root.parent.name}/{root.name}",
+            dry_run=dry_run,
+            allow_chdir=True,
+        )
+        if not went:
+            fail(line)
+        print(f"  {line}")
+        return
+
+    current = git.current_branch(root)
+    if not current or current == "main":
+        fail("already on main: name a branch or issue, or pass --all")
+    went, line = finish_branch(
+        root, current, current=current, dry_run=dry_run, allow_switch=True
+    )
+    if not went:
+        fail(line)
+    print(f"  {line}")
 
 
 # --- the rest of the data directory --------------------------------------------

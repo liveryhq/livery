@@ -848,6 +848,109 @@ def test_a_merged_reserved_branch_is_stepped_off_by_sync(
     assert _git(clone, "branch", "--list", branch).strip() == ""
 
 
+def test_a_merged_feature_branch_is_stepped_off_by_sync_in_main_checkout(
+    seeds: Seeds,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _sync
+
+    clone, origin = _rig(seeds)
+    branch = "feat/42-done"
+    _git(clone, "checkout", "-b", branch)
+    (clone / "done.txt").write_text("d\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-m", "feat: done")
+    _git(clone, "push", "-u", "origin", branch)
+    tip = _git(clone, "rev-parse", "HEAD").strip()
+
+    # Squash-merge on origin/main and remove the remote branch.
+    other = _other(tmp_path, origin)
+    _git(other, "fetch", "origin", branch)
+    _git(other, "merge", "--squash", f"origin/{branch}")
+    _git(other, "commit", "-m", "feat: done (#1)")
+    _git(other, "push", "origin", "main")
+    _git(other, "push", "origin", "--delete", branch)
+
+    fake = FakeForge()
+    fake.create_repo("o", "r")
+    repo = fake.repository("o", "r")
+    fake.push("o", "r", branch, sha=tip)
+    repo.pr.open(branch, "main", "feat: done")
+    fake.settle("o", "r", tip)
+    repo.pr.merge_now(1, title="feat: done")
+    monkeypatch.setattr(_sync, "_repository", lambda _root: repo)
+
+    # Extra local commit past the merged head: kept and named, not rebased.
+    (clone / "extra.txt").write_text("e\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-m", "feat: extra")
+    bring_current(clone, interactive=False)
+    out = capsys.readouterr().out
+    assert (
+        "PR #1 merged, but the branch holds 1 commit(s) past the merged head; kept"
+        in out
+    )
+    assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip() == branch
+
+    # Back at the merged head: sync steps off onto up-to-date main and deletes it.
+    _git(clone, "reset", "--hard", tip)
+    bring_current(clone, interactive=False)
+    out = capsys.readouterr().out
+    assert (
+        "PR #1 merged; stepping off" in out and f"deleted {branch}; back on main" in out
+    )
+    assert _git(clone, "rev-parse", "--abbrev-ref", "HEAD").strip() == "main"
+    assert _git(clone, "branch", "--list", branch).strip() == ""
+    assert (clone / "done.txt").is_file()
+
+
+def test_a_merged_feature_branch_in_linked_worktree_hints_finish(
+    seeds: Seeds,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import livery.footman as footman
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _sync
+
+    clone, origin = _rig(seeds)
+    branch = "feat/43-wt"
+    tree = tmp_path / "wt-43"
+    _git(clone, "worktree", "add", "-q", "-b", branch, str(tree), "main")
+    (tree / "wt.txt").write_text("w\n")
+    _git(tree, "add", ".")
+    _git(tree, "commit", "-m", "feat: wt")
+    _git(tree, "push", "-u", "origin", branch)
+    tip = _git(tree, "rev-parse", "HEAD").strip()
+
+    other = _other(tmp_path, origin)
+    _git(other, "fetch", "origin", branch)
+    _git(other, "merge", "--squash", f"origin/{branch}")
+    _git(other, "commit", "-m", "feat: wt (#1)")
+    _git(other, "push", "origin", "main")
+    _git(other, "push", "origin", "--delete", branch)
+
+    fake = FakeForge()
+    fake.create_repo("o", "r")
+    repo = fake.repository("o", "r")
+    fake.push("o", "r", branch, sha=tip)
+    repo.pr.open(branch, "main", "feat: wt")
+    fake.settle("o", "r", tip)
+    repo.pr.merge_now(1, title="feat: wt")
+    monkeypatch.setattr(_sync, "_repository", lambda _root: repo)
+
+    bring_current(tree, interactive=False)
+    out = capsys.readouterr().out
+    assert f"PR #1 merged; run `{footman.prog()} finish` to remove this worktree" in out
+    assert tree.is_dir()
+    assert _git(tree, "rev-parse", "--abbrev-ref", "HEAD").strip() == branch
+    assert _git(tree, "rev-parse", "HEAD").strip() == tip
+
+
 def test_integrate_matches_the_lock_when_the_move_touched_it(
     seeds: Seeds, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -485,6 +485,37 @@ def start(
     start_here(root, repo, branch, base=base, parent=from_, started=started)
 
 
+@footman.task(serial=True)
+def finish(
+    ref: Annotated[
+        Arg[str], doc("issue number, worktree name, or branch name to clean up")
+    ] = "",
+    all: Annotated[
+        bool, doc("clean up every merged worktree and branch in this repository")
+    ] = False,
+    dry_run: Annotated[
+        bool, doc("say what would be cleaned up, touch nothing")
+    ] = False,
+) -> None:
+    """Clean up finished work: remove a landed worktree or step off a merged branch.
+
+    The inverse of ``start`` for work whose pull request has already
+    merged. Without *REF* or ``--all``: inside a linked worktree,
+    removes it and its local branch; in the main checkout on a merged
+    branch, switches onto an up-to-date ``main`` and removes the
+    branch. With *REF* (an issue number, worktree name, or local branch
+    name), cleans up that one target. With ``--all``, cleans up every
+    merged worktree and local branch in this repository without
+    touching caches or the state store.
+
+    Work that is unmerged, dirty, or holds commits ahead of its merged
+    pull request is always kept and named.
+    """
+    from livery.workshop._sweep import finish_flow
+
+    finish_flow(_workspace(), ref, all_=all, dry_run=dry_run)
+
+
 def fetch_base(root: Path) -> None:
     """Fetch origin's heads and the state store in one round trip; print its lines.
 
