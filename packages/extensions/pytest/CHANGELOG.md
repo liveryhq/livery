@@ -9,6 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- A change to a pytest plugin reruns every suite pytest runs by @willemkokke
+- The first shard's slice starts at the head its unsplit steps hold back by @willemkokke
+- Pytest refuses direct runs without --as-livery and configures VS Code by @willemkokke
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- The durations row and the shard record name items by @willemkokke
+
 ## [0.1.0] - 2026-10-17
 
 ### Added
