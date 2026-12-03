@@ -299,6 +299,46 @@ PREVIEW: Query[Callable[[Path, tuple[Package, ...]], None] | None] = Query(
     "python.test.preview"
 )
 
+#: Optional per-item CI test runner answered by a listed test extension
+#: (such as pytest's process-per-file observer runner).
+ITEM_RUNNER: Query[Callable[..., list[str]] | None] = Query("python.test.item-runner")
+
+#: Pytest flags that indicate a narrowed manual invocation rather than a
+#: full item run suitable for per-item recording.
+_ITEM_BYPASS_FLAGS: frozenset[str] = frozenset(
+    {
+        "-k",
+        "-m",
+        "--lf",
+        "--last-failed",
+        "--ff",
+        "--failed-first",
+        "--co",
+        "--collect-only",
+    }
+)
+
+
+def _wants_single_session(args: tuple[str, ...]) -> bool:
+    """Whether *args* asks for filtered/manual pytest flags rather than item mode."""
+    return any(
+        word in _ITEM_BYPASS_FLAGS or word.startswith(("-k=", "-m=")) for word in args
+    )
+
+
+def _is_serial_args(args: tuple[str, ...]) -> bool:
+    """Whether *args* requests serial execution (``-n 0`` or ``-n0``)."""
+    for idx, word in enumerate(args):
+        if word in ("-n0", "-n=0", "--numprocesses=0"):
+            return True
+        if (
+            word in ("-n", "--numprocesses")
+            and idx + 1 < len(args)
+            and args[idx + 1] == "0"
+        ):
+            return True
+    return False
+
 
 #: Pytest options that consume the next word as a value or path rather
 #: than a test target when spelled with a space instead of ``=``.
@@ -434,13 +474,33 @@ def run_test(
                 # where a streamed one shares the runner's and a control
                 # event a worker raises would interrupt the runner too.
                 armed = {**env, METER: str(root / COVERAGE_CONFIG)} if measured else env
-                result = pytest.opts(in_process=False, env=armed, nofail=True)(
-                    *dirs, *pytest_args
+                from livery.workshop import answer as _answer
+
+                item_runner = (
+                    _answer(root, ITEM_RUNNER)
+                    if not explicit and not _wants_single_session(pytest_args)
+                    else None
                 )
-                if result.code != 0:
-                    print(result.stdout, end="")
-                    print(result.stderr, end="")
-                    fail(f"pytest exited {result.code}")
+                if item_runner is not None:
+                    failures = item_runner(
+                        *pytest_args,
+                        dirs=dirs,
+                        root=root,
+                        env=armed,
+                        serial=_is_serial_args(pytest_args),
+                        sums_file=sums,
+                    )
+                    if failures:
+                        joined = ", ".join(failures)
+                        fail(f"pytest failed in {len(failures)} item(s): {joined}")
+                else:
+                    result = pytest.opts(in_process=False, env=armed, nofail=True)(
+                        *dirs, *pytest_args
+                    )
+                    if result.code != 0:
+                        print(result.stdout, end="")
+                        print(result.stderr, end="")
+                        fail(f"pytest exited {result.code}")
             else:
                 # Bare --cov on a measured run: the measured source is
                 # the configuration's `[run] source`, the namespace the
