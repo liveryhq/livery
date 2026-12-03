@@ -461,11 +461,11 @@ def _dir_digest(root: Path, relative: str) -> str:
 def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
     procs: list[dict[str, Any]] = []
-    children_by_ppid: dict[int, set[int]] = {}
+    alive_pids: set[int] = set()
     for flag in sorted(out_dir.glob("alive-*-*.flag")):
         parts = flag.stem.split("-")
         if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-            children_by_ppid.setdefault(int(parts[2]), set()).add(int(parts[1]))
+            alive_pids.add(int(parts[1]))
     for trace in sorted(out_dir.glob("proc-*-*.json")):
         try:
             data = json.loads(trace.read_text(encoding="utf-8"))
@@ -474,15 +474,15 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         if isinstance(data, dict):
             procs.append(data)
             pid = int(data.get("pid", 0))
-            ppid = int(data.get("ppid", 0))
-            if pid and ppid:
-                children_by_ppid.setdefault(ppid, set()).add(pid)
+            if pid:
+                alive_pids.add(pid)
 
     all_files: set[str] = set()
     all_dirs: set[str] = set()
     all_dists: dict[str, str] = {}
     all_tools: set[str] = set()
     unrecorded = not procs
+    total_spawned = 0
     for proc in procs:
         all_files.update(str(p) for p in proc.get("files", ()))
         all_dirs.update(str(d) for d in proc.get("dirs", ()))
@@ -493,10 +493,12 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         all_tools.update(str(t) for t in proc.get("native-tools", ()))
         if proc.get("lost-child-hook"):
             unrecorded = True
-        spawned = int(proc.get("spawned-python-children", 0))
-        pid = int(proc.get("pid", 0))
-        if spawned > 0 and len(children_by_ppid.get(pid, ())) < spawned:
-            unrecorded = True
+        total_spawned += int(proc.get("spawned-python-children", 0))
+    # Every spawned Python child must register in out_dir (counting by distinct
+    # alive PIDs rather than direct PPID so Windows venv launcher shims do not
+    # break the parent-child link).
+    if total_spawned > 0 and len(alive_pids) < 1 + total_spawned:
+        unrecorded = True
 
     norm_item = item.replace("\\", "/").lstrip("./")
     all_files.add(norm_item)

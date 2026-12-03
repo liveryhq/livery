@@ -510,13 +510,22 @@ def test_observer_and_runner_internals_cover_edge_cases(
     assert _observer._strip_windows_prefix(r"\\?\C:\a") == r"C:\a"
     assert _observer._strip_windows_prefix("/plain") == "/plain"
 
-    # normalize_repo_path edge cases: empty, relative win, '.', '..', root, real_case.
+    # normalize_repo_path edge cases: empty, win '..', root, real_case.
     win_root = Path(r"C:\Work\Repo")
     assert _observer.normalize_repo_path("", win_root) is None
     assert (
-        _observer.normalize_repo_path(r"sub\.\dir\..\file.py", win_root, windows=True)
+        _observer.normalize_repo_path(
+            r"C:\Work\Repo\sub\.\dir\..\file.py", win_root, windows=True
+        )
         == "sub/file.py"
     )
+    if os.name != "nt":
+        assert (
+            _observer.normalize_repo_path(
+                r"sub\.\dir\..\file.py", win_root, windows=True
+            )
+            == "sub/file.py"
+        )
     assert (
         _observer.normalize_repo_path(r"C:\Work\Repo", win_root, windows=True) is None
     )
@@ -556,10 +565,10 @@ def test_observer_and_runner_internals_cover_edge_cases(
     )
     assert _observer.normalize_repo_path(repo, repo, allow_root=True) == "."
     assert _observer.normalize_repo_path(repo, repo, allow_root=False) is None
-    assert _observer.normalize_repo_path(Path("/"), repo) is None
-    assert _observer._resolve_with_junctions(Path("/nonexistent_top_abc_xyz")) == Path(
-        "/nonexistent_top_abc_xyz"
-    )
+    anchor = Path(repo.resolve().anchor)
+    assert _observer.normalize_repo_path(anchor, repo) is None
+    nonexistent = anchor / "nonexistent_top_abc_xyz"
+    assert _observer._resolve_with_junctions(nonexistent) == nonexistent
 
     # _is_python_executable, _executable_exists, _env_has_observer.
     assert _observer._is_python_executable(sys.executable)
@@ -633,6 +642,44 @@ def test_observer_and_runner_internals_cover_edge_cases(
     assert raw.unrecorded is True
     assert "src/a.py" in raw.files
     assert _observer._dir_digest(repo, "nonexistent_dir") == "missing"
+
+    # Windows venv launcher shim: child registers with intermediate launcher PPID.
+    shim_dir = tmp_path / "shim_out"
+    shim_dir.mkdir()
+    (shim_dir / "proc-1000-500.json").write_text(
+        json.dumps(
+            {
+                "pid": 1000,
+                "ppid": 500,
+                "files": ["src/a.py"],
+                "dirs": [],
+                "dists": {},
+                "native-tools": [],
+                "lost-child-hook": False,
+                "spawned-python-children": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (shim_dir / "alive-1000-500.flag").write_text("1", encoding="utf-8")
+    (shim_dir / "alive-3000-2000.flag").write_text("1", encoding="utf-8")
+    (shim_dir / "proc-3000-2000.json").write_text(
+        json.dumps(
+            {
+                "pid": 3000,
+                "ppid": 2000,
+                "files": [],
+                "dirs": [],
+                "dists": {},
+                "native-tools": [],
+                "lost-child-hook": False,
+                "spawned-python-children": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    shim_raw = _observer.collect_raw_reads(shim_dir, repo, "src/a.py")
+    assert shim_raw.unrecorded is False
 
     # start() guards: already active, unset var, bad json, non-dict, bad out.
     monkeypatch.setattr(_observer, "_ACTIVE", True)
