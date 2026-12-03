@@ -117,3 +117,7 @@
 {"verb": "", "option": "r", "gone": true}
 {"verb": "", "option": "report_chars", "flags": ["--report-chars", "-r"], "negation": "", "help": "Show extra test summary info as specified by chars: (f)ailed, (E)rror, (s)kipped, (x)failed, (X)passed, (p)assed, (P)assed with output, (a)ll except passed (p/P), or (A)ll", "type": "list[str]", "default": "fE", "choices": []}
 {"version": "9.1.1", "date": "2026-07-29", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3}}
+{"version": "9.2.0", "date": "2026-10-27", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "k", "flags": ["-k"], "negation": "", "help": "Only run tests matching the given keyword expression, e.g. -k 'test_method or test_other', -k 'not (slow or network)'", "type": "str", "default": null, "choices": []}
+{"verb": "", "option": "lsof", "flags": ["--lsof"], "negation": "", "help": "Run FD checks if lsof is available", "type": "bool", "default": null, "choices": []}
+{"verb": "", "option": "runpytest", "flags": ["--runpytest"], "negation": "", "help": "Run pytest sub runs in tests using an 'inprocess' or 'subprocess' (python -m main) method", "type": "bool", "default": null, "choices": []}
