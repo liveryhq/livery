@@ -9,6 +9,21 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- The llvm profile test builds its fixture on a Windows host whose clang is older than its standard library by @willemkokke
+
+### Changed
+
+- The moved extensions' coverage floors go back to 100 by @willemkokke
+
 ## [0.0.0] - 2026-10-17
 
 ### Added
