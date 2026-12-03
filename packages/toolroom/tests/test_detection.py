@@ -17,10 +17,12 @@ from livery.toolroom.tools import ToolError
 
 
 def test_a_bare_call_is_standalone_even_with_footman_imported():
-    """The trap itself: footman is in sys.modules, no footman context is
-    live, so the call takes the standalone lane and a failure raises
-    toolroom's ToolError — never footman's RunFailed — deterministically,
-    whatever some other module imported.
+    """Bare calls stay standalone even when footman is imported.
+
+    Footman is in sys.modules with no live context, so the call takes
+    the standalone lane and a failure raises toolroom's ToolError —
+    never footman's RunFailed — deterministically, whatever some other
+    module imported.
     """
     assert "livery.footman" in sys.modules  # the plugin auto-load imported it
     with pytest.raises(ToolError):
@@ -28,10 +30,11 @@ def test_a_bare_call_is_standalone_even_with_footman_imported():
 
 
 def test_recording_is_orchestration_and_cannot_be_bypassed():
-    """The other half of the coin: inside recording(), footman IS
-    orchestrating, the call routes hosted and is faked into the record —
-    detection cannot be sidestepped where the honesty machinery depends
-    on it.
+    """Calls inside recording() always route through footman.
+
+    Inside recording(), footman IS orchestrating, so the call routes
+    hosted and is faked into the record — detection cannot be
+    sidestepped where the honesty machinery depends on it.
     """
     from livery.footman.testing import recording
 
@@ -42,11 +45,14 @@ def test_recording_is_orchestration_and_cannot_be_bypassed():
 
 
 def test_a_value_read_executes_truthfully_under_recording():
-    """The harness-infrastructure lane: `.opts(recorded=False)` is a value
-    read, not a story step — it EXECUTES under recording() instead of being
-    faked, which is exactly what an availability probe needs. (The GPU-probe
-    case from the consumer sweep: convert the probe with recorded=False and
-    it answers truthfully inside every recording block.)
+    """Value reads opted `recorded=False` execute truthfully under recording().
+
+    This is the harness-infrastructure lane: `.opts(recorded=False)` is
+    a value read, not a story step — it EXECUTES under recording()
+    instead of being faked, which is exactly what an availability probe
+    needs. (The GPU-probe case from the consumer sweep: convert the
+    probe with recorded=False and it answers truthfully inside every
+    recording block.)
     """
     from livery.footman.testing import recording
 

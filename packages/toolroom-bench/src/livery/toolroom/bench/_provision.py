@@ -1,5 +1,4 @@
-"""Fetch the latest curated tools into a throwaway prefix — the engine behind
-`fm toolroom.provision`.
+"""Fetch the latest curated tools into a throwaway prefix (`fm toolroom.provision`).
 
 The stubs are read from the *installed* binaries (`fm toolroom.read`), so
 telling an editor what the newest release accepts means having the newest
@@ -570,8 +569,10 @@ def _latest_assets(host: str, repo: str) -> list[tuple[str, str]]:
 
 
 def assets_for(host: str, repo: str, tag: str = "") -> list[tuple[str, str]]:
-    """`[(asset name, download url)]` for one release — latest when *tag* is
-    empty, and a specific tag when priming a tool's history.
+    """Return `[(asset name, download url)]` for one release on *host*.
+
+    Uses the latest release when *tag* is empty, or a specific tag when
+    priming a tool's history.
     """
     if not repo:
         raise ProvisionError("no repo to fetch from")
@@ -852,8 +853,10 @@ def write_launcher(
 
 
 def _fm_run(*args: Any, **kwargs: Any) -> Any:
-    """`context.run`, imported at call time — provisioning is reachable from
-    the stub generator, which has no interest in the run machinery.
+    """Call `footman.run`, imported lazily at call time.
+
+    Provisioning is reachable from the stub generator, which has no
+    interest in importing the run machinery upfront.
     """
     from livery.footman import run
 

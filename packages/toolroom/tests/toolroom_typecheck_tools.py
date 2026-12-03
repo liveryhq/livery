@@ -48,8 +48,10 @@ def _ruff() -> None:
 
 
 def _paths() -> None:
-    """Positionals and values take a `Path` directly — the bridge `str()`-s
-    whatever it is handed — so a wrapper never needs a cast to call through.
+    """Positionals and values accept `Path` directly without a cast.
+
+    The bridge `str()`-s whatever it is handed, so a wrapper never needs
+    a cast to call through.
     """
     tools.ruff.check(Path("src"), fix=True)
     tools.ruff.check("src", Path("tests"))  # str and Path mix freely
@@ -60,8 +62,10 @@ def _paths() -> None:
 
 
 def _reader_facing_aliases(fix: Flag = None, select: Value = None) -> None:
-    """The stubs' own vocabulary is importable, so a typed wrapper's
-    parameters can be annotated with exactly what the call accepts.
+    """The stubs' own type aliases are importable for typed wrappers.
+
+    A wrapper's parameters can be annotated with exactly what the call
+    accepts.
     """
     tools.ruff.check("src", fix=fix, select=select)
 
@@ -126,8 +130,9 @@ def _node_and_rust() -> None:
 
 
 def _tool_globals_via_flags() -> None:
-    """`.flags()` binds a tool's global options before the verb, stays typed,
-    and returns the tool so the chain keeps checking.
+    """`.flags()` binds a tool's global options before the verb and stays typed.
+
+    Returns the tool so the chain keeps type-checking.
     """
     tools.docker.flags(host="tcp://x").compose.up(detach=True)
     tools.docker.flags(host="tcp://x", debug=True).ps(all=True)
@@ -145,8 +150,9 @@ def _tool_globals_via_flags() -> None:
 
 
 def _run_control_via_opts() -> None:
-    """`.opts()` carries footman run-control — a closed vocabulary, typed on the
-    base and returning the tool so the chain keeps checking.
+    """`.opts()` carries footman run-control as a closed vocabulary.
+
+    Typed on the base and returns the tool so the chain keeps checking.
     """
     tools.git.opts(nofail=True).push()
     tools.pytest.opts(capture=False)("-s")
@@ -154,9 +160,7 @@ def _run_control_via_opts() -> None:
 
 
 def _undeclared_and_run_control() -> None:
-    """A tool footman has never heard of still works, and run-control rides
-    `.opts()`.
-    """
+    """Undeclared tools still work, with run-control riding `.opts()`."""
     tools.terraform("plan", out="tf.plan")
     tools.helm.upgrade("app", "./chart", install=True)
     tools.python("-c", "print(1)")

@@ -113,9 +113,11 @@ def default_prefix() -> Path:
 
 
 def _resolve_prefix(prefix: str | Path) -> Path | None:
-    """The tree a reading works from: an explicit *prefix* wins; empty falls
-    back to `default_prefix()` when it has been provisioned, else `None` —
-    the host's own PATH, exactly as an empty prefix always read.
+    """Resolve the provisioned prefix tree a reading works from.
+
+    An explicit *prefix* wins; empty falls back to `default_prefix()`
+    when it has been provisioned, else `None` — the host's own PATH,
+    exactly as an empty prefix always read.
     """
     if prefix:
         return Path(prefix).expanduser().resolve()
@@ -129,9 +131,10 @@ def _resolve_prefix(prefix: str | Path) -> Path | None:
 
 @contextmanager
 def _on_path(prefix: str | Path) -> Generator[None]:
-    """Read binaries from *prefix*`/bin` for the duration — a
-    `fm toolroom.provision` directory, so a task reads the provisioned set
-    instead of whatever this machine happens to have.
+    """Read binaries from *prefix*`/bin` for the duration of the block.
+
+    Targets a `fm toolroom.provision` directory so a task reads the
+    provisioned set instead of whatever this machine happens to have.
 
     Empty *prefix* falls back to `default_prefix()` when that directory has
     been provisioned, and is a no-op otherwise — so every caller can pass
@@ -505,8 +508,10 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
 
 
 def _today() -> str:
-    """The observation date. A release's own date belongs to the release, and
-    the fetchers will carry it; a live reading only knows when it looked.
+    """Return today's ISO date as the live observation date.
+
+    A release's own date belongs to the release and the fetchers carry
+    it; a live reading only knows when it looked.
     """
     import datetime
 
@@ -838,8 +843,7 @@ def color(
     write: Annotated[bool, doc("regenerate toolroom's _colordata.py")] = True,
     prefix: Annotated[str, doc("probe binaries from this prefix's bin/")] = "",
 ) -> None:
-    """Probe how footman forces colour for each installed tool, and regenerate
-    the colour data.
+    """Probe how footman forces colour for each tool and regenerate colour data.
 
     footman spawns over pipes (no PTY), so it forces colour into the tools it
     spawns — by the environment (`FORCE_COLOR`/`NO_COLOR`) for the modern set, by

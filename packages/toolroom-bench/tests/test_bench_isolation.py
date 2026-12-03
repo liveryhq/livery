@@ -35,9 +35,10 @@ def test_every_directory_the_bench_reads_points_away_in_a_session(
         from pathlib import Path
 
         def test_away():
+            expected = {str(cache_home)!r}
             for name in {DIRECTORIES!r}:
                 value = Path(os.environ[name])
-                assert value.is_dir() and value.is_relative_to({str(cache_home)!r}), name
+                assert value.is_dir() and value.is_relative_to(expected), name
         """
     )
     base = pytester.path / "basetemp"

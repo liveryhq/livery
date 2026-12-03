@@ -303,8 +303,10 @@ def _read_index(url: str) -> bytes:
 
 
 def _index(url: str) -> Any:
-    """A registry's JSON — shape varies by registry (PyPI a dict, a paged
-    forge API a list), so the honest static type is the JSON it is. Raises
+    """Fetch and parse a registry's JSON index at *url*.
+
+    The shape varies by registry (PyPI returns a dict, a paged forge API
+    returns a list), so the static return type is `Any`. Raises
     `Unreachable` when it cannot be read.
     """
     raw = _read_index(url)
@@ -934,10 +936,9 @@ def _install_man(driver: Driver, release: Release, into: Path) -> Path | None:
 
 
 def _pypi(driver: Driver) -> list[Release]:
-    """PyPI's index, minus the versions with no files and the ones older
-    than the walk's horizon.
+    """List PyPI releases for *driver*, excluding file-less and pre-horizon versions.
 
-    It keeps yanked and file-less versions, and neither can be installed to
+    PyPI keeps yanked and file-less versions, and neither can be installed to
     be read. It also keeps releases that predate `READ_PYTHON` — see
     `READ_PYTHON_SINCE` for why those cannot be read on any interpreter this
     walk will use, and so are not offered rather than walked into holes.
