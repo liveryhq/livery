@@ -9,6 +9,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.1] - 2026-12-03
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- Diff sys.modules across strongroom import to ignore startup .pth hooks by @willemkokke
+
 ## [0.5.0] - 2026-10-17
 
 ### Added
