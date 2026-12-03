@@ -91,8 +91,8 @@ def test_a_member_born_from_the_native_seeds_is_in_style(
     )
     suffixes = {
         suffix
-        for claim in registry.step_for("format.clang-format").claims
-        for suffix in claim.suffixes
+        for entry in registry.step_for("format.clang-format").category_reads
+        for suffix in entry.suffixes
     }
     sources = tuple(
         path

@@ -10,7 +10,9 @@ api-version = 1
 main = ["pyrefly", "check", "{arguments}"]
 extensions = ["python"]
 tools = ["pyrefly"]
-claims = [
+
+[phases.typecheck.pyrefly.inputs]
+reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },

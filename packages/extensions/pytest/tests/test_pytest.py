@@ -753,7 +753,7 @@ def test_the_examples_run_by_python_s_runner(
     one = _member(tmp_path, "one")
     record = registry.step_for("examples.pytest")
     assert record.phase == "examples" and record.extensions == ("python",)
-    assert [claim.category for claim in record.claims] == ["example"]
+    assert [entry.category for entry in record.category_reads] == ["example"]
     record.run(PhaseContext(root=tmp_path, packages=(one,)))
     assert ran == [("packages/one", tmp_path, (), ("--as-livery",))]
     # A scoped run whose change is the package's tests alone runs none;

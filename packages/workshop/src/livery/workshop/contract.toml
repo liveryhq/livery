@@ -91,6 +91,10 @@ types = ["str"]
 doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run of the point when absent"
 values = ["1w", "2w"]
 
+[contract.root.ci."schedule[]".if-changed]
+types = ["bool"]
+doc = "whether the task runs only when the ref's head has moved since the point last reached a verdict there, green or red; false when absent. A dispatch by hand runs regardless."
+
 [contract.root.ci."schedule[]".job]
 types = ["str"]
 doc = "the job of the point the task runs in; the job named after the point when absent"
@@ -497,25 +501,61 @@ doc = "whether the gate point's verdict waits for the job; false when absent"
 types = ["table"]
 doc = "the files the job's entries read: on a pull request under [ci] affected-legs, a change that touches none of them skips the entries; the job always runs when absent"
 
-[contract.extension.ci.jobs."*"."*".inputs.ignores]
-types = ["strs"]
-doc = "files whose change never counts, though a pattern of reads or widens names them; none when absent"
-
 [contract.extension.ci.jobs."*"."*".inputs.on-removal]
 types = ["bool"]
 doc = "whether a deleted or moved file anywhere runs the job's entries; false when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs.reads]
+types = ["list"]
+doc = "the file sets the job's entries read, each naming a category, a channel or a named set"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]"]
+types = ["table"]
+doc = "one set of files the job's entries read: category, channel or set, optionally narrowed by suffixes"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]".category]
+types = ["str"]
+doc = "the category of files read: source, test, prose, site, readme, nav, asset, example, generated, configuration, notes, or one an extension declares"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]".channel]
+types = ["str"]
+doc = "the provenance channel of files read: generated, composed, computed, toolchain, extension-content, contract, yours, or one a rule defines"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]".set]
+types = ["str"]
+doc = "one of the base's named sets: graph, extension-sources, declarations, tasks"
+
+[contract.extension.ci.jobs."*"."*".inputs."reads[]".suffixes]
 types = ["strs"]
-doc = "the files the job's entries read, as patterns relative to the root where ** spans directories"
+doc = "the file suffixes read within the set, each starting with a dot; every file when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs.widen]
 types = ["str"]
 doc = "the job's own further reason to run, a function module:function given the changes; none when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs.widens]
+types = ["list"]
+doc = "file sets the entries do not read whose change runs the job all the same; none when absent"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]"]
+types = ["table"]
+doc = "one set of files whose change widens the job: category, channel or set, optionally narrowed by suffixes"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]".category]
+types = ["str"]
+doc = "the category of files that widen the job"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]".channel]
+types = ["str"]
+doc = "the provenance channel of files that widen the job"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]".set]
+types = ["str"]
+doc = "one of the base's named sets that widens the job: graph, extension-sources, declarations, tasks"
+
+[contract.extension.ci.jobs."*"."*".inputs."widens[]".suffixes]
 types = ["strs"]
-doc = "files the entries do not read whose change runs the job all the same; none when absent"
+doc = "the file suffixes within the widening set, each starting with a dot; every file when absent"
 
 [contract.extension.ci.jobs."*"."*".installs]
 types = ["str"]
@@ -682,26 +722,6 @@ doc = "a step of the phase, by the one-word name its verb gives it; it answers t
 types = ["strs"]
 doc = "the steps this one runs after in a gate, by name; an installed extension's step the workspace does not mount orders nothing; none when absent"
 
-[contract.extension.phases."*"."*".claims]
-types = ["list"]
-doc = "the categories the step judges, each with the rules it leaves out there and the suffixes it reads; when absent, the step's own code decides what it reads"
-
-[contract.extension.phases."*"."*"."claims[]"]
-types = ["table"]
-doc = "one category the step judges, with the rules it leaves out and the suffixes it reads there"
-
-[contract.extension.phases."*"."*"."claims[]".category]
-types = ["str"]
-doc = "the category the step judges: source, test, test-support, configuration, example, or another the base's category tables name"
-
-[contract.extension.phases."*"."*"."claims[]".ignore]
-types = ["strs"]
-doc = "the rule codes the step does not apply in the category, written into the tool's per-file ignores; none when absent"
-
-[contract.extension.phases."*"."*"."claims[]".suffixes]
-types = ["strs"]
-doc = "the file suffixes the step reads in the category, each starting with a dot; every file when absent"
-
 [contract.extension.phases."*"."*".deletes]
 types = ["table"]
 doc = "the steps of the base or of an extension this one requires, in a [for.<target>] table also the target's, that never run for a package whose set holds this one, each <owner>:<phase>.<step> of an installed step that runs once per package, to the reason; none when absent"
@@ -752,11 +772,7 @@ doc = "the fragment's Jinja text, rendered with each package's data"
 
 [contract.extension.phases."*"."*".inputs]
 types = ["table"]
-doc = "the files a workspace step reads, so a run that knows its changes judges it only when one of them changed; when absent, the step narrows by packages alone"
-
-[contract.extension.phases."*"."*".inputs.ignores]
-types = ["strs"]
-doc = "files whose change never counts, though a pattern of reads or widens names them; none when absent"
+doc = "the file sets the step reads and widens on; when absent, the step's own code decides what it reads"
 
 [contract.extension.phases."*"."*".inputs.on-removal]
 types = ["bool"]
@@ -767,16 +783,60 @@ types = ["bool"]
 doc = "whether the step judges each changed file it reads on its own, rather than everything when one changes; true when absent"
 
 [contract.extension.phases."*"."*".inputs.reads]
+types = ["list"]
+doc = "the file sets the step judges, each naming a category, a channel or a named set"
+
+[contract.extension.phases."*"."*".inputs."reads[]"]
+types = ["table"]
+doc = "one set of files the step judges: category, channel or set, optionally narrowed by suffixes and (on a category) ignore rule codes"
+
+[contract.extension.phases."*"."*".inputs."reads[]".category]
+types = ["str"]
+doc = "the category of files judged: source, test, test-support, configuration, example, prose, site, or another table category"
+
+[contract.extension.phases."*"."*".inputs."reads[]".channel]
+types = ["str"]
+doc = "the provenance channel of files judged: generated, composed, computed, toolchain, extension-content, contract, yours, or one a rule defines"
+
+[contract.extension.phases."*"."*".inputs."reads[]".ignore]
 types = ["strs"]
-doc = "the files the step judges, as patterns relative to the root where ** spans directories"
+doc = "the rule codes the step does not apply in this category, written into the tool's per-file ignores; valid on category entries only"
+
+[contract.extension.phases."*"."*".inputs."reads[]".set]
+types = ["str"]
+doc = "one of the base's named sets: graph, extension-sources, declarations, tasks"
+
+[contract.extension.phases."*"."*".inputs."reads[]".suffixes]
+types = ["strs"]
+doc = "the file suffixes the step reads in this set, each starting with a dot; every file when absent"
 
 [contract.extension.phases."*"."*".inputs.widen]
 types = ["str"]
 doc = "the step's own further reason to run over everything, a function module:function given the changes; none when absent"
 
 [contract.extension.phases."*"."*".inputs.widens]
+types = ["list"]
+doc = "file sets the step does not judge whose change runs it over everything it reads; none when absent"
+
+[contract.extension.phases."*"."*".inputs."widens[]"]
+types = ["table"]
+doc = "one set of files whose change widens the step: category, channel or set, optionally narrowed by suffixes"
+
+[contract.extension.phases."*"."*".inputs."widens[]".category]
+types = ["str"]
+doc = "the category of files that widen the step"
+
+[contract.extension.phases."*"."*".inputs."widens[]".channel]
+types = ["str"]
+doc = "the provenance channel of files that widen the step"
+
+[contract.extension.phases."*"."*".inputs."widens[]".set]
+types = ["str"]
+doc = "one of the base's named sets that widens the step: graph, extension-sources, declarations, tasks"
+
+[contract.extension.phases."*"."*".inputs."widens[]".suffixes]
 types = ["strs"]
-doc = "files the step does not judge whose change runs it over everything it reads; none when absent"
+doc = "the file suffixes within the widening set, each starting with a dot; every file when absent"
 
 [contract.extension.phases."*"."*".isolated]
 types = ["bool"]

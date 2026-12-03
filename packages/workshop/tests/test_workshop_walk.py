@@ -10,13 +10,13 @@ import pytest
 
 import workshop_python_steps as fake_steps
 from livery.workshop import _steps
+from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._shard import ONE, Shard
 from livery.workshop._steps import (
     PACKAGE,
     ROOT_UNIT,
-    Claim,
     StepRecord,
     catalogue,
     on_this_shard,
@@ -62,12 +62,17 @@ def test_a_scope_holding_no_package_runs_no_step_that_narrows_by_packages(
     # The refusal that matters most first: an empty scope read as the
     # whole would start every package's suite, and a test that drives
     # the gate would then run the gate inside itself.
-    from livery.workshop._influence import Changes, Inputs
+    from livery.workshop._influence import Changes
 
     root = _repository(tmp_path)
     register_step(StepRecord("whole", "lint", _idle))
     register_step(
-        StepRecord("pages", "lint", _idle, inputs=Inputs(reads=("docs/**/*.md",)))
+        StepRecord(
+            "pages",
+            "lint",
+            _idle,
+            inputs=Inputs(reads=(InputEntry(category="site", suffixes=(".md",)),)),
+        )
     )
     ctx = PhaseContext(
         root=root,
@@ -110,7 +115,10 @@ def test_without_a_git_listing_every_step_reads_files(tmp_path: Path) -> None:
     ctx = PhaseContext(root=tmp_path, packages=())
     assert catalogue(ctx) is None
     record = StepRecord(
-        "acme", "lint", _idle, claims=(Claim("source", suffixes=(".xyz",)),)
+        "acme",
+        "lint",
+        _idle,
+        inputs=Inputs(reads=(InputEntry(category="source", suffixes=(".xyz",)),)),
     )
     assert reads_files(record, ctx)
 
@@ -134,12 +142,18 @@ def test_a_step_whose_claims_reach_nothing_in_scope_is_said_and_not_started(
     ctx = replace(ctx, catalogue=listed)
     register_step(
         StepRecord(
-            "acme-xyz", "lint", _idle, claims=(Claim("source", suffixes=(".xyz",)),)
+            "acme-xyz",
+            "lint",
+            _idle,
+            inputs=Inputs(reads=(InputEntry(category="source", suffixes=(".xyz",)),)),
         )
     )
     register_step(
         StepRecord(
-            "acme-py", "lint", _idle, claims=(Claim("source", suffixes=(".py",)),)
+            "acme-py",
+            "lint",
+            _idle,
+            inputs=Inputs(reads=(InputEntry(category="source", suffixes=(".py",)),)),
         )
     )
     register_step(StepRecord("acme-tree", "lint", _idle))
@@ -157,7 +171,9 @@ def test_a_step_whose_claims_reach_nothing_in_scope_is_said_and_not_started(
             "acme-conf",
             "lint",
             _idle,
-            claims=(Claim("configuration", suffixes=(".py",)),),
+            inputs=Inputs(
+                reads=(InputEntry(category="configuration", suffixes=(".py",)),)
+            ),
         )
     )
     assert reads_files(_steps.step_for("lint.acme-conf"), ctx)
@@ -190,7 +206,7 @@ def test_a_package_step_skips_a_package_with_none_of_its_files(
             body,
             scope=PACKAGE,
             extensions=("python",),
-            claims=(Claim("source", suffixes=(".cpp",)),),
+            inputs=Inputs(reads=(InputEntry(category="source", suffixes=(".cpp",)),)),
         )
     )
     run_step("format.acme-cpp", ctx)
@@ -319,7 +335,9 @@ def test_the_fixers_only_walk_judges_nothing(
             judge,
             fix=fix,
             extension="acme.extension",
-            claims=(Claim("configuration", suffixes=(".py",)),),
+            inputs=Inputs(
+                reads=(InputEntry(category="configuration", suffixes=(".py",)),)
+            ),
         )
     )
     _quality.fix_files((str(root / "tasks.py"),))

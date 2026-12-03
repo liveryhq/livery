@@ -14,7 +14,9 @@ fix = ["clang_format", "-i", "{arguments}", "{paths}"]
 scope = "package"
 extensions = ["cpp"]
 tools = ["clang_format"]
-claims = [
+
+[phases.format.clang-format.inputs]
+reads = [
     { category = "source", suffixes = [".cpp", ".cc", ".cxx", ".c", ".hpp", ".h", ".hxx"] },
     { category = "test", suffixes = [".cpp", ".cc", ".cxx", ".c", ".hpp", ".h", ".hxx"] },
     { category = "test-support", suffixes = [".cpp", ".cc", ".cxx", ".c", ".hpp", ".h", ".hxx"] },

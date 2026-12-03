@@ -163,10 +163,17 @@ def test_runner_terminal_judges_the_root_tasks_file_while_python_is_mounted(
         _steps.restore(_steps.snapshot(initial=True))
         assert "layering.runner-terminal" not in steps_by_name()
         assert register_declared("python", declared.additions)
+        from livery.workshop._influence import InputEntry
+
         step = step_for("layering.runner-terminal")
         assert step.extension == "python"
         assert step.inputs is not None
-        assert step.inputs.reads == ("tasks.py", "packages/**/*.py")
+        assert step.inputs.reads == (
+            InputEntry(category="source", suffixes=(".py",)),
+            InputEntry(category="test", suffixes=(".py",)),
+            InputEntry(category="test-support", suffixes=(".py",)),
+            InputEntry(set="tasks"),
+        )
         whole = PhaseContext(
             root=tmp_path, packages=discover_packages(tmp_path), step=step.name
         )

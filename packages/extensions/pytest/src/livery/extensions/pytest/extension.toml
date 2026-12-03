@@ -17,7 +17,9 @@ isolated = false
 extensions = ["python"]
 tools = ["pytest"]
 flags = ["point", "shard"]
-claims = [
+
+[phases.test.pytest.inputs]
+reads = [
     { category = "test" },
     { category = "test-support" },
     { category = "source", suffixes = [".py", ".pyi"] },
@@ -44,7 +46,9 @@ doc = "run the package's suite across cores; false runs it under -n 0"
 main = "livery.extensions.pytest._steps:judge_examples"
 extensions = ["python"]
 tools = ["pytest"]
-claims = [{ category = "example", suffixes = [".py", ".pyi"] }]
+
+[phases.examples.pytest.inputs]
+reads = [{ category = "example", suffixes = [".py", ".pyi"] }]
 
 # pytest imports the project's environment, so it lives in the venv:
 # pytest 9 for the pytest.toml it reads, and xdist for -n auto.

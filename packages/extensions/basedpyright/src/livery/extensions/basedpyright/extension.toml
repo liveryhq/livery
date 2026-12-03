@@ -13,7 +13,9 @@ api-version = 1
 main = ["basedpyright", "--warnings", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["basedpyright"]
-claims = [
+
+[phases.typecheck.basedpyright.inputs]
+reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },
@@ -38,4 +40,6 @@ main = "livery.extensions.basedpyright._steps:judge_typecomplete"
 enabled = false
 extensions = ["python"]
 tools = ["basedpyright"]
-claims = [{ category = "source", suffixes = [".py", ".pyi"] }]
+
+[phases.typecomplete.basedpyright.inputs]
+reads = [{ category = "source", suffixes = [".py", ".pyi"] }]

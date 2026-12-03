@@ -14,10 +14,10 @@ from collections.abc import Iterator
 
 import pytest
 
+from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
     PACKAGES,
-    Claim,
     StepRecord,
     register_step,
     restore,
@@ -41,10 +41,12 @@ def records() -> tuple[StepRecord, ...]:
             extensions=("python",),
             tools=("fake",),
             extension="fake",
-            claims=(
-                Claim("test"),
-                Claim("test-support"),
-                Claim("source", suffixes=(".py", ".pyi")),
+            inputs=Inputs(
+                reads=(
+                    InputEntry(category="test"),
+                    InputEntry(category="test-support"),
+                    InputEntry(category="source", suffixes=(".py", ".pyi")),
+                )
             ),
         ),
     )

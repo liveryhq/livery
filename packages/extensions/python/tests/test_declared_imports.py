@@ -337,10 +337,16 @@ def test_the_layering_step_refuses_over_the_files_a_run_reaches(
     state = _steps.snapshot()
     try:
         register_declared("python", declared.additions)
+        from livery.workshop._influence import InputEntry
+
         step = step_for("layering.declared-imports")
         assert step.extension == "python"
         assert step.inputs is not None
-        assert step.inputs.reads == ("packages/**/*.py",)
+        assert step.inputs.reads == (
+            InputEntry(category="source", suffixes=(".py",)),
+            InputEntry(category="test", suffixes=(".py",)),
+            InputEntry(category="test-support", suffixes=(".py",)),
+        )
         whole = PhaseContext(
             root=tmp_path, packages=discover_packages(tmp_path), step=step.name
         )

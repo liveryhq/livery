@@ -56,6 +56,8 @@ from livery.workshop._contract import load_contract
 from livery.workshop._shard import ONE, Shard, platform_leg, shard_of
 
 if TYPE_CHECKING:
+    from livery.git import Row
+    from livery.workshop._ci_context import RunContext
     from livery.workshop._influence import Inputs
 
 #: The events a point may run on, in the forges' words.
@@ -339,6 +341,19 @@ DECLARED: tuple[Point, ...] = (
                     " where there is one. The job's profile trace rides the"
                     " state store at its end, which needs the write grant as"
                     " the check legs' puts do."
+                ),
+            ),
+            Job(
+                "suite",
+                matrix="legs",
+                fetch="full",
+                token="job",
+                writes=True,
+                conan_cache=True,
+                note=(
+                    "The scheduled full run of every test across every"
+                    " platform. Skipped by the due job when the head has not"
+                    " moved since the last verdict."
                 ),
             ),
         ),
@@ -1201,6 +1216,9 @@ class Entry:
             for one run a week, ``2w`` for one run every two weeks;
             a run on any other day skips the entry and names the day
             it runs next.
+        if_changed: Whether the entry runs only when the ref's head has
+            moved since the point last reached a verdict there, green or
+            red; false when absent. A dispatch by hand runs regardless.
         once: Whether the entry runs on a matrix job's first leg alone,
             the first runner and the first Python, and on that leg's
             first shard alone; every leg and shard otherwise.
@@ -1223,6 +1241,7 @@ class Entry:
     args: tuple[str, ...] = ()
     source: str = "builtin"
     every: str = ""
+    if_changed: bool = False
     once: bool = False
     last: bool = False
     judges: bool = False
@@ -1231,6 +1250,9 @@ class Entry:
 
 #: The cadences an entry may declare, in days.
 CADENCES = {"1w": 7, "2w": 14}
+
+#: The verdicts that count as a finished run for ``if-changed``.
+VERDICTS = frozenset({"green", "red"})
 
 today: Callable[[], date] = date.today
 """The day a run judges a cadence on, UTC as the runners keep it.
@@ -1259,6 +1281,188 @@ def due(every: str, on: date) -> tuple[bool, date]:
     if following.isocalendar().week % 2 != 0:
         following += timedelta(days=7)
     return False, following
+
+
+def _row_matches_point(data: Mapping[str, Any], point: str) -> bool:
+    """Whether a metrics row *data* belongs to *point*."""
+    trigger = str(data.get("trigger") or "")
+    if trigger:
+        return trigger == point
+    jobs = data.get("jobs")
+    if isinstance(jobs, Mapping):
+        return any(
+            name == point or name.startswith(f"{point} (") or name.startswith("suite")
+            for name in jobs
+        )
+    return False
+
+
+def last_verdict_sha(
+    root: Path,
+    *,
+    point: str,
+    ref: str = "",
+    rows: Sequence[Row] | None = None,
+) -> tuple[str, str, str]:
+    """The commit SHA, verdict and run id of *point*'s latest finished row on *ref*.
+
+    A finished row carries ``verdict`` in `VERDICTS` (``green`` or ``red``).
+    A cancelled or incomplete row has no verdict and is skipped. Returns
+    ``("", "", "")`` when no finished row exists or the store cannot be read.
+    """
+    from livery import git
+    from livery.workshop._metrics import SERIES as METRICS
+
+    if rows is None:
+        try:
+            found = METRICS.rows(state_store(root))
+        except git.GitError:
+            return "", "", ""
+        if found.failed:
+            return "", "", ""
+        rows = found.rows
+    for row in rows:
+        data = row.data
+        if not _row_matches_point(data, point):
+            continue
+        row_ref = str(data.get("ref") or "")
+        if ref and row_ref and row_ref != ref:
+            continue
+        verdict = str(data.get("verdict") or "")
+        if verdict not in VERDICTS:
+            continue
+        return (
+            str(data.get("sha") or ""),
+            verdict,
+            str(data.get("run") or ""),
+        )
+    return "", "", ""
+
+
+def _safe_head_sha(root: Path) -> str:
+    """HEAD's commit SHA, or ``""`` outside a git checkout."""
+    from livery import git
+
+    try:
+        return git.head_sha(root)
+    except git.GitError:
+        return ""
+
+
+def entry_due(
+    root: Path,
+    entry: Entry,
+    *,
+    point: str,
+    on: date | None = None,
+    run: RunContext | None = None,
+    head_sha: str | None = None,
+    last_verdict: tuple[str, str, str] | None = None,
+) -> tuple[bool, str]:
+    """Whether *entry* is due to run now, and the reason when skipped.
+
+    A dispatch by hand (``workflow_dispatch``) is always due. Otherwise
+    ``every`` checks the day (`due`) and ``if_changed`` checks whether
+    ``HEAD`` has moved since *point* last reached a verdict (`VERDICTS`)
+    on the run's ref.
+    """
+    if run is not None and run.event == "workflow_dispatch":
+        return True, ""
+    if entry.every:
+        is_due, when = due(entry.every, on or today())
+        if not is_due:
+            return (
+                False,
+                f"runs every {entry.every}; next on {when:%Y-%m-%d}, skipped",
+            )
+    if entry.if_changed:
+        sha = _safe_head_sha(root) if head_sha is None else head_sha
+        if sha:
+            if last_verdict is None:
+                ref = run.ref if run is not None else ""
+                last_verdict = last_verdict_sha(root, point=point, ref=ref)
+            last_sha, verdict, run_id = last_verdict
+            if last_sha and last_sha == sha:
+                return (
+                    False,
+                    f"head {sha[:12]} has not moved since run {run_id}"
+                    f" ({verdict}); skipped",
+                )
+    return True, ""
+
+
+def due_jobs(
+    root: Path,
+    point: str,
+    *,
+    only: str = "",
+    on: date | None = None,
+    run: RunContext | None = None,
+    output: Path | None = None,
+) -> dict[str, bool]:
+    """Which jobs of *point* have a due task; prints reasons and writes *output*.
+
+    Used by a scheduled workflow's first job (``fm ci.due``) so a job with
+    no due task never starts a runner. Every entry other than `RECORD_TASK`
+    is judged with `entry_due` (and `--only` when given). When *output* is
+    given, writes ``<job>=true`` or ``<job>=false`` lines for GitHub / Gitea
+    job outputs.
+    """
+    current = run_context() if run is None else run
+    asked = asked_tasks(root, point, only)
+    day = on or today()
+    jobs = jobs_of(root, point)
+    job_entries = {
+        job: tuple(
+            entry
+            for entry in entries_for(root, point, job)
+            if entry.task != RECORD_TASK
+        )
+        for job in jobs
+    }
+    needs_head = (current is None or current.event != "workflow_dispatch") and any(
+        entry.if_changed for entries in job_entries.values() for entry in entries
+    )
+    head_sha = _safe_head_sha(root) if needs_head else ""
+    ref = current.ref if current is not None else ""
+    last_verdict = (
+        last_verdict_sha(root, point=point, ref=ref) if needs_head else ("", "", "")
+    )
+    result: dict[str, bool] = {}
+    for job, entries in job_entries.items():
+        due_tasks: list[str] = []
+        for entry in entries:
+            if asked and entry.task not in asked:
+                print(
+                    f"  {point}/{job}: {entry.task} ({entry.source}) is not"
+                    " among the tasks this dispatch asked for; skipped"
+                )
+                continue
+            is_due, why = entry_due(
+                root,
+                entry,
+                point=point,
+                on=day,
+                run=current,
+                head_sha=head_sha,
+                last_verdict=last_verdict,
+            )
+            if not is_due:
+                print(f"  {point}/{job}: {entry.task} ({entry.source}) {why}")
+                continue
+            due_tasks.append(entry.task)
+        result[job] = bool(due_tasks)
+        if due_tasks:
+            print(f"  {point}/{job}: due ({', '.join(due_tasks)})")
+        else:
+            print(f"  {point}/{job}: no task due; job skipped")
+    if output is not None:
+        lines = "".join(
+            f"{job}={'true' if flag else 'false'}\n" for job, flag in result.items()
+        )
+        with output.open("a", encoding="utf-8") as handle:
+            handle.write(lines)
+    return result
 
 
 #: The task that collects the run's rows in the verdict job: the
@@ -1343,8 +1547,9 @@ BUILTIN: tuple[Entry, ...] = (
     # mend is still red), then the whole check with the tests that
     # declare the nightly point selected in, on every python of the
     # matrix.
-    Entry("nightly", "nightly", "doctor", ("--fix",)),
-    Entry("nightly", "nightly", "check"),
+    Entry("nightly", "nightly", "doctor", ("--fix",), if_changed=True),
+    Entry("nightly", "nightly", "check", if_changed=True),
+    Entry("nightly", "suite", "check", sharded=True, if_changed=True),
     # The wave, at the squash the dispatch names: the publish that cuts
     # the receipts. The verb decides for itself what the ref holds, and
     # whether a job of the run already built its wheels.
@@ -1383,6 +1588,7 @@ def declared(root: Path) -> tuple[Entry, ...]:
         # cadence to one of `CADENCES`.
         args = item.get("args", [])
         every = str(item.get("every", ""))
+        if_changed = bool(item.get("if-changed", False))
         once = bool(item.get("once", False))
         entries.append(
             Entry(
@@ -1392,6 +1598,7 @@ def declared(root: Path) -> tuple[Entry, ...]:
                 tuple(args),
                 source="workshop.toml",
                 every=every,
+                if_changed=if_changed,
                 once=once,
             )
         )
@@ -2050,6 +2257,16 @@ def run_point(
             env[DROP] = str(drop)
         red: list[str] = []
         failed = False
+        needs_head = (run is None or run.event != "workflow_dispatch") and any(
+            entry.if_changed for entry in entries
+        )
+        head_sha = _safe_head_sha(root) if needs_head else ""
+        ref = run.ref if run is not None else ""
+        last_verdict = (
+            last_verdict_sha(root, point=resolved, ref=ref)
+            if needs_head
+            else ("", "", "")
+        )
         try:
             for entry in entries:
                 if asked and entry.task not in asked:
@@ -2079,14 +2296,17 @@ def run_point(
                             " skipped"
                         )
                         continue
-                if entry.every:
-                    is_due, when = due(entry.every, today())
-                    if not is_due:
-                        print(
-                            f"  {resolved}/{job}: {entry.task} ({entry.source}) runs"
-                            f" every {entry.every}; next on {when:%Y-%m-%d}, skipped"
-                        )
-                        continue
+                is_due, why = entry_due(
+                    root,
+                    entry,
+                    point=resolved,
+                    run=run,
+                    head_sha=head_sha,
+                    last_verdict=last_verdict,
+                )
+                if not is_due:
+                    print(f"  {resolved}/{job}: {entry.task} ({entry.source}) {why}")
+                    continue
                 argv = [prog]
                 if drop is not None:
                     argv.append(f"--profile={trace_file(entry.task)}")

@@ -53,7 +53,9 @@ scope = "package"
 extensions = ["cmake"]
 tests-only = true
 after = ["build.compile"]
-claims = [{ category = "test" }, { category = "source" }]
+
+[phases.test.ctest.inputs]
+reads = [{ category = "test" }, { category = "source" }]
 
 # While coverage is listed, this extension measures every native suite
 # for it: the gate build includes coverage.cmake, each ctest run is read

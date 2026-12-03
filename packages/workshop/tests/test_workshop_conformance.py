@@ -12,11 +12,11 @@ import pytest
 import livery.workshop.testing
 from livery.workshop import _categories, _steps
 from livery.workshop._fragments import Fragment, package_fragment
+from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
     PACKAGE,
-    Claim,
     StepRecord,
     register_step,
     step_for,
@@ -293,22 +293,41 @@ def test_a_claim_on_an_unknown_category_or_a_bare_suffix_breaks_the_clause(
     declaration = package / "extension.toml"
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_claims._steps:judged"\n'
-        'claims = [{ category = "sources", suffixes = ["py"] }]\n'
+        'inputs = { reads = [{ category = "sources", suffixes = ["py"] }] }\n'
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    clause = "claims-name-categories"
-    assert _names(Subject("acme_kit_claims"), clause) == [
-        "claims-name-categories: phases.lint.acme.claims: names the category"
-        " 'sources', which the workshop does not know; did you mean 'source'?;"
-        " the step claims no file of it",
-        "claims-name-categories: phases.lint.acme.claims: names the suffix 'py';"
-        " a suffix starts with a dot, '.py'",
-    ]
+    # Declaration load refuses an unknown category at mount time.
+    refused = _names(Subject("acme_kit_claims"), "declaration-validates")
+    assert len(refused) == 1
+    assert "names unknown category 'sources'" in refused[0]
     declaration.write_text(
         '[phases.lint.acme]\nmain = "acme_kit_claims._steps:judged"\n'
-        'claims = [{ category = "source", suffixes = [".py"] }]\n'
+        'inputs = { reads = [{ category = "source", suffixes = [".py"] }] }\n'
     )
-    assert _names(Subject("acme_kit_claims"), clause) == []
+    assert _names(Subject("acme_kit_claims"), "declaration-validates") == []
+    # A step record built in code with an unknown category or bare suffix
+    # breaks the claims-name-categories clause.
+    clause = "claims-name-categories"
+    bad = StepRecord(
+        "acme",
+        "lint",
+        _idle,
+        inputs=Inputs(reads=(InputEntry(category="sources", suffixes=("py",)),)),
+    )
+    assert _names(Subject("acme_kit_claims", steps=(bad,)), clause) == [
+        "claims-name-categories: phases.lint.acme.inputs.reads: names the category"
+        " 'sources', which the workshop does not know; did you mean 'source'?;"
+        " the step claims no file of it",
+        "claims-name-categories: phases.lint.acme.inputs.reads: names the suffix 'py';"
+        " a suffix starts with a dot, '.py'",
+    ]
+    good = StepRecord(
+        "acme",
+        "lint",
+        _idle,
+        inputs=Inputs(reads=(InputEntry(category="source", suffixes=(".py",)),)),
+    )
+    assert _names(Subject("acme_kit_claims", steps=(good,)), clause) == []
 
 
 def _words_subject(
@@ -773,6 +792,7 @@ def test_a_withdrawn_steps_file_kept_unedited_or_removed_edited_breaks_contract_
 
 def _walkers() -> Subject:
     """An extension with a step that fixes and one that judges, both reading python."""
+    py_sources = Inputs(reads=(InputEntry(category="source", suffixes=(".py",)),))
     register_step(
         StepRecord(
             "acme-fixer",
@@ -780,7 +800,7 @@ def _walkers() -> Subject:
             _idle,
             fix=_idle,
             extension=EXTENSION,
-            claims=(Claim("source", suffixes=(".py",)),),
+            inputs=py_sources,
         )
     )
     register_step(
@@ -791,7 +811,7 @@ def _walkers() -> Subject:
             scope=PACKAGE,
             extensions=("python",),
             extension=EXTENSION,
-            claims=(Claim("source", suffixes=(".py",)),),
+            inputs=py_sources,
         )
     )
     steps = (step_for("format.acme-fixer"), step_for("lint.acme-judge"))

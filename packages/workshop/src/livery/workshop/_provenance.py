@@ -386,13 +386,21 @@ def _rule_toolchain(
     root: Path, relative: Path, emitted: frozenset[str] | None
 ) -> Provenance | None:
     del root, emitted
-    if relative.as_posix() != "uv.lock":
-        return None
-    return Provenance(
-        "toolchain",
-        "uv's lockfile",
-        "`uv lock` (or the update wave); never by hand",
-    )
+    posix = relative.as_posix()
+    if posix == "uv.lock":
+        return Provenance(
+            "toolchain",
+            "uv's lockfile",
+            "`uv lock` (or the update wave); never by hand",
+        )
+    if posix == "toolroom.lock":
+        prog = footman.prog()
+        return Provenance(
+            "toolchain",
+            "toolroom's lockfile",
+            f"`{prog} tools.lock` (or `toolroom.refresh`); never by hand",
+        )
+    return None
 
 
 def _rule_member(
@@ -425,7 +433,7 @@ def _rule_member(
         )
     if "/content/" in rest:
         return Provenance(
-            "extension content",
+            "extension-content",
             f"{member.as_posix()}: what this extension ships; the"
             " provenance lint keeps its header",
             f"edit directly here; `{prog} sync` delivers it",
@@ -509,20 +517,126 @@ def explain(
         print(line)
 
 
+def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
+    """Classify the channel of every path in *paths*, caching shared scans once.
+
+    Equivalent to calling `classify` for each path, without repeating the
+    workspace's emitted, shipped-fragment, computed-fragment and rendered
+    lookups per path. Any extension-registered channel rule beyond the base
+    ladder is still consulted through `channel_of`.
+    """
+    from livery.workshop._categories import channel_rules
+    from livery.workshop._extensions import declaration
+    from livery.workshop._fragment_engine import PACKAGE_PREFIX, local_receipts
+    from livery.workshop._fragments import package_files as rendered_package_files
+    from livery.workshop._packages import member_depth
+    from livery.workshop._seeds import PROJECT_SEEDS
+    from livery.workshop._shipped_files import delivery_order, shipped
+
+    if not paths:
+        return {}
+    has_contract = (root / "workshop.toml").is_file()
+    emitted = emitted_paths(root) if has_contract else frozenset()
+    if any(rule.extension != "livery.workshop" for rule in channel_rules()):
+        return {
+            path: classify(root, Path(path), emitted=emitted).channel for path in paths
+        }
+    fragments, _ = shipped(root) if has_contract else ((), ())
+    frag_targets = frozenset(fragment.target for fragment in fragments)
+    order = delivery_order(root) if has_contract else ()
+    comp_frags = tuple(
+        fragment
+        for extension in order
+        if extension != SELF and (decl := declaration(extension)) is not None
+        for fragment in decl.fragments
+    )
+    receipts = local_receipts(root)
+    pkg_rendered = rendered_package_files()
+    result: dict[str, str] = {}
+    for path in paths:
+        relative = Path(path)
+        parts = relative.parts
+        if parts and parts[0] == ".workshop":
+            result[path] = (
+                "extension fragment"
+                if parts[1:2] == ("fragments",)
+                else "checkout state"
+            )
+            continue
+        matched_computed: str | None = None
+        for fragment in comp_frags:
+            target = fragment.target
+            if path == target or (target.endswith("/") and path.startswith(target)):
+                if not fragment.local:
+                    matched_computed = "computed"
+                else:
+                    ancestors = [
+                        path,
+                        *(parent.as_posix() for parent in relative.parents),
+                    ]
+                    matched_computed = (
+                        "materialised"
+                        if any(candidate in receipts for candidate in ancestors)
+                        else "yours"
+                    )
+                break
+        if matched_computed is not None:
+            result[path] = matched_computed
+            continue
+        if path in emitted:
+            result[path] = "generated"
+            continue
+        depth = member_depth(root, relative)
+        inner = PACKAGE_PREFIX + Path(*parts[depth:]).as_posix() if depth else ""
+        if path in frag_targets or (inner and inner in frag_targets):
+            result[path] = "composed"
+            continue
+        if path in PROJECT_SEEDS:
+            result[path] = "seed"
+            continue
+        if path == ".workshop-rendered":
+            result[path] = "receipts"
+            continue
+        if relative.name == "workshop.toml":
+            result[path] = "contract"
+            continue
+        if path == ".repo.env":
+            result[path] = "environment"
+            continue
+        if path in ("uv.lock", "toolroom.lock"):
+            result[path] = "toolchain"
+            continue
+        if depth:
+            rest = Path(*parts[depth:]).as_posix()
+            if rest == ".workshop-rendered":
+                result[path] = "receipts"
+            elif rest in pkg_rendered:
+                result[path] = "rendered"
+            elif "/content/" in rest:
+                result[path] = "extension-content"
+            else:
+                result[path] = "yours"
+            continue
+        result[path] = "yours"
+    return result
+
+
 def describe(root: Path, relative: Path) -> list[str]:
-    """The lines ``fm explain`` prints for *relative*: category, channel, claims.
+    """The lines ``fm explain`` prints for *relative*: category, channel, sets, readers.
 
     A file is claimed by each step that reads it and each CI job whose
     declared inputs read it, the job as ``<point>/<job>``. A contract
     also names the schema it is judged by, with the owners whose keys
     the schema holds.
     """
+    from livery.workshop._influence import sets_of
     from livery.workshop._packages import discover_packages
     from livery.workshop._points import jobs_reading
 
     packages = discover_packages(root) if (root / "packages").is_dir() else ()
-    unit, inside = unit_of(root, packages, relative.as_posix())
-    lines = [f"  {relative.as_posix()}"]
+    posix = relative.as_posix()
+    unit, inside = unit_of(root, packages, posix)
+    lines = [f"  {posix}"]
     if unit is not None:
         category = category_of(unit, inside)
         lines.append(f"    category: {category.name} ({category.supplier})")
@@ -530,12 +644,19 @@ def describe(root: Path, relative: Path) -> list[str]:
     answer = found.provenance if found is not None else classify(root, relative)
     supplier = found.supplier if found is not None else "livery.workshop"
     lines.append(f"    channel: {answer.channel} ({supplier})")
+    named = sorted(sets_of(root, posix, packages=packages))
+    if named:
+        lines.append(f"    sets: {', '.join(named)}")
     lines.append(f"    source: {answer.source}")
     lines.append(f"    edit: {answer.edit}")
-    from livery.workshop._steps import claimants
+    from livery.workshop._steps import claimants, readers_of
 
     claims = list(claimants(unit, inside)) if unit is not None else []
-    claims.extend(jobs_reading(root, relative.as_posix()))
+    for step_name in readers_of(root, posix):
+        if step_name not in claims:
+            claims.append(step_name)
+    claims.sort()
+    claims.extend(jobs_reading(root, posix))
     if claims:
         lines.append(f"    claimed by: {', '.join(claims)}")
     from livery.workshop._schema import judged_by

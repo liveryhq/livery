@@ -75,9 +75,9 @@ def test_an_unknown_key_in_extension_toml_refuses_naming_the_file_and_the_neares
         "  [extension] has no key 'levels': it takes api-version, description,"
         " dormant-until, plugin, requires"
     )
-    refused = _refusal(package, STEP + "claim = []\n")
-    assert "[phases.lint.acme] has no key 'claim'" in refused
-    assert "did you mean 'claims'?" in refused
+    refused = _refusal(package, STEP + "input = {}\n")
+    assert "[phases.lint.acme] has no key 'input'" in refused
+    assert "did you mean 'inputs'?" in refused
 
 
 def test_the_old_tools_table_in_extension_toml_refuses_naming_toolroom(
@@ -186,8 +186,11 @@ def test_a_claim_without_a_category_and_a_fragment_off_its_shape_refuse(
     package: Path,
 ) -> None:
     where = package / "extension.toml"
-    assert _refusal(package, STEP + 'claims = [{ suffixes = [".py"] }]\n') == (
-        f"{where}: phases.lint.acme.claims[0] names no category: a claim has one"
+    assert _refusal(
+        package, STEP + 'inputs = { reads = [{ suffixes = [".py"] }] }\n'
+    ) == (
+        f"{where}: phases.lint.acme.inputs.reads[0] names none of category,"
+        " channel or set: name exactly one"
     )
     assert "is a package file's fragment" in _refusal(
         package,
@@ -327,7 +330,7 @@ def test_a_step_in_code_says_what_its_code_does(package: Path) -> None:
     (record,) = _declare(package, STEP).additions.steps
     assert (record.narrowing, record.arguments) == ("packages", False)
     (record,) = _declare(
-        package, STEP + 'inputs = { reads = ["docs/**/*.md"] }\n'
+        package, STEP + 'inputs = { reads = [{ category = "prose" }] }\n'
     ).additions.steps
     assert (record.narrowing, record.arguments) == ("none", False)
     (record,) = _declare(
@@ -436,10 +439,10 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         STEP + 'fix = "acme_declared._steps:mend"\n'
         'scope = "workspace"\nextensions = ["acme-kind"]\ntools = ["acme"]\n'
         'after = ["lint.other"]\ntests-only = true\nflags = ["point"]\n'
-        'claims = [{ category = "source", ignore = ["X1"], suffixes = [".py"] }]\n'
-        'inputs = { reads = ["docs/**/*.md"], widens = ["mkdocs.yml"],'
+        'inputs = { reads = [{ category = "source", ignore = ["X1"],'
+        ' suffixes = [".py"] }], widens = [{ set = "graph" }],'
         ' on-removal = true, widen = "acme_declared._steps:mend",'
-        ' ignores = ["docs/README.md"], per-file = false }\n'
+        " per-file = false }\n"
         'enabled = false\nreads = ["wheel"]\n'
         'replaces = { "acme.base:lint.acme" = "it reads faster" }\n'
         'deletes = { "python:test.python" = "it reads nothing" }\n'
@@ -470,7 +473,7 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         True,
         ("point",),
     )
-    assert [(c.category, c.ignore, c.suffixes) for c in record.claims] == [
+    assert [(c.category, c.ignore, c.suffixes) for c in record.category_reads] == [
         ("source", ("X1",), (".py",))
     ]
     assert record.inputs is not None and record.inputs.per_file is False
@@ -496,9 +499,9 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         (("acme.base:lint.acme", "it reads faster"),),
         (("python:test.python", "it reads nothing"),),
     )
-    # A step in code with inputs is selected by them and judges the
-    # whole; one that names tools takes the words after --.
-    assert (record.narrowing, record.arguments) == ("none", True)
+    # A step in code targeting extensions narrows by packages; one that names
+    # tools takes the words after --.
+    assert (record.narrowing, record.arguments) == ("packages", True)
 
 
 def test_a_package_level_phases_steps_read_as_any_step_and_run_per_package(
@@ -556,6 +559,8 @@ def test_a_package_level_phases_steps_read_as_any_step_and_run_per_package(
 def test_a_steps_inputs_name_their_reads_and_a_widen_that_resolves(
     package: Path,
 ) -> None:
+    from livery.workshop._influence import InputEntry
+
     where = package / "extension.toml"
     assert _refusal(package, STEP + "inputs = { on-removal = true }\n") == (
         f"{where}: phases.lint.acme.inputs names no reads: inputs name the files"
@@ -563,23 +568,22 @@ def test_a_steps_inputs_name_their_reads_and_a_widen_that_resolves(
     )
     assert "names gone, which acme_declared._steps does not define" in _refusal(
         package,
-        STEP
-        + 'inputs = { reads = ["**/*.md"], widen = "acme_declared._steps:gone" }\n',
+        STEP + 'inputs = { reads = [{ category = "prose" }],'
+        ' widen = "acme_declared._steps:gone" }\n',
     )
     found = _declare(
         package,
-        STEP + 'inputs = { reads = ["docs/**/*.md"], widens = ["mkdocs.yml"],'
-        ' on-removal = true, widen = "acme_declared._steps:mend",'
-        ' ignores = ["docs/README.md"] }\n',
+        STEP + 'inputs = { reads = [{ category = "prose" }],'
+        ' widens = [{ set = "graph" }],'
+        ' on-removal = true, widen = "acme_declared._steps:mend" }\n',
     )
     (record,) = found.additions.steps
     assert record.inputs is not None
-    assert record.inputs.reads == ("docs/**/*.md",)
-    assert record.inputs.widens == ("mkdocs.yml",)
+    assert record.inputs.reads == (InputEntry(category="prose"),)
+    assert record.inputs.widens == (InputEntry(set="graph"),)
     assert record.inputs.on_removal is True
     assert record.inputs.per_file is True
     assert str(record.inputs.widen) == "acme_declared._steps:mend"
-    assert record.inputs.ignores == ("docs/README.md",)
 
 
 def test_a_query_combines_by_a_rule_or_a_reference_that_resolves(
@@ -667,15 +671,17 @@ def test_an_unknown_key_or_a_grant_in_a_job_table_refuses_naming_the_file(
 
 
 def test_a_jobs_inputs_name_their_reads(package: Path) -> None:
+    from livery.workshop._influence import InputEntry
+
     where = package / "extension.toml"
     assert _refusal(package, JOB + "inputs = { on-removal = true }\n") == (
         f"{where}: ci.jobs.gate.prose.inputs names no reads: inputs name the"
         " files it reads"
     )
-    found = _declare(package, JOB + 'inputs = { reads = ["docs/**"] }\n')
+    found = _declare(package, JOB + 'inputs = { reads = [{ category = "prose" }] }\n')
     (prose,) = found.additions.jobs
     assert prose.job.inputs is not None
-    assert prose.job.inputs.reads == ("docs/**",)
+    assert prose.job.inputs.reads == (InputEntry(category="prose"),)
 
 
 def test_a_jobs_functions_resolve_against_the_extensions_sources(
@@ -793,7 +799,8 @@ def test_a_declaration_reads_into_records_named_for_the_extension(
         + STEP
         + 'fix = "acme_declared._steps:mend"\n'
         'extensions = ["python"]\ntools = ["acme"]\n'
-        'claims = [{ category = "source", ignore = ["X1"], suffixes = [".py"] }]\n'
+        'inputs = { reads = [{ category = "source", ignore = ["X1"],'
+        ' suffixes = [".py"] }] }\n'
         "[phases.lint.acme.options.strict]\n"
         'type = "bool"\ndefault = false\ndoc = "refuses warnings too"\n'
         '[phases.lint.acme.fragments.".acme"]\nextensions = ["cpp", "cmake"]\n'
@@ -812,7 +819,7 @@ def test_a_declaration_reads_into_records_named_for_the_extension(
         "acme_declared._steps:judge",
         "acme_declared._steps:mend",
     )
-    assert [(c.category, c.ignore, c.suffixes) for c in record.claims] == [
+    assert [(c.category, c.ignore, c.suffixes) for c in record.category_reads] == [
         ("source", ("X1",), (".py",))
     ]
     assert [(o.name, o.kind, o.default) for o in record.options] == [

@@ -192,12 +192,19 @@ def test_the_python_extension_declares_the_step_and_the_mount_registers_it() -> 
         "layering.runner-terminal",
         "layering.declared-imports",
     }
+    from livery.workshop._influence import InputEntry
+
     step = layering["layering.private-reaches"]
     assert step.fix is None
     # The step reaches the files the base's layering steps reach.
     assert step.inputs is not None
-    assert step.inputs.reads == ("tasks.py", "packages/**/*.py")
-    assert step.inputs.widen is not None
+    assert step.inputs.reads == (
+        InputEntry(category="source", suffixes=(".py",)),
+        InputEntry(category="test", suffixes=(".py",)),
+        InputEntry(category="test-support", suffixes=(".py",)),
+        InputEntry(set="tasks"),
+    )
+    assert step.inputs.widens == (InputEntry(set="graph"),)
     state = _steps.snapshot()
     try:
         # An extension's workspace-level step registers at

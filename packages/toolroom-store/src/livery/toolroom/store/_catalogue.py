@@ -18,7 +18,8 @@ Reach for [livery.toolroom.store.Catalogue.of_records][] and
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+import re
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from livery.strongroom import (
     FolderSource,
     HttpSource,
     LockTimeout,
+    MissingObject,
     Source,
     StoreError,
     Tree,
@@ -142,12 +144,22 @@ class Catalogue:
             return held
         if self._store is None:  # pragma: no cover - records fill every deployment
             raise CatalogueError(f"{name} {version} {host}: no deployment was read")
+        tools = self.tools
+        retry_http = isinstance(tools, _LazyTools) and tools.retry_http
+        skips = tools.skips if isinstance(tools, _LazyTools) else []
         try:
-            data = json.loads(self._store.fetch(digest).read_bytes())
+            raw = _read_object(self._store, digest, retry_http=retry_http, skips=skips)
+            data = json.loads(raw)
         except Exception as error:
+            if (
+                isinstance(error, MissingObject)
+                and isinstance(tools, _LazyTools)
+                and tools.refresh(name)
+            ):
+                return self.deployment(name, version, host)
             raise CatalogueError(
-                f"{name} {version} {host}: the deployment {digest} cannot be read:"
-                f" {error}"
+                f"{name} {version} {host}: the deployment {digest} cannot be read"
+                f"{_hint(error)}: {error}"
             ) from error
         found = Deployment.from_json(data, where=f"{name} {version} {host}")
         self._deployments[(name, version, host)] = found
@@ -242,39 +254,100 @@ class Catalogue:
                 refuses when its tool is asked for.
         """
         pointer = _read_pointer(source)
-        entries: dict[str, dict[str, Any]] = {}
-        for name, entry in sorted(pointer["tools"].items()):
-            if not isinstance(entry, dict) or not isinstance(entry.get("tree"), str):
-                raise CatalogueError(
-                    f"{source}: the pointer's entry for {name} is not one"
-                )
-            entries[str(name)] = entry
-        store = home.open_store(sources=(_source_of(source),), offline=offline)
-        return cls(_LazyTools(store, entries, source), {}, store)
+        entries = _parse_pointer_entries(source, pointer)
+        tier = _source_of(source)
+        skips: list[str] = []
+        store = home.open_store(sources=(tier,), offline=offline, progress=skips.append)
+        return cls(
+            _LazyTools(
+                store,
+                entries,
+                source,
+                retry_http=isinstance(tier, HttpSource),
+                skips=skips,
+            ),
+            {},
+            store,
+        )
 
 
 class _LazyTools(Mapping[str, Listed]):
     """The pointer's tools, each listed from its tree on first access."""
 
     def __init__(
-        self, store: ObjectStore, entries: dict[str, dict[str, Any]], source: str
+        self,
+        store: ObjectStore,
+        entries: dict[str, dict[str, Any]],
+        source: str,
+        *,
+        retry_http: bool = False,
+        skips: list[str] | None = None,
     ) -> None:
         self._store = store
         self._entries = entries
         self._source = source
+        self.retry_http = retry_http
+        self.skips = skips if skips is not None else []
         self._read: dict[str, Listed] = {}
         self._members: dict[str, dict[str, Any]] = {}
+        self._refreshed: set[str] = set()
+
+    def refresh(self, name: str) -> bool:
+        """Re-read the pointer once if *name*'s tree moved at the source."""
+        if name in self._refreshed:
+            return False
+        self._refreshed.add(name)
+        try:
+            fresh = _parse_pointer_entries(self._source, _read_pointer(self._source))
+        except CatalogueError:
+            return False
+        if fresh.get(name, {}).get("tree") == self._entries.get(name, {}).get("tree"):
+            return False
+        self._entries = fresh
+        self._read.pop(name, None)
+        self._members.pop(name, None)
+        return True
+
+    def _refresh_members(self, name: str) -> dict[str, Any] | None:
+        if not self.refresh(name):
+            return None
+        self._load(name)
+        return self._members.get(name)
+
+    def _load(self, name: str) -> Listed:
+        entry = self._entries[name]
+        where = f"{self._source} {name}"
+        digest = Digest.parse(entry["tree"])
+        try:
+            tree = _tree(
+                self._store,
+                digest,
+                where=where,
+                retry_http=self.retry_http,
+                skips=self.skips,
+            )
+            _root(self._store, name, digest, self._source)
+            self._members[name] = {member.name: member for member in tree.entries}
+            held = _listed(
+                self._store,
+                name,
+                tree,
+                where=where,
+                retry_http=self.retry_http,
+                skips=self.skips,
+                refresh=lambda: self._refresh_members(name),
+            )
+        except CatalogueError as error:
+            if isinstance(error.__cause__, MissingObject) and self.refresh(name):
+                return self._load(name)
+            raise
+        self._read[name] = held
+        return held
 
     def __getitem__(self, name: str) -> Listed:
         held = self._read.get(name)
         if held is None:
-            entry = self._entries[name]
-            where = f"{self._source} {name}"
-            digest = Digest.parse(entry["tree"])
-            tree = _tree(self._store, digest, where=where)
-            _root(self._store, name, digest, self._source)
-            self._members[name] = {member.name: member for member in tree.entries}
-            held = self._read[name] = _listed(self._store, name, tree, where=where)
+            held = self._load(name)
         return held
 
     def observation(self, name: str, version: str) -> Observation:
@@ -294,19 +367,47 @@ class _LazyTools(Mapping[str, Listed]):
         member = self._members[name].get(version)
         if not isinstance(member, Entry):
             raise CatalogueError(f"{where}: the tree has no entry for {version}")
-        parts = {
-            p.name: p for p in _tree(self._store, member.digest, where=where).entries
-        }
+        try:
+            parts = {
+                p.name: p
+                for p in _tree(
+                    self._store,
+                    member.digest,
+                    where=where,
+                    retry_http=self.retry_http,
+                    skips=self.skips,
+                ).entries
+            }
+        except CatalogueError as error:
+            if isinstance(error.__cause__, MissingObject) and self.refresh(name):
+                return self.observation(name, version)
+            raise
         seen = parts.get("observation")
         surface = parts.get("surface")
         if not isinstance(seen, Entry) or not isinstance(surface, Entry):
             raise CatalogueError(f"{where}: the version was never read")
         try:
-            about = json.loads(self._store.fetch(seen.digest).read_bytes())
-            verbs = json.loads(self._store.fetch(surface.digest).read_bytes())
+            about = json.loads(
+                _read_object(
+                    self._store,
+                    seen.digest,
+                    retry_http=self.retry_http,
+                    skips=self.skips,
+                )
+            )
+            verbs = json.loads(
+                _read_object(
+                    self._store,
+                    surface.digest,
+                    retry_http=self.retry_http,
+                    skips=self.skips,
+                )
+            )
         except Exception as error:
+            if isinstance(error, MissingObject) and self.refresh(name):
+                return self.observation(name, version)
             raise CatalogueError(
-                f"{where}: the surface cannot be read: {error}"
+                f"{where}: the surface cannot be read{_hint(error)}: {error}"
             ) from error
         if not isinstance(about, dict) or not isinstance(verbs, dict):
             raise CatalogueError(f"{where}: the surface is not one")
@@ -342,11 +443,18 @@ class _LazyHosts(Mapping[str, Mapping[str, Digest]]):
         members: dict[str, Any],
         versions: tuple[str, ...],
         where: str,
+        *,
+        retry_http: bool,
+        skips: list[str],
+        refresh: Callable[[], dict[str, Any] | None],
     ) -> None:
         self._store = store
         self._members = members
         self._versions = versions
         self._where = where
+        self._retry_http = retry_http
+        self._skips = skips
+        self._refresh = refresh
         self._read: dict[str, dict[str, Digest]] = {}
 
     def __getitem__(self, version: str) -> Mapping[str, Digest]:
@@ -354,9 +462,32 @@ class _LazyHosts(Mapping[str, Mapping[str, Digest]]):
             raise KeyError(version)
         held = self._read.get(version)
         if held is None:
-            held = self._read[version] = _hosts_of(
-                self._store, self._members, version, where=self._where
-            )
+            try:
+                held = _hosts_of(
+                    self._store,
+                    self._members,
+                    version,
+                    where=self._where,
+                    retry_http=self._retry_http,
+                    skips=self._skips,
+                )
+            except CatalogueError as error:
+                if isinstance(error.__cause__, MissingObject):
+                    fresh = self._refresh()
+                    if fresh is not None:
+                        self._members = fresh
+                        held = _hosts_of(
+                            self._store,
+                            self._members,
+                            version,
+                            where=self._where,
+                            retry_http=self._retry_http,
+                            skips=self._skips,
+                        )
+                        self._read[version] = held
+                        return held
+                raise
+            self._read[version] = held
         return held
 
     def __iter__(self) -> Iterator[str]:
@@ -484,16 +615,90 @@ def _source_of(source: str) -> Source:
     return FolderSource(Path(source))
 
 
-def _tree(store: ObjectStore, digest: Digest, *, where: str) -> Tree:
+_HTTP_STATUS = re.compile(r": HTTP (\d{3})$")
+
+
+def _parse_pointer_entries(
+    source: str, pointer: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    for name, entry in sorted(pointer["tools"].items()):
+        if not isinstance(entry, dict) or not isinstance(entry.get("tree"), str):
+            raise CatalogueError(f"{source}: the pointer's entry for {name} is not one")
+        entries[str(name)] = entry
+    return entries
+
+
+def _transient_skip(skips: list[str]) -> bool:
+    """Whether the last HTTP skip recorded by strongroom is worth retrying."""
+    if not skips:
+        return False
+    match = _HTTP_STATUS.search(skips[-1])
+    if match is None:
+        return True
+    status = int(match[1])
+    return status in (408, 429) or 500 <= status < 600
+
+
+def _hint(error: BaseException) -> str:
+    """Append a stale-index hint when *error* is a missing object."""
+    if isinstance(error, MissingObject):
+        return " (the tool index may have moved since this snapshot; fetch it again)"
+    return ""
+
+
+def _read_object(
+    store: ObjectStore,
+    digest: Digest,
+    *,
+    retry_http: bool,
+    skips: list[str],
+) -> bytes:
+    """Fetch *digest*'s bytes from *store*, retrying transient HTTP failures."""
+    from livery.toolroom.store import _fetch
+
+    attempts = _fetch.TRIES if retry_http else 1
+    attempt = 0
+    while True:
+        attempt += 1
+        skips.clear()
+        try:
+            return store.fetch(digest).read_bytes()
+        except MissingObject:
+            if attempt < attempts and _transient_skip(skips):
+                _fetch.sleep(_fetch.BACKOFF * attempt)
+                continue
+            raise
+
+
+def _tree(
+    store: ObjectStore,
+    digest: Digest,
+    *,
+    where: str,
+    retry_http: bool,
+    skips: list[str],
+) -> Tree:
     try:
-        return Tree.decode(store.fetch(digest).read_bytes())
+        return Tree.decode(
+            _read_object(store, digest, retry_http=retry_http, skips=skips)
+        )
     except Exception as error:
         raise CatalogueError(
-            f"{where}: the tree {digest} cannot be read: {error}"
+            f"{where}: the tree {digest} cannot be read{_hint(error)}: {error}"
         ) from error
 
 
-def _listed(store: ObjectStore, name: str, tree: Tree, *, where: str) -> Listed:
+def _listed(
+    store: ObjectStore,
+    name: str,
+    tree: Tree,
+    *,
+    where: str,
+    retry_http: bool,
+    skips: list[str],
+    refresh: Callable[[], dict[str, Any] | None],
+) -> Listed:
     by_name = {member.name: member for member in tree.entries}
     axis = by_name.get("tool")
     order = by_name.get("versions")
@@ -501,16 +706,29 @@ def _listed(store: ObjectStore, name: str, tree: Tree, *, where: str) -> Listed:
         raise CatalogueError(f"{where}: the tool's tree names no tool or versions")
     try:
         record = Record.from_json(
-            json.loads(store.fetch(axis.digest).read_bytes()), where=f"{where} tool"
+            json.loads(
+                _read_object(store, axis.digest, retry_http=retry_http, skips=skips)
+            ),
+            where=f"{where} tool",
         )
-        versions = json.loads(store.fetch(order.digest).read_bytes())
-    except (RecordError, ValueError, OSError) as error:
+        versions = json.loads(
+            _read_object(store, order.digest, retry_http=retry_http, skips=skips)
+        )
+    except (MissingObject, RecordError, ValueError, OSError) as error:
         raise CatalogueError(
-            f"{where}: the tool's axis cannot be read: {error}"
-        ) from None
+            f"{where}: the tool's axis cannot be read{_hint(error)}: {error}"
+        ) from error
     if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
         raise CatalogueError(f"{where}: the versions blob is not a list of strings")
-    hosts = _LazyHosts(store, dict(by_name), tuple(versions), where)
+    hosts = _LazyHosts(
+        store,
+        dict(by_name),
+        tuple(versions),
+        where,
+        retry_http=retry_http,
+        skips=skips,
+        refresh=refresh,
+    )
     return Listed(
         name,
         record.kind,
@@ -525,18 +743,34 @@ def _listed(store: ObjectStore, name: str, tree: Tree, *, where: str) -> Listed:
 
 
 def _hosts_of(
-    store: ObjectStore, members: dict[str, Any], version: str, *, where: str
+    store: ObjectStore,
+    members: dict[str, Any],
+    version: str,
+    *,
+    where: str,
+    retry_http: bool,
+    skips: list[str],
 ) -> dict[str, Digest]:
     """The hosts' deployment digests of *version*, from its tree under the tool's."""
     member = members.get(version)
     if not isinstance(member, Entry):
         raise CatalogueError(f"{where}: the tree has no entry for {version}")
     found: dict[str, Digest] = {}
-    version_tree = _tree(store, member.digest, where=f"{where} {version}")
+    version_tree = _tree(
+        store,
+        member.digest,
+        where=f"{where} {version}",
+        retry_http=retry_http,
+        skips=skips,
+    )
     for part in version_tree.entries:
         if part.name == "hosts" and isinstance(part, Entry):
             for host in _tree(
-                store, part.digest, where=f"{where} {version} hosts"
+                store,
+                part.digest,
+                where=f"{where} {version} hosts",
+                retry_http=retry_http,
+                skips=skips,
             ).entries:
                 if isinstance(host, Entry):
                     found[host.name] = host.digest

@@ -80,7 +80,7 @@ ACTIONS: dict[str, dict[str, str]] = {
         # store, uv's cache and conan's home, each keyed by its lock
         # with a prefix fallback.
         "cache": _pinned(
-            "actions/cache", "0057852bfaa89a56745cba8c7296529d2fc39830", "v4.3.0"
+            "actions/cache", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
         ),
         "upload-pages": _pinned(
             "actions/upload-pages-artifact",
@@ -135,6 +135,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     """
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
+    from livery.workshop._points import schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
 
     contract = load_contract(root / "workshop.toml")
@@ -173,6 +174,12 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         # The committed .repo.env's keys: the offline, deterministic
         # list of which secrets the entry step may carry into a job.
         "env_keys": sorted(parse_env_file(root / ".repo.env")),
+        # Scheduled points that carry at least one cadence or if-changed
+        # entry, so the workflow opens with a short due job that skips
+        # downstream jobs with nothing due.
+        "due_points": sorted(
+            {entry.point for entry in schedule(root) if entry.if_changed or entry.every}
+        ),
     }
 
 
@@ -600,6 +607,56 @@ def _legs_job(answers: dict[str, Any]) -> str:
     )
 
 
+def _needs_due(point: Point, answers: dict[str, Any]) -> bool:
+    """Whether *point* opens with a short ``due`` job before its work jobs."""
+    return "schedule" in point.events and point.name in answers.get("due_points", ())
+
+
+def _narrows_point(point: Point, answers: dict[str, Any]) -> bool:
+    """Whether *point*'s ``legs`` matrix narrows on pull requests."""
+    return "pull_request" in point.events and _narrows(answers)
+
+
+def _due_job(answers: dict[str, Any], prog: str, point: Point, *, forge: str) -> str:
+    """The short first job of a scheduled point: decides which jobs are due."""
+    runners = [str(runner) for runner in answers.get("runners", ["ubuntu-latest"])]
+    first = runners[0]
+    targets = [
+        job.name
+        for job in point.jobs
+        if not job.joins and _renders(point, job, answers)
+    ]
+    lines = [
+        _comment(
+            "Decide which scheduled jobs are due on this run. A job whose"
+            " tasks are off cadence or whose if-changed head has not moved"
+            " since the last verdict does not start; a dispatch by hand runs"
+            " regardless.",
+            "  ",
+        ),
+        "  due:\n",
+        f"    runs-on: {first}\n",
+        "    outputs:\n",
+        *(f"      {name}: ${{{{ steps.due.outputs.{name} }}}}\n" for name in targets),
+        "    steps:\n",
+        _checkout_step(
+            point, Job("due"), forge=forge, inputs=answers.get("checkout_inputs")
+        ),
+    ]
+    if forge == "github":
+        lines.append(_setup_uv_step(answers))
+        lines.append(_store_cache_step())
+    lines.append(_enter_step(answers, matrix_python=False))
+    lines.extend(
+        [
+            "      - id: due\n",
+            "        name: Check due tasks\n",
+            f'        run: {prog} ci.due --point={point.name} --output="$GITHUB_OUTPUT"\n',
+        ]
+    )
+    return "".join(lines)
+
+
 def _call_step(prog: str, point: Point, job: Job, *, shard: bool = False) -> str:
     """The one call: ``ci.run`` for the point and job, the matrix facts passed.
 
@@ -876,10 +933,14 @@ def _actions_job(
     ]
     if shared and not any(other.inherits == point.name for other in shared):
         conditions.append(_event_filter(point))
+    if _needs_due(point, answers):
+        conditions.append(f"needs.due.outputs.{job.name} == 'true'")
     if conditions:
         lines.append(f"    if: {' && '.join(conditions)}\n")
     needs = _needs(point, job, answers, everything)
-    if job.matrix == "legs" and _narrows(answers):
+    if _needs_due(point, answers):
+        needs = ["due", *needs]
+    if job.matrix == "legs" and _narrows_point(point, answers):
         needs = ["legs", *needs]
     if needs:
         lines.append(f"    needs: [{', '.join(needs)}]\n")
@@ -889,7 +950,7 @@ def _actions_job(
             lines.append(f"    environment: {job.environment}\n")
     if job.matrix == "legs":
         gate = [str(version) for version in answers.get("gate_pythons", ["3.11"])]
-        if _narrows(answers):
+        if _narrows_point(point, answers):
             lines.append(
                 "    strategy:\n      fail-fast: false\n"
                 "      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}\n"
@@ -1039,10 +1100,12 @@ def _actions_workflow(
                     lines.append(f'        default: "{item.default}"\n')
     lines.append("\njobs:\n")
     for point in owners_all:
+        if _needs_due(point, answers):
+            lines.append(_due_job(answers, prog, point, forge=forge))
         for job in point.jobs:
             if job.joins:
                 continue
-            if job.matrix == "legs" and _narrows(answers):
+            if job.matrix == "legs" and _narrows_point(point, answers):
                 lines.append(_legs_job(answers))
             if _renders(point, job, answers):
                 lines.append(

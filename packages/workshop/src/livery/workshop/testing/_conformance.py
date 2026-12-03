@@ -574,37 +574,45 @@ def _claims_name_categories(subject: Subject) -> list[Violation]:
     from livery.workshop._categories import known_categories
     from livery.workshop._contract_keys import shown
 
-    found = _declared_of(subject)
-    if found is None:
-        return []
     known = sorted(known_categories())
     violations: list[Violation] = []
-    for prefix, additions in _additions_of(found[1]):
-        for record in additions.steps:
-            where = shown((*prefix, "phases", record.phase, record.step, "claims"))
-            for claim in record.claims:
-                if claim.category not in known:
-                    near = difflib.get_close_matches(claim.category, known, n=1)
-                    hint = f"; did you mean {near[0]!r}?" if near else ""
-                    violations.append(
-                        Violation(
-                            CLAIMS_NAME_CATEGORIES,
-                            where,
-                            f"names the category {claim.category!r}, which the"
-                            f" workshop does not know{hint}; the step claims no"
-                            " file of it",
-                        )
-                    )
-                violations += [
+    targets: list[tuple[str, StepRecord]] = []
+    found = _declared_of(subject)
+    if found is not None:
+        for prefix, additions in _additions_of(found[1]):
+            for record in additions.steps:
+                where = shown(
+                    (*prefix, "phases", record.phase, record.step, "inputs", "reads")
+                )
+                targets.append((where, record))
+    for record in subject.steps:
+        where = shown(("phases", record.phase, record.step, "inputs", "reads"))
+        if all(existing_record is not record for _, existing_record in targets):
+            targets.append((where, record))
+    for where, record in targets:
+        for claim in record.category_reads:
+            if claim.category not in known:
+                near = difflib.get_close_matches(claim.category, known, n=1)
+                hint = f"; did you mean {near[0]!r}?" if near else ""
+                violations.append(
                     Violation(
                         CLAIMS_NAME_CATEGORIES,
                         where,
-                        f"names the suffix {suffix!r}; a suffix starts with a dot,"
-                        f" {'.' + suffix!r}",
+                        f"names the category {claim.category!r}, which the"
+                        f" workshop does not know{hint}; the step claims no"
+                        " file of it",
                     )
-                    for suffix in claim.suffixes
-                    if not suffix.startswith(".")
-                ]
+                )
+            violations += [
+                Violation(
+                    CLAIMS_NAME_CATEGORIES,
+                    where,
+                    f"names the suffix {suffix!r}; a suffix starts with a dot,"
+                    f" {'.' + suffix!r}",
+                )
+                for suffix in claim.suffixes
+                if not suffix.startswith(".")
+            ]
     return violations
 
 
@@ -1137,7 +1145,7 @@ def _probe_walk(
                     if record.fix is None
                     else recorder.body("fix", record.name),
                     after=(),
-                    claims=record.claims if named else (),
+                    inputs=record.inputs if named else None,
                 )
             )
         with tempfile.TemporaryDirectory() as scratch:

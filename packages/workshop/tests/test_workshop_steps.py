@@ -115,7 +115,7 @@ def test_a_step_is_handed_a_context_naming_it_and_asks_what_it_judges(
     restored_registries, tmp_path: Path
 ) -> None:
     from livery.workshop import Changes, selected_files
-    from livery.workshop._influence import Inputs
+    from livery.workshop._influence import InputEntry, Inputs
 
     seen: list[tuple[str, frozenset[str] | None]] = []
 
@@ -123,7 +123,13 @@ def test_a_step_is_handed_a_context_naming_it_and_asks_what_it_judges(
         seen.append((ctx.step, selected_files(ctx)))
 
     register_step(
-        StepRecord("asker", "lint", asks, narrowing=NONE, inputs=Inputs(("docs/**",)))
+        StepRecord(
+            "asker",
+            "lint",
+            asks,
+            narrowing=NONE,
+            inputs=Inputs(reads=(InputEntry(category="site"),)),
+        )
     )
     # A run that knows nothing of the changes: every file it reads.
     run_step("lint.asker", PhaseContext(root=tmp_path, packages=()))
