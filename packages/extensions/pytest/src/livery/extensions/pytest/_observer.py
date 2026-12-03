@@ -127,7 +127,7 @@ def _resolve_with_junctions(path: Path) -> Path:
         probe = probe.parent
     resolved = probe.resolve(strict=False)
     for part in reversed(tail):
-        resolved = resolved / part
+        resolved = resolved.parent if part == ".." else resolved / part
     return resolved
 
 

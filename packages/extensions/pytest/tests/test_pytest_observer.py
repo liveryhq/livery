@@ -563,6 +563,10 @@ def test_observer_and_runner_internals_cover_edge_cases(
         )
         == "src/missing_dir/file.py"
     )
+    assert (
+        _observer.normalize_repo_path("src/missing_dir/../file.py", repo)
+        == "src/file.py"
+    )
     assert _observer.normalize_repo_path(repo, repo, allow_root=True) == "."
     assert _observer.normalize_repo_path(repo, repo, allow_root=False) is None
     anchor = Path(repo.resolve().anchor)
