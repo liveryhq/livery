@@ -250,20 +250,26 @@ def _repository(root: Path) -> Any:
     return this_repository(root)
 
 
-def _leave_merged_reserved(root: Path, branch: str) -> None:
-    """Step off a reserved branch whose pull request merged; else the engine owns it.
+def _leave_merged_branch(
+    root: Path,
+    branch: str,
+    *,
+    reserved: bool = False,
+) -> bool:
+    """Step off *branch* when its pull request merged; True when handled.
 
-    The release act returns to the branch it started from, so a
-    checkout standing on a merged reserved branch is one an older act
-    left there. The teardown every stop verb wears removes the branch
-    and steps back onto an up-to-date main; a branch holding something
-    the merge did not take is kept and named.
+    Shared by reserved ``workflow/`` branches and ordinary feature
+    branches. In the main checkout, delegates to ``finish_branch``
+    (switching back to an up-to-date ``main`` and deleting the local
+    branch) when ``only_local_work`` is empty. In a linked worktree,
+    skips rebasing a merged branch and points to ``fm finish`` so
+    ``fm sync`` never yanks a shell's working directory out from under
+    it. A reserved branch whose pull request has not merged stays owned
+    by the workflow engine (returns True); an unmerged feature branch
+    returns False so normal sync continues.
     """
-    from livery.workshop._submit import (
-        merged_pull_request,
-        only_local_work,
-        teardown_branch,
-    )
+    from livery.workshop._submit import merged_pull_request, only_local_work
+    from livery.workshop._sweep import _is_linked_worktree, finish_branch
 
     try:
         repo = _repository(root)
@@ -272,17 +278,31 @@ def _leave_merged_reserved(root: Path, branch: str) -> None:
         repo = None
         pull = None
     if repo is None or pull is None:
-        print(
-            f"  {branch}: a reserved branch; the engine owns it until its pull"
-            " request merges"
-        )
-        return
+        if reserved:
+            print(
+                f"  {branch}: a reserved branch; the engine owns it until its pull"
+                " request merges"
+            )
+            return True
+        return False
     why = only_local_work(root, branch, merged_head=pull.head_sha)
     if why:
         print(f"  {branch}: PR #{pull.number} merged, but the branch holds {why}; kept")
-        return
+        return True
+    if not reserved and _is_linked_worktree(root):
+        print(
+            f"  {branch}: PR #{pull.number} merged; run `{footman.prog()} finish`"
+            " to remove this worktree"
+        )
+        return True
     print(f"  {branch}: PR #{pull.number} merged; stepping off")
-    teardown_branch(repo, root, branch, "main")
+    finish_branch(
+        root, branch, current=branch, dry_run=False, allow_switch=True, repo=repo
+    )
+    return True
+
+
+_leave_merged_reserved = _leave_merged_branch
 
 
 def continue_on_moved_code(
@@ -551,13 +571,16 @@ def bring_current(root: Path, *, interactive: bool, fetched: bool = False) -> No
             print(f"  {error}")
         return
     if branch.startswith("workflow/"):
-        _leave_merged_reserved(root, branch)
+        _leave_merged_branch(root, branch, reserved=True)
         return
     if not git.is_clean(root):
         print("  uncommitted changes: the branch stays where it is")
         return
     rebased = False
     remote_exists = branch in git.remote_branches(root, "")
+    behind_base = git.run(root, "rev-list", "--count", f"{branch}..origin/main").strip()
+    if (not remote_exists or behind_base != "0") and _leave_merged_branch(root, branch):
+        return
     if remote_exists:
         ahead_remote = git.run(
             root, "rev-list", "--count", f"origin/{branch}..{branch}"
@@ -573,7 +596,9 @@ def bring_current(root: Path, *, interactive: bool, fetched: bool = False) -> No
                 return
             else:
                 rebased = True
-    behind_base = git.run(root, "rev-list", "--count", f"{branch}..origin/main").strip()
+            behind_base = git.run(
+                root, "rev-list", "--count", f"{branch}..origin/main"
+            ).strip()
     stack = _stack.stack(root, branch)
     parent, _tip = stack
     if parent:
