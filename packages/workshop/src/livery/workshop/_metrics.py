@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import statistics
 from collections import defaultdict
@@ -45,7 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
-from livery.workshop._ci_context import RunContext, state_store
+from livery.workshop._ci_context import POINT_VARIABLE, RunContext, state_store
 from livery.workshop._shard import (
     DURATIONS,
     Shard,
@@ -63,10 +64,9 @@ if TYPE_CHECKING:
 #: the next.
 SCHEMA = 1
 
-#: The series the gate job writes: one file per run, the newest 300
-#: kept. Three hundred runs at a few kilobytes each keeps the tree
-#: under a megabyte and a quarter's trend in reach.
-SERIES = git.Series("metrics", window=300, schema=SCHEMA)
+#: The series the gate job writes: one file per run attempt, the newest
+#: 1000 kept, sized for candidate runs alongside regular merges.
+SERIES = git.Series("metrics", window=1000, schema=SCHEMA)
 
 #: The per-run family: one series per run and check leg, keyed
 #: ``(run, leg)``, holding the leg's half of its timing row, and beside
@@ -455,9 +455,40 @@ def _between(start: str, end: str) -> float | None:
     return round((b - a).total_seconds() * 1000.0, 1)
 
 
-def run_file(run_id: str) -> str:
-    """The series file for *run_id*: zero-padded when numeric, so names sort by time."""
-    return f"{int(run_id):020d}.json" if run_id.isdigit() else f"{run_id}.json"
+def run_file(run_id: str, *, attempt: str = "") -> str:
+    """The series file for *run_id* (and *attempt*): sorted by time and attempt.
+
+    Attempt 1 (or an absent attempt) keeps the plain ``<padded>.json``
+    spelling; a rerun (attempt 2, 3, ...) appends ``_a<padded>`` before
+    ``.json`` so ``.`` (46) sorts before ``_`` (95) and earlier attempts'
+    rows stay in the series in chronological order.
+    """
+    stem = f"{int(run_id):020d}" if run_id.isdigit() else run_id
+    if attempt and attempt != "1":
+        suffix = f"_a{int(attempt):02d}" if attempt.isdigit() else f"_a{attempt}"
+        return f"{stem}{suffix}.json"
+    return f"{stem}.json"
+
+
+def _run_verdict(jobs: Mapping[str, Job], explicit: str = "") -> str:
+    """The run's verdict: *explicit* when given, else read from *jobs*."""
+    if explicit:
+        return explicit
+    conclusions = {job.conclusion for job in jobs.values() if job.status == "completed"}
+    if conclusions & {"failure", "timed_out", "action_required"}:
+        return "red"
+    if "cancelled" in conclusions:
+        return "unfinished"
+    return "green"
+
+
+def _run_base(run: RunContext) -> str:
+    """The target branch *run* judges: a PR's base ref, or the pushed branch."""
+    if run.base_ref:
+        return run.base_ref
+    if run.ref.startswith("refs/heads/"):
+        return run.ref.removeprefix("refs/heads/")
+    return ""
 
 
 def _times(job: Job, *, created: str, now: str) -> dict[str, Any]:
@@ -545,11 +576,22 @@ def _forge_jobs(
     return forge_run, jobs, lines
 
 
-def collect(root: Path, repo: Repository, run: RunContext, *, sha: str) -> list[str]:
+def collect(
+    root: Path,
+    repo: Repository,
+    run: RunContext,
+    *,
+    sha: str,
+    verdict: str = "",
+    trigger: str = "",
+) -> list[str]:
     """Join the legs' halves with the forge's times into the run's file; what happened.
 
     Every line names what was done or why not. Nothing is written
-    when no leg left a row. The per-run refs stay: `drop_halves`
+    when neither a leg nor the forge has a job to record; a red run
+    whose legs failed before writing halves still writes its row from
+    the forge's jobs with ``verdict`` set to ``red``, and writes no
+    durations. The per-run refs stay: `drop_halves`
     takes them once every half is in, so a re-run of a red gate job
     still unions what its legs put, and a point whose every job
     collects folds each earlier job's half into its own write. A job
@@ -565,7 +607,7 @@ def collect(root: Path, repo: Repository, run: RunContext, *, sha: str) -> list[
     the row takes the forge times of the first shard's job and
     concludes as the shards' jobs did, and the forge's rows of the
     shards stand beside it with their times alone, for
-    ``fm ci.timings``. After the run's file lands, each check leg's
+    ``fm ci.timings``. After a green run's file lands, each check leg's
     seconds per item go onto its platform leg's series of the
     [livery.workshop.DURATIONS][] family, one row per run, which the
     next run's shards partition by; a leg without them writes none,
@@ -589,20 +631,28 @@ def collect(root: Path, repo: Repository, run: RunContext, *, sha: str) -> list[
             lines.append(f"  {series.ref}: empty; skipped")
             continue
         halves[str(found.data.get("job", key[-1]))] = found.data
-    if not halves:
-        lines.append(f"  run {run.run_id}: no leg left a row; nothing collected")
-        return lines
     head = run.head_sha or sha
     forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
+    resolved_verdict = _run_verdict(jobs, verdict)
+    if not halves and (not jobs or resolved_verdict == "green"):
+        lines.append(f"  run {run.run_id}: no leg left a row; nothing collected")
+        return lines
     lines.extend(looked)
     if forge_run is None and not looked:
         lines.append(
             f"  run {run.run_id}: the forge lists no such run for {head[:12]};"
             " the rows carry their trace halves alone"
         )
+    attempt = int(run.attempt) if run.attempt.isdigit() else 1
+    resolved_trigger = trigger or os.environ.get(POINT_VARIABLE, "") or run.event
     entry: dict[str, Any] = {
         "forge": run.forge,
         "run": run.run_id,
+        "attempt": attempt,
+        "trigger": resolved_trigger,
+        "entry": run.pull_request,
+        "base": _run_base(run),
+        "verdict": resolved_verdict,
         "workflow": forge_run.workflow if forge_run else "",
         "event": run.event,
         "sha": head,
@@ -659,7 +709,7 @@ def collect(root: Path, repo: Repository, run: RunContext, *, sha: str) -> list[
             )
     why = SERIES.put(
         state_store(root),
-        {run_file(run.run_id): entry},
+        {run_file(run.run_id, attempt=run.attempt): entry},
         message=f"metrics: run {run.run_id} at {sha[:12]}",
     )
     if why:

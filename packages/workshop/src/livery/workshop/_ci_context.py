@@ -95,6 +95,8 @@ class RunContext:
             next attempt. Empty on GitLab, and when the runner did not
             say. A shard records it, so the gate job's fold can tell
             shards of two attempts apart.
+        pull_request: The pull request (or merge request) number from
+            the event payload; ``None`` on a push, schedule, or dispatch.
     """
 
     forge: str
@@ -107,6 +109,7 @@ class RunContext:
     head_ref: str = ""
     labels: tuple[str, ...] = ()
     attempt: str = ""
+    pull_request: int | None = None
 
     @property
     def shard(self) -> Shard:
@@ -222,6 +225,17 @@ def _event_head_ref(env: Mapping[str, str]) -> str:
     return env.get("GITHUB_HEAD_REF", "")
 
 
+def _event_pull_request(env: Mapping[str, str]) -> int | None:
+    """The pull request number from the event payload, or ``None``."""
+    payload = event_payload(env) or {}
+    number = (payload.get("pull_request") or {}).get("number")
+    if isinstance(number, int) and not isinstance(number, bool):
+        return number
+    if isinstance(number, str) and number.isdigit():
+        return int(number)
+    return None
+
+
 def _event_labels(env: Mapping[str, str]) -> tuple[str, ...]:
     """The pull request's label names: the payload's, else GitLab's variable.
 
@@ -279,6 +293,7 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
             _event_head_ref(env),
             _event_labels(env),
             env.get("GITHUB_RUN_ATTEMPT", ""),
+            _event_pull_request(env),
         )
     if env.get("GITLAB_CI") == "true":
         source = env.get("CI_PIPELINE_SOURCE", "")
@@ -292,6 +307,7 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
             env.get(LEG_VARIABLE, ""),
             env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", ""),
             _event_labels(env),
+            pull_request=_event_pull_request(env),
         )
     return None
 
