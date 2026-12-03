@@ -73,11 +73,6 @@
    "version": "0.0.0"
   },
   {
-   "dir": "extensions/agents",
-   "name": "livery-extensions-agents",
-   "version": "0.0.0"
-  },
-  {
    "dir": "extensions/coverage",
    "name": "livery-extensions-coverage",
    "version": "0.0.0"
