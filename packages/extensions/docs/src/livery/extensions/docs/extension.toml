@@ -93,7 +93,14 @@ async = { types = ["bool"], doc = "whether the script runs as soon as it loads" 
 # deleted or moved page runs the step over every page.
 [phases.lint.doclinks]
 main = "livery.extensions.docs._steps:doclinks_run"
-inputs = { reads = ["docs/**/*.md", "packages/**/docs/**/*.md"], on-removal = true, widen = "livery.extensions.docs._steps:headings_removed" }
+
+[phases.lint.doclinks.inputs]
+reads = [
+    { category = "site", suffixes = [".md"] },
+    { category = "prose" },
+]
+on-removal = true
+widen = "livery.extensions.docs._steps:headings_removed"
 
 # The docs phase: what writes the site's generated pages, run by every
 # docs verb before it assembles the config, its steps side by side. A
@@ -159,14 +166,13 @@ coverage trees and publishes it."""
 # pages. A pull request that changes none of them skips the build.
 [ci.jobs.gate.docs.inputs]
 reads = [
-    "docs/**",
-    "zensical.toml",
-    "README.md",
-    "packages/**/docs/**/*.md",
-    "packages/**/docs/nav.toml",
-    "packages/**/docs/assets/**",
-    "packages/**/docs/examples/**/*.py",
-    "packages/**/docs/_generated/**",
+    { category = "site" },
+    { category = "readme" },
+    { category = "prose" },
+    { category = "nav" },
+    { category = "asset" },
+    { category = "example" },
+    { category = "generated" },
 ]
 
 # On the merge point the docs job keeps the site it built, so the

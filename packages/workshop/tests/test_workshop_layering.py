@@ -872,13 +872,20 @@ def test_the_graph_fix_writes_the_test_requirements_then_locks_then_judges(
 
 
 def test_each_base_rule_is_a_step_of_the_layering_phase_over_the_sources() -> None:
+    from livery.workshop._influence import InputEntry
     from livery.workshop._steps import BASE_EXTENSION, step_for
 
     for step in RULES:
         record = step_for(f"layering.{step}")
         assert record.extension == BASE_EXTENSION
         assert record.inputs is not None
-        assert record.inputs.reads == ("tasks.py", "packages/**/*.py")
+        assert record.inputs.reads == (
+            InputEntry(category="source", suffixes=(".py",)),
+            InputEntry(category="test", suffixes=(".py",)),
+            InputEntry(category="test-support", suffixes=(".py",)),
+            InputEntry(set="tasks"),
+        )
+        assert record.inputs.widens == (InputEntry(set="graph"),)
         # The sibling step's fix is the one rewrite among them.
         assert (record.fix is not None) == (step == "sibling-references")
 

@@ -450,6 +450,10 @@ def test_the_docs_job_reads_the_docs_and_the_readme_and_not_the_notes(
     skip_unless_installed("docs")
 
     (tmp_path / "workshop.toml").write_text('[workspace]\nextensions = ["docs"]\n')
+    for member, name in (("packages/x", "acme-x"), ("packages/group/y", "acme-y")):
+        directory = tmp_path / member
+        directory.mkdir(parents=True)
+        (directory / "workshop.toml").write_text(f'extensions = []\nname = "{name}"\n')
     read = [
         "packages/x/docs/index.md",
         "packages/x/docs/nav.toml",

@@ -15,7 +15,9 @@ scope = "package"
 extensions = ["cpp"]
 after = ["build.configure"]
 tools = ["clang_tidy"]
-claims = [
+
+[phases.lint.clang-tidy.inputs]
+reads = [
     { category = "source", suffixes = [".cpp", ".cc", ".cxx", ".c", ".hpp", ".h", ".hxx"] },
     { category = "test", suffixes = [".cpp", ".cc", ".cxx", ".c", ".hpp", ".h", ".hxx"] },
 ]

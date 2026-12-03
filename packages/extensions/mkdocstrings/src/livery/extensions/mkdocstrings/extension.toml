@@ -35,7 +35,16 @@ doc = "the directories, relative to the package, the python handler also reads m
 # so a change to any of them runs the step over every source.
 [phases.lint.docrefs]
 main = "livery.extensions.mkdocstrings._refs:docrefs_run"
-inputs = { reads = ["packages/**/src/**/*.py"], per-file = false, widens = ["docs/**/*.md", "packages/**/docs/**/*.md", "workshop.toml", "packages/**/workshop.toml", "packages/**/src/**/extension.toml", "packages/**/pyproject.toml"] }
+
+[phases.lint.docrefs.inputs]
+reads = [{ category = "source", suffixes = [".py"] }]
+widens = [
+    { category = "site", suffixes = [".md"] },
+    { category = "prose" },
+    { set = "graph" },
+    { set = "declarations" },
+]
+per-file = false
 
 # Every name a python package exports has a docstring, since the API
 # reference publishes it, judged over the python packages a run

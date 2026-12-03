@@ -14,7 +14,9 @@ main = ["mypy", "--platform={platform}", "--cache-dir={cache}/{platform}", "{arg
 matrix = { platform = ["linux", "darwin", "win32"] }
 extensions = ["python"]
 tools = ["mypy"]
-claims = [
+
+[phases.typecheck.mypy.inputs]
+reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },
