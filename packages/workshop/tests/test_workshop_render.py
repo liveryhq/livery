@@ -263,7 +263,13 @@ def test_the_nightly_shell_runs_the_clock_and_a_dispatch_on_every_python(
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert triggers["schedule"] == [{"cron": "17 4 * * *"}]
     jobs = doc["jobs"]
-    assert list(jobs) == ["nightly"]
+    assert list(jobs) == ["due", "nightly", "suite"]
+    assert jobs["due"]["runs-on"] == "ubuntu-latest"
+    assert jobs["due"]["outputs"] == {
+        "nightly": "${{ steps.due.outputs.nightly }}",
+        "suite": "${{ steps.due.outputs.suite }}",
+    }
+    assert _calls(jobs["due"]) == ['ci.due --point=nightly --output="$GITHUB_OUTPUT"']
     assert jobs["nightly"]["strategy"]["matrix"] == {"python": ["3.13", "3.14"]}
     assert jobs["nightly"]["runs-on"] == "ubuntu-latest"
     assert _calls(jobs["nightly"]) == [
@@ -271,13 +277,28 @@ def test_the_nightly_shell_runs_the_clock_and_a_dispatch_on_every_python(
     ]
     # The repository's token where there is one, else the job's.
     assert _secrets(jobs["nightly"]) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
-    assert "needs" not in jobs["nightly"] and "if" not in jobs["nightly"]
+    assert jobs["nightly"]["needs"] == ["due"]
+    assert jobs["nightly"]["if"] == "needs.due.outputs.nightly == 'true'"
+    # The suite job fans out across every runner on the gate Python.
+    assert jobs["suite"]["strategy"]["matrix"] == {
+        "os": ["ubuntu-latest", "macos-latest"],
+        "python": ["3.13", "3.14"],
+    }
+    assert jobs["suite"]["runs-on"] == "${{ matrix.os }}"
+    assert jobs["suite"]["needs"] == ["due"]
+    assert jobs["suite"]["if"] == "needs.due.outputs.suite == 'true'"
+    assert _calls(jobs["suite"]) == [
+        'ci.run --point=nightly --job=suite --os="${{ matrix.os }}"'
+        ' --python="${{ matrix.python }}"'
+    ]
     # The job pushes its profile trace to the state store at its end,
     # which GitHub's read-only default token needs the grant for.
     if kind == "github":
         assert jobs["nightly"]["permissions"] == {"contents": "write"}
+        assert jobs["suite"]["permissions"] == {"contents": "write"}
     else:
         assert "permissions" not in jobs["nightly"]
+        assert "permissions" not in jobs["suite"]
 
 
 # --- the release --------------------------------------------------------------
@@ -547,6 +568,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "pages",
         "govern",
         "nightly",
+        "suite",
         "publish",
     ]
     scripts = {
@@ -563,6 +585,10 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "pages": [],
         "govern": [f"{prog} ci.run --point=merge --job=govern"],
         "nightly": [f'{prog} ci.run --point=nightly --job=nightly --python="3.13"'],
+        "suite": [
+            f'{prog} ci.run --point=nightly --job=suite --os="ubuntu-latest"'
+            ' --python="3.13"'
+        ],
         "publish": [
             f'{prog} release.driver --workshop="$workshop"',
             f"{prog} ci.run --point=release --job=publish",
@@ -575,6 +601,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "pages": "release",
         "govern": "release",
         "nightly": "check",
+        "suite": "check",
         "publish": "release",
     }
     assert jobs["gate"]["needs"] == ["check", "docs"]
@@ -640,6 +667,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "check",
         "gate",
         "nightly",
+        "suite",
         "publish",
     }
     assert jobs["check"]["script"][0].startswith("git remote set-url origin")

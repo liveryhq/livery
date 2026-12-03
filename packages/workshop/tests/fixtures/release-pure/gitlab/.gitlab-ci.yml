@@ -119,6 +119,23 @@ nightly:
     - source setup.sh gitlab
     - fm ci.run --point=nightly --job=nightly --python="3.13"
 
+# The scheduled full run of every test across every platform. Skipped by
+# the due job when the head has not moved since the last verdict.
+suite:
+  stage: check
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "nightly.yml"'
+    - if: '$FORGE_WORKFLOW == "nightly.yml"'
+  script:
+    - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
+    - source setup.sh gitlab
+    - fm ci.run --point=nightly --job=suite --os="ubuntu-latest" --python="3.13"
+
 # The wave: publish the ref, cut the receipt tags after the index confirms
 # each member. The receipt push carries the repository's token where there
 # is one: the job token may not push a ref whose commit carries a workflow

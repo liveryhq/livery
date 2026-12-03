@@ -18,6 +18,29 @@ on:
         default: ""
 
 jobs:
+  # Decide which scheduled jobs are due on this run. A job whose tasks are
+  # off cadence or whose if-changed head has not moved since the last
+  # verdict does not start; a dispatch by hand runs regardless.
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      nightly: ${{ steps.due.outputs.nightly }}
+      suite: ${{ steps.due.outputs.suite }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - id: due
+        name: Check due tasks
+        run: fm ci.due --point=nightly --output="$GITHUB_OUTPUT"
   # A verification checks the tree out at a release tag. A pull request a
   # scheduled task opens with the job token starts no workflow and cannot
   # push a workflow file, so the repository's token carries the checkout
@@ -25,6 +48,8 @@ jobs:
   # state store at its end, which needs the write grant as the check legs'
   # puts do.
   nightly:
+    if: needs.due.outputs.nightly == 'true'
+    needs: [due]
     permissions:
       contents: write
     strategy:
@@ -55,3 +80,43 @@ jobs:
         run: >-
           fm ci.run --point=nightly --job=nightly
           --python="${{ matrix.python }}"
+  # The scheduled full run of every test across every platform. Skipped by
+  # the due job when the head has not moved since the last verdict.
+  suite:
+    if: needs.due.outputs.suite == 'true'
+    needs: [due]
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/conan
+          key: conan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/*/conanfile.py', 'packages/*/*/conanfile.py') }}
+          restore-keys: conan-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+        run: bash setup.sh github
+      - name: Suite
+        env:
+          FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          fm ci.run --point=nightly --job=suite
+          --os="${{ matrix.os }}" --python="${{ matrix.python }}"

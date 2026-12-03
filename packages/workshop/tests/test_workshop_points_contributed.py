@@ -259,8 +259,10 @@ def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
     assert isinstance(triggers, dict)
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert triggers["schedule"] == [{"cron": _points.CLOCK}]
-    ((name, job),) = doc["jobs"].items()
-    assert name == "host-audit"
+    assert list(doc["jobs"]) == ["due", "host-audit"]
+    job = doc["jobs"]["host-audit"]
+    assert job["needs"] == ["due"]
+    assert job["if"] == "needs.due.outputs.host-audit == 'true'"
     assert job["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "windows-latest"],
         "python": ["3.12", "3.14"],
