@@ -1814,3 +1814,21 @@ def test_github_token_fallback_and_restoration(monkeypatch) -> None:
         raise RuntimeError("stop")
     assert "GH_TOKEN" not in os.environ
     assert called == [["/usr/bin/gh", "auth", "token"]]
+
+    # 5. Inside an active footman run, `_github_token` routes GH_TOKEN
+    # through `_overlay` with zero footman notes.
+    from livery.footman import Group
+    from livery.footman.testing import Runner
+
+    seen_in_run: list[str] = []
+    group = Group("probe")
+
+    @group.task
+    def check() -> None:
+        with _tasks._github_token():
+            seen_in_run.append(os.environ.get("GH_TOKEN", ""))
+
+    result = Runner().invoke("check", tasks=group)
+    assert result.ok and seen_in_run == ["tok-from-gh"]
+    assert "environ-write" not in result.stderr and "popen-inject" not in result.stderr
+    assert "GH_TOKEN" not in os.environ
