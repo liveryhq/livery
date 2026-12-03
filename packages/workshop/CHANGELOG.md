@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.12.0] - 2026-12-03
+
+### Added
+
+- Fm ci.balance writes the shard counts and submits them nightly by @willemkokke
+- A check leg's timing row and its trace are two contract keys: timing on by default, profile off and implying timing by @willemkokke
+- Fm submit.arm and fm submit.disarm set and take off a pull request's auto-merge, by number or on the current branch by @willemkokke
+- A change to a pytest plugin reruns every suite pytest runs by @willemkokke
+- The first shard's slice starts at the head its unsplit steps hold back by @willemkokke
+- The forge protocol lists pull requests, so the pull request verbs complete a number the way the issue verbs do by @willemkokke
+- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
+- Replace claude extension with configurable agents extension by @willemkokke
+- Surface job failure_reason and annotations in forge and fm ci.logs by @willemkokke
+- Add fm ci.runs to list recent and active CI runs across the repository by @willemkokke
+- Surface job annotations in JobWatch and add --row/--limit to fm store.show by @willemkokke
+- Target PRs in status/ci verbs and narrow sharded ci.rerun by @willemkokke
+- Add fm finish and unify merged branch/worktree cleanup by @willemkokke
+- Record verdict, attempt, trigger, entry, base and red runs in metrics by @willemkokke
+- Add if-changed scheduling, ci.due gate job, and scheduled full run across all platforms by @willemkokke
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+- Write proved step rows beside existing records and add store.show proved by @willemkokke
+- Compare proved record in shadow and add store.show proved --differences by @willemkokke
+- Record per-item test reads with .pth observer hook and per-file runner by @willemkokke
+
+### Fixed
+
+- A sharded leg reads CI's record under its checkout's committer time by @willemkokke
+- A module imported under a test's patch gets the original back after it by @willemkokke
+- The patch guard reads a test's monkeypatch from its fixtures and requests none by @willemkokke
+- Issue.close keeps a branch an open pull request comes from by @willemkokke
+- A ref write waits for a held lock, and an unwritten gate record leaves the gate green by @willemkokke
+- The follow's deadline and waits read a clock its tests can drive by @willemkokke
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- A sync writes a receipt file only when its receipts changed by @willemkokke
+- Force GIT_EDITOR=true on automated receipt rebase continuation by @willemkokke
+- Fall through to _install_listed when initial uv sync fails on stale pyproject.toml by @willemkokke
+- Poll briefly in ci.rerun before reporting that a forge ignored the rerun by @willemkokke
+- Read owning checkout's forge contract when sweeping worktrees by @willemkokke
+- Read folded sharded runs and preserve kept counts in ci.balance by @willemkokke
+- Revive nightly checkout token, balance recovery, and GitHub GH_TOKEN forwarding by @willemkokke
+- Refresh stale catalogue pointers on index moves and retry transient HTTP reads by @willemkokke
+- Preserve green verdict over skipped and record platform per proved entry by @willemkokke
+
+### Changed
+
+- The base's last conan code moves to conan's declaration by @willemkokke
+- The durations row and the shard record name items by @willemkokke
+- The five pytest plugins read only public names of the base by @willemkokke
+- A store test's read fails with its reason, never as an absent ref by @willemkokke
+- Rename fm submit --gate to --local-check by @willemkokke
+- Decouple workshop pytest plugins and break three cycle imports by @willemkokke
+- Upgrade toolroom.lock to latest tool releases and fix pyrefly 1.5.2 findings by @willemkokke
+- Pin gate record, verified record, stamp, leg_plan and coverage union properties by @willemkokke
+- Bump GitHub actions/cache pin from v4.3.0 to v6.1.0 by @willemkokke
+- Isolate CI env in test_workshop_due and drop --as-livery in layout subprocess test by @willemkokke
+- Guard isolated workshop inputs tests when python and docs extensions are absent by @willemkokke
+
 ## [0.11.0] - 2026-10-17
 
 ### Added
