@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-cpp"
-version = "0.0.0"
+version = "0.0.1"
 description = "C and C++ as languages, as an extension of the livery workshop: which of a package's files are sources, tests and test support, and the compilers the host must provide."
 readme = "README.md"
 license = "MIT"
