@@ -13,6 +13,7 @@ from extensions_docs_workspace import (
     composed_groups,
     docs_jobs,  # noqa: F401
     fake_extensions,
+    skip_unless_installed,
 )
 from livery.extensions.docs._navblocks import NAV_BEGIN, NAV_END
 from livery.extensions.docs._packages_page import MOUNT
@@ -1813,6 +1814,11 @@ def test_this_workspaces_sidebars_read_changelog_then_tasks_then_api(
     The tasks block is emitted by its generator, so a fresh checkout
     may not carry it yet.
     """
+    from livery.workshop._extensions import installed_set
+
+    # The site is read from this checkout's packages, whose contracts
+    # read right only beside every extension the workspace mounts.
+    skip_unless_installed(*installed_set(ROOT))
     config = zensical_config(ROOT)
     for name in ("footman", "workshop", "forge"):
         labels = _nav_labels(config, name)
