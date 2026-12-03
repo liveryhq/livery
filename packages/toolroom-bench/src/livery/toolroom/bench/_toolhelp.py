@@ -282,12 +282,12 @@ def _blocks(lines: Sequence[str], *, man: bool = False) -> list[tuple[str, str]]
 def _spellings(
     head: str, *, strict: bool = False, bare_meta: bool = True
 ) -> tuple[list[str], str, bool]:
-    """The flags in an option's left column, its placeholder, and whether
-    the value is optional (a `[=…]` glued to the flag).
+    """Parse an option's left column into flags, metavar, and optional-value flag.
 
-    *strict* drops the bare-lowercase metavar, for a man page whose prose
-    refers to flags mid-sentence: `--patch` there must not read the next
-    word as its value.
+    The third return value is True when an optional value (`[=…]`) is
+    glued directly to the flag. *strict* drops the bare-lowercase metavar,
+    for a man page whose prose refers to flags mid-sentence: `--patch`
+    there must not read the next word as its value.
 
     *bare_meta* is the same drop for one option in `--help` text, where the
     usage line has already named this flag's value. The bare-word rule reads
@@ -716,9 +716,11 @@ def _after_flags(head: str) -> str:
 
 
 def _with_short_aliases(options: list[Option]) -> list[Option]:
-    """For `shorts="all"`: add a keyword for a short that *also* has a long,
-    so `-m, --message` answers to both `message` and `m`. The long-keyed
-    option stays; the alias is an extra entry keyed on the single char.
+    """Add single-character alias entries for `shorts="all"` options.
+
+    For options with both a short and long flag (`-m, --message`), the
+    long-keyed option stays and an extra entry keyed on the single char
+    is appended so both `message` and `m` are accepted.
     """
     out = list(options)
     seen = {o.name for o in options}
@@ -758,9 +760,7 @@ _METAVAR = re.compile(r"^<?[A-Za-z][A-Za-z0-9_-]*>?$")
 
 
 def _is_option_token(token: str) -> bool:
-    """A usage token that is an option, a separator, or the `[OPTIONS]` slot
-    — not a positional argument.
-    """
+    """Return whether a usage token is an option, separator, or `[OPTIONS]` slot."""
     bare = token.strip("[]<>").lower()
     return not bare or bare in {"--", "|", "options", "flags"} or bare.startswith("-")
 
@@ -1179,14 +1179,14 @@ def _dehyphenate(text: str) -> str:
 
 
 def man_version(tree: Path, name: str = "git") -> str:
-    """The version a fetched manual belongs to, from its own header.
+    r"""The version a fetched manual belongs to, from its own header.
 
     The installer stamps the tree with the release it fetched, per tool
     (`VERSION-ssh`) because the provision tier merges every manual into one
     tree and git's release is not ssh's — and the stamp is the only
     statement there is for mdoc pages, which say no version anywhere.
     git's older trees predate the stamp and carry it in their `.TH` line
-    instead: `.TH "GIT" "1" "2025-06-15" "Git 2\\&.50\\&.1" "Git Manual"`.
+    instead: `.TH "GIT" "1" "2025-06-15" "Git 2\&.50\&.1" "Git Manual"`.
     Either way the tree says which release it documents, so a reading
     names its own version the way a binary does, and the guard against
     describing the wrong release works unchanged.

@@ -59,8 +59,8 @@ def identity(root: Path) -> dict[str, Any]:
         "project_description": str(
             workspace.get("description") or f"The {name} monorepo (virtual root)."
         ),
-        "author_name": str(first.get("name") or f"{name} authors"),
-        "author_email": str(first.get("email") or ""),
+        "author_name": first.get("name") or f"{name} authors",
+        "author_email": first.get("email") or "",
         "copyright_year": str(workspace.get("copyright-year") or ""),
         "namespace_package": str(
             workspace.get("namespace")

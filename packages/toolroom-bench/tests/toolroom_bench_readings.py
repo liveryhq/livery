@@ -1,4 +1,4 @@
-"""Readings and records for the bench's tests: specs, surfaces, a record built from them.
+"""Readings and records for the bench's tests: specs, surfaces, and built records.
 
 Every tests directory shares one `pythonpath`, so this helper carries
 the package's name. A test module imports what it needs from here and
@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from livery.toolroom.bench import _surfaces, _tasks
-from livery.toolroom.store import Option, Record, ToolSpec, Verb
+from livery.toolroom.store import Option, Record, ToolSpec, Verb, spec_from
 
 RECORDS = pathlib.Path(__file__).resolve().parents[3] / "records"
 """The repository's records, found from this file: the suite's own position."""
@@ -128,7 +128,7 @@ def history(name: str, *reads: tuple[Any, ...], kind: str = "pypi") -> Record:
 
 
 def chain_of(*surfaces: dict[str, Any]) -> tuple[Record, list[str]]:
-    """A record built newest-last, the way a refresh adds to one: `1.0.0`, `1.0.1`, and on."""
+    """Build a newest-last record (`1.0.0`, `1.0.1`, ...), as refresh appends one."""
     versions = [f"1.0.{n}" for n in range(len(surfaces))]
     record = history(
         "demo",
@@ -304,7 +304,7 @@ def serve(
         version = pathlib.Path(spot).parent.name.split("==")[-1].rsplit("-", 1)[-1]
         found = surfaces[(driver.key, version)]
         assert found is not None
-        return _surfaces.spec_from(found, name=driver.name)
+        return spec_from(found, name=driver.name)
 
     monkeypatch.setattr(_drivers, "extract", extract)
     return installed

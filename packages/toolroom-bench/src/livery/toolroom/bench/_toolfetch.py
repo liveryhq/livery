@@ -212,17 +212,20 @@ def releases(driver: Driver) -> list[Release]:
 
 
 _PRERELEASE = re.compile(
-    r"(?:a|b|rc|alpha|beta|dev|pre)\.?\d*$|-(?:alpha|beta|rc|dev|pre)", re.I
+    r"(?:a|b|rc|alpha|beta|dev|pre)\.?\d*$|-(?:alpha|beta|rc|dev|pre)|-[0-9a-f]{7,}$",
+    re.I,
 )
 
 
 def _stable(found: list[Release]) -> list[Release]:
-    """Releases only — an alpha is not something to say a flag arrived in.
+    """Releases only — an alpha or commit snapshot is not a flag's arrival.
 
     Also what made two tools *look* like they ship series in parallel:
     coverage's 4.5.4 landing after 5.0a6, cspell's 6.31.3 after
     7.0.1-alpha.8. Neither is concurrent maintenance; both are a pre-release
-    sorting as though it were the final one.
+    sorting as though it were the final one. Commit-hash suffixes such as
+    basedpyright's `1.40.2-<40-hex>` on npm are likewise development
+    snapshots rather than releases.
     """
     return [release for release in found if not _PRERELEASE.search(release.version)]
 
@@ -300,8 +303,10 @@ def _read_index(url: str) -> bytes:
 
 
 def _index(url: str) -> Any:
-    """A registry's JSON — shape varies by registry (PyPI a dict, a paged
-    forge API a list), so the honest static type is the JSON it is. Raises
+    """Fetch and parse a registry's JSON index at *url*.
+
+    The shape varies by registry (PyPI returns a dict, a paged forge API
+    returns a list), so the static return type is `Any`. Raises
     `Unreachable` when it cannot be read.
     """
     raw = _read_index(url)
@@ -931,10 +936,9 @@ def _install_man(driver: Driver, release: Release, into: Path) -> Path | None:
 
 
 def _pypi(driver: Driver) -> list[Release]:
-    """PyPI's index, minus the versions with no files and the ones older
-    than the walk's horizon.
+    """List PyPI releases for *driver*, excluding file-less and pre-horizon versions.
 
-    It keeps yanked and file-less versions, and neither can be installed to
+    PyPI keeps yanked and file-less versions, and neither can be installed to
     be read. It also keeps releases that predate `READ_PYTHON` — see
     `READ_PYTHON_SINCE` for why those cannot be read on any interpreter this
     walk will use, and so are not offered rather than walked into holes.

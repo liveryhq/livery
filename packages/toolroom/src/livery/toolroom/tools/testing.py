@@ -1,4 +1,4 @@
-"""Canned answers for bridge calls — toolroom's own test double.
+r"""Canned answers for bridge calls — toolroom's own test double.
 
 The handles under test stay real. `answers()` swaps nothing above the
 seam, so chaining, flag translation, the `off` sentinel, secrets
@@ -11,7 +11,7 @@ those two doors answer from a table instead of spawning.
     from livery.toolroom.tools.testing import answers
 
     with answers({
-        ("uv", "tool", "list"): "hse-devkit v0.0.18\\n- hse\\n",
+        ("uv", "tool", "list"): "hse-devkit v0.0.18\n- hse\n",
         ("git", "push"): 1,
     }) as calls:
         release()                       # code under test, real handles
@@ -124,6 +124,7 @@ class Call:
         opts: dict[str, Any],
         probe: bool = False,
     ) -> None:
+        """Record one intercepted bridge call or version probe."""
         self.argv = argv
         self.raw = raw
         self.command = command
@@ -134,6 +135,7 @@ class Call:
         self.probe = probe
 
     def __repr__(self) -> str:
+        """Format the call with its redacted command and kind."""
         kind = "probe" if self.probe else "call"
         return f"Call({self.command!r}, {kind})"
 

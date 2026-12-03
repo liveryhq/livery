@@ -209,11 +209,9 @@ def publish(
         Failed: naming the package, its set and the phase, when no
             extension of the set adds a step to the publish phase.
     """
-    from livery.workshop._registries import target_table
-
     inputs: dict[str, object] = {
         "version": version,
-        "registry-target": target_table(target),
+        "registry-target": target.to_table(),
         "prebuilt": prebuilt,
     }
     ctx = _served(package, "publish", root, inputs)

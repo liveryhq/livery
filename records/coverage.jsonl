@@ -119,3 +119,23 @@
 {"verb": "", "help": "Coverage.py, version 7.15.3 with C extension"}
 {"version": "7.15.4", "date": "2026-08-06", "artifacts": {}, "read": {"platforms": ["Linux", "Windows", "macOS"], "extractor": 3, "help": "Coverage.py, version 7.15.4 with C extension"}}
 {"verb": "", "help": "Coverage.py, version 7.15.4 with C extension"}
+{"version": "7.16.0", "date": "2026-08-28", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.16.0 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.16.0 with C extension"}
+{"version": "7.16.1", "date": "2026-09-13", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.16.1 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.16.1 with C extension"}
+{"version": "7.16.2", "date": "2026-09-27", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.16.2 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.16.2 with C extension"}
+{"version": "7.17.0", "date": "2026-10-22", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.0 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.0 with C extension"}
+{"version": "7.17.1", "date": "2026-11-03", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.1 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.1 with C extension"}
+{"version": "7.17.2", "date": "2026-11-04", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.2 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.2 with C extension"}
+{"version": "7.17.3", "date": "2026-11-12", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.3 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.3 with C extension"}
+{"version": "7.17.4", "date": "2026-11-20", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.4 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.4 with C extension"}
+{"version": "7.17.5", "date": "2026-11-23", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.17.5 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.17.5 with C extension"}
+{"version": "7.18.0", "date": "2026-11-29", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3, "help": "Coverage.py, version 7.18.0 with C extension"}}
+{"verb": "", "help": "Coverage.py, version 7.18.0 with C extension"}

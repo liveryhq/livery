@@ -705,7 +705,7 @@ def _wheel_instance(tmp_path: Path, listed: str = "python") -> Path:
 def test_wiring_a_package_that_does_not_exist_refuses_naming_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._templates import new_wire
+    from livery.workshop._new_project import new_wire
 
     root = _wheel_instance(tmp_path)
     monkeypatch.setattr(

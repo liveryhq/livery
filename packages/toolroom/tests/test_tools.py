@@ -302,8 +302,10 @@ def test_tools_stub_declares_every_runtime_binding():
         return names
 
     def handles(source: str) -> set[str]:
-        """The curated handles, `ruff = Tool("ruff")`: declared by the
-        workspace's rendered stubs, never by the wheel's own index.
+        """Extract curated handles such as `ruff = Tool("ruff")` from *source*.
+
+        Declared by the workspace's rendered stubs, never by the wheel's
+        own index.
         """
         found: set[str] = set()
         for node in ast.parse(source).body:
@@ -392,7 +394,9 @@ def test_installed_version_answers_about_the_binary_it_runs():
 
 
 def test_version_spelling_is_declarable():
-    """Windows `cmd` has no `--version`; `cmd /c ver` is how it answers. A
+    """Tools with non-standard version flags declare their spelling at construction.
+
+    Windows `cmd` has no `--version`; `cmd /c ver` is how it answers. A
     tool that spells it differently says so at construction rather than
     leaving `installed_version()` a special case nobody can reach.
     """
@@ -430,8 +434,9 @@ def test_installed_version_unreadable_is_taught():
 
 
 class _FakeEP:
-    """A stand-in console_scripts EntryPoint: `.load()` returns the target
-    (and records that the import happened).
+    """Stand-in `console_scripts` EntryPoint that records `.load()` calls.
+
+    `.load()` returns the target and records that the import happened.
     """
 
     def __init__(self, target, loaded: list[bool] | None = None) -> None:
@@ -496,8 +501,10 @@ def test_in_process_preference_falls_back_to_subprocess():
 
 
 def test_in_process_tools_run_concurrently_with_separate_capture(monkeypatch):
-    """Two argument-accepting in-process tools must overlap (the barrier
-    times out if they serialise) and must not cross-contaminate captures.
+    """Argument-accepting in-process tools overlap without mixing captures.
+
+    The barrier times out if the two tools serialise, and each task's
+    capture stays isolated from the other's.
     """
     import threading
 
@@ -702,10 +709,12 @@ def test_zero_arg_entries_fall_back_to_argv_patching(monkeypatch):
 
 
 def test_mixed_tool_output_is_never_interleaved(monkeypatch, capsys, tmp_path):
-    """Eight virtual tools — half in-process, half real subprocesses of the
-    same script — printing name+counter with overlap-forcing sleeps. The
-    aggregate stream must be perfectly block-contiguous per tool, and every
-    tool's lines strictly incremental.
+    """Concurrent in-process and subprocess tools never interleave output.
+
+    Eight virtual tools — half in-process, half real subprocesses of the
+    same script — print name+counter with overlap-forcing sleeps. The
+    aggregate stream must be perfectly block-contiguous per tool, and
+    every tool's lines strictly incremental.
     """
     import re
     import threading
@@ -805,10 +814,11 @@ def test_in_process_preference_survives_subcommand_chaining():
 
 
 def test_off_uses_the_tools_own_negation():
-    """`off` assumed `--no-<name>`, which is wrong often enough to break
-    real commands: `mkdocs build --no-clean` is rejected outright — the
-    flag is `--dirty`. The exceptions are extracted from the tools, not
-    guessed.
+    """`off` uses extracted per-tool negation flags rather than guessing.
+
+    Assuming `--no-<name>` breaks real commands: `mkdocs build --no-clean`
+    is rejected outright because the flag is `--dirty`. Exceptions are
+    extracted from the tools, not guessed.
     """
     from livery.toolroom.tools import _flags, off
 

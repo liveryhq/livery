@@ -264,7 +264,7 @@ def _preferred(
 
 
 def _flat(surface: dict[str, Any]) -> dict[str, Any]:
-    """Options keyed `verb\\toption`, so a diff is one flat set operation.
+    r"""Options keyed `verb\toption`, so a diff is one flat set operation.
 
     A tab, because a verb is dotted (`compose.up`) and an option name can
     carry anything a tool's `--help` prints, but neither can hold a tab.
@@ -302,8 +302,10 @@ def _empty_verb() -> dict[str, Any]:
 
 
 def _ordered(verbs: dict[str, Any]) -> dict[str, Any]:
-    """Verbs and their options in name order, so a replayed surface compares
-    equal to a freshly extracted one however the deltas arrived.
+    """Return *verbs* and their options sorted by name.
+
+    Ensures a replayed surface compares equal to a freshly extracted one
+    however the deltas arrived.
     """
     return {
         name: {**verb, "options": dict(sorted(verb.get("options", {}).items()))}
@@ -312,10 +314,11 @@ def _ordered(verbs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _option_fields(option: Option, **replaced: Any) -> dict[str, Any]:
-    """An Option's fields as one merged dict, its own values with *replaced*
-    laid over them, annotated so the `Option(**…)` splat type-checks under
-    every checker (an inline heterogeneous dict distributes its value union
-    over each field otherwise).
+    """Return an Option's fields merged with *replaced* as one dict.
+
+    Annotated as `dict[str, Any]` so the `Option(**…)` splat type-checks
+    under every checker (an inline heterogeneous dict distributes its
+    value union over each field otherwise).
     """
     return {**option.__dict__, **replaced}
 
@@ -375,9 +378,9 @@ def platforms_of(record: Record, version: str) -> list[str]:
 
 
 def absent_of(record: Record, version: str) -> dict[str, list[str]]:
-    """Who looked at *version* and did not find each option, keyed `verb\\toption`.
+    r"""Who looked at *version* and did not find each option, keyed `verb\toption`.
 
-    A bare `verb\\t` marks the whole verb missing. Only ever what was seen
+    A bare `verb\t` marks the whole verb missing. Only ever what was seen
     to be missing: every platform named read the version.
     """
     seen = observation(record, version)
@@ -479,13 +482,13 @@ def _assemble(record: Record, readings: list[_Reading]) -> Record:
 def _sparse(
     previous: dict[str, Any] | None, surface: dict[str, Any]
 ) -> tuple[str | None, dict[str, dict[str, Any] | None]]:
-    """What *surface* sets against *previous*: the help when it moved, and
-    per verb the patch that moves it, `None` for one withdrawn.
+    """Compute the sparse delta moving *previous* to *surface*.
 
-    A patch carries the verb's own fields that changed and, under
-    `options`, each option that changed or arrived whole and `None`
-    for one that went; a verb new to the record is stated whole. A verb
-    that did not move has no patch.
+    Returns the help when it moved, and per verb the patch that moves
+    it (`None` for one withdrawn). A patch carries the verb's own fields
+    that changed and, under `options`, each option that changed or
+    arrived whole and `None` for one that went; a verb new to the record
+    is stated whole. A verb that did not move has no patch.
     """
     verbs = _ordered(surface.get("verbs", {}))
     help_ = surface.get("help", "")
@@ -556,11 +559,13 @@ def new(
     runtime: str = "",
     extractor: int | None = None,
 ) -> Record:
-    """A record of one version read. A record this short is a valid record,
-    which is what lets a tool ship before anything has been primed.
-    *prime* is the oldest version the history will reach, the driver's
-    provision floor, stamped on the axis when one is declared; *runtime*
-    is what an npm package runs on, stamped the same way.
+    """Create a valid record holding a single observed version.
+
+    A record this short is already valid, letting a tool ship before
+    anything has been primed. *prime* is the oldest version the history
+    will reach, the driver's provision floor, stamped on the axis when
+    one is declared; *runtime* is what an npm package runs on, stamped
+    the same way.
     """
     from livery.toolroom.store import Record
 
@@ -920,7 +925,7 @@ class Chain:
         return list(self.seen[version].platforms)
 
     def absent(self, version: str) -> dict[str, list[str]]:
-        """Who looked at *version* and did not find each option, by `verb\\toption`."""
+        r"""Who looked at *version* and did not find each option, by `verb\toption`."""
         return _flatten(self.seen[version].absent)
 
 

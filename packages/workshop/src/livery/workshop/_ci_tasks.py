@@ -1500,7 +1500,9 @@ def ci_fold() -> None:
 metrics = ci.group("metrics", help="The timing rows CI writes", hidden=True)
 
 
-def metrics_collect_flow(root: Path, repo: Repository) -> None:
+def metrics_collect_flow(
+    root: Path, repo: Repository, *, verdict: str = "", trigger: str = ""
+) -> None:
     """Collect the run's rows into the metrics series; print every line."""
     from livery.git import remote_snapshot
     from livery.workshop._ci_context import run_context
@@ -1511,24 +1513,36 @@ def metrics_collect_flow(root: Path, repo: Repository) -> None:
         print("  not a CI run: the run's timing rows are collected by CI only")
         return
     with remote_snapshot(state_store(root), fetch=(f"run/{run.run_id}/", "metrics")):
-        for line in collect(root, repo, run, sha=git.head_sha(root)):
+        for line in collect(
+            root, repo, run, sha=git.head_sha(root), verdict=verdict, trigger=trigger
+        ):
             print(line)
 
 
 @metrics.task(name="collect")
-def ci_metrics_collect() -> None:
+def ci_metrics_collect(
+    *,
+    verdict: Annotated[
+        str, doc("explicit run verdict (green, red, unfinished); inferred when empty")
+    ] = "",
+    trigger: Annotated[
+        str, doc("the CI point or trigger that started the run; inferred when empty")
+    ] = "",
+) -> None:
     """Join the legs' timing rows with the forge's times into the run's file.
 
-    Runs in the gate job before its verdict. Reads the per-run refs
-    the legs wrote, asks the forge for the run's jobs and their
-    steps, and puts the run's file on the metrics series under its
-    window. The per-run refs stay for `ci.metrics.drop`, the job's
-    last entry, so a red verdict leaves them for the forge's re-run
-    of the job, which runs without its legs. Fails open loudly: every
-    reason is printed and the exit stays 0.
+    Runs in the gate job before its verdict, and again with
+    ``--verdict=red`` when the gate job fails so red runs leave a row
+    too. Reads the per-run refs the legs wrote, asks the forge for the
+    run's jobs and their steps, and puts the run's file on the metrics
+    series under its window. The per-run refs stay for
+    `ci.metrics.drop`, the job's last entry, so a red verdict leaves
+    them for the forge's re-run of the job, which runs without its
+    legs. Fails open loudly: every reason is printed and the exit
+    stays 0.
     """
     repo, root = _resolved()
-    metrics_collect_flow(root, repo)
+    metrics_collect_flow(root, repo, verdict=verdict, trigger=trigger)
 
 
 def drop_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:

@@ -602,15 +602,14 @@ def test_a_red_union_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
 
     with pytest.raises(_FAILURES, match=r"gate/gate: coverage\.union exited 3"):
         _points.run_point(root, "gate", "gate", spawn=spawn)
-    # The union judges the floors, so a red union ends the job: the
-    # run's row is never collected, no verdict is reached, and no stamp
-    # records the tree as proved.
+    # The union judges the floors, so a red union ends the job before
+    # the verdict and the stamp, while still collecting a red metrics row.
     tasks = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
     union = tasks.index("coverage.union")
     assert {"ci.metrics.collect", "ci.verdict", "ci.verified.stamp"} <= set(
         tasks[union + 1 :]
     )
-    assert seen == tasks[: union + 1]
+    assert seen == [*tasks[: union + 1], _points.COLLECT]
 
 
 def test_a_red_judge_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None:
@@ -636,13 +635,12 @@ def test_a_red_judge_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
         tasks = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
         with pytest.raises(_FAILURES, match=r"gate/gate: acme\.judge exited 3"):
             _points.run_point(root, "gate", "gate", spawn=spawn)
-    # A judge runs before the collect, so a red one ends the job: the
-    # run's row is never collected, no verdict is reached, and no stamp
-    # records the tree as proved.
+    # A judge runs before the collect, so a red one ends the job before
+    # the verdict and the stamp, while still collecting a red metrics row.
     at = tasks.index("acme.judge")
     assert tasks[at + 1] == _points.COLLECT
     assert {"ci.verdict", "ci.verified.stamp"} <= set(tasks[at + 1 :])
-    assert seen == tasks[: at + 1]
+    assert seen == [*tasks[: at + 1], _points.COLLECT]
 
 
 def test_a_workspace_without_coverage_runs_no_coverage_leg(

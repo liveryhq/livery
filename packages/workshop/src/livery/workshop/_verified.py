@@ -53,8 +53,8 @@ from livery.workshop._ci_context import RunContext, state_store
 from livery.workshop._shard import platform_leg
 from livery.workshop._speed import forge_shard_row, leg_label, leg_of
 
-#: The series: one row per tree id, the newest kept.
-SERIES = git.Series("verified", window=200)
+#: The series: one row per tree id, the newest kept, sized for candidate runs.
+SERIES = git.Series("verified", window=600)
 
 #: The marker a check leg leaves beside its trace, naming the scope
 #: its gate ran, for the leg's metrics row and the gate job's stamp.
@@ -424,7 +424,7 @@ def stamp_from_metrics(root: Path, run: RunContext, *, sha: str) -> str:
     from livery.workshop._metrics import SERIES as METRICS
     from livery.workshop._metrics import run_file
 
-    row, why = METRICS.row(state_store(root), run_file(run.run_id))
+    row, why = METRICS.row(state_store(root), run_file(run.run_id, attempt=run.attempt))
     if why:
         return f"  verified: no stamp, {why}"
     if row is None:

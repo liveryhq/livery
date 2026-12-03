@@ -113,9 +113,11 @@ def default_prefix() -> Path:
 
 
 def _resolve_prefix(prefix: str | Path) -> Path | None:
-    """The tree a reading works from: an explicit *prefix* wins; empty falls
-    back to `default_prefix()` when it has been provisioned, else `None` —
-    the host's own PATH, exactly as an empty prefix always read.
+    """Resolve the provisioned prefix tree a reading works from.
+
+    An explicit *prefix* wins; empty falls back to `default_prefix()`
+    when it has been provisioned, else `None` — the host's own PATH,
+    exactly as an empty prefix always read.
     """
     if prefix:
         return Path(prefix).expanduser().resolve()
@@ -129,9 +131,10 @@ def _resolve_prefix(prefix: str | Path) -> Path | None:
 
 @contextmanager
 def _on_path(prefix: str | Path) -> Generator[None]:
-    """Read binaries from *prefix*`/bin` for the duration — a
-    `fm toolroom.provision` directory, so a task reads the provisioned set
-    instead of whatever this machine happens to have.
+    """Read binaries from *prefix*`/bin` for the duration of the block.
+
+    Targets a `fm toolroom.provision` directory so a task reads the
+    provisioned set instead of whatever this machine happens to have.
 
     Empty *prefix* falls back to `default_prefix()` when that directory has
     been provisioned, and is a no-op otherwise — so every caller can pass
@@ -267,6 +270,55 @@ def _bin_on_path(bindir: Path) -> Generator[None]:
     import os
 
     with _overlay(PATH=f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"):
+        yield
+
+
+def _gh_auth_token() -> str:
+    """Read a GitHub token from an authenticated `gh` CLI, or empty if unavailable."""
+    import os
+    import shutil
+    import subprocess
+
+    gh = shutil.which("gh")
+    if not gh:
+        return ""
+    try:
+        completed = subprocess.run(
+            [gh, "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            cwd=Path.cwd(),
+            env=dict(os.environ),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+@contextmanager
+def _github_token() -> Generator[None]:
+    """Expose a GitHub API token in `GH_TOKEN` when the environment carries none.
+
+    `livery.toolroom.store.api_headers` reads `GH_TOKEN` or `GITHUB_TOKEN`
+    from `os.environ` so the store stays CLI-free. On GitHub CI `fm ci.run`
+    forwards `FORGE_TOKEN` into `GH_TOKEN`; on a developer workstation `gh`
+    keeps its token in the OS keyring and `GH_TOKEN` is usually unset, which
+    otherwise spends GitHub's 60 req/hr unauthenticated budget mid-refresh.
+    Uses `_overlay` so footman scopes the write to this task without drawing
+    a raw `os.environ` note.
+    """
+    import os
+
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        yield
+        return
+    token = _gh_auth_token()
+    if not token:
+        yield
+        return
+    with _overlay(GH_TOKEN=token):
         yield
 
 
@@ -456,8 +508,10 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
 
 
 def _today() -> str:
-    """The observation date. A release's own date belongs to the release, and
-    the fetchers will carry it; a live reading only knows when it looked.
+    """Return today's ISO date as the live observation date.
+
+    A release's own date belongs to the release and the fetchers carry
+    it; a live reading only knows when it looked.
     """
     import datetime
 
@@ -789,8 +843,7 @@ def color(
     write: Annotated[bool, doc("regenerate toolroom's _colordata.py")] = True,
     prefix: Annotated[str, doc("probe binaries from this prefix's bin/")] = "",
 ) -> None:
-    """Probe how footman forces colour for each installed tool, and regenerate
-    the colour data.
+    """Probe how footman forces colour for each tool and regenerate colour data.
 
     footman spawns over pipes (no PTY), so it forces colour into the tools it
     spawns — by the environment (`FORCE_COLOR`/`NO_COLOR`) for the modern set, by
@@ -994,8 +1047,9 @@ def verify_host(
             )
             continue
         entry = ensured.tool_dir / ensured.deployment.entry_points[0]
+        flag = driver.probe_flag or driver.help_flag
         try:
-            code, tail = (run or _run_entry)([str(entry), driver.help_flag])
+            code, tail = (run or _run_entry)([str(entry), flag])
         except OSError as error:
             checks.append(
                 HostCheck(
@@ -1012,7 +1066,7 @@ def verify_host(
                     driver.key,
                     version,
                     "failed",
-                    f"{entry.name} {driver.help_flag} did not return in time",
+                    f"{entry.name} {flag} did not return in time",
                 )
             )
             continue
@@ -1022,7 +1076,17 @@ def verify_host(
                     driver.key,
                     version,
                     "failed",
-                    f"{entry.name} {driver.help_flag} exited {code}: {tail}",
+                    f"{entry.name} {flag} exited {code}: {tail}",
+                )
+            )
+            continue
+        if driver.source == "manual":
+            checks.append(
+                HostCheck(
+                    driver.key,
+                    version,
+                    "ok",
+                    f"{entry.name} runs (hand-written surface)",
                 )
             )
             continue
@@ -1208,7 +1272,7 @@ def prime(
     scratch = Path(tempfile.mkdtemp(prefix="footman-prime-"))
     lines: list[str] = []
     try:
-        with _on_path(prefix), _sandboxed(scratch):
+        with _github_token(), _on_path(prefix), _sandboxed(scratch):
             drivers, skipped = _curated(only, _toolfetch)
             listings, unreachable = _list_phase(drivers, _toolfetch)
             skipped += [f"{key} ({why})" for key, why in sorted(unreachable.items())]
@@ -1320,7 +1384,7 @@ def gather(
     observations: dict[str, dict[str, dict[str, Any]]] = {}
     holes: dict[str, list[str]] = {}
     try:
-        with _on_path(prefix), _sandboxed(scratch):
+        with _github_token(), _on_path(prefix), _sandboxed(scratch):
             work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
             surfaces = _gather(work, scratch)
             for driver, release in work:
@@ -1428,7 +1492,7 @@ def owed(
     from livery.toolroom.bench import _toolfetch
 
     _bounce_bare_call("owed")
-    with _on_path(prefix):
+    with _github_token(), _on_path(prefix):
         work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
     releases: dict[str, list[str]] = {}
     for driver, release in work:
@@ -1926,8 +1990,9 @@ def refresh(
             " observes nothing: it submits from the default branch alone"
         )
         return Refreshed(read={}, events={}, unreachable={}, skipped=[])
-    found = gather(only=only, prefix=prefix)
-    finished = _finish(_assemble_documents([found.document()]), changelog)
+    with _github_token():
+        found = gather(only=only, prefix=prefix)
+        finished = _finish(_assemble_documents([found.document()]), changelog)
     if submit:
         for line in submit_refresh(finished):
             print(line)
@@ -2851,18 +2916,19 @@ def tools_artifacts(
     chosen = version or (_surfaces.versions(record) or [""])[0]
     if not chosen:
         fail(f"{tool} has no version; read one first")
-    tag = ""
-    if _artifacts.lists_assets(driver):
-        tag = next(
-            (r.tag for r in _toolfetch.releases(driver) if r.version == chosen), ""
-        )
-    store = _bench_store()
-    try:
-        record, done = _artifacts.record_version(
-            record, driver, chosen, tag, store=store
-        )
-    except _artifacts.ArtifactError as error:
-        fail(str(error))
+    with _github_token():
+        tag = ""
+        if _artifacts.lists_assets(driver):
+            tag = next(
+                (r.tag for r in _toolfetch.releases(driver) if r.version == chosen), ""
+            )
+        store = _bench_store()
+        try:
+            record, done = _artifacts.record_version(
+                record, driver, chosen, tag, store=store
+            )
+        except _artifacts.ArtifactError as error:
+            fail(str(error))
     _surfaces.save(record, _record_path(tool))
     for line in done.lines(tool):
         print(line)

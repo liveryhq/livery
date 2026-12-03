@@ -10,20 +10,20 @@
   ],
   "tools": {
     "basedpyright": {
-      "version": "1.39.10",
+      "version": "1.40.2",
       "hosts": {},
       "graph": {
         "file": "basedpyright.json",
-        "digest": "sha256:e89ca6aef356cb427c11c4e74cb025940b8a8059f62b4967eb56f95fbc922568",
+        "digest": "sha256:585ec4c362d35bdd3a6be5ee002d899a1b378c6d0148e06262cbc82f3b1935bd",
         "by": "node 24.21.0"
       }
     },
     "clang_format": {
-      "version": "20.1.0",
+      "version": "23.1.5",
       "hosts": {},
       "graph": {
         "file": "clang_format.txt",
-        "digest": "sha256:395fd28bb0932693b76a15c6771112c8db8bc3dd1d95c1d3806aad911e72c6e0",
+        "digest": "sha256:5b58d22079e29d49275fd19232efae3c54611ebb7c73b470484f1e8a34f17137",
         "by": "uv 0.12.5"
       },
       "on": [
@@ -35,11 +35,11 @@
       ]
     },
     "clang_tidy": {
-      "version": "20.1.0",
+      "version": "23.1.6",
       "hosts": {},
       "graph": {
         "file": "clang_tidy.txt",
-        "digest": "sha256:a320a8c30ae98fd648d8f74d7e5ae892e1bb55925882fa248eadba96212c26b3",
+        "digest": "sha256:3ecbd4c93596b77c09d9d4207c53b264a6c6669758042567d5ba61d9bb1220d6",
         "by": "uv 0.12.5"
       },
       "on": [
@@ -51,14 +51,14 @@
       ]
     },
     "cmake": {
-      "version": "4.4.2",
+      "version": "4.5.1",
       "hosts": {
-        "linux-arm": "sha256:b1b29e467c02b3d2799372ffe8ddf20b9030449137ce3b495b4e1323e073b409",
-        "linux-x64": "sha256:f16120a32e72f42703d153975e7bf4e716167dfcfccd8a6ec73a0d4754599210",
-        "macos-arm": "sha256:5b9a8e6abc40af11e6d50f00d011b33d5a7c736f6db07b1e0397a4a8d66059aa",
-        "macos-x64": "sha256:5b9a8e6abc40af11e6d50f00d011b33d5a7c736f6db07b1e0397a4a8d66059aa",
-        "windows-arm": "sha256:0c65e2a391c5dc09194bacc5ea5fc45d1765e9d6aa90b85ee0831f918256f4c2",
-        "windows-x64": "sha256:e0052c1180d154717e638cd82afc52704c472328ece20045e8d81a63fcee08af"
+        "linux-arm": "sha256:277f722fb7935528ff8d87e1fd3196401b92819b2d606b42839c098a260e66a2",
+        "linux-x64": "sha256:78fc38d9e81ca346daaf352188ed725d89e66131cab8bc5a294bbd9ea437fb12",
+        "macos-arm": "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1",
+        "macos-x64": "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1",
+        "windows-arm": "sha256:eb93b879beae33769b2e66be65b3d8c96e8fdfdc083b33e0a295c12c396977f9",
+        "windows-x64": "sha256:e8e6c83900ebb2f95b56d0f266c783caa231c90d791aea77a0c8516c6d8f9c09"
       }
     },
     "cmake_conan": {
@@ -73,27 +73,27 @@
       }
     },
     "conan": {
-      "version": "2.32.0",
+      "version": "2.35.0",
       "hosts": {
-        "linux-arm": "sha256:0ca8895fbc7b4481a909f90fa4f4c61d78988848b26dc50f4bd632c378137a24",
-        "linux-x64": "sha256:0ec700e8ebfb4961205ffb46d062fd374c34235d9dc7b6e6f1cd65f4636d0d9d",
-        "macos-arm": "sha256:16e027123cd6817a9704e192b41d2e86d72f696864a57d2e4b2f4cffabed54da",
-        "macos-x64": "sha256:e1d6b302c33e63e98832d6c298a329f3b50fe7bfbc86de2fcee173b902533d4c",
-        "windows-arm": "sha256:3874ad84664284953ba52e0431aa253b3abac86b29a9559da9321b2ad15d7e4e",
-        "windows-x64": "sha256:8c92a70f6a79e5d0bc339943421b66b5220b1d633687cd5de2611c34bd4b3c19"
+        "linux-arm": "sha256:d5d738c68e354cfc7addf0397a3c84d8c9a0acf0778f821f8f8c0578cc156b01",
+        "linux-x64": "sha256:2fc3e520b7e76beebc905ecc81f9ad9f3025d6591b3ee7ed741de56021305253",
+        "macos-arm": "sha256:1b08aa83be1276a34ec48f457b027cd53951345658c40bef542c81f31639361c",
+        "macos-x64": "sha256:f60baf6d90121f28e985d6a8f66ddca01d0cd4fb3039576160ae00548cbc775b",
+        "windows-arm": "sha256:9b36df96fe2d984e79488094fcf7eb7f89313d180d0fa1a5899e9e68a8937a69",
+        "windows-x64": "sha256:a53b4bf9460138e53ad2f11b0de5c4daa9d5c28e0ecc5f33c3755bf87ea17cc6"
       }
     },
     "coverage": {
-      "version": "7.15.4",
+      "version": "7.18.0",
       "hosts": {},
       "graph": {
         "file": "coverage.txt",
-        "digest": "sha256:3b67757256ffee616ba9509a397a842a67dd102186cbcb1925c6f5dc22d3a388",
-        "by": "uv 0.11.26"
+        "digest": "sha256:82166aad6da0ccdfb090f62ffcba69a613d150665f1fb927d0ee2953712bb878",
+        "by": "uv 0.12.5"
       }
     },
     "docker": {
-      "version": "29.7.2",
+      "version": "29.10.1",
       "hosts": {},
       "optional": true
     },
@@ -117,26 +117,26 @@
       ]
     },
     "git": {
-      "version": "2.55.0",
+      "version": "2.56.1",
       "hosts": {}
     },
     "git_cliff": {
-      "version": "2.13.1",
+      "version": "2.14.2",
       "hosts": {
-        "linux-arm": "sha256:265ab8451990327b8ef2e699540b23fb0d43c7eb0308f7ae8a5afa9a0064d8f4",
-        "linux-x64": "sha256:4d822a8d5d4323ebdb02e3da705aab5a6008fbad112ffdec3fb7f607f3f8748e",
-        "macos-arm": "sha256:e620fc72205ea654bb4ee32e0d684fd4cf138202c4b0d62f6311a702f994e1e2",
-        "macos-x64": "sha256:32a102b9ec8e51d98d348115004f63100fecdb23328b72c8a1e2610f9db9bf32",
-        "windows-arm": "sha256:0c7434683e6177d36eb74e47a0ca548456f4e1ccb0ba4b6591899cc10188896f",
-        "windows-x64": "sha256:5e2ee88145e9a36363585da953566c857829ea56c9eac94617db31acf315ffa4"
+        "linux-arm": "sha256:ceac8acdb4f0dc7820f67d34afe0735ff2a1cfcc90e065a1a1ce1ff908978074",
+        "linux-x64": "sha256:5e1df2b17aa3ef9b09e2c4fa08244a3b196a32fa60b318d7aca6cd268fe5a9e7",
+        "macos-arm": "sha256:68b8b71884385edafd2cf1fb6d6baa895e982be1daa2d8cef5fba4b3ac45717d",
+        "macos-x64": "sha256:31106252d32a9735c297acbaa27b656c41251333f12c6796adf0a594aafef64c",
+        "windows-arm": "sha256:6831133023789d465225a807df9790d0a0d79d2b2d943f01d9cdfa50f75d0e1a",
+        "windows-x64": "sha256:37946bff76aaa19803b6470f8c4b59c394534c2ba51e1421079cf1a470e19361"
       }
     },
     "mypy": {
-      "version": "2.3.1",
+      "version": "2.4.1",
       "hosts": {},
       "graph": {
         "file": "mypy.txt",
-        "digest": "sha256:9e4fca9422918240969ac46e9e06dade248f6f709e231c7cb51432b8bc1fb3b8",
+        "digest": "sha256:4d94c5e3411f6216b456faf5908f961acf4c3991a26a682aecaf3cb0d57d8c71",
         "by": "uv 0.12.5"
       }
     },
@@ -152,65 +152,65 @@
       }
     },
     "pyrefly": {
-      "version": "1.3.1",
+      "version": "1.5.2",
       "hosts": {
-        "linux-arm": "sha256:56b770894558b03feaca0f97f1ae77bb15955e8e440458f17c1fb35cd597cc64",
-        "linux-x64": "sha256:9e3ee403389a39a5058b9506fb517472ef71e46af2d72d0df3672bb8098bd3b2",
-        "macos-arm": "sha256:576da6adf7c459f2a5bdb8c64800a07acf384aebdcc7fc658f93f913f318106d",
-        "macos-x64": "sha256:a17986359df7bd29b2e8712344c387851f4a7d5e23b2267525c02173491729f4",
-        "windows-arm": "sha256:333559ed6291e61024849360bb475532002b0b4a32af284d310acc7fe76ae87e",
-        "windows-x64": "sha256:88eb006c5357a89a2a799df112d6295f72d9419dd2d892001d1798977c4f8a0c"
+        "linux-arm": "sha256:e0278ef0de7d6f32354eac960e8e58d055ba3e3f19ab4479e8be5f892d844f09",
+        "linux-x64": "sha256:31062812700a2f9ba3a2fed98776151c36a3b80e3aa8baebd1269778ad613225",
+        "macos-arm": "sha256:670e5a892531a98f4dba5fda829ee4a7447c983d5305eaf2fa821436cb4a9e0e",
+        "macos-x64": "sha256:fb81b066d22866bec386e72a82b7c4e93332050e968f8ddba054f767d5794f04",
+        "windows-arm": "sha256:477a9ea33fb2c11d8a4810daf381296c66c9b4b3cfafe67e69398e25597a525a",
+        "windows-x64": "sha256:ba49a10951cb13ac9b485c5a9f8a372b8613bc4a46a3bf349650eca1cf0c5e73"
       }
     },
     "pytest": {
-      "version": "9.1.1",
+      "version": "9.2.0",
       "hosts": {},
       "graph": {
         "file": "pytest.txt",
-        "digest": "sha256:435771e2e22d06134d4ad8d83f275daa4f116b738d36efe28ab2c93c9b19c46a",
+        "digest": "sha256:2df59e936167b1520a9d6ae020bcff47445bf42920918a698d96a77b2647854f",
         "by": "uv 0.12.5"
       }
     },
     "ruff": {
-      "version": "0.16.4",
+      "version": "0.17.6",
       "hosts": {
-        "linux-arm": "sha256:aae30fb36049110ea17a48b7a364499bd22486a582bf690e641dc5b710cffe7a",
-        "linux-x64": "sha256:74ce02cd58f31ba65f8ae00be00937c9ceddfaf78abda3b7b7744d0547766fe9",
-        "macos-arm": "sha256:57ef1bd8bc9c1ccf0c70b0a9bab4c8b551c3597f52d75a675614f00a127e4cef",
-        "macos-x64": "sha256:c744f25dddba3174c49bed13349280c8b91fdc5f3e22a3b9d93263cf9bee3094",
-        "windows-arm": "sha256:cfa57bdc453d671b64d115ebf9822a5b19fd63e67817dcf5de57932a082782da",
-        "windows-x64": "sha256:37c874ce3923eefa9a73269a616ece8c53170516372974fac02d4d25586fbf5a"
+        "linux-arm": "sha256:b9d069587bd22fa7f7a12db0ff9df44c1a9cb23108837f2ee811024cb9a127cf",
+        "linux-x64": "sha256:342ede8cff6ee81d2d2c7051a30cebfa943c0a8122f0c525a0fdcd871c96531a",
+        "macos-arm": "sha256:b57ea42bdea82b98a71860dd7474239a6b7e2e8ebd870f6e6d841bcd7eda9dc8",
+        "macos-x64": "sha256:b97a2729ff7b56bb3845269c80c94769e2e28a8dd062b121044e6e32d3dc4b87",
+        "windows-arm": "sha256:bf58444c7943675b6f472551793fad45b968c56e7b7704f95ecf1e68fe856ed4",
+        "windows-x64": "sha256:ccd07c602634ab47e842d1fbcba079667404f246850ddb8a253d5606cd8dc483"
       }
     },
     "ty": {
-      "version": "0.0.73",
+      "version": "1.0.0",
       "hosts": {
-        "linux-arm": "sha256:2e7b0ff3161abb4376ed67a10bf8a77c887f1feac9ad585d6307a54d8005fbe0",
-        "linux-x64": "sha256:ba9ab3c7adacf55c6c0c2712df179f29c4bc074e7b2fc5ef240a192019c45053",
-        "macos-arm": "sha256:5731a650c27a9d89b0ac23f37b3215b4004c9f87d5e3b04484170cba3530c151",
-        "macos-x64": "sha256:af13a30ac7aa50d84b0db01de82803ef0bc74874efa3c7025b5a330e23f587c8",
-        "windows-arm": "sha256:5e78cfd84f426908fb78b1625d4ec64df75e1f1cc1208c432b7c240704729f0b",
-        "windows-x64": "sha256:61d148998b64089805167fc4bc24fdf4e03f2884b9be28e6237a5fc877bd2546"
+        "linux-arm": "sha256:1cc3371d6c79d8756a42826998c9e69c9020276bdd09855e14352f8b63a8d31e",
+        "linux-x64": "sha256:c93d4339de7a90aaa6ed777c11117f31b9165a9459997c43e732f08814d58987",
+        "macos-arm": "sha256:ef8aeec29500434aaa51a1f7742b12cdecd7a23b8f6a733daaee77643074f133",
+        "macos-x64": "sha256:bc273d45c6db87c063f99acfaeb49705fc17d35f756ec7a0200ee850ba2a60aa",
+        "windows-arm": "sha256:75f750e8a2ab74cd18db2b3549b7375fe3a091ee4ac984c4446aa8968a68784a",
+        "windows-x64": "sha256:00ee17cb3ab926f0b6e8d078206b6413b0112f0ed262e70696e8e4ae43238bc5"
       }
     },
     "uv": {
-      "version": "0.12.5",
+      "version": "0.13.12",
       "hosts": {
-        "linux-arm": "sha256:7c9bac07cfa9af5679c74c348276e7451a1e9f831926efe18e747660ee115948",
-        "linux-x64": "sha256:9f98aa393a64b544afcc2bdf95ec7beed48b105953c5ed308ebefca663d81328",
-        "macos-arm": "sha256:f6b2278e9eeafedce2b2017d787823c94831ebddc57f13da3071b3b8cf6ecbf0",
-        "macos-x64": "sha256:2519d4bc88999de9afa1e3aefde1ed4d557e5e0683bd7f0d6db98408e3c8ff17",
-        "windows-arm": "sha256:24b624fedcbe08f026d2133c2880a445759c84a342352a90849f12e394913d14",
-        "windows-x64": "sha256:441b4cb6856b89408443391a03d73c3c4a300752b7730b4f9a843c64cecec841"
+        "linux-arm": "sha256:c9436c64b8412fd0e1a1e2ab75809e885be7d344b2d9eafce1fe806f2f48859b",
+        "linux-x64": "sha256:24f8932d717646c4a932bf3d58865abd4df585f3f7a9a0f6a9ac5aebbdb287a6",
+        "macos-arm": "sha256:97bd439a4164a08e313a5a81a1f28ba69409f02f8e2746fb7a5345f584403784",
+        "macos-x64": "sha256:29b331a9b63a94ba54a5ecc735e02551e92c95040641e192030ba7abe7405822",
+        "windows-arm": "sha256:b1f722aa9f1b66aeedc4e8a78e0a1ad6839687c33adcc32fc3df151210e0e138",
+        "windows-x64": "sha256:c1cbed5bac4850922f051b49d76bf4eb85f6584d18d9931755e998b2cd77f0f6"
       }
     },
     "zensical": {
-      "version": "0.0.56",
+      "version": "0.1.5",
       "hosts": {},
       "graph": {
         "file": "zensical.txt",
-        "digest": "sha256:cfd4d2120296f45b58e6feb9efa60b315a52a7edb257dcf38c659ea290c2ec79",
-        "by": "uv 0.11.26"
+        "digest": "sha256:39a8658fc3319bc1a55bb9b113262625510f92a0fd75737cb08c50e28188d6c3",
+        "by": "uv 0.12.5"
       }
     }
   }

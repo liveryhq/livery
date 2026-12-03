@@ -1,7 +1,8 @@
-"""The playground: the shipped browser driver, run in CPython over the
-shipped default files — the same harness footman's docs use, pointed at
-this site's assets. The sim sandbox (`_FM_PLAYGROUND_SIM`) is footman's,
-reached through the dev dependency.
+"""The playground: the shipped browser driver run in CPython over its default files.
+
+Uses the same harness footman's docs use, pointed at this site's assets.
+The sim sandbox (`_FM_PLAYGROUND_SIM`) is footman's, reached through the
+dev dependency.
 """
 
 from __future__ import annotations
@@ -22,14 +23,14 @@ def _js_source() -> str:
 
 
 def _js_bootstrap() -> str:
-    """The driver: the text of the top-level `const BOOTSTRAP = \\`…\\`;`."""
+    r"""The driver: the text of the top-level `const BOOTSTRAP = \`…\`;`."""
     match = re.search(r"^const BOOTSTRAP = `(.*?)`;$", _js_source(), re.S | re.M)
     assert match, "playground.js no longer defines BOOTSTRAP"
     return match.group(1)
 
 
 def _js_default_files() -> dict[str, str]:
-    """The editor's opening tabs: `const DEFAULT_FILES = {"name": \\`…\\`, …}`."""
+    r"""The editor's opening tabs: `const DEFAULT_FILES = {"name": \`…\`, …}`."""
     match = re.search(r"^const DEFAULT_FILES = \{(.*?)^\};$", _js_source(), re.S | re.M)
     assert match, "playground.js no longer defines DEFAULT_FILES"
     return dict(re.findall(r'"([^"]+)": `(.*?)`,', match.group(1), re.S))
@@ -67,8 +68,10 @@ def _playground_invoke(tmp_path: Path, line: str) -> tuple[int, str]:
 
 
 def test_playground_default_sample_runs(tmp_path: Path):
-    """`fm check` on the default sample: lint green through the simulated
-    child, then the deliberately wrong test failing with pytest's own diff.
+    """`fm check` runs lint green and fails the deliberately wrong test.
+
+    Runs lint through the simulated child, then the deliberately wrong
+    test failing with pytest's own diff.
     """
     code, output = _playground_invoke(tmp_path, "-s check")
     assert code == 1, output
@@ -79,8 +82,10 @@ def test_playground_default_sample_runs(tmp_path: Path):
 
 
 def test_playground_default_sample_spells_its_tools(tmp_path: Path):
-    """The sample's `ruff.check("src", fix=fix)` builds the command a reader
-    would write by hand, in both states of the flag.
+    """The sample's `ruff.check("src", fix=fix)` renders both flag states.
+
+    Builds the exact command a reader would write by hand, with and
+    without `--fix`.
     """
     for line, command in (
         ("-s --dry-run lint", "$ ruff check src"),
@@ -91,8 +96,10 @@ def test_playground_default_sample_spells_its_tools(tmp_path: Path):
 
 
 def test_playground_ship_builds_without_running(tmp_path: Path):
-    """`.argv` in the sandbox: a whole docker line built, quoted, and never
-    executed — no docker exists in the page, and none is needed.
+    """`.argv` in the sandbox builds a docker command without running it.
+
+    A whole docker line is built, quoted, and never executed — no docker
+    exists in the page, and none is needed.
     """
     code, output = _playground_invoke(tmp_path, "-s ship")
     assert code == 0, output

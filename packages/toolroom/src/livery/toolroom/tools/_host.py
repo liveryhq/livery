@@ -138,8 +138,10 @@ class Result(int):
         )
 
     def to_argv(self) -> Argv:
-        """The executed command as an `Argv` — raw tokens, re-quotable for
-        whichever shell a further hop will parse them with.
+        """Return the executed command as an `Argv`.
+
+        Preserves raw tokens, re-quotable for whichever shell a further
+        hop will parse them with.
         """
         return Argv(self._tokens)
 

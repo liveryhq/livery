@@ -2256,6 +2256,7 @@ def run_point(
 
             env[DROP] = str(drop)
         red: list[str] = []
+        failed = False
         needs_head = (run is None or run.event != "workflow_dispatch") and any(
             entry.if_changed for entry in entries
         )
@@ -2324,10 +2325,26 @@ def run_point(
                 if code != 0:
                     reason = f"{resolved}/{job}: {entry.task} exited {code}"
                     if entry.source == "builtin" or entry.judges:
+                        failed = True
                         fail(reason)
                     print(f"  {reason}; the scheduled entries after it still run")
                     red.append(reason)
+            if red:
+                failed = True
         finally:
+            # A red gate job still collects a metrics row with its red
+            # verdict, so red runs appear beside green ones in the store.
+            if failed and any(entry.task == COLLECT for entry in entries):
+                collect_argv = [
+                    prog,
+                    COLLECT,
+                    "--verdict=red",
+                    f"--trigger={resolved}",
+                ]
+                try:
+                    spawn(collect_argv, env)
+                except Exception as error:
+                    print(f"  {resolved}/{job}: red metrics collect failed ({error})")
             # A red job's timeline is the one most worth having, so the
             # push happens whatever the entries did. What the run ran on
             # is a row the merge point reads, so every job records it,

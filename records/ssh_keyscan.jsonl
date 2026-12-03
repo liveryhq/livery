@@ -103,3 +103,5 @@
 {"version": "10.3p1", "date": "2026-04-02", "artifacts": {}, "read": {"platforms": ["Linux", "macOS"], "extractor": 3}}
 {"version": "10.4p1", "date": "2026-07-06", "artifacts": {}, "read": {"platforms": ["Linux", "macOS"], "extractor": 3}}
 {"version": "10.5p1", "date": "2026-08-10", "artifacts": {}, "read": {"platforms": ["Linux", "macOS"], "extractor": 3}}
+{"version": "10.6p1", "date": "2026-10-06", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"version": "10.6p2", "date": "2026-11-05", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}

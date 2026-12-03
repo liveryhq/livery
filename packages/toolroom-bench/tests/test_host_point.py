@@ -1,4 +1,4 @@
-"""The six-host point's task: each failure first, then the tool that installs, runs and reads."""
+"""The six-host verification task: failures first, then install, run, and read."""
 
 from __future__ import annotations
 
@@ -214,8 +214,10 @@ def test_the_bench_declares_the_six_host_point_fortnightly():
 def test_a_file_that_is_not_a_program_is_checked_for_presence_alone(
     tmp_path, monkeypatch
 ):
-    """cmake-conan's provider is a CMake module: nothing runs, nothing is
-    read; missing from the tree it fails, present it passes.
+    """Non-executable downloads such as cmake-conan are checked for presence alone.
+
+    Nothing runs and nothing is read; missing from the tree it fails,
+    present it passes.
     """
     from livery.toolroom.bench import _drivers
 
@@ -237,3 +239,88 @@ def test_a_file_that_is_not_a_program_is_checked_for_presence_alone(
     (tmp_path / "tool" / "tea").write_text("# a file")
     (check,) = _tasks.verify_host(store=store, only="tea")
     assert check.outcome == "ok" and "a file and not a program" in check.detail
+
+
+def test_probe_flag_overrides_help_flag_for_tools_whose_help_exits_nonzero(
+    tmp_path, monkeypatch
+):
+    """Tools whose `--help` exits non-zero probe with `probe_flag`.
+
+    Ninja exits 1 on `--help`, so `verify-host` probes it with
+    `--version` and still runs surface extraction afterwards.
+    """
+    from livery.toolroom.bench import _drivers
+
+    root = tmp_path / "records"
+    Record(
+        "ninja",
+        hosts=(HOST,),
+        layout=Layout(file="ninja", entry_points=("ninja",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1, "1.13.2", "", {HOST: Artifact("https://x/1.13.2/ninja", SHA)}
+            ),
+        ),
+    ).save(root)
+    monkeypatch.setattr(_tasks, "_RECORDS", root)
+    tool_dir = tmp_path / "tool"
+    tool_dir.mkdir()
+    (tool_dir / "ninja").write_text("#!/bin/sh\necho 1.13.2\n")
+    store = _FakeStore(tool_dir)
+    probed: list[list[str]] = []
+
+    def run(argv: list[str]) -> tuple[int, str]:
+        probed.append(argv)
+        return 0, "1.13.2"
+
+    (check,) = _tasks.verify_host(
+        store=store, only="ninja", run=run, extract=lambda d: _spec("j", "C")
+    )
+    assert probed == [[str(tool_dir / "ninja"), "--version"]]
+    assert (check.outcome, check.detail) == ("ok", "ninja runs, 2 option(s) read")
+    driver = _drivers.find("ninja")
+    assert driver is not None and driver.probe_flag == "--version"
+
+
+def test_a_manual_surface_tool_verifies_the_binary_runs_without_extracting(
+    tmp_path, monkeypatch
+):
+    """Manual-surface downloads verify the binary runs without auto-extracting.
+
+    A downloaded tool with a hand-written surface (such as pwsh) still
+    fails when its binary exits non-zero, and passes once it runs
+    cleanly without demanding auto-extracted options.
+    """
+    root = tmp_path / "records"
+    Record(
+        "pwsh",
+        hosts=(HOST,),
+        layout=Layout(file="pwsh", entry_points=("pwsh",), paths=(".",)),
+        deltas=(
+            RecordDelta(1, "7.5.4", "", {HOST: Artifact("https://x/7.5.4/pwsh", SHA)}),
+        ),
+    ).save(root)
+    monkeypatch.setattr(_tasks, "_RECORDS", root)
+    tool_dir = tmp_path / "tool"
+    tool_dir.mkdir()
+    (tool_dir / "pwsh").write_text("#!/bin/sh\necho pwsh\n")
+    store = _FakeStore(tool_dir)
+
+    def must_not_extract(_driver: Any) -> ToolSpec:
+        raise AssertionError("manual-surface tool should not auto-extract")
+
+    (bad,) = _tasks.verify_host(
+        store=store,
+        only="pwsh",
+        run=lambda _a: (1, "broken"),
+        extract=must_not_extract,
+    )
+    assert bad.outcome == "failed" and "exited 1: broken" in bad.detail
+
+    (ok,) = _tasks.verify_host(
+        store=store,
+        only="pwsh",
+        run=lambda _a: (0, "PowerShell 7.5.4"),
+        extract=must_not_extract,
+    )
+    assert (ok.outcome, ok.detail) == ("ok", "pwsh runs (hand-written surface)")
