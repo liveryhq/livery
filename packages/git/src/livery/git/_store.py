@@ -1134,11 +1134,9 @@ def _no_repository(store: StateStore) -> str:
 def _outside_mirror(store: StateStore, snapshot: _Snapshot, ref: str) -> str:
     """The reason a read of *ref* gives when the snapshot's mirror never held it."""
     names = sorted(
-        [name.removeprefix(NAMESPACE) for name in snapshot.mirrored or ()]
-        + [
-            prefix.removeprefix(NAMESPACE) + "*"
-            for prefix in snapshot.mirrored_prefixes
-        ]
+        name.removeprefix(NAMESPACE) for name in snapshot.mirrored or ()
+    ) + sorted(
+        prefix.removeprefix(NAMESPACE) + "*" for prefix in snapshot.mirrored_prefixes
     )
     scope = ", ".join(names) or "no series"
     return (

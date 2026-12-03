@@ -417,3 +417,101 @@ def test_sync_mirrors_main_proved_rows_for_offline_desk_reads(
             store=desk_store,
         )
         assert branch_rows == () and "outside the mirror" in branch_why
+
+
+def test_proved_helpers_platform_keys_and_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover platform detection, leg keys, invalid verdict, and merge fallbacks."""
+    with pytest.raises(ValueError, match="is not one of"):
+        _obs("lint.ruff", ".", "bogus")
+
+    p_ci = _proved.current_platform(
+        "check-ubuntu-latest-3.14",
+        {"RUNNER_OS": "Linux", "ImageOS": "ubuntu24", "ImageVersion": "20261201.1"},
+    )
+    assert p_ci.os == "Linux" and p_ci.image == "ubuntu24:20261201.1"
+    p_ver = _proved.current_platform("", {"ImageVersion": "1.2.3"})
+    assert p_ver.image == "1.2.3"
+    p_leg = _proved.current_platform("check-macos-latest-3.14", {})
+    assert p_leg.os == "macos-latest"
+
+    pr_run = RunContext(
+        "github",
+        "1",
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref="feat/my-branch",
+        leg="check-windows-latest-3.14-2of4",
+    )
+    assert _proved.leg_base(pr_run) == "feat-my-branch"
+    assert _proved.leg_key(pr_run) == "check-windows-latest-3-14"
+    push_feat = RunContext("github", "2", "push", "refs/heads/topic/x")
+    assert _proved.leg_base(push_feat) == "topic-x"
+    assert _proved.leg_key(push_feat)
+
+    assert _proved.merge_unit_files(
+        {"a.json": "not-json", "b.json": "[]"},
+        {"a.json": '{"ok": true}', "b.json": '{"ok": true}'},
+    ) == {"a.json": '{"ok": true}', "b.json": '{"ok": true}'}
+
+    assert _proved.write_observations(tmp_path, [], base="main", leg="u") == ""
+
+    _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.state_store", lambda root: _ci_store(root)
+    )
+    monkeypatch.setattr(
+        "livery.workshop.check_legs", lambda root: ("check-ubuntu-latest-3.14",)
+    )
+    keys = _proved.current_keys(clone)
+    assert keys is not None and ("main", "check-ubuntu-latest-3-14") in keys
+    monkeypatch.setattr(
+        "livery.workshop.check_legs",
+        lambda root: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    assert _proved.current_keys(clone) is None
+
+
+def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> None:
+    """Fingerprint reads declared inputs, options, and handles missing lock files."""
+    from livery.workshop._influence import Inputs
+    from livery.workshop._steps import Claim, Option
+
+    root = tmp_path / "ws"
+    pkg = root / "packages" / "one"
+    (pkg / "src" / "one").mkdir(parents=True)
+    (pkg / "src" / "one" / "mod.py").write_text("x = 1\n")
+    (pkg / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-one"\n\n[phases.lint.acme]\nstrict = true\n'
+    )
+    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "docs").mkdir()
+    (root / "docs" / "index.md").write_text("# hi\n")
+    (root / "toolroom.lock").write_text("{bad")
+    _git(root, "init", "-q")
+
+    opt = Option("strict", "bool", False, "strict mode")
+    record = StepRecord(
+        "acme",
+        "lint",
+        lambda ctx: None,
+        scope=PACKAGE,
+        options=(opt,),
+        claims=(Claim("configuration", suffixes=(".py",)),),
+        inputs=Inputs(reads=("docs/**/*.md",)),
+    )
+    packages = discover_packages(root)
+    ctx = PhaseContext(root=root, packages=packages)
+    cache = _proved.FingerprintContext.for_root(root, packages)
+    assert cache.tool_version("ruff") == "unlocked"
+    assert cache.digest("nonexistent.txt") == "missing"
+    assert cache.channel_of_path("workshop.toml") == "contract"
+    fp_strict = _proved.step_fingerprint(record, ctx, "packages/one", cache=cache)
+    (pkg / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-one"\n\n[phases.lint.acme]\nstrict = false\n'
+    )
+    packages2 = discover_packages(root)
+    ctx2 = PhaseContext(root=root, packages=packages2)
+    fp_relaxed = _proved.step_fingerprint(record, ctx2, "packages/one")
+    assert fp_strict != fp_relaxed
