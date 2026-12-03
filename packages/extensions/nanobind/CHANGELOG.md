@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- The base's last conan code moves to conan's declaration by @willemkokke
+- The moved extensions' coverage floors go back to 100 by @willemkokke
+
 ## [0.0.0] - 2026-10-17
 
 ### Fixed

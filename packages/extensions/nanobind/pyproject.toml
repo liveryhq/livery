@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-nanobind"
-version = "0.0.0"
+version = "0.1.0"
 description = "A python package whose extension module is C++, bound through nanobind, as an extension of the livery workshop: its platform wheels and sdist built for a release, on the runners the package names."
 readme = "README.md"
 license = "MIT"
