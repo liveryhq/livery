@@ -88,7 +88,7 @@ if TYPE_CHECKING:
     from livery.forge._types import StateFilter as StateFilter
     from livery.forge._types import Step as Step
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "Annotation",
