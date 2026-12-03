@@ -103,7 +103,11 @@ def _forge(
                     )
             return None
 
-    return SimpleNamespace(issue=_Issues(), pr=_Pulls())
+    return SimpleNamespace(
+        issue=_Issues(),
+        pr=_Pulls(),
+        branch_exists=lambda _branch: False,
+    )
 
 
 def test_a_tree_holding_work_or_an_open_issue_stays_and_is_named(
@@ -482,3 +486,182 @@ def test_sweeping_a_worktree_reads_the_owning_checkouts_forge_contract(
     (tree / "workshop.toml").write_text('[forge]\nowner = "old-owner"\n', "utf-8")
     _sweep.sweep_worktrees(home, dry_run=True)
     assert seen == [checkout]
+
+
+def test_finish_worktree_deletes_local_branch_and_respects_allow_chdir(
+    checkout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home" / "worktrees"
+    tree = _worktree(checkout, home, 15)
+    tip = _git(tree, "rev-parse", "HEAD")
+    _squash_onto_main(checkout, "feat/15-thing")
+    monkeypatch.setattr(
+        _sweep,
+        "_repository",
+        lambda _tree: _forge(
+            closed=frozenset({15}),
+            merged=frozenset({"feat/15-thing"}),
+            heads={"feat/15-thing": tip},
+        ),
+    )
+    monkeypatch.chdir(tree)
+    went, line = _sweep.finish_worktree(tree, allow_chdir=False)
+    assert not went and "process stands inside it" in line
+    assert tree.is_dir()
+    assert "feat/15-thing" in _git(checkout, "branch", "--list", "feat/15-thing")
+
+    went, line = _sweep.finish_worktree(tree, allow_chdir=True)
+    assert went and "removed" in line
+    assert not tree.exists()
+    assert Path.cwd().resolve() == checkout.resolve()
+    assert _git(checkout, "branch", "--list", "feat/15-thing") == ""
+
+
+def test_finish_branch_steps_off_when_allowed(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _git(checkout, "switch", "-q", "-c", "docs/stepoff", "main")
+    (checkout / "stepoff.txt").write_text("x\n")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-qm", "docs: stepoff")
+    _git(checkout, "push", "-q", "-u", "origin", "docs/stepoff")
+    tip = _git(checkout, "rev-parse", "HEAD")
+    _squash_onto_main(checkout, "docs/stepoff")
+    _git(checkout, "switch", "-q", "docs/stepoff")
+    monkeypatch.setattr(
+        _sweep,
+        "_repository",
+        lambda _root: _forge(
+            merged=frozenset({"docs/stepoff"}), heads={"docs/stepoff": tip}
+        ),
+    )
+    went, line = _sweep.finish_branch(
+        checkout, "docs/stepoff", current="docs/stepoff", dry_run=False
+    )
+    assert not went and "stands on it" in line
+    went, line = _sweep.finish_branch(
+        checkout,
+        "docs/stepoff",
+        current="docs/stepoff",
+        dry_run=True,
+        allow_switch=True,
+    )
+    assert went and "would step off onto main and remove" in line
+    assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "docs/stepoff"
+
+    went, line = _sweep.finish_branch(
+        checkout,
+        "docs/stepoff",
+        current="docs/stepoff",
+        dry_run=False,
+        allow_switch=True,
+    )
+    assert went and "stepped off onto main and removed" in line
+    assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert _git(checkout, "branch", "--list", "docs/stepoff") == ""
+
+
+def test_finish_flow_covers_worktree_branch_ref_all_and_refusals(
+    checkout: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.footman import Failed
+    from livery.workshop import _issue_tasks
+
+    home = tmp_path / "home" / "worktrees"
+    monkeypatch.setattr(
+        _issue_tasks, "worktree_home", lambda _root: home / checkout.name
+    )
+
+    with pytest.raises(Failed, match="already on main"):
+        _sweep.finish_flow(checkout)
+    with pytest.raises(Failed, match="not both"):
+        _sweep.finish_flow(checkout, "16", all_=True)
+    with pytest.raises(Failed, match="no worktree or local branch matches"):
+        _sweep.finish_flow(checkout, "999")
+
+    # 1) Bare finish inside a linked worktree.
+    tree16 = _worktree(checkout, home, 16)
+    tip16 = _git(tree16, "rev-parse", "HEAD")
+    _squash_onto_main(checkout, "feat/16-thing")
+
+    # 2) Targeted finish by issue number from the main checkout.
+    tree17 = _worktree(checkout, home, 17)
+    tip17 = _git(tree17, "rev-parse", "HEAD")
+    _squash_onto_main(checkout, "feat/17-thing")
+
+    # 3) Targeted finish by branch name, plus bare finish on merged branch.
+    def _mk_branch(name: str) -> str:
+        _git(checkout, "switch", "-q", "-c", name, "main")
+        (checkout / f"{name.replace('/', '-')}.txt").write_text("x\n")
+        _git(checkout, "add", ".")
+        _git(checkout, "commit", "-qm", f"docs: {name}")
+        _git(checkout, "push", "-q", "-u", "origin", name)
+        tip = _git(checkout, "rev-parse", "HEAD")
+        _squash_onto_main(checkout, name)
+        return tip
+
+    tip_named = _mk_branch("docs/named")
+    tip_bare = _mk_branch("docs/bare")
+    tip_all_b = _mk_branch("docs/all-b")
+    tree18 = _worktree(checkout, home, 18)
+    tip18 = _git(tree18, "rev-parse", "HEAD")
+    _squash_onto_main(checkout, "feat/18-thing")
+    tree19 = _worktree(checkout, home, 19)  # unmerged: kept by --all
+
+    merged = frozenset(
+        {
+            "feat/16-thing",
+            "feat/17-thing",
+            "feat/18-thing",
+            "docs/named",
+            "docs/bare",
+            "docs/all-b",
+        }
+    )
+    heads = {
+        "feat/16-thing": tip16,
+        "feat/17-thing": tip17,
+        "feat/18-thing": tip18,
+        "docs/named": tip_named,
+        "docs/bare": tip_bare,
+        "docs/all-b": tip_all_b,
+    }
+    monkeypatch.setattr(
+        _sweep,
+        "_repository",
+        lambda _root: _forge(
+            closed=frozenset({16, 17, 18}), merged=merged, heads=heads
+        ),
+    )
+
+    monkeypatch.chdir(tree16)
+    _sweep.finish_flow(tree16)
+    assert "livery/16-thing" in capsys.readouterr().out
+    assert not tree16.exists()
+    assert _git(checkout, "branch", "--list", "feat/16-thing") == ""
+
+    _sweep.finish_flow(checkout, "17")
+    assert "livery/17-thing" in capsys.readouterr().out
+    assert not tree17.exists()
+    assert _git(checkout, "branch", "--list", "feat/17-thing") == ""
+
+    _sweep.finish_flow(checkout, "docs/named")
+    assert "branch docs/named" in capsys.readouterr().out
+    assert _git(checkout, "branch", "--list", "docs/named") == ""
+
+    _git(checkout, "switch", "-q", "docs/bare")
+    _sweep.finish_flow(checkout)
+    assert "stepped off onto main and removed" in capsys.readouterr().out
+    assert _git(checkout, "rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert _git(checkout, "branch", "--list", "docs/bare") == ""
+
+    _sweep.finish_flow(checkout, all_=True)
+    out = capsys.readouterr().out
+    assert "livery/18-thing" in out and "removed" in out
+    assert "livery/19-thing: issue #19 is open; kept" in out
+    assert "branch docs/all-b" in out
+    assert not tree18.exists() and tree19.is_dir()
+    assert _git(checkout, "branch", "--list", "docs/all-b") == ""
