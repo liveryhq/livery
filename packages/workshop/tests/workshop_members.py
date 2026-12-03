@@ -65,8 +65,8 @@ def wired_here(
     is the workspace's runner wiring a member in *root*. *starting* runs
     before the wiring, as a fresh process's start does.
     """
+    from livery.workshop._new_project import new_wire
     from livery.workshop._pythons import runner_script
-    from livery.workshop._templates import new_wire
 
     runner = runner_script(root / ".venv")
     runner.parent.mkdir(parents=True, exist_ok=True)

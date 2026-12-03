@@ -84,3 +84,79 @@ def test_two_packages_may_share_a_test_files_name_in_importlib_mode(
     result.stdout.fnmatch_lines(["*import file mismatch*"])
     result = pytester.runpytest("-p", "no:cacheprovider", "--import-mode=importlib")
     result.assert_outcomes(passed=2)
+
+
+def test_pytest_session_loads_no_workshop_cycle_modules(
+    pytester: pytest.Pytester,
+) -> None:
+    # Every pytest session in this environment loads livery-workshop's pytest11
+    # plugins and test guard. None of them may pull livery.workshop's non-leaf
+    # modules (the workshop cycle) or livery.git into another package's session.
+    _workspace(pytester.path, "other")
+    (pytester.path / "packages" / "other" / "tests" / "test_clean.py").write_text(
+        "import sys\n"
+        "def test_workshop_stays_leaf():\n"
+        "    loaded = sorted(\n"
+        "        name for name in sys.modules\n"
+        "        if name == 'livery.workshop' or name.startswith('livery.workshop.')\n"
+        "    )\n"
+        "    allowed = {\n"
+        "        'livery.workshop',\n"
+        "        'livery.workshop._examples',\n"
+        "        'livery.workshop._pytest_common',\n"
+        "        'livery.workshop._pytest_console',\n"
+        "        'livery.workshop._pytest_examples',\n"
+        "        'livery.workshop._pytest_layout',\n"
+        "        'livery.workshop._pytest_points',\n"
+        "        'livery.workshop._pytest_speed',\n"
+        "        'livery.workshop._test_guard',\n"
+        "    }\n"
+        "    extra = [name for name in loaded if name not in allowed]\n"
+        "    assert extra == [], f'unexpected workshop modules loaded: {extra}'\n"
+    )
+    result = pytester.runpytest_subprocess(
+        "--as-livery", "-p", "no:cacheprovider", "-q"
+    )
+    result.assert_outcomes(passed=1)
+
+
+def test_cycle_breaking_imports_stay_absent() -> None:
+    import ast
+
+    import livery.workshop as workshop_module
+
+    source_dir = Path(workshop_module.__file__).parent
+
+    def _runtime_imported_modules(filename: str) -> set[str]:
+        tree = ast.parse((source_dir / filename).read_text(encoding="utf-8"))
+        found: set[str] = set()
+
+        def _walk(stmts: list[ast.stmt]) -> None:
+            for node in stmts:
+                if (
+                    isinstance(node, ast.If)
+                    and isinstance(node.test, ast.Name)
+                    and node.test.id == "TYPE_CHECKING"
+                ):
+                    continue
+                if isinstance(node, ast.Import):
+                    found.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    found.add(node.module)
+                else:
+                    for field in ("body", "orelse", "finalbody"):
+                        children = getattr(node, field, None)
+                        if isinstance(children, list):
+                            _walk([c for c in children if isinstance(c, ast.stmt)])
+                    for handler in getattr(node, "handlers", ()):
+                        _walk(handler.body)
+
+        _walk(tree.body)
+        return found
+
+    assert "livery.workshop._tool_tasks" not in _runtime_imported_modules(
+        "_templates.py"
+    )
+    assert "livery.workshop._registries" not in _runtime_imported_modules(
+        "_lifecycle.py"
+    )

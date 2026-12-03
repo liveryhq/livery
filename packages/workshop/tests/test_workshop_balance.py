@@ -1074,3 +1074,25 @@ def test_report_preserves_kept_counts_in_the_printed_proposal(work: Path) -> Non
         lines
     )
     assert '  [ci] shards = { "ubuntu-latest" = 3, "windows-latest" = 4 }' in lines
+
+
+def test_submit_restores_main_when_push_fails(
+    work: Path,
+    forge: tuple[FakeForge, Any, list[Path]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _contract_text(work, CONTRACT)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "chore: the contract")
+    _git(work, "push", "-q", "origin", "main")
+    _store(work, _measures_files(SHAPES))
+    main = git.head_sha(work)
+    monkeypatch.setattr(
+        "livery.workshop._submit.submit_flow",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("push rejected")),
+    )
+    with pytest.raises(RuntimeError, match="push rejected"):
+        _balance.submit(work, on=DAY)
+    assert git.current_branch(work) == "main"
+    assert git.head_sha(work) == main
+    assert git.is_clean(work)
