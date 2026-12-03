@@ -5,6 +5,23 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.62.0] - 2026-12-03
+
+### Added
+
+- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- Clear TERM in footman's test fixture so TTY assertions hold under TERM=dumb by @willemkokke
+
+### Changed
+
+- Footman's and toolroom's links point at livery.willem.net and liveryhq/livery by @willemkokke
+- Pin each root's public surface once in its own package tests by @willemkokke
+- Upgrade toolroom.lock to latest tool releases and fix pyrefly 1.5.2 findings by @willemkokke
+
 ## [0.61.0] - 2026-10-17
 
 ### Added

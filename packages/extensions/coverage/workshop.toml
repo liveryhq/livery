@@ -11,35 +11,35 @@ description = "Each package's coverage floor in the livery workshop, judged on t
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.11.0"
+floor = "0.12.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.61.0"
+floor = "0.62.0"
 
 [[depends]]
 path = "packages/git"
 kind = "runtime"
-floor = "0.3.0"
+floor = "0.4.0"
 
 # The suite collects a run's rows through the forge's fake.
 [[depends]]
 path = "packages/forge"
 kind = "test"
-floor = "0.8.0"
+floor = "0.9.0"
 
 # The suite judges native packages whose lists hold conan.
 [[depends]]
 path = "packages/extensions/conan"
 kind = "test"
-floor = "0.0.0"
+floor = "0.0.1"
 
 # The suite runs python's suites measured, over packages that list python.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.0.0"
+floor = "0.1.0"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
