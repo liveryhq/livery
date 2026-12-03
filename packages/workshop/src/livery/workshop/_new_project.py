@@ -24,10 +24,15 @@ from typing import TYPE_CHECKING, Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import Arg, doc, fail, hidden
+from livery.footman import Arg, doc, fail, group, hidden
 from livery.forge import Forge, ForgeError, Repository
 from livery.workshop._contract import toml_string
-from livery.workshop._templates import new as new_group
+from livery.workshop._templates import NEW_HELP, PACKAGE_HELP
+
+new_group = group("new", help=NEW_HELP)
+
+#: The group of the templates' verbs: ``fm new.package.<template>``.
+package = new_group.group("package", help=PACKAGE_HELP)
 
 if TYPE_CHECKING:
     from livery.toolroom.tools import Result

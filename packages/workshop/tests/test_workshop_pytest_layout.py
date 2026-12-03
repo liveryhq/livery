@@ -122,13 +122,13 @@ def test_pytest_session_loads_no_workshop_cycle_modules(
 
 def test_cycle_breaking_imports_stay_absent() -> None:
     import ast
-    import inspect
-    from types import ModuleType
 
-    from livery.workshop import _lifecycle, _templates
+    import livery.workshop as workshop_module
 
-    def _runtime_imported_modules(module: ModuleType) -> set[str]:
-        tree = ast.parse(inspect.getsource(module))
+    source_dir = Path(workshop_module.__file__).parent
+
+    def _runtime_imported_modules(filename: str) -> set[str]:
+        tree = ast.parse((source_dir / filename).read_text(encoding="utf-8"))
         found: set[str] = set()
 
         def _walk(stmts: list[ast.stmt]) -> None:
@@ -154,5 +154,9 @@ def test_cycle_breaking_imports_stay_absent() -> None:
         _walk(tree.body)
         return found
 
-    assert "livery.workshop._tool_tasks" not in _runtime_imported_modules(_templates)
-    assert "livery.workshop._registries" not in _runtime_imported_modules(_lifecycle)
+    assert "livery.workshop._tool_tasks" not in _runtime_imported_modules(
+        "_templates.py"
+    )
+    assert "livery.workshop._registries" not in _runtime_imported_modules(
+        "_lifecycle.py"
+    )

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import livery.footman as footman
-from livery.footman import Group, doc, fail, group
+from livery.footman import Group, doc, fail
 from livery.workshop._contract import load_contract
 from livery.workshop._extensions import (
     stack_entries,
@@ -40,11 +40,6 @@ if TYPE_CHECKING:
 #: What ``fm new`` does, and what ``fm new.package`` does.
 NEW_HELP = "Create a project from the extensions' seeds, or a package from a template"
 PACKAGE_HELP = "Create a package from an installed template: one task per template"
-
-new = group("new", help=NEW_HELP)
-
-#: The group of the templates' verbs: ``fm new.package.<template>``.
-package = new.group("package", help=PACKAGE_HELP)
 
 
 def _root() -> Path:
