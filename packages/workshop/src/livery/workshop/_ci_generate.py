@@ -80,7 +80,7 @@ ACTIONS: dict[str, dict[str, str]] = {
         # store, uv's cache and conan's home, each keyed by its lock
         # with a prefix fallback.
         "cache": _pinned(
-            "actions/cache", "0057852bfaa89a56745cba8c7296529d2fc39830", "v4.3.0"
+            "actions/cache", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
         ),
         "upload-pages": _pinned(
             "actions/upload-pages-artifact",
