@@ -1747,3 +1747,50 @@ def test_half_writers_are_the_legs_of_a_verdict_point_and_every_recording_job(
     assert _points.half_writers(root, "merge") == ("check",)
     assert _points.half_writers(root, "nightly") == ("nightly",)
     assert _points.half_writers(root, "release") == ("publish",)
+
+
+def test_run_point_forwards_forge_token_as_gh_token_on_github_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._ci_context import RunContext
+
+    root = _root(tmp_path)
+    seen: list[str | None] = []
+
+    def capture(_argv: list[str], env: dict[str, str]) -> int:
+        seen.append(env.get("GH_TOKEN"))
+        return 0
+
+    monkeypatch.setenv("FORGE_TOKEN", "repo-secret-token")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    # Non-GitHub forges and off-CI runs never leak FORGE_TOKEN into GH_TOKEN.
+    for context in (
+        None,
+        RunContext("gitea", "1", "schedule", "refs/heads/main"),
+        RunContext("gitlab", "1", "schedule", "refs/heads/main"),
+    ):
+        seen.clear()
+        monkeypatch.setattr(_points, "run_context", lambda c=context: c)
+        _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+        assert seen and all(token is None for token in seen), context
+
+    # GitHub runners hand FORGE_TOKEN as GH_TOKEN when neither GH/GITHUB token is set.
+    github = RunContext("github", "1", "schedule", "refs/heads/main")
+    monkeypatch.setattr(_points, "run_context", lambda: github)
+    seen.clear()
+    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    assert seen and all(token == "repo-secret-token" for token in seen)
+
+    # An explicit GH_TOKEN or GITHUB_TOKEN is never overwritten.
+    monkeypatch.setenv("GITHUB_TOKEN", "explicit-github-token")
+    seen.clear()
+    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    assert seen and all(token is None for token in seen)
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GH_TOKEN", "explicit-gh-token")
+    seen.clear()
+    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    assert seen and all(token == "explicit-gh-token" for token in seen)

@@ -19,10 +19,11 @@ on:
 
 jobs:
   # A verification checks the tree out at a release tag. A pull request a
-  # scheduled task opens with the job token starts no workflow, so the
-  # repository's token carries the nightly where there is one. The job's
-  # profile trace rides the state store at its end, which needs the write
-  # grant as the check legs' puts do.
+  # scheduled task opens with the job token starts no workflow and cannot
+  # push a workflow file, so the repository's token carries the checkout
+  # and the nightly where there is one. The job's profile trace rides the
+  # state store at its end, which needs the write grant as the check legs'
+  # puts do.
   nightly:
     permissions:
       contents: write
@@ -35,6 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          token: ${{ secrets.FORGE_TOKEN || github.token }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.12.7"
