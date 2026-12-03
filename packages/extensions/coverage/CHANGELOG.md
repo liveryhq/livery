@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.1.0] - 2026-12-03
+
+### Added
+
+- Unify step inputs over named sets, categories, and channels by @willemkokke
+
+### Fixed
+
+- A sharded leg reads CI's record under its checkout's committer time by @willemkokke
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- Bound sharded coverage.leg record reads by checkout_time by @willemkokke
+
+### Changed
+
+- The durations row and the shard record name items by @willemkokke
+- The moved extensions' coverage floors go back to 100 by @willemkokke
+- A store test's read fails with its reason, never as an absent ref by @willemkokke
+- Pin gate record, verified record, stamp, leg_plan and coverage union properties by @willemkokke
+- Isolate CI env in test_coverage_union_pins for release venvs by @willemkokke
+
 ## [0.0.0] - 2026-10-17
 
 ### Added
