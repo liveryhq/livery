@@ -552,3 +552,200 @@ def test_ci_lookup_combines_branch_and_main_and_desk_reads_offline_mirror(
     assert _proved.is_proved_from_rows(
         desk_rows["lint.a@packages/one"], "a" * 64, desk_plat, exact_image=False
     ) == (True, "proved")
+
+
+def test_later_skipped_observation_preserves_existing_green_or_red_proof(
+    tmp_path: Path,
+) -> None:
+    """A later skipped run never downgrades an existing green or red proof."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    plat = _platform()
+    fp_green = "1" * 64
+    fp_red = "2" * 64
+    fp_skip = "3" * 64
+
+    # First run: green on drift.check, red on lint.ruff, skipped on lint.doclinks.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "drift.check",
+                    ".",
+                    "green",
+                    fingerprint=fp_green,
+                    platform=plat,
+                    run="9001",
+                    when="2026-12-03T16:00:00.000000+00:00",
+                ),
+                _obs(
+                    "lint.ruff",
+                    "packages/one",
+                    "red",
+                    fingerprint=fp_red,
+                    platform=plat,
+                    run="9001",
+                    when="2026-12-03T16:00:00.000000+00:00",
+                ),
+                _obs(
+                    "lint.doclinks",
+                    ".",
+                    "skipped",
+                    fingerprint=fp_skip,
+                    platform=plat,
+                    run="9001",
+                    when="2026-12-03T16:00:00.000000+00:00",
+                ),
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    # Second run: all three skipped on the exact same fingerprints.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "drift.check",
+                    ".",
+                    "skipped",
+                    fingerprint=fp_green,
+                    platform=plat,
+                    run="9002",
+                    when="2026-12-03T17:00:00.000000+00:00",
+                ),
+                _obs(
+                    "lint.ruff",
+                    "packages/one",
+                    "skipped",
+                    fingerprint=fp_red,
+                    platform=plat,
+                    run="9002",
+                    when="2026-12-03T17:00:00.000000+00:00",
+                ),
+                _obs(
+                    "lint.doclinks",
+                    ".",
+                    "skipped",
+                    fingerprint=fp_skip,
+                    platform=plat,
+                    run="9002",
+                    when="2026-12-03T17:00:00.000000+00:00",
+                ),
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    rows, why = _proved.read_unit_rows(
+        clone, base="main", leg="check-ubuntu-latest-3-14", store=store
+    )
+    assert why == ""
+    by_unit = {row.unit: row for row in rows}
+
+    # Green proof survives subsequent skipped observation.
+    drift = by_unit["drift.check@."]
+    assert drift.entries[0].verdict == "green"
+    assert drift.entries[0].counts == {
+        "green": 1,
+        "red": 0,
+        "skipped": 1,
+        "unfinished": 0,
+    }
+    assert _proved.is_proved_unit(drift, fp_green, plat, exact_image=True) == (
+        True,
+        "proved",
+    )
+
+    # Red verdict stays red, never hidden by skipped.
+    ruff = by_unit["lint.ruff@packages/one"]
+    assert ruff.entries[0].verdict == "red"
+    assert _proved.is_proved_unit(ruff, fp_red, plat, exact_image=True) == (
+        False,
+        "verdict is red",
+    )
+
+    # Skipped-only unit stays unproved.
+    docs = by_unit["lint.doclinks@."]
+    assert _proved.is_proved_unit(docs, fp_skip, plat, exact_image=True) == (
+        False,
+        "verdict is skipped",
+    )
+
+
+def test_rotating_runner_images_coexist_on_one_unit_row(tmp_path: Path) -> None:
+    """Two runner images active during a rollout both stay proved on one row."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    img_old = _platform("Windows", "win25-vs2026:20261123.321.1", "3.14.10")
+    img_new = _platform("Windows", "win25-vs2026:20261129.326.1", "3.14.10")
+    img_other = _platform("Windows", "win25-vs2026:20261205.1.1", "3.14.10")
+    fp = "a" * 64
+
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "drift.check",
+                    ".",
+                    "green",
+                    fingerprint=fp,
+                    platform=img_old,
+                    run="9101",
+                    when="2026-12-03T17:00:00.000000+00:00",
+                )
+            ],
+            base="main",
+            leg="check-windows-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "drift.check",
+                    ".",
+                    "green",
+                    fingerprint=fp,
+                    platform=img_new,
+                    run="9102",
+                    when="2026-12-03T18:00:00.000000+00:00",
+                )
+            ],
+            base="main",
+            leg="check-windows-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    rows, why = _proved.read_unit_rows(
+        clone, base="main", leg="check-windows-latest-3-14", store=store
+    )
+    assert why == "" and len(rows) == 1
+    row = rows[0]
+    assert len(row.entries) == 2
+    assert _proved.is_proved_unit(row, fp, img_old, exact_image=True) == (
+        True,
+        "proved",
+    )
+    assert _proved.is_proved_unit(row, fp, img_new, exact_image=True) == (
+        True,
+        "proved",
+    )
+    assert _proved.is_proved_unit(row, fp, img_other, exact_image=True) == (
+        False,
+        "platform differs",
+    )
