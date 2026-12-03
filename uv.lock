@@ -1232,7 +1232,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-nanobind"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/extensions/nanobind" }
 dependencies = [
     { name = "livery-extensions-conan" },
