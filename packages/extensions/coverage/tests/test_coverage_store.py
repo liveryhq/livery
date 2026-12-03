@@ -1650,3 +1650,8 @@ def test_unrecorded_bounds_sharded_leg_reads_by_checkout_time(
     )
     _leg.unrecorded(work, sharded, (base, top), (base,), bases=("main",))
     assert seen == [checkout_time(work)]
+
+    # Outside a git repository, checkout_time fails and the read falls open.
+    seen.clear()
+    _leg.unrecorded(work.parent, sharded, (base, top), (base,), bases=("main",))
+    assert seen == [None]

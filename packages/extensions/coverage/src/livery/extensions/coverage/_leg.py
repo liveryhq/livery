@@ -515,13 +515,20 @@ def unrecorded(
                 " has no label)"
             )
         return units
+    bound = None
     if run.shard.count > 1:
-        bound = checkout_time(root)
-        held = {
-            base: recorded(root, leg=run.leg, base=base, before=bound) for base in bases
-        }
-    else:
-        held = {base: recorded(root, leg=run.leg, base=base) for base in bases}
+        try:
+            bound = checkout_time(root)
+        except git.GitError:
+            bound = None
+    held = {
+        base: (
+            recorded(root, leg=run.leg, base=base, before=bound)
+            if bound is not None
+            else recorded(root, leg=run.leg, base=base)
+        )
+        for base in bases
+    }
     out: list[Package] = []
     for unit in units:
         try:
