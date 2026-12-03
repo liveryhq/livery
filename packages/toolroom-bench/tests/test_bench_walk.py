@@ -1722,3 +1722,95 @@ def test_the_nuget_tier_needs_its_runtime_and_says_so(tmp_path, monkeypatch):
     assert _toolfetch.install(driver, release, tmp_path / "dc") is None
     _chosen, skipped = _curated("", _toolfetch)
     assert "dotnet_coverage (no dotnet to install with)" in skipped
+
+
+def test_stable_drops_commit_sha_prereleases_and_keeps_vendor_tags() -> None:
+    """Commit-hash prereleases on npm are snapshots, not releases.
+
+    Vendor tags such as `0.6.0-wk.5` and OpenSSH patch suffixes such as
+    `10.6p2` stay; 7+ hex-digit suffixes such as basedpyright's
+    `1.40.2-<40-hex>` are filtered out before a gather tries to install them.
+    """
+    from livery.toolroom.bench import _toolfetch
+
+    releases = [
+        _toolfetch.Release("1.40.2"),
+        _toolfetch.Release("1.40.2-db40a9cdf336a94cb2fcd8c83a7459bc55706309"),
+        _toolfetch.Release("1.40.2-db40a9c"),
+        _toolfetch.Release("0.6.0-wk.5"),
+        _toolfetch.Release("10.6p2"),
+        _toolfetch.Release("1.2.3-1"),
+        _toolfetch.Release("1.40.0-alpha.1"),
+    ]
+    kept = [r.version for r in _toolfetch._stable(releases)]
+    assert kept == ["1.40.2", "0.6.0-wk.5", "10.6p2", "1.2.3-1"]
+
+
+def test_github_token_fallback_and_restoration(monkeypatch) -> None:
+    """`_github_token` falls back to `gh auth token` only when env lacks one.
+
+    Refusals and fallbacks: an existing `GH_TOKEN` or `GITHUB_TOKEN` skips
+    `gh`; a missing `gh`, an `OSError`, or a non-zero exit leaves the
+    environment untouched; a returned token is set for the block and removed
+    even when the body raises.
+    """
+    import os
+    import shutil
+    import subprocess
+    from types import SimpleNamespace
+
+    from livery.toolroom.bench import _tasks
+
+    called: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kwargs: object) -> SimpleNamespace:
+        called.append(argv)
+        return SimpleNamespace(returncode=0, stdout="tok-from-gh\n")
+
+    # 1. Existing GH_TOKEN or GITHUB_TOKEN skips `gh` completely.
+    monkeypatch.setenv("GH_TOKEN", "existing-gh")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with _tasks._github_token():
+        assert os.environ["GH_TOKEN"] == "existing-gh"
+    assert not called
+
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_TOKEN", "existing-actions")
+    with _tasks._github_token():
+        assert "GH_TOKEN" not in os.environ
+        assert os.environ["GITHUB_TOKEN"] == "existing-actions"
+    assert not called
+
+    # 2. Missing `gh` leaves env untouched.
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with _tasks._github_token():
+        assert "GH_TOKEN" not in os.environ
+
+    # 3. `gh` failing with OSError or non-zero exit leaves env untouched.
+    monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/gh")
+
+    def boom(_argv: list[str], **_kwargs: object) -> SimpleNamespace:
+        raise OSError("gh broken")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    with _tasks._github_token():
+        assert "GH_TOKEN" not in os.environ
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda _argv, **_kwargs: SimpleNamespace(returncode=1, stdout=""),
+    )
+    with _tasks._github_token():
+        assert "GH_TOKEN" not in os.environ
+
+    # 4. Successful `gh auth token` sets GH_TOKEN and pops it even on error.
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="stop"), _tasks._github_token():
+        assert os.environ["GH_TOKEN"] == "tok-from-gh"
+        raise RuntimeError("stop")
+    assert "GH_TOKEN" not in os.environ
+    assert called == [["/usr/bin/gh", "auth", "token"]]

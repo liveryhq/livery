@@ -270,6 +270,53 @@ def _bin_on_path(bindir: Path) -> Generator[None]:
         yield
 
 
+def _gh_auth_token() -> str:
+    """Read a GitHub token from an authenticated `gh` CLI, or empty if unavailable."""
+    import shutil
+    import subprocess
+
+    gh = shutil.which("gh")
+    if not gh:
+        return ""
+    try:
+        completed = subprocess.run(
+            [gh, "auth", "token"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+@contextmanager
+def _github_token() -> Generator[None]:
+    """Expose a GitHub API token in `GH_TOKEN` when the environment carries none.
+
+    `livery.toolroom.store.api_headers` reads `GH_TOKEN` or `GITHUB_TOKEN`
+    from `os.environ` so the store stays CLI-free. On GitHub CI `fm ci.run`
+    forwards `FORGE_TOKEN` into `GH_TOKEN`; on a developer workstation `gh`
+    keeps its token in the OS keyring and `GH_TOKEN` is usually unset, which
+    otherwise spends GitHub's 60 req/hr unauthenticated budget mid-refresh.
+    """
+    import os
+
+    if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+        yield
+        return
+    token = _gh_auth_token()
+    if not token:
+        yield
+        return
+    os.environ["GH_TOKEN"] = token
+    try:
+        yield
+    finally:
+        os.environ.pop("GH_TOKEN", None)
+
+
 @contextmanager
 def _overlay(**values: str) -> Generator[None]:
     """Set environment variables for the duration, then put them back.
@@ -1208,7 +1255,7 @@ def prime(
     scratch = Path(tempfile.mkdtemp(prefix="footman-prime-"))
     lines: list[str] = []
     try:
-        with _on_path(prefix), _sandboxed(scratch):
+        with _github_token(), _on_path(prefix), _sandboxed(scratch):
             drivers, skipped = _curated(only, _toolfetch)
             listings, unreachable = _list_phase(drivers, _toolfetch)
             skipped += [f"{key} ({why})" for key, why in sorted(unreachable.items())]
@@ -1320,7 +1367,7 @@ def gather(
     observations: dict[str, dict[str, dict[str, Any]]] = {}
     holes: dict[str, list[str]] = {}
     try:
-        with _on_path(prefix), _sandboxed(scratch):
+        with _github_token(), _on_path(prefix), _sandboxed(scratch):
             work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
             surfaces = _gather(work, scratch)
             for driver, release in work:
@@ -1428,7 +1475,7 @@ def owed(
     from livery.toolroom.bench import _toolfetch
 
     _bounce_bare_call("owed")
-    with _on_path(prefix):
+    with _github_token(), _on_path(prefix):
         work, skipped, unreachable = _work_to_do(only, count, _toolfetch)
     releases: dict[str, list[str]] = {}
     for driver, release in work:
@@ -1926,8 +1973,9 @@ def refresh(
             " observes nothing: it submits from the default branch alone"
         )
         return Refreshed(read={}, events={}, unreachable={}, skipped=[])
-    found = gather(only=only, prefix=prefix)
-    finished = _finish(_assemble_documents([found.document()]), changelog)
+    with _github_token():
+        found = gather(only=only, prefix=prefix)
+        finished = _finish(_assemble_documents([found.document()]), changelog)
     if submit:
         for line in submit_refresh(finished):
             print(line)
@@ -2851,18 +2899,19 @@ def tools_artifacts(
     chosen = version or (_surfaces.versions(record) or [""])[0]
     if not chosen:
         fail(f"{tool} has no version; read one first")
-    tag = ""
-    if _artifacts.lists_assets(driver):
-        tag = next(
-            (r.tag for r in _toolfetch.releases(driver) if r.version == chosen), ""
-        )
-    store = _bench_store()
-    try:
-        record, done = _artifacts.record_version(
-            record, driver, chosen, tag, store=store
-        )
-    except _artifacts.ArtifactError as error:
-        fail(str(error))
+    with _github_token():
+        tag = ""
+        if _artifacts.lists_assets(driver):
+            tag = next(
+                (r.tag for r in _toolfetch.releases(driver) if r.version == chosen), ""
+            )
+        store = _bench_store()
+        try:
+            record, done = _artifacts.record_version(
+                record, driver, chosen, tag, store=store
+            )
+        except _artifacts.ArtifactError as error:
+            fail(str(error))
     _surfaces.save(record, _record_path(tool))
     for line in done.lines(tool):
         print(line)

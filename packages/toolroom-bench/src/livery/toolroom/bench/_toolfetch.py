@@ -212,17 +212,20 @@ def releases(driver: Driver) -> list[Release]:
 
 
 _PRERELEASE = re.compile(
-    r"(?:a|b|rc|alpha|beta|dev|pre)\.?\d*$|-(?:alpha|beta|rc|dev|pre)", re.I
+    r"(?:a|b|rc|alpha|beta|dev|pre)\.?\d*$|-(?:alpha|beta|rc|dev|pre)|-[0-9a-f]{7,}$",
+    re.I,
 )
 
 
 def _stable(found: list[Release]) -> list[Release]:
-    """Releases only — an alpha is not something to say a flag arrived in.
+    """Releases only — an alpha or commit snapshot is not a flag's arrival.
 
     Also what made two tools *look* like they ship series in parallel:
     coverage's 4.5.4 landing after 5.0a6, cspell's 6.31.3 after
     7.0.1-alpha.8. Neither is concurrent maintenance; both are a pre-release
-    sorting as though it were the final one.
+    sorting as though it were the final one. Commit-hash suffixes such as
+    basedpyright's `1.40.2-<40-hex>` on npm are likewise development
+    snapshots rather than releases.
     """
     return [release for release in found if not _PRERELEASE.search(release.version)]
 
