@@ -1,37 +1,38 @@
-"""Which files a workspace step reads, and which of them a change touched.
+"""Which files a step or CI job reads, and which of them a change touched.
 
-A workspace step declares its inputs on its record
-([livery.workshop._steps.StepRecord][] ``inputs``): the files it
-judges, whether it judges each changed one on its own or runs whole
-when any changed, and what widens it to every file it reads. The gate
-hands every step the paths changed since the tree it measures from,
-and [livery.workshop._influence.select][] answers for one step: skip
-it, judge these files, or judge everything.
+A step or CI job declares its inputs on its record
+([livery.workshop._steps.StepRecord][] ``inputs``, or
+[livery.workshop._points.Job][] ``inputs``): every entry of ``reads`` or
+``widens`` names one set of files through ``category``, ``channel``, or
+one of the base's four named sets (`NAMED_SETS`), optionally narrowed by
+``suffixes`` and, on a category read, ``ignore`` rule codes.
 
-Two widenings hold for every step. A run that knows nothing of what
-changed (the whole gate) judges everything. A step whose own code
+Two widenings hold for every workspace step. A run that knows nothing of
+what changed (the whole gate) judges everything. A step whose own code
 changed judges everything, since its rule moved, not the files: the
-member package that ships it changed under its sources, or, for a
-step installed from an index, the lock moved.
+member package that ships it changed under its sources, or, for a step
+installed from an index, the lock moved.
 """
 
 from __future__ import annotations
 
 import importlib.util
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from livery import git
-from livery.workshop._categories import matches
+from livery.workshop._categories import category_of, matches
 from livery.workshop._packages import Package
 
 #: The lock an installed step's version moves with.
 LOCK = "uv.lock"
 
-#: Patterns, root-relative and posix (``**`` spans directories), or a
-#: function of the root answering them.
-Patterns = tuple[str, ...] | Callable[[Path], tuple[str, ...]]
+#: The four named sets the base defines, outside the category and channel axes.
+NAMED_SETS = frozenset({"graph", "extension-sources", "declarations", "tasks"})
+
+#: Prose and licences that never belong to ``graph`` or ``extension-sources``.
+_PROSE_OR_LICENCE = ("**/*.md", "LICENSE", "**/LICENSE")
 
 
 @dataclass(frozen=True)
@@ -63,32 +64,56 @@ class Changes:
 
 
 @dataclass(frozen=True)
-class Inputs:
-    """The files a workspace step reads, as the affected engine asks.
+class InputEntry:
+    """One set of files a step or CI job reads or widens on.
+
+    Exactly one of *category*, *channel* or *set* is non-empty.
 
     Attributes:
-        reads: The files the step judges.
-        per_file: Whether the step judges each changed file it reads
-            on its own; otherwise a change to any of them runs it
+        category: A category name (``source``, ``test``, ``prose``, ...).
+        channel: A channel name (``generated``, ``composed``, ...).
+        set: One of `NAMED_SETS` (``graph``, ``extension-sources``,
+            ``declarations``, ``tasks``).
+        suffixes: Optional file suffixes (each starting with ``.``) that
+            narrow the set; empty reads every file in the set.
+        ignore: Rule codes the step withholds in this category (written
+            into a tool's per-file ignores); valid on category reads only.
+    """
+
+    category: str = ""
+    channel: str = ""
+    set: str = ""
+    suffixes: tuple[str, ...] = ()
+    ignore: tuple[str, ...] = ()
+
+    def matches_suffix(self, path: str) -> bool:
+        """Whether *path* carries one of *suffixes*, or *suffixes* is empty."""
+        return not self.suffixes or any(path.endswith(s) for s in self.suffixes)
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """The files a step or CI job reads and widens on, named by sets.
+
+    Attributes:
+        reads: The file sets the step judges.
+        per_file: Whether a workspace step judges each changed file it
+            reads on its own; otherwise a change to any of them runs it
             whole.
-        widens: Files the step does not judge whose change runs it
-            over everything it reads: the contracts, for a step of
-            what is composed from them.
+        widens: File sets the step does not judge whose change runs it
+            over everything it reads.
         on_removal: Whether a deleted or moved file anywhere runs it
             whole: a link checker's, since a link in an unchanged page
             may point at what went away.
         widen: The step's own further reason to run whole, given the
             changes: a link checker's removed heading.
-        ignores: Files that never count, though a pattern above names
-            them: a package's readme beside its manifests.
     """
 
-    reads: Patterns
+    reads: tuple[InputEntry, ...]
     per_file: bool = True
-    widens: Patterns = ()
+    widens: tuple[InputEntry, ...] = ()
     on_removal: bool = False
     widen: Callable[[Changes], bool] | None = None
-    ignores: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,21 +139,165 @@ WHOLE = Selection(whole=True)
 SKIP = Selection(whole=False)
 
 
-def _patterns(declared: Patterns, root: Path) -> tuple[str, ...]:
-    return declared if isinstance(declared, tuple) else declared(root)
+def _is_prose_or_licence(path: str) -> bool:
+    return any(matches(pattern, path) for pattern in _PROSE_OR_LICENCE)
 
 
-def _matched(patterns: tuple[str, ...], paths: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(
-        path for path in paths if any(matches(pattern, path) for pattern in patterns)
+def _package_dirs(root: Path) -> frozenset[str]:
+    from livery.workshop._packages import package_directories
+
+    if not (root / "packages").is_dir():
+        return frozenset()
+    return frozenset(
+        directory.relative_to(root).as_posix()
+        for directory in package_directories(root)
     )
 
 
-def reads(inputs: Inputs, root: Path, path: str) -> bool:
-    """Whether *inputs* read *path*: a pattern of its reads names it, and no ignore."""
-    if _matched(inputs.ignores, (path,)):
+def _extension_providers(root: Path, packages: Sequence[Package]) -> tuple[str, ...]:
+    from livery.workshop._extensions import extension_names, extension_provider
+
+    if not (root / "workshop.toml").is_file() or not packages:
+        return ()
+    return tuple(
+        sorted(
+            {
+                provider
+                for name in extension_names(root)
+                if (provider := extension_provider(name, tuple(packages)))
+            }
+        )
+    )
+
+
+def sets_of(
+    root: Path,
+    path: str,
+    *,
+    packages: Sequence[Package] | None = None,
+    package_dirs: frozenset[str] | None = None,
+    providers: Sequence[str] | None = None,
+) -> frozenset[str]:
+    """The named sets of `NAMED_SETS` that contain *path* inside *root*."""
+    from livery.workshop._packages import discover_packages
+
+    found: set[str] = set()
+    not_ignored = not _is_prose_or_licence(path)
+    if not_ignored:
+        dirs = _package_dirs(root) if package_dirs is None else package_dirs
+        parent = path.rpartition("/")[0]
+        if path == "workshop.toml" or path.startswith("src/") or parent in dirs:
+            found.add("graph")
+        if providers is None:
+            pkgs: Sequence[Package] = ()
+            if packages is not None:
+                pkgs = packages
+            elif (root / "workshop.toml").is_file() and (root / "packages").is_dir():
+                try:
+                    pkgs = discover_packages(root)
+                except ValueError:
+                    pkgs = ()
+            providers = _extension_providers(root, pkgs)
+        if any(path.startswith(f"{provider}/src/") for provider in providers):
+            found.add("extension-sources")
+    if matches("packages/**/src/**/extension.toml", path):
+        found.add("declarations")
+    if path == "tasks.py":
+        found.add("tasks")
+    return frozenset(found)
+
+
+class _PathIndex:
+    """Lazy per-call classification cache over a batch of paths in *root*."""
+
+    def __init__(self, root: Path, paths: tuple[str, ...]) -> None:
+        self.root = root
+        self.paths = paths
+        self._packages: tuple[Package, ...] | None = None
+        self._pkg_dirs: frozenset[str] | None = None
+        self._providers: tuple[str, ...] | None = None
+        self._categories: dict[str, str] | None = None
+        self._channels: dict[str, str] | None = None
+        self._sets: dict[str, frozenset[str]] | None = None
+
+    def _get_packages(self) -> tuple[Package, ...]:
+        if self._packages is None:
+            from livery.workshop._packages import discover_packages
+
+            if (self.root / "workshop.toml").is_file() and (
+                self.root / "packages"
+            ).is_dir():
+                try:
+                    self._packages = discover_packages(self.root)
+                except ValueError:
+                    self._packages = ()
+            else:
+                self._packages = ()
+        return self._packages
+
+    def category(self, path: str) -> str:
+        if self._categories is None:
+            from livery.workshop._provenance import unit_of
+
+            packages = self._get_packages()
+            cats: dict[str, str] = {}
+            for candidate in self.paths:
+                unit, inside = unit_of(self.root, packages, candidate)
+                cats[candidate] = (
+                    category_of(unit, inside).name if unit is not None else ""
+                )
+            self._categories = cats
+        return self._categories.get(path, "")
+
+    def channel(self, path: str) -> str:
+        if self._channels is None:
+            from livery.workshop._provenance import classify_channels
+
+            self._channels = classify_channels(self.root, self.paths)
+        return self._channels.get(path, "")
+
+    def sets(self, path: str) -> frozenset[str]:
+        if self._sets is None:
+            if self._pkg_dirs is None:
+                self._pkg_dirs = _package_dirs(self.root)
+            if self._providers is None:
+                self._providers = _extension_providers(self.root, self._get_packages())
+            self._sets = {
+                candidate: sets_of(
+                    self.root,
+                    candidate,
+                    package_dirs=self._pkg_dirs,
+                    providers=self._providers,
+                )
+                for candidate in self.paths
+            }
+        return self._sets.get(path, frozenset())
+
+    def matches_entry(self, entry: InputEntry, path: str) -> bool:
+        if not entry.matches_suffix(path):
+            return False
+        if entry.category:
+            return self.category(path) == entry.category
+        if entry.channel:
+            return self.channel(path) == entry.channel
+        if entry.set:
+            return entry.set in self.sets(path)
         return False
-    return bool(_matched(_patterns(inputs.reads, root), (path,)))
+
+    def matched(self, entries: tuple[InputEntry, ...]) -> tuple[str, ...]:
+        if not entries:
+            return ()
+        return tuple(
+            path
+            for path in self.paths
+            if any(self.matches_entry(entry, path) for entry in entries)
+        )
+
+
+def reads(inputs: Inputs, root: Path, path: str) -> bool:
+    """Whether *inputs* read *path*."""
+    index = _PathIndex(root, (path,))
+    return bool(index.matched(inputs.reads))
 
 
 def provider_of(extension: str, packages: tuple[Package, ...]) -> str:
@@ -166,22 +335,20 @@ def select(inputs: Inputs, changes: Changes | None, *, provider: str = "") -> Se
     """
     if changes is None:
         return WHOLE
-    paths = tuple(
-        path for path in changes.paths if not _matched(inputs.ignores, (path,))
-    )
+    paths = changes.paths
     if provider:
         if any(path.startswith(f"{provider}/src/") for path in paths):
             return WHOLE
     elif LOCK in paths:
         return WHOLE
-    root = changes.root
-    if _matched(_patterns(inputs.widens, root), paths):
+    index = _PathIndex(changes.root, paths)
+    if index.matched(inputs.widens):
         return WHOLE
     if inputs.on_removal and changes.removed():
         return WHOLE
     if inputs.widen is not None and inputs.widen(changes):
         return WHOLE
-    touched = _matched(_patterns(inputs.reads, root), paths)
+    touched = index.matched(inputs.reads)
     if not touched:
         return SKIP
     return Selection(whole=False, files=touched) if inputs.per_file else WHOLE

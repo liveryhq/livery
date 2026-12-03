@@ -8,12 +8,19 @@ import pytest
 
 from livery.footman import Failed
 from livery.workshop._graph import reaches_no_package
-from livery.workshop._influence import WHOLE, Changes, Inputs, Selection, select
+from livery.workshop._influence import (
+    WHOLE,
+    Changes,
+    InputEntry,
+    Inputs,
+    Selection,
+    select,
+)
 from workshop_installed import skip_unless_installed
 
 _FAILURES = (SystemExit, Failed)
 
-PAGES = Inputs(reads=("docs/**/*.md",))
+PAGES = Inputs(reads=(InputEntry(category="site", suffixes=(".md",)),))
 
 
 def _changes(root: Path, *paths: str) -> Changes:
@@ -112,7 +119,10 @@ def test_graph_changed_skips_prose_and_sources_and_names_a_manifest_or_a_root_sr
 
 
 def test_a_widening_input_judges_everything(tmp_path: Path) -> None:
-    inputs = Inputs(reads=("out/*",), widens=("workshop.toml",))
+    inputs = Inputs(
+        reads=(InputEntry(category="prose"),),
+        widens=(InputEntry(set="graph"),),
+    )
     assert select(inputs, _changes(tmp_path, "workshop.toml")) == WHOLE
 
 
@@ -127,14 +137,20 @@ def test_the_steps_own_reason_widens_it(tmp_path: Path) -> None:
     assert select(inputs, _changes(tmp_path, "notes/a.md")) == WHOLE
 
 
-def test_an_ignored_file_never_counts(tmp_path: Path) -> None:
-    inputs = Inputs(reads=("pkg/*",), per_file=False, ignores=("**/*.md",))
-    assert not select(inputs, _changes(tmp_path, "pkg/README.md")).runs
-    assert select(inputs, _changes(tmp_path, "pkg/pyproject.toml")) == WHOLE
+def test_the_graph_set_skips_prose_and_licence_without_ignores(tmp_path: Path) -> None:
+    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    member = tmp_path / "packages" / "core"
+    member.mkdir(parents=True)
+    (member / "workshop.toml").write_text('extensions = []\nname = "acme-core"\n')
+    inputs = Inputs(reads=(InputEntry(set="graph"),), per_file=False)
+    assert not select(inputs, _changes(tmp_path, "packages/core/README.md")).runs
+    assert not select(inputs, _changes(tmp_path, "packages/core/LICENSE")).runs
+    assert select(inputs, _changes(tmp_path, "packages/core/pyproject.toml")) == WHOLE
 
 
 def test_the_changed_files_a_step_reads_are_judged_alone(tmp_path: Path) -> None:
     changes = _changes(tmp_path, "docs/a.md", "notes/b.md", "docs/c.txt")
+    # Category "site" with ".md" matches docs/**/*.md, not notes/ or .txt.
     assert select(PAGES, changes) == Selection(whole=False, files=("docs/a.md",))
     whole = Inputs(reads=PAGES.reads, per_file=False)
     assert select(whole, changes) == WHOLE

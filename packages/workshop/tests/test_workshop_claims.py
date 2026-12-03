@@ -9,10 +9,10 @@ import pytest
 import livery.toolroom.tools as tools
 import workshop_python_steps as fake_steps
 from livery.workshop import _steps
+from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._packages import Package
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import (
-    Claim,
     StepRecord,
     claimants,
     judged_files,
@@ -67,9 +67,16 @@ def _native(root: Path) -> Package:
 
 def test_a_claim_on_a_category_no_table_knows_refuses(restored_steps) -> None:
     with pytest.raises(
-        _FAILURES, match="claims 'vendored', which no category table knows"
+        _FAILURES, match="names category 'vendored', which no category table knows"
     ):
-        register_step(StepRecord("acme", "lint", _noop, claims=(Claim("vendored"),)))
+        register_step(
+            StepRecord(
+                "acme",
+                "lint",
+                _noop,
+                inputs=Inputs(reads=(InputEntry(category="vendored"),)),
+            )
+        )
 
 
 def test_a_file_the_repository_ignores_is_beyond_every_claim(
@@ -113,7 +120,12 @@ def test_a_step_judges_the_files_its_claims_reach_and_no_other(
             _noop,
             extensions=("python",),
             extension="acme.brand",
-            claims=(Claim("source", suffixes=(".py",)), Claim("example")),
+            inputs=Inputs(
+                reads=(
+                    InputEntry(category="source", suffixes=(".py",)),
+                    InputEntry(category="example"),
+                )
+            ),
         )
     )
     assert judged_files(step_for("lint.acme-sources"), python) == (
@@ -201,7 +213,7 @@ def test_two_steps_claiming_one_category_under_different_rules_share_one_entry(
             _noop,
             extensions=("python",),
             extension="acme.brand",
-            claims=(Claim("test", ignore=("E501",)),),
+            inputs=Inputs(reads=(InputEntry(category="test", ignore=("E501",)),)),
         )
     )
     first = per_file_ignores([("python",)])

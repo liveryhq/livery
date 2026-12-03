@@ -215,7 +215,7 @@ def test_a_run_that_reaches_nothing_the_step_reads_calls_nothing(
 def test_a_directory_with_no_file_the_claims_read_is_never_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._steps import Claim
+    from livery.workshop._influence import InputEntry, Inputs
 
     tool = _Tool()
     monkeypatch.setattr(tools, "acme", tool, raising=False)
@@ -227,7 +227,12 @@ def test_a_directory_with_no_file_the_claims_read_is_never_named(
         narrowing="paths",
         extensions=("python",),
         tools=("acme",),
-        claims=(Claim("source", suffixes=(".py",)), Claim("test", suffixes=(".py",))),
+        inputs=Inputs(
+            reads=(
+                InputEntry(category="source", suffixes=(".py",)),
+                InputEntry(category="test", suffixes=(".py",)),
+            )
+        ),
         words=words,
     )
     register_step(record)

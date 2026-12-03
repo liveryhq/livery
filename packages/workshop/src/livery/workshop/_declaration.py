@@ -102,7 +102,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from livery.workshop._contract_keys import ContractKind, Declared, Type
-    from livery.workshop._influence import Inputs
+    from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
     from livery.workshop._points import JobContribution
     from livery.workshop._queries import QuerySpec
@@ -537,6 +537,13 @@ def _read(
     reader.specs = _known_phases(own, path)
     own_queries = query_specs_of(data, path, extension=extension, package=package)
     reader.query_specs = _known_queries(own_queries, path)
+    from livery.workshop._categories import known_categories
+
+    own_categories = {str(name) for name in data.get("categories", ())}
+    for sub in data.get("for", {}).values():
+        if isinstance(sub, dict):
+            own_categories.update(str(name) for name in sub.get("categories", ()))
+    reader.categories = set(known_categories()) | own_categories
     identity = data.get("extension", {})
     phases = reader.steps(data, ())
     additions = reader.additions(data, (), steps=phases)
@@ -628,6 +635,8 @@ class _Reader:
         #: The declared queries an answer in this file may name, the
         #: same way.
         self.query_specs: dict[str, QuerySpec] = {}
+        #: The category names an inputs entry in this file may name.
+        self.categories: set[str] = set()
 
     def refuse(self, where: tuple[str, ...], text: str) -> DeclarationError:
         from livery.workshop._contract_keys import shown
@@ -888,7 +897,8 @@ class _Reader:
         else:
             narrowing = (
                 PACKAGES
-                if record.scope == WORKSPACE and record.inputs is None
+                if record.scope == WORKSPACE
+                and (record.inputs is None or bool(record.extensions))
                 else NONE
             )
             arguments = bool(record.tools)
@@ -981,21 +991,8 @@ class _Reader:
         ``step`` sets the step's own fields after.
         """
         from livery.workshop._fragments import verify
-        from livery.workshop._steps import Claim, Option, StepRecord
+        from livery.workshop._steps import Option, StepRecord
 
-        claims: list[Claim] = []
-        for index, claim in enumerate(entry.get("claims", ())):
-            if "category" not in claim:
-                raise self.refuse(
-                    (*where, f"claims[{index}]"), "names no category: a claim has one"
-                )
-            claims.append(
-                Claim(
-                    str(claim["category"]),
-                    ignore=tuple(claim.get("ignore", ())),
-                    suffixes=tuple(claim.get("suffixes", ())),
-                )
-            )
         inputs = (
             self.inputs(entry["inputs"], (*where, "inputs"))
             if "inputs" in entry
@@ -1023,7 +1020,6 @@ class _Reader:
                 for name, option in entry.get("options", {}).items()
             ),
             fragments=self.fragments(entry.get("fragments", {}), (*where, "fragments")),
-            claims=tuple(claims),
             flags=tuple(entry.get("flags", ())),
             inputs=inputs,
             outputs=self.outputs(entry.get("outputs", ()), (*where, "outputs")),
@@ -1377,21 +1373,99 @@ class _Reader:
             return DeclaredValue(held)
         return self.reference(value, where)
 
+    def _input_entries(
+        self,
+        raw: list[Any],
+        where: tuple[str, ...],
+        *,
+        allow_ignore: bool,
+    ) -> tuple[InputEntry, ...]:
+        """Parse and validate a ``reads`` or ``widens`` list of set entries."""
+        from livery.workshop._categories import known_categories, known_channels
+        from livery.workshop._influence import NAMED_SETS, InputEntry
+
+        categories = self.categories or known_categories()
+        channels = known_channels()
+        entries: list[InputEntry] = []
+        for index, item in enumerate(raw):
+            at = (*where[:-1], f"{where[-1]}[{index}]")
+            if not isinstance(item, dict):
+                raise self.refuse(
+                    at, "is not a table naming a category, channel or set"
+                )
+            keys = [key for key in ("category", "channel", "set") if key in item]
+            if len(keys) != 1:
+                raise self.refuse(
+                    at,
+                    "names "
+                    + (
+                        "none of category, channel or set"
+                        if not keys
+                        else f"both {' and '.join(keys)}"
+                    )
+                    + ": name exactly one",
+                )
+            category = str(item.get("category", ""))
+            channel = str(item.get("channel", ""))
+            named_set = str(item.get("set", ""))
+            if named_set and named_set not in NAMED_SETS:
+                listed = ", ".join(sorted(NAMED_SETS))
+                raise self.refuse(
+                    at,
+                    f"names unknown set {named_set!r}; the named sets are {listed}",
+                )
+            if category and category not in categories:
+                listed = ", ".join(sorted(categories))
+                raise self.refuse(
+                    at,
+                    f"names unknown category {category!r}; known categories: {listed}",
+                )
+            if channel and channel not in channels:
+                listed = ", ".join(sorted(channels))
+                raise self.refuse(
+                    at,
+                    f"names unknown channel {channel!r}; known channels: {listed}",
+                )
+            suffixes = tuple(str(s) for s in item.get("suffixes", ()))
+            for suffix in suffixes:
+                if not suffix.startswith("."):
+                    raise self.refuse(
+                        at,
+                        f"names suffix {suffix!r}; a suffix starts with a dot,"
+                        f" {'.' + suffix!r}",
+                    )
+            ignore = tuple(str(code) for code in item.get("ignore", ()))
+            if ignore and (not allow_ignore or not category):
+                raise self.refuse(at, "sets ignore outside a category entry of reads")
+            entries.append(
+                InputEntry(
+                    category=category,
+                    channel=channel,
+                    set=named_set,
+                    suffixes=suffixes,
+                    ignore=ignore,
+                )
+            )
+        return tuple(entries)
+
     def inputs(self, table: dict[str, Any], where: tuple[str, ...]) -> Inputs:
-        """The files a workspace step or a job reads, from its ``inputs`` table."""
+        """The file sets a step or CI job reads and widens on, from ``inputs``."""
         from livery.workshop._influence import Inputs
 
         if "reads" not in table:
             raise self.refuse(where, "names no reads: inputs name the files it reads")
         return Inputs(
-            reads=tuple(table["reads"]),
+            reads=self._input_entries(
+                table["reads"], (*where, "reads"), allow_ignore=True
+            ),
             per_file=bool(table.get("per-file", True)),
-            widens=tuple(table.get("widens", ())),
+            widens=self._input_entries(
+                table.get("widens", []), (*where, "widens"), allow_ignore=False
+            ),
             on_removal=bool(table.get("on-removal", False)),
             widen=self.reference(table["widen"], (*where, "widen"))
             if "widen" in table
             else None,
-            ignores=tuple(table.get("ignores", ())),
         )
 
     def reference(self, text: object, where: tuple[str, ...]) -> Reference:

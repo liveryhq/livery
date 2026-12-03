@@ -54,7 +54,7 @@ from livery.workshop._fragments import Fragment
 
 if TYPE_CHECKING:
     from livery.workshop._categories import CategoryRule
-    from livery.workshop._influence import Changes, Inputs, Selection
+    from livery.workshop._influence import Changes, InputEntry, Inputs, Selection
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._words import Words
@@ -97,27 +97,6 @@ class Option:
 #: Every step carries this option: a package that turns a step off
 #: is skipped by name in the gate's output.
 ENABLED = Option("enabled", "bool", True, "whether the step judges this package")
-
-
-@dataclass(frozen=True)
-class Claim:
-    """One category a step judges, and the rules it withholds there.
-
-    Attributes:
-        category: The category, ``source``, ``test``, ``configuration``.
-        ignore: Rule codes the step does not apply to that category;
-            a tool with per-file ignores renders them as those.
-        suffixes: The file suffixes the step reads in the category,
-            ``(".py", ".pyi")`` for a python tool; empty reads every
-            file. A category names what a file is for, not its
-            language: a native package's ``source`` is C++ and its
-            ``conanfile.py`` is configuration, and the suffix keeps a
-            python tool's claim to the files it reads.
-    """
-
-    category: str
-    ignore: tuple[str, ...] = ()
-    suffixes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -250,7 +229,6 @@ class StepRecord:
     tools: tuple[str, ...] = ()
     options: tuple[Option, ...] = ()
     fragments: tuple[Fragment, ...] = ()
-    claims: tuple[Claim, ...] = ()
     flags: tuple[str, ...] = ()
     arguments: bool = False
     words: Words | None = None
@@ -266,6 +244,13 @@ class StepRecord:
     def name(self) -> str:
         """The step's name: its phase and its name in the phase, ``test.pytest``."""
         return f"{self.phase}.{self.step}"
+
+    @property
+    def category_reads(self) -> tuple[InputEntry, ...]:
+        """The category entries of ``inputs.reads``, for package-scoped steps."""
+        if self.inputs is None:
+            return ()
+        return tuple(entry for entry in self.inputs.reads if entry.category)
 
 
 _STEPS: dict[str, StepRecord] = {}
@@ -345,15 +330,30 @@ def register_step(record: StepRecord) -> None:
         _fragments.verify(record.fragments, record.name)
     except ValueError as error:
         fail(str(error))
-    from livery.workshop._categories import known_categories
+    from livery.workshop._categories import known_categories, known_channels
+    from livery.workshop._influence import NAMED_SETS
 
-    known = known_categories()
-    for claim in record.claims:
-        if claim.category not in known:
-            fail(
-                f"step {record.name!r} claims {claim.category!r}, which no category"
-                f" table knows; the categories are {', '.join(sorted(known))}"
-            )
+    if record.inputs is not None:
+        known = known_categories()
+        channels = known_channels()
+        for entry in (*record.inputs.reads, *record.inputs.widens):
+            if entry.category and entry.category not in known:
+                fail(
+                    f"step {record.name!r} names category {entry.category!r}, which"
+                    " no category table knows; the categories are"
+                    f" {', '.join(sorted(known))}"
+                )
+            if entry.channel and entry.channel not in channels:
+                fail(
+                    f"step {record.name!r} names channel {entry.channel!r}, which"
+                    " no channel rule defines; the channels are"
+                    f" {', '.join(sorted(channels))}"
+                )
+            if entry.set and entry.set not in NAMED_SETS:
+                fail(
+                    f"step {record.name!r} names set {entry.set!r}, which is not a"
+                    f" named set; the sets are {', '.join(sorted(NAMED_SETS))}"
+                )
     _STEPS[record.name] = record
 
 
@@ -535,27 +535,37 @@ def restore(state: dict[str, StepRecord]) -> None:
     _STEPS.update(state)
 
 
-def _reaches(claim: Claim, relative: str) -> bool:
-    """Whether the claim admits the file's suffix; no suffixes admits every file."""
-    return not claim.suffixes or PurePosixPath(relative).suffix in claim.suffixes
+def _uses_change_selection(record: StepRecord) -> bool:
+    """Whether *record* selects by changed files rather than by packages."""
+    return (
+        record.inputs is not None
+        and record.scope == WORKSPACE
+        and record.words is None
+        and not record.extensions
+    )
 
 
-def _admits(claim: Claim, pattern: str) -> bool:
-    """Whether a category pattern can name a file the claim reads.
+def _reaches(entry: InputEntry, relative: str) -> bool:
+    """Whether the entry admits the file's suffix; no suffixes admits every file."""
+    return not entry.suffixes or PurePosixPath(relative).suffix in entry.suffixes
 
-    A pattern ending in a literal suffix outside the claim's, cpp's
-    ``tests/**/*.cpp`` against a python claim, renders no ignore; a
+
+def _admits(entry: InputEntry, pattern: str) -> bool:
+    """Whether a category pattern can name a file the entry reads.
+
+    A pattern ending in a literal suffix outside the entry's, cpp's
+    ``tests/**/*.cpp`` against a python entry, renders no ignore; a
     directory pattern renders as it is, since the tool reads only its
     own files under it.
     """
-    return not PurePosixPath(pattern).suffix or _reaches(claim, pattern)
+    return not PurePosixPath(pattern).suffix or _reaches(entry, pattern)
 
 
 def _package_files(package: Package) -> tuple[str, ...]:
     """The files git holds under the package: tracked, or untracked and not ignored.
 
     Sorted, relative to the package. A build tree or a cache under the
-    package is ignored, so no claim reaches it; a tracked file deleted
+    package is ignored, so no entry reaches it; a tracked file deleted
     from the tree is left out.
     """
     names = git.ls_files(package.directory, others=True)
@@ -563,34 +573,38 @@ def _package_files(package: Package) -> tuple[str, ...]:
 
 
 def judged_files(record: StepRecord, package: Package) -> tuple[str, ...]:
-    """The files of *package* the step's claims reach, relative to it, sorted.
+    """The files of *package* the step's category reads reach, relative to it, sorted.
 
     Every file git holds under the package directory is categorised
-    and kept when a claim names its category and admits its suffix; a
-    record without claims judges nothing by this measure, which is
+    and kept when a category read names its category and admits its suffix; a
+    record without category reads judges nothing by this measure, which is
     what a step that runs a tool over directories looks like from
     here.
     """
     from livery.workshop._categories import category_of
 
-    if not record.claims or not package.directory.is_dir():
+    entries = record.category_reads
+    if not entries or not package.directory.is_dir():
         return ()
     found: list[str] = []
     for relative in _package_files(package):
         category = category_of(package, relative).name
-        if any(c.category == category and _reaches(c, relative) for c in record.claims):
+        if any(e.category == category and _reaches(e, relative) for e in entries):
             found.append(relative)
     return tuple(found)
 
 
 def claimants(package: Package, path: str) -> tuple[str, ...]:
-    """The steps whose claims reach *path* in *package*, by name, sorted."""
+    """The package-scoped steps whose inputs reach *path* in *package*, sorted."""
     from livery.workshop._categories import category_of
 
     category = category_of(package, path).name
     names = []
     for record in _STEPS.values():
-        if not any(c.category == category and _reaches(c, path) for c in record.claims):
+        if _uses_change_selection(record):
+            continue
+        entries = record.category_reads
+        if not any(e.category == category and _reaches(e, path) for e in entries):
             continue
         if record.extensions and not _applies(record, package):
             continue
@@ -598,19 +612,33 @@ def claimants(package: Package, path: str) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
+def readers_of(root: Path, path: str) -> tuple[str, ...]:
+    """The workspace change-selected steps whose ``inputs.reads`` reach *path*."""
+    from livery.workshop._influence import reads as inputs_read
+
+    names = [
+        record.name
+        for record in _STEPS.values()
+        if _uses_change_selection(record)
+        and record.inputs is not None
+        and inputs_read(record.inputs, root, path)
+    ]
+    return tuple(sorted(names))
+
+
 def per_file_ignores(
     held: Iterable[Iterable[str]],
 ) -> list[tuple[str, tuple[str, ...]]]:
-    """The per-file ignores the claims render, pattern to rule codes, sorted.
+    """The per-file ignores the inputs render, pattern to rule codes, sorted.
 
     *held* is each set of extensions a present package holds. For
-    each set, every claim of a step that judges a package
+    each set, every category read of a step that judges a package
     holding it and withholds rules on a category maps to that
     category's patterns in the tables that answer for such a package,
     each under ``packages/**/``, which reaches a member in a group
-    directory too. For the workspace's own unit, every step's claims map
-    to its table's patterns as they are. Two steps claiming one category
-    under different rules land in one entry with both sets.
+    directory too. For the workspace's own unit, every step's category
+    reads map to its table's patterns as they are. Two steps reading one
+    category under different rules land in one entry with both sets.
     """
     from livery.workshop._categories import category_rules, workspace_rules
 
@@ -624,15 +652,15 @@ def per_file_ignores(
         for record in _STEPS.values():
             if holding is not None and not judges_extensions(record, holding):
                 continue
-            for claim in record.claims:
-                if not claim.ignore:
+            for entry in record.category_reads:
+                if not entry.ignore:
                     continue
                 for rule in rules:
-                    if rule.category != claim.category or rule.pattern == "**":
+                    if rule.category != entry.category or rule.pattern == "**":
                         continue
-                    if not _admits(claim, rule.pattern):
+                    if not _admits(entry, rule.pattern):
                         continue
-                    table.setdefault(prefix + rule.pattern, set()).update(claim.ignore)
+                    table.setdefault(prefix + rule.pattern, set()).update(entry.ignore)
     return [(pattern, tuple(sorted(codes))) for pattern, codes in sorted(table.items())]
 
 
@@ -1354,24 +1382,30 @@ def _scope_units(record: StepRecord, ctx: PhaseContext) -> tuple[str, ...]:
 def reads_files(
     record: StepRecord, ctx: PhaseContext, units: tuple[str, ...] | None = None
 ) -> bool:
-    """Whether *record*'s claims reach a file of *units*, or of its scope in this run.
+    """Whether *record*'s inputs reach a file of *units*, or of its scope in this run.
 
-    A step without claims reads what its own body decides, and a run
+    A step without inputs reads what its own body decides, and a run
     without a catalogue has no listing to judge by: both answer yes,
-    except over named files, which a step without claims cannot say
+    except over named files, which a step without inputs cannot say
     it reads.
     """
-    if record.inputs is not None:
-        return selected(record, ctx).runs
-    if not record.claims:
+    if _uses_change_selection(record):
+        if ctx.changes is not None or ctx.files:
+            if ctx.files and ctx.safe and not record.category_reads:
+                return False
+            return selected(record, ctx).runs
+        if record.inputs is not None and not all(
+            e.category for e in record.inputs.reads
+        ):
+            return True
+    entries = record.category_reads
+    if not entries:
         return not ctx.files
     if ctx.catalogue is None:
         return True
     for unit in units if units is not None else _scope_units(record, ctx):
         for relative, category in ctx.catalogue.get(unit, ()):
-            if any(
-                c.category == category and _reaches(c, relative) for c in record.claims
-            ):
+            if any(e.category == category and _reaches(e, relative) for e in entries):
                 return True
     return False
 
@@ -1379,20 +1413,19 @@ def reads_files(
 def claimed_files(
     record: StepRecord, ctx: PhaseContext, unit: str | None = None
 ) -> tuple[str, ...]:
-    """The files of the run's catalogue *record*'s claims reach, as absolute paths.
+    """The files of the run's catalogue *record*'s category reads reach, absolute.
 
     For a run over named files: the ones a step takes. *unit* keeps
     one package's alone, for a package step.
     """
+    entries = record.category_reads
     found: list[str] = []
     for key, files in (ctx.catalogue or {}).items():
         if unit is not None and key != unit:
             continue
         base = ctx.root if key == ROOT_UNIT else ctx.root / key
         for relative, category in files:
-            if any(
-                c.category == category and _reaches(c, relative) for c in record.claims
-            ):
+            if any(e.category == category and _reaches(e, relative) for e in entries):
                 found.append(str(base / relative))
     return tuple(sorted(found))
 
@@ -1400,7 +1433,7 @@ def claimed_files(
 def with_files(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
     """*names* less the steps with no file to read in this run, each skip said.
 
-    No process starts for a step whose claims reach nothing in scope.
+    No process starts for a step whose inputs reach nothing in scope.
     """
     kept: list[str] = []
     where = (
@@ -1417,7 +1450,7 @@ def with_files(names: tuple[str, ...], ctx: PhaseContext) -> tuple[str, ...]:
             continue
         said = (
             "the changed files"
-            if record.inputs is not None and ctx.changes is not None
+            if _uses_change_selection(record) and ctx.changes is not None
             else where
         )
         print(f"  {name}: no file it reads in {said}; not run")
@@ -1582,14 +1615,15 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
 
 
 def _holds_claimed(record: StepRecord, directory: Path) -> bool:
-    """Whether *directory* holds a file with a suffix *record*'s claims read.
+    """Whether *directory* holds a file with a suffix *record*'s inputs read.
 
-    A step with no claim, or a claim that names no suffix, reads every
+    A step with no category read, or one that names no suffix, reads every
     file, so any directory holds one.
     """
-    if not record.claims or any(not claim.suffixes for claim in record.claims):
+    entries = record.category_reads
+    if not entries or any(not entry.suffixes for entry in entries):
         return True
-    suffixes = sorted({suffix for claim in record.claims for suffix in claim.suffixes})
+    suffixes = sorted({suffix for entry in entries for suffix in entry.suffixes})
     return any(next(directory.rglob(f"*{suffix}"), None) for suffix in suffixes)
 
 
@@ -1769,7 +1803,7 @@ def _register_builtin() -> None:
     sources. A step that judges one package at a time is an
     extension's, and registers at mount.
     """
-    from livery.workshop._influence import Inputs
+    from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._packages import RULES
 
     def render_run(ctx: PhaseContext) -> None:
@@ -1865,21 +1899,32 @@ def _register_builtin() -> None:
             "drift",
             render_run,
             fix=render_fix,
-            inputs=Inputs(reads=_drift_reads, widens=_drift_widens, ignores=NOT_INPUTS),
+            inputs=Inputs(
+                reads=(
+                    InputEntry(channel="generated"),
+                    InputEntry(channel="composed"),
+                    InputEntry(channel="computed"),
+                ),
+                widens=(
+                    InputEntry(set="graph"),
+                    InputEntry(channel="toolchain"),
+                    InputEntry(set="extension-sources"),
+                ),
+            ),
         ),
         StepRecord(
             "check",
             "provenance",
             provenance_run,
             fix=provenance_fix,
-            inputs=Inputs(reads=("packages/**/src/**/content/**",)),
+            inputs=Inputs(reads=(InputEntry(channel="extension-content"),)),
         ),
         StepRecord(
             "graph",
             "layering",
             graph_run,
             fix=graph_fix,
-            inputs=Inputs(reads=graph_files, per_file=False, ignores=NOT_INPUTS),
+            inputs=Inputs(reads=(InputEntry(set="graph"),), per_file=False),
         ),
         # The base's rules over the sources, one step each; the sibling
         # step's fix is the one rewrite among them.
@@ -1890,9 +1935,13 @@ def _register_builtin() -> None:
                 rule_run(step),
                 fix=sibling_fix if step == "sibling-references" else None,
                 inputs=Inputs(
-                    reads=("tasks.py", "packages/**/*.py"),
-                    widens=graph_files,
-                    ignores=NOT_INPUTS,
+                    reads=(
+                        InputEntry(category="source", suffixes=(".py",)),
+                        InputEntry(category="test", suffixes=(".py",)),
+                        InputEntry(category="test-support", suffixes=(".py",)),
+                        InputEntry(set="tasks"),
+                    ),
+                    widens=(InputEntry(set="graph"),),
                 ),
             )
             for step in RULES

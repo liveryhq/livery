@@ -397,8 +397,34 @@ def channel_of(
     return None
 
 
+#: Every channel name the base's builtin ladder can answer.
+BUILTIN_CHANNELS = frozenset(
+    {
+        "checkout state",
+        "composed",
+        "computed",
+        "contract",
+        "environment",
+        "extension fragment",
+        "extension-content",
+        "generated",
+        "materialised",
+        "receipts",
+        "rendered",
+        "seed",
+        "toolchain",
+        "yours",
+    }
+)
+
+
 def known_categories() -> frozenset[str]:
     """The four builtin categories, and every category the base's two tables name."""
     found = {SOURCE, TEST, TEST_SUPPORT, CONFIGURATION}
     found.update(rule.category for rule in (*BASE_RULES, *WORKSPACE_RULES))
     return frozenset(found)
+
+
+def known_channels() -> frozenset[str]:
+    """Every channel name the base's ladder and any registered rule define."""
+    return BUILTIN_CHANNELS | frozenset(rule.name for rule in _CHANNELS)

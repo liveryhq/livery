@@ -17,7 +17,9 @@ main = ["ruff", "format", "--check", "--force-exclude", "{arguments}", "{paths}"
 fix = ["ruff", "format", "--force-exclude", "{arguments}", "{paths}"]
 extensions = ["python", "conan"]
 tools = ["ruff"]
-claims = [
+
+[phases.format.ruff.inputs]
+reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", suffixes = [".py", ".pyi"] },
     { category = "test-support", suffixes = [".py", ".pyi"] },
@@ -45,7 +47,9 @@ fix = ["ruff", "check", "--fix", "--force-exclude", "{arguments}", "{paths}"]
 safe-fix = ["ruff", "check", "--fix", "--unfixable=F401", "--force-exclude", "{arguments}", "{paths}"]
 extensions = ["python", "conan"]
 tools = ["ruff"]
-claims = [
+
+[phases.lint.ruff.inputs]
+reads = [
     { category = "source", suffixes = [".py", ".pyi"] },
     { category = "test", ignore = ["D1"], suffixes = [".py", ".pyi"] },
     { category = "example", suffixes = [".py", ".pyi"], ignore = [
