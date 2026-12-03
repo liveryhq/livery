@@ -87,7 +87,7 @@ def test_two_packages_may_share_a_test_files_name_in_importlib_mode(
 
 
 def test_pytest_session_loads_no_workshop_cycle_modules(
-    pytester: pytest.Pytester,
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Every pytest session in this environment loads livery-workshop's pytest11
     # plugins and test guard. None of them may pull livery.workshop's non-leaf
@@ -114,9 +114,8 @@ def test_pytest_session_loads_no_workshop_cycle_modules(
         "    extra = [name for name in loaded if name not in allowed]\n"
         "    assert extra == [], f'unexpected workshop modules loaded: {extra}'\n"
     )
-    result = pytester.runpytest_subprocess(
-        "--as-livery", "-p", "no:cacheprovider", "-q"
-    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q")
     result.assert_outcomes(passed=1)
 
 
