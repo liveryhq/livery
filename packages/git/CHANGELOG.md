@@ -9,6 +9,25 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
+- A test's git repositories start from an empty template directory, so they carry no sample hooks by @willemkokke
+- Target PRs in status/ci verbs and narrow sharded ci.rerun by @willemkokke
+- Write proved step rows beside existing records and add store.show proved by @willemkokke
+
+### Fixed
+
+- A ref write waits for a held lock, and an unwritten gate record leaves the gate green by @willemkokke
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- Force GIT_EDITOR=true on automated receipt rebase continuation by @willemkokke
+
+### Changed
+
+- A store test's read fails with its reason, never as an absent ref by @willemkokke
+
 ## [0.3.0] - 2026-10-17
 
 ### Added
