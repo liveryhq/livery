@@ -9,6 +9,7 @@ import pytest
 from livery.workshop import _declaration, _influence, _provenance, _steps
 from livery.workshop._influence import Changes, InputEntry, Inputs, select
 from livery.workshop._points import points
+from workshop_installed import skip_unless_installed
 
 
 def _read_extension(
@@ -113,6 +114,7 @@ def test_a_change_to_the_rendered_claude_md_selects_drift_check(
 
 
 def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
+    skip_unless_installed("docs", "python")
     root = Path(__file__).resolve().parents[3]
     lines = _provenance.describe(root, Path("tasks.py"))
     joined = "\n".join(lines)
@@ -132,6 +134,7 @@ def test_explain_prints_category_channel_sets_and_steps_for_a_path() -> None:
 
 
 def test_set_based_inputs_select_expected_files_on_this_workspace() -> None:
+    skip_unless_installed("docs", "python")
     root = Path(__file__).resolve().parents[3]
     # Every declared step and job with inputs uses InputEntry sets (no patterns).
     for name, record in _steps.steps_by_name().items():

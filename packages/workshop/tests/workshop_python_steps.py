@@ -17,6 +17,13 @@ from collections.abc import Iterator
 
 import pytest
 
+from livery.workshop import _categories
+from livery.workshop._categories import (
+    SOURCE,
+    TEST,
+    TEST_SUPPORT,
+    CategoryRule,
+)
 from livery.workshop._influence import InputEntry, Inputs
 from livery.workshop._invoke import run_batched
 from livery.workshop._packages import Package
@@ -183,9 +190,33 @@ def records() -> tuple[StepRecord, ...]:
     )
 
 
+#: The category rules `livery-extensions-python` declares, used as a fallback
+#: when `livery-workshop`'s isolated release suite runs without it installed.
+_PYTHON_CATEGORIES: tuple[CategoryRule, ...] = tuple(
+    CategoryRule("python", pattern, category, "python")
+    for pattern, category in (
+        ("tests/**/test_*.py", TEST),
+        ("tests/**/*_test.py", TEST),
+        ("tests/**", TEST_SUPPORT),
+        ("src/**", SOURCE),
+    )
+)
+
+
 @pytest.fixture(name="python_steps")
-def python_steps_fixture() -> Iterator[tuple[StepRecord, ...]]:
+def python_steps_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[StepRecord, ...]]:
     """Register the four for the test; the registry is put back after it."""
+    real_rules = _categories.extension_rules
+
+    def _rules(extension: str) -> tuple[CategoryRule, ...]:
+        found = real_rules(extension)
+        if not found and extension == "python":
+            return _PYTHON_CATEGORIES
+        return found
+
+    monkeypatch.setattr(_categories, "extension_rules", _rules)
     state = snapshot()
     pair = records()
     for record in pair:
