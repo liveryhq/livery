@@ -8,10 +8,10 @@ the same command.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from livery import git
 
@@ -106,6 +106,7 @@ def walk(
     judge: bool = True,
     only: frozenset[str] | None = None,
     inputs: Mapping[str, Mapping[str, object]] = GATE_INPUTS,
+    record_proved: bool = False,
 ) -> None:
     """Walk the registry: the one place the gate's order lives.
 
@@ -126,8 +127,11 @@ def walk(
     keeps the named steps alone, a generated verb's run. *inputs* are
     the keys the walk gives each phase, the gate's own
     ([livery.workshop._quality.GATE_INPUTS][]) unless another engine
-    names its.
+    names its. With *record_proved* inside CI, every step unit outcome
+    is written to the ``proved`` store family beside today's records.
     """
+    from livery.workshop._phases import StepOutcome
+
     for line in _steps.narrowings():
         print(line)
     ctx = replace(ctx, catalogue=_steps.catalogue(ctx))
@@ -143,7 +147,80 @@ def walk(
         between()
     if not judge:
         return
-    walk_steps(ctx, _steps.with_earlier(kept(_steps.judges(ctx))), inputs=inputs)
+    if not record_proved:
+        walk_steps(ctx, _steps.with_earlier(kept(_steps.judges(ctx))), inputs=inputs)
+        return
+    outcomes: list[StepOutcome] = []
+    candidates = _steps.judges(ctx)
+    if only is not None:
+        candidates = tuple(n for n in candidates if n in only)
+    after_files = _steps.with_files(candidates, ctx)
+    dropped_by_files = tuple(n for n in candidates if n not in after_files)
+    # Record steps skipped for having no matching files only on the shard
+    # that owns them (shard 1 for unsharded steps), never as green.
+    for name in _steps.on_this_shard(dropped_by_files, ctx):
+        record = _steps.step_for(name)
+        if record.scope == _steps.PACKAGE or record.extensions:
+            matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
+            if matched:
+                for package in matched:
+                    outcomes.append(StepOutcome(record, package.path, "skipped"))
+                continue
+        outcomes.append(StepOutcome(record, ".", "skipped"))
+    running = _steps.on_this_shard(after_files, ctx)
+    try:
+        walk_steps(
+            ctx,
+            _steps.with_earlier(running),
+            inputs=inputs,
+            outcomes=outcomes,
+        )
+    finally:
+        _flush_proved(ctx, outcomes)
+
+
+def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
+    """Write *outcomes* to CI's proved store family, best-effort."""
+    from livery.workshop import _proved
+    from livery.workshop._ci_context import run_context
+
+    run = run_context()
+    if run is None or not outcomes:
+        return
+    try:
+        fp_cache = _proved.FingerprintContext.for_root(ctx.root, ctx.packages)
+        plat = _proved.current_platform(run.leg)
+        branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+        trigger = _current_point()
+        observations = [
+            _proved.Observation(
+                step=outcome.record.name,
+                target=outcome.target,
+                verdict=outcome.verdict,
+                fingerprint=_proved.step_fingerprint(
+                    outcome.record, ctx, outcome.target, cache=fp_cache
+                ),
+                platform=plat,
+                run=run.run_id,
+                sha=run.head_sha,
+                branch=branch,
+                attempt=run.attempt,
+                trigger=trigger,
+            )
+            for outcome in outcomes
+        ]
+        base = _proved.leg_base(run)
+        leg = _proved.leg_key(run)
+        why = _proved.write_observations(ctx.root, observations, base=base, leg=leg)
+        if why:
+            print(f"  proved: {why}")
+        else:
+            print(
+                f"  proved: wrote {len(observations)} unit(s) to"
+                f" {_proved.FAMILY.name}/{base}/{leg}"
+            )
+    except Exception as error:
+        print(f"  proved: recording failed ({error})")
 
 
 def _refuse_both(fix: bool, safe_fix: bool) -> None:
@@ -788,7 +865,11 @@ def _run_check(
                         else:
                             print("  no package affected: the workspace steps run")
                             _scoped_check(
-                                (), fix=fix, safe=safe, shard=shard, changes=changes
+                                (),
+                                fix=fix,
+                                safe=safe,
+                                shard=shard,
+                                changes=changes,
                             )
                         _remember_local(
                             root_for_ci,
@@ -855,7 +936,11 @@ def _run_check(
         nonlocal proved_tree
         proved_tree = _rewritten_tree(root_for_ci, run, proved_tree)
 
-    walk(_context(fix=fix, safe=safe, point=point, shard=shard), between=measure_whole)
+    walk(
+        _context(fix=fix, safe=safe, point=point, shard=shard),
+        between=measure_whole,
+        record_proved=run is not None,
+    )
     _remember_local(root_for_ci, run, tree=proved_tree, packages=None, shard=shard)
 
 
@@ -1020,6 +1105,8 @@ def _scoped_check(
     *between* runs after the fixers under ``--fix``, as
     [livery.workshop._quality.walk][] says.
     """
+    from livery.workshop._ci_context import run_context
+
     walk(
         _context(
             subset=subset,
@@ -1032,6 +1119,7 @@ def _scoped_check(
             changes=changes,
         ),
         between=between,
+        record_proved=run_context() is not None,
     )
 
 

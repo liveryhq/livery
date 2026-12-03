@@ -1038,8 +1038,15 @@ def fetch_store_lines(root: Path) -> list[str]:
     last mirror stands.
     """
     from livery.git import fetch_store
+    from livery.workshop._series import mirrored_prefixes
 
-    return store_lines(fetch_store(state_store(root), series=_mirrored(root)))
+    return store_lines(
+        fetch_store(
+            state_store(root),
+            series=_mirrored(root),
+            prefixes=mirrored_prefixes(root),
+        )
+    )
 
 
 def _mirrored(root: Path) -> tuple[str, ...]:
@@ -1070,8 +1077,14 @@ def _fetch_origin(root: Path, series: tuple[str, ...]) -> bool:
     own words.
     """
     from livery.git import fetch_store
+    from livery.workshop._series import mirrored_prefixes
 
-    fetched = fetch_store(state_store(root), series=series, branches=True)
+    fetched = fetch_store(
+        state_store(root),
+        series=series,
+        prefixes=mirrored_prefixes(root),
+        branches=True,
+    )
     for line in store_lines(fetched):
         print(line)
     return not fetched.why

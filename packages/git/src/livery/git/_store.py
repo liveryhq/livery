@@ -133,6 +133,10 @@ RUN_PREFIX = NAMESPACE + "run/"
 #: another writer moved the ref.
 ATTEMPTS = 3
 
+#: How a `put` merges existing files on a ref with newly written ones
+#: when a caller needs per-file merging across concurrent writers.
+Merge = Callable[[dict[str, str], dict[str, str]], dict[str, str]]
+
 #: How a window ranks the files it keeps: a key from a file's name
 #: and text, the newest sorting last.
 Order = Callable[[str, str], tuple[str, str]]
@@ -376,6 +380,7 @@ class Series:
         message: str,
         remove: Iterable[str] = (),
         blobs: Mapping[str, str] | None = None,
+        merge: Merge | None = None,
     ) -> str:
         """Write *rows*, stamped, and *blobs* by file name; ``""`` or the reason.
 
@@ -385,7 +390,10 @@ class Series:
         the same text is the same object git already holds. The files
         the series already holds stand, less the file names in
         *remove*, so a caller replacing a record in place names what
-        goes and puts what changed.
+        goes and puts what changed. With *merge*, a compare-and-swap
+        write passes the current files and the new files to *merge*
+        instead of replacing colliding file names, so two concurrent
+        writers updating one file both land.
 
         The window keeps the newest rows by their stamps, so a series
         keyed by something other than time (a tree id) keeps its
@@ -422,6 +430,7 @@ class Series:
             ci_only=self.ci_only,
             order=_by_when,
             remove=remove,
+            merge=merge,
         )
 
     def _unreadable(self, found: Read) -> str:
@@ -627,6 +636,9 @@ class _Snapshot:
             ``None`` for a live listing. A read or a listing of a
             remote ref outside them fails naming the scope, never
             as an absence, since the mirror never held it.
+        mirrored_prefixes: The ref prefixes below `NAMESPACE` that
+            `fetch_store` also mirrored (for bounded family slices such
+            as ``refs/workshop/proved/main/``).
     """
 
     refs: dict[str, str] | None
@@ -635,6 +647,7 @@ class _Snapshot:
     published: Path | None = None
     offline: bool = False
     mirrored: frozenset[str] | None = None
+    mirrored_prefixes: frozenset[str] = frozenset()
 
 
 #: The *fetch* of a `remote_snapshot` that wants every ref of the
@@ -815,26 +828,31 @@ class Fetched(NamedTuple):
 
 
 def fetch_store(
-    store: StateStore, *, series: Iterable[str], branches: bool = False
+    store: StateStore,
+    *,
+    series: Iterable[str],
+    prefixes: Iterable[str] = (),
+    branches: bool = False,
 ) -> Fetched:
-    """Mirror the row series *series* under `FETCHED_NAMESPACE` and stamp it.
+    """Mirror the row series *series* and *prefixes* under `FETCHED_NAMESPACE`.
 
     One fetch, pruned, with one refspec per name below `NAMESPACE`:
     ``metrics`` lands at ``refs/workshop-origin/metrics``, a series
     origin holds no ref for yet costs nothing, and a ref origin
-    dropped goes from the mirror. Afterwards the mirror holds the
-    named series alone: every ref under it that is not one of them,
-    such as a family's key a fetch of a wider scope left, is deleted
+    dropped goes from the mirror. *prefixes* names bounded family
+    prefixes below `NAMESPACE` (such as ``proved/main/``) fetched in
+    the same round trip. Afterwards the mirror holds the named series
+    and prefixes alone: every ref under it outside them is deleted
     here. Then the ``origin`` row of `FETCHED` records the time, the
-    count of refs, and the names, sorted. The names are the mirror's
-    scope: a `fetched_snapshot` reads a missing ref of a named series
-    as absent and fails a read of any other remote ref. With
-    *branches* the same fetch brings origin's heads into
-    ``refs/remotes/origin/``, pruned the same way, so a sync that
-    needs both pays one round trip. A fetch transfers only what the
-    checkout lacks: on a quiet origin the round trip is the whole
-    cost and nothing changes. Named no series and no branches, the
-    fetch is skipped and the mirror is emptied.
+    count of refs, the names, and any mirrored prefixes, sorted. The
+    names and prefixes are the mirror's scope: a `fetched_snapshot`
+    reads a missing ref within them as absent and fails a read of any
+    other remote ref. With *branches* the same fetch brings origin's
+    heads into ``refs/remotes/origin/``, pruned the same way, so a sync
+    that needs both pays one round trip. A fetch transfers only what
+    the checkout lacks: on a quiet origin the round trip is the whole
+    cost and nothing changes. Named no series, no prefixes and no
+    branches, the fetch is skipped and the mirror is emptied.
 
     Returns:
         The refs the mirror holds and how many this fetch changed, or
@@ -842,6 +860,13 @@ def fetch_store(
         stamp failed, with git's words; nothing here raises or prints.
     """
     names = sorted(set(series))
+    mirrored_pfx = sorted(
+        {
+            raw.rstrip("/") + "/"
+            for item in prefixes
+            if (raw := item.strip().removeprefix(NAMESPACE))
+        }
+    )
     before = _local_refs(store, FETCHED_NAMESPACE) or {}
     # A pattern anchored on the whole series name, not the bare name:
     # git refuses a fetch that names an exact ref origin does not hold
@@ -850,6 +875,9 @@ def fetch_store(
     # series is one whose name extends the series' name, which the
     # deletion below takes out of the mirror again.
     refspecs = [f"+{NAMESPACE}{name}*:{FETCHED_NAMESPACE}{name}*" for name in names]
+    refspecs += [
+        f"+{NAMESPACE}{prefix}*:{FETCHED_NAMESPACE}{prefix}*" for prefix in mirrored_pfx
+    ]
     if branches:
         refspecs.insert(0, "+refs/heads/*:refs/remotes/origin/*")
     if refspecs:
@@ -860,15 +888,23 @@ def fetch_store(
     if mirrored is None:
         return Fetched(0, "the mirror could not be listed")
     kept = {FETCHED_NAMESPACE + name for name in names}
-    strays = sorted(name for name in mirrored if name not in kept)
+    kept_prefixes = tuple(FETCHED_NAMESPACE + prefix for prefix in mirrored_pfx)
+
+    def _kept(ref: str) -> bool:
+        return ref in kept or ref.startswith(kept_prefixes)
+
+    strays = sorted(name for name in mirrored if not _kept(name))
     if strays:
         why = _drop_mirror_refs(store, strays)
         if why:
             return Fetched(0, why)
-        mirrored = {name: sha for name, sha in mirrored.items() if name in kept}
+        mirrored = {name: sha for name, sha in mirrored.items() if _kept(name)}
+    origin_row: dict[str, Any] = {"refs": len(mirrored), "series": names}
+    if mirrored_pfx:
+        origin_row["prefixes"] = mirrored_pfx
     why = FETCHED.put(
         store,
-        {"origin": {"refs": len(mirrored), "series": names}},
+        {"origin": origin_row},
         message="fetched origin's store",
     )
     if why:
@@ -901,6 +937,23 @@ def _stamped_series(stamp: Row) -> tuple[str, ...] | None:
     if not all(isinstance(name, str) for name in listed):
         return None
     return tuple(name for name in listed if isinstance(name, str))
+
+
+def _stamped_prefixes(stamp: Row) -> tuple[str, ...]:
+    """The mirrored prefixes the `FETCHED` row *stamp* names; empty when absent."""
+    raw: object = stamp.data.get("prefixes")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(item for item in raw if isinstance(item, str) and item)
+
+
+def _in_mirror(snapshot: _Snapshot, ref: str) -> bool:
+    """Whether *ref* falls within *snapshot*'s mirrored scope."""
+    if snapshot.mirrored is None:
+        return True
+    return ref in snapshot.mirrored or any(
+        ref.startswith(prefix) for prefix in snapshot.mirrored_prefixes
+    )
 
 
 @contextmanager
@@ -952,12 +1005,14 @@ def fetched_snapshot(store: StateStore) -> Generator[None]:
                 short = name.removeprefix("refs/remotes/origin/")
                 if short != "HEAD":
                     refs["refs/heads/" + short] = sha
+            stamped_pfx = () if stamped is None else _stamped_prefixes(stamped)
             snapshot = _Snapshot(
                 refs,
                 "",
                 set(refs.values()),
                 offline=True,
                 mirrored=frozenset(NAMESPACE + name for name in names),
+                mirrored_prefixes=frozenset(NAMESPACE + p for p in stamped_pfx),
             )
     _SNAPSHOTS[key] = snapshot
     try:
@@ -1078,7 +1133,11 @@ def _no_repository(store: StateStore) -> str:
 
 def _outside_mirror(store: StateStore, snapshot: _Snapshot, ref: str) -> str:
     """The reason a read of *ref* gives when the snapshot's mirror never held it."""
-    names = sorted(name.removeprefix(NAMESPACE) for name in snapshot.mirrored or ())
+    names = sorted(
+        name.removeprefix(NAMESPACE) for name in snapshot.mirrored or ()
+    ) + sorted(
+        prefix.removeprefix(NAMESPACE) + "*" for prefix in snapshot.mirrored_prefixes
+    )
     scope = ", ".join(names) or "no series"
     return (
         f"{ref} is outside the mirror `{store.prog} sync` takes, which holds the"
@@ -1144,7 +1203,7 @@ def read(
                 failed=True,
                 reason=f"the remote could not be listed: {snapshot.reason}",
             )
-        if snapshot.mirrored is not None and ref not in snapshot.mirrored:
+        if not _in_mirror(snapshot, ref):
             return Read(
                 None, None, failed=True, reason=_outside_mirror(store, snapshot, ref)
             )
@@ -1220,6 +1279,7 @@ def list_refs(store: StateStore, prefix: str) -> dict[str, str] | None:
             snapshot.mirrored is not None
             and not prefix.startswith("refs/heads/")
             and not any(prefix.startswith(ref) for ref in snapshot.mirrored)
+            and not any(prefix.startswith(p) for p in snapshot.mirrored_prefixes)
         ):
             return None
         return {
@@ -1329,17 +1389,18 @@ def put(
     order: Order | None = None,
     remove: Iterable[str] = (),
     attempts: int = ATTEMPTS,
+    merge: Merge | None = None,
 ) -> str:
     """Write *files* onto *ref*, keeping what it already holds; ``""`` or the reason.
 
     The tree is the ref's current files, less *remove*, with *files*
-    laid over them, trimmed to the newest *window* files when one is
-    given, ranked by *order* or, without one, by name. The push
-    is a compare-and-swap on the sha the read returned: a ref another
-    writer moved in between refuses the push, and the write re-reads,
-    merges, and retries up to *attempts* times. *ci_only* refuses a
-    write from outside CI, naming the rule. Every refusal is the
-    returned reason; nothing here raises or prints.
+    laid over them (or combined through *merge* when given), trimmed to
+    the newest *window* files when one is given, ranked by *order* or,
+    without one, by name. The push is a compare-and-swap on the sha the
+    read returned: a ref another writer moved in between refuses the
+    push, and the write re-reads, merges, and retries up to *attempts*
+    times. *ci_only* refuses a write from outside CI, naming the rule.
+    Every refusal is the returned reason; nothing here raises or prints.
     """
     if not ref.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
         return (
@@ -1363,11 +1424,12 @@ def put(
                 " would erase what it holds"
             )
         gone = set(remove)
-        merged = {
+        existing = {
             name: text
             for name, text in (current.files or {}).items()
             if name not in gone
-        } | files
+        }
+        merged = merge(existing, files) if merge is not None else (existing | files)
         if window is not None and len(merged) > window:
             merged = _trim(merged, window, order)
         commit, why = _build_commit(store, merged, message)
