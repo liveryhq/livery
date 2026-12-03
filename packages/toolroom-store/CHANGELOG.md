@@ -9,6 +9,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.1] - 2026-12-03
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- A Python tool whose venv no longer runs on the interpreter it was made with is installed again by @willemkokke
+- Wrap Windows npm .cmd shims and copy .exe console scripts in graph installs by @willemkokke
+- Reinstall stale Windows npm bins and resolve .py console scripts to .exe by @willemkokke
+- Refresh stale catalogue pointers on index moves and retry transient HTTP reads by @willemkokke
+
 ## [0.5.0] - 2026-10-17
 
 ### Added
