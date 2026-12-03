@@ -29,7 +29,7 @@ SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
 
 
 def _installable() -> Record:
-    """A tool with two versions: the first read and installable, the second installed only."""
+    """Build a two-version tool: first read and installable, second installable only."""
     read = history("tool", ("1.0.0", "2026-01-01", reading("quiet", "fork"), ["Linux"]))
     return Record(
         "tool",
@@ -315,8 +315,10 @@ def test_the_verb_defaults_to_the_workspaces_generated_index(tmp_path, monkeypat
 
 
 def test_the_checked_in_records_build_and_the_bench_declares_the_generator():
-    """Every record the repository carries lands; the build is what the
-    site's generator runs, so it must succeed on the checkout as it is.
+    """Every checked-in record builds into an index via the declared generator.
+
+    The build is what the site's generator runs, so it must succeed on
+    the checkout as it is.
     """
     import tempfile
     import tomllib
@@ -355,9 +357,11 @@ def _driven(tmp_path: pathlib.Path, monkeypatch: Any) -> pathlib.Path:
 
 
 def test_a_build_after_which_nothing_moved_reads_no_record(tmp_path, monkeypatch):
-    """The nothing-moved gate: the second build answers from the pointer
-    without loading a record; a touched record file, a touched renderer
-    source, or a tree gone from the store each make the next build real.
+    """Unchanged builds answer from the pointer without loading any record.
+
+    A touched record file, a touched renderer source, or a tree gone
+    from the store each invalidate the shortcut and make the next build
+    real.
     """
     import os
     import time

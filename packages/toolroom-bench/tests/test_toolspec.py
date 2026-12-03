@@ -152,8 +152,7 @@ def driver(key: str) -> _drivers.Driver:
 
 
 def test_reads_inherit_a_task_env_without_the_interpreter(monkeypatch):
-    """A read gets what any task gets — which never includes the caller's
-    interpreter.
+    """A read inherits the task environment, never the caller's interpreter.
 
     `uv run` on Windows exports PYTHONHOME for the environment it launched,
     and a console script from any *other* Python then loads that stdlib
@@ -183,10 +182,11 @@ def test_reads_inherit_a_task_env_without_the_interpreter(monkeypatch):
 def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
     monkeypatch,
 ):
-    """Gh's update check is turned off by its record's env, never by a
-    constant in code: entering the environment exports the record's
-    variables, and a version read spawns with the process environment
-    alone, so the switch reaches the spawn only through the record.
+    """Gh's update check is turned off by its record's env, never by code.
+
+    Entering the environment exports the record's variables, and a version
+    read spawns with the process environment alone, so the switch reaches
+    the spawn only through the record — never via a constant in code.
     """
     from pathlib import Path
 
@@ -215,7 +215,9 @@ def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
 
 
 def test_reads_spawn_off_the_callers_console():
-    """A tool that interrogates the terminal at start-up (tea ≤ 0.14.2 sent
+    """Reads spawn in a fresh hidden console rather than the caller's terminal.
+
+    A tool that interrogates the terminal at start-up (tea ≤ 0.14.2 sent
     an OSC theme query) hangs a captured read under a VT-capable terminal —
     the hang follows whatever window the walk was launched from. A fresh
     hidden console has default (VT-off) modes and nothing worth
@@ -239,7 +241,9 @@ def test_reads_spawn_off_the_callers_console():
 
 
 def test_the_reader_settles_which_builder_docker_describes():
-    """`docker build` is buildx wherever buildx is installed — which is why
+    """Pin `DOCKER_BUILDKIT=1` so `docker build` always describes buildx.
+
+    `docker build` is buildx wherever buildx is installed — which is why
     the driver installs it — but with `DOCKER_BUILDKIT` unset the CLI only
     routes `build` that way for a Linux daemon, and a reader has no daemon.
 
@@ -253,7 +257,9 @@ def test_the_reader_settles_which_builder_docker_describes():
 
 
 def test_run_help_reads_utf8_not_the_locale_codec():
-    """git-cliff's help is UTF-8. Decoded with Windows cp1252 the reader
+    """Decode help output as UTF-8 rather than the locale codec.
+
+    git-cliff's help is UTF-8. Decoded with Windows cp1252 the reader
     thread died mid-decode, stdout came back None, and ten releases were
     recorded as holes on a platform where the tool describes itself fine.
     """
@@ -358,7 +364,9 @@ def test_git_states_both_spellings_inline():
 
 
 def test_one_option_in_two_dialects_keys_on_the_python_one():
-    """Claude Code prints `--allowedTools, --allowed-tools`: one option, two
+    """Prefer the lowercase spelling when one option has two case dialects.
+
+    Claude Code prints `--allowedTools, --allowed-tools`: one option, two
     spellings. The keyword is written in Python, so it takes the lowercase
     one — and `allowed_tools=` then round-trips to a flag the tool takes.
 
@@ -672,7 +680,9 @@ def test_rendered_stub_imports_only_what_it_uses():
 
 
 def test_rendered_stub_never_repeats_a_keyword():
-    """A duplicate parameter is a syntax error, so the renderer is the last
+    """Never emit duplicate keyword parameters in a rendered stub.
+
+    A duplicate parameter is a syntax error, so the renderer is the last
     line of defence whatever a spec happens to contain.
     """
     spec = _spec(
@@ -685,7 +695,9 @@ def test_rendered_stub_never_repeats_a_keyword():
 
 
 def test_a_lone_summary_leaves_room_for_the_quotes_ruff_will_join():
-    """A docstring with nothing under it is folded onto one line by the
+    """Leave room for closing quotes when wrapping a lone summary docstring.
+
+    A docstring with nothing under it is folded onto one line by the
     formatter — closing quotes included — so the wrap has to leave room for
     six characters rather than three.
 
@@ -750,7 +762,9 @@ def test_keyword_named_flags_take_the_trailing_underscore():
 
 
 def test_long_arg_help_stays_on_one_line():
-    """Hovers treat a docstring's line breaks as hard breaks, so a wrap
+    """Keep each `Args:` entry on one unwrapped line for hover tooltips.
+
+    Hovers treat a docstring's line breaks as hard breaks, so a wrap
     chosen for the .pyi's column limit used to land mid-sentence in every
     tooltip. An `Args:` entry is one line now — each renderer reflows to
     its own width, and a stub is never linted as prose in exchange.
@@ -773,8 +787,9 @@ def test_long_arg_help_stays_on_one_line():
 
 
 def test_choice_literals_hoist_into_named_aliases():
-    """One module-level alias per distinct choice set — a hover shows the
-    name once, not the union spelled twice over.
+    """Hoist each distinct choice set into one module-level `TypeAlias`.
+
+    A hover then shows the name once, not the union spelled twice over.
     """
     spec = ToolSpec(
         name="demo",
@@ -854,7 +869,9 @@ def test_an_alias_never_collides_with_a_verb_class():
 
 
 def test_a_verb_that_would_shadow_an_import_is_refused():
-    """A verb named `flag` would generate `class Flag`, shadowing the
+    """Refuse to render a verb class whose name would shadow an import.
+
+    A verb named `flag` would generate `class Flag`, shadowing the
     imported alias inside its tool's class body — every annotation after it
     would silently mean the wrong thing. No real tool spells such a verb;
     the renderer refuses loudly and sync keeps the checked-in stub.
@@ -865,7 +882,9 @@ def test_a_verb_that_would_shadow_an_import_is_refused():
 
 
 def test_positionals_accept_paths():
-    """`ruff.check(Path("src"))` already ran — the bridge `str()`-s every
+    """Annotate positionals as `str | PathLike[str]` so `Path` values check.
+
+    `ruff.check(Path("src"))` already ran — the bridge `str()`-s every
     positional — so the annotation must not call it a type error.
     """
     text = render(_spec(Option("quiet", ("--quiet",), type_name="bool")))
@@ -979,8 +998,10 @@ def _rendered_checked_in(key: str) -> str:
 
 
 def _behind(stubs, key: str) -> None:
-    """Replace the scratch record of *key* with one reading, of a version
-    every real release is newer than, so the tool reads as moved on.
+    """Seed the scratch record of *key* with an older dummy reading.
+
+    Replaces the scratch record with a single `0.0.1` reading that every
+    real release is newer than, so the tool reads as moved on.
     """
     import shutil
 
@@ -1125,7 +1146,9 @@ def test_colorprobe_ruff_obeys_the_environment():
 
 
 def test_colorprobe_write_leaves_alone_what_it_could_not_probe():
-    """A probe needs a binary, and the man tier provisions pages — so git is
+    """Preserve stored colour verdicts for tools absent from the current run.
+
+    A probe needs a binary, and the man tier provisions pages — so git is
     in no prefix, and a run that wrote only what it saw would drop its
     `-c color.ui=always` and take the bridge's colour forcing with it.
     """
@@ -1182,7 +1205,9 @@ def test_sync_records_a_reading_and_audit_then_agrees(stubs, capsys):
 
 
 def test_prefix_reads_binaries_from_the_provisioned_set(tmp_path, monkeypatch):
-    """`--prefix` is what lets a scheduled job ask "have the tools moved?"
+    """Prepend a `--prefix` bin directory to `PATH` for the duration of a task.
+
+    `--prefix` is what lets a scheduled job ask "have the tools moved?"
     against isolated latest binaries instead of whatever the runner has.
     """
     import os
@@ -1202,7 +1227,9 @@ def test_prefix_reads_binaries_from_the_provisioned_set(tmp_path, monkeypatch):
 
 @needs_ruff
 def test_audit_reports_a_behind_snapshot_without_failing(stubs, capsys):
-    """A tool that has moved on is news, not a fault: the stub is a snapshot
+    """Report a behind snapshot without failing the audit exit code.
+
+    A tool that has moved on is news, not a fault: the stub is a snapshot
     and footman promises no particular speed at retaking it. Reporting must
     not exit non-zero, or a weekly check reads as a broken build every time
     somebody else ships a release.
@@ -1262,7 +1289,9 @@ def test_audit_reports_a_wrappers_table_that_disagrees(stubs, monkeypatch):
 
 
 def test_sync_skips_and_names_the_tools_it_cannot_ask(stubs, capsys):
-    """A check that quietly covered three of thirteen would be worse than
+    """Print tools skipped during `read` when they cannot be queried.
+
+    A check that quietly covered three of thirteen would be worse than
     no check, so what was skipped is printed.
     """
     from livery.toolroom.bench import _tasks as tools_tasks
@@ -1276,7 +1305,9 @@ def test_sync_skips_and_names_the_tools_it_cannot_ask(stubs, capsys):
 
 
 def test_click_is_preferred_over_help_text():
-    """Mkdocs is a click tool, so `--dirty` is known structurally rather
+    """Prefer structural Click extraction over help-text parsing for mkdocs.
+
+    Mkdocs is a click tool, so `--dirty` is known structurally rather
     than hoped for in prose.
     """
     found = _drivers.find("mkdocs")
@@ -1322,16 +1353,18 @@ def test_extracting_an_absent_tool_yields_an_empty_spec():
 
 
 def test_extraction_replaces_this_machines_home_with_a_tilde(monkeypatch, tmp_path):
-    """Docker reports its config default expanded: the maintainer's own home
+    r"""Replace this machine's home directory with `~` during extraction.
+
+    Docker reports its config default expanded: the maintainer's own home
     directory went into the store and shipped inside `docker.pyi` on PyPI.
 
     It is also the difference that divides every platform — `/home/runner`
-    on Linux, `C:\\Users\\runneradmin` on Windows, for the same option of
+    on Linux, `C:\Users\runneradmin` on Windows, for the same option of
     the same release — so each leg of the matrix would overwrite the last
     and the weekly run would report a change nobody made.
     """
     home = tmp_path / "someone"
-    monkeypatch.setattr(_drivers.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     spec = ToolSpec(
         name="docker",
         help=f"config in {home}/.docker",
@@ -1376,7 +1409,7 @@ def test_the_scrub_uses_the_home_the_walk_gave_not_this_process_one(
     entirely must not matter.
     """
     given = tmp_path / "scratch" / "docker-29.6.2" / "home"
-    monkeypatch.setattr(_drivers.Path, "home", classmethod(lambda cls: tmp_path / "e"))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "e"))
     spec = ToolSpec(
         name="docker",
         verbs=(
@@ -1389,16 +1422,16 @@ def test_the_scrub_uses_the_home_the_walk_gave_not_this_process_one(
             ),
         ),
     )
-    clean = _drivers._anonymous(spec, given, _drivers.Path.home())
+    clean = _drivers._anonymous(spec, given, Path.home())
     assert clean.verbs[0].options[0].default == "~/.docker"
     assert clean.verbs[0].options[1].help.endswith("~/.docker/c.pem")
 
 
 def test_a_short_name_is_the_same_home(tmp_path):
-    """Windows has more than one spelling for one directory.
+    r"""Windows has more than one spelling for one directory.
 
     A gather set `HOME` to a path under `%TEMP%` and docker echoed it back
-    as `C:\\Users\\WILLEM~1\\AppData\\Local\\Temp\\…` — the 8.3 short name,
+    as `C:\Users\WILLEM~1\AppData\Local\Temp\…` — the 8.3 short name,
     where the string handed to the scrub had the long one. `str.replace`
     saw two different paths, wrote neither, and the shipped stub carried a
     machine's directory again. Case is the same trap: Windows does not
@@ -1427,8 +1460,11 @@ def test_a_short_name_is_the_same_home(tmp_path):
 
 
 def test_a_throwaway_home_inside_the_real_one_is_replaced_whole(tmp_path):
-    """Longest first, or a nested throwaway home leaves `~/…/home/.docker`
-    behind — still a machine-specific path, just a shorter one.
+    """Replace nested home paths longest-first so throwaway homes scrub whole.
+
+    Without longest-first ordering, a nested throwaway home leaves
+    `~/…/home/.docker` behind — still a machine-specific path, just a
+    shorter one.
     """
     real = tmp_path
     given = tmp_path / "scratch" / "release" / "home"
@@ -1441,7 +1477,9 @@ def test_a_throwaway_home_inside_the_real_one_is_replaced_whole(tmp_path):
 
 
 def test_no_record_carries_a_home_directory():
-    """The invariant the scrub exists to hold, checked against what the
+    """Verify no checked-in record carries a machine-specific home directory.
+
+    The invariant the scrub exists to hold, checked against what the
     stubs render from: every reading in the repository's records.
     """
     import re
@@ -1461,7 +1499,9 @@ def test_no_record_carries_a_home_directory():
 
 
 def test_a_tool_that_signs_its_help_is_not_describing_itself():
-    """Some tools open with a signature: `git-cliff 2.13.1`, or
+    """Skip version banners, bylines, and URLs when extracting a summary.
+
+    Some tools open with a signature: `git-cliff 2.13.1`, or
     markdownlint-cli2's name-and-version plus a project URL. Stored as the
     description it carried the version, so every release read back as a
     reworded summary — and it never said what the tool does anyway.
@@ -1492,7 +1532,9 @@ def test_a_tool_that_signs_its_help_is_not_describing_itself():
 
 
 def test_prose_that_merely_ends_in_a_version_is_still_prose():
-    """The banner rule matches a whole line, so bun — which describes itself
+    """Keep a prose summary line that merely ends in a version stamp.
+
+    The banner rule matches a whole line, so bun — which describes itself
     for every word before its build stamp — is trimmed by `_unstamped`
     rather than thrown away here.
     """
@@ -1501,7 +1543,9 @@ def test_prose_that_merely_ends_in_a_version_is_still_prose():
 
 
 def test_a_tools_own_build_stamp_is_not_part_of_its_description():
-    """Bun signs its help line with its build. Stored, the stamp moves every
+    """Strip a tool's own trailing build stamp from its description.
+
+    Bun signs its help line with its build. Stored, the stamp moves every
     release and an ordinary version bump reads as a reworded description —
     so the refresh reported a change nobody made, every time.
     """
@@ -1515,7 +1559,9 @@ def test_a_tools_own_build_stamp_is_not_part_of_its_description():
 
 
 def test_only_a_parenthetical_holding_this_version_is_a_stamp():
-    """Narrow on purpose: a description that genuinely ends in brackets keeps
+    """Only strip a trailing parenthetical when it holds this tool's version.
+
+    Narrow on purpose: a description that genuinely ends in brackets keeps
     them, a manual's `SSH(1)` is not a stamp, and a tool that names some
     *other* project's version is left alone rather than mangled.
     """
@@ -1531,7 +1577,9 @@ def test_only_a_parenthetical_holding_this_version_is_a_stamp():
 
 
 def test_a_manual_names_itself_with_whichever_dash_its_format_uses():
-    """Groff pages write `git - the stupid content tracker`; mdoc pages —
+    """Accept hyphens, en dashes, and em dashes in a manual's NAME line.
+
+    Groff pages write `git - the stupid content tracker`; mdoc pages —
     every BSD manual, so the whole ssh family — write an en dash. Reading
     only the hyphen left ssh with no NAME match at all.
     """
@@ -1544,7 +1592,9 @@ def test_a_manual_names_itself_with_whichever_dash_its_format_uses():
 
 
 def test_a_name_line_that_wrapped_is_read_whole():
-    """A manual is justified to the width it was rendered at, so a long NAME
+    """Unwrap a multi-line NAME block before extracting a manual's summary.
+
+    A manual is justified to the width it was rendered at, so a long NAME
     line wraps — and reading only as far as the line ended truncated the
     description mid-sentence. git-describe arrived as "based on an", which
     is not a smaller answer but a wrong one.
@@ -1574,7 +1624,9 @@ def test_a_name_line_that_wrapped_is_read_whole():
 
 
 def test_a_summary_does_not_depend_on_the_width_it_was_rendered_at():
-    """A manual is justified to whatever width the reader had, and the
+    """Collapse justification whitespace so summaries do not vary with width.
+
+    A manual is justified to whatever width the reader had, and the
     padding is not the tool's words. Stored raw, the same page read at two
     widths made two strings and the refresh called it a rewording.
 
@@ -1592,7 +1644,9 @@ def test_a_summary_does_not_depend_on_the_width_it_was_rendered_at():
 
 
 def test_a_summary_is_found_past_a_wrapped_usage():
-    """A wrapped usage stands between the `usage:` line and the
+    """Skip wrapped `usage:` continuations when searching for a summary.
+
+    A wrapped usage stands between the `usage:` line and the
     description, and what it wraps onto decided what was found: a
     continuation opening `[--sdist…` reads as prose and became the summary,
     one opening `--config-json…` reads as an option and ended the search.
@@ -1621,7 +1675,9 @@ def test_a_summary_is_found_past_a_wrapped_usage():
 
 
 def test_a_wrapped_usage_line_is_not_an_option_row():
-    """`build`\'s usage wraps at any width, and its continuation is an
+    """Do not parse wrapped `usage:` continuations as option rows.
+
+    `build`'s usage wraps at any width, and its continuation is an
     indented line of bracketed flags — the shape of an option row.
 
     The section-title filter cannot help here: the usage sits in the
@@ -1655,7 +1711,9 @@ def test_a_wrapped_usage_line_is_not_an_option_row():
 
 
 def test_a_verb_that_answers_with_the_root_help_is_not_that_verb(monkeypatch):
-    """Asked for a subcommand it does not have, docker prints its own help
+    """Drop a subcommand whose help output merely echoes the root help.
+
+    Asked for a subcommand it does not have, docker prints its own help
     and exits 0 — so the reading looked successful and `compose up` was
     recorded with docker's global options and docker's summary. Nothing
     downstream could tell: it is a real help text, just not this verb's.
@@ -1681,7 +1739,9 @@ def test_a_verb_that_answers_with_the_root_help_is_not_that_verb(monkeypatch):
 def test_a_tool_with_plugins_is_read_under_the_home_they_were_fetched_into(
     monkeypatch, tmp_path
 ):
-    """A plugin is not on `PATH` — the host tool looks for it under the
+    """Read plugin-bearing tools under the `HOME` where plugins were fetched.
+
+    A plugin is not on `PATH` — the host tool looks for it under the
     user's home, so without this the machine's own compose answers for
     every release a walk installs.
     """
@@ -1692,7 +1752,7 @@ def test_a_tool_with_plugins_is_read_under_the_home_they_were_fetched_into(
     binary = bindir / "docker"
     binary.write_text("#!/bin/sh\n")
     (tmp_path / "home" / ".docker" / "cli-plugins").mkdir(parents=True)
-    monkeypatch.setattr(task_module.shutil, "which", lambda _name: str(binary))
+    monkeypatch.setattr(shutil, "which", lambda _name: str(binary))
 
     seen: dict[str, object] = {}
 
@@ -1700,8 +1760,8 @@ def test_a_tool_with_plugins_is_read_under_the_home_they_were_fetched_into(
         seen.update(env=os.environ.get("HOME"), given=home)
         return ToolSpec(name="d")
 
-    monkeypatch.setattr(task_module._drivers, "extract", fake_extract)
-    driver = task_module._drivers.find("docker")
+    monkeypatch.setattr(_drivers, "extract", fake_extract)
+    driver = _drivers.find("docker")
     assert driver is not None
     task_module._extract(driver)
     assert seen["env"] == str(tmp_path / "home")
@@ -1731,9 +1791,7 @@ def test_the_walk_reads_the_home_it_made_not_the_one_on_path(monkeypatch, tmp_pa
     (decoy / "bin").mkdir(parents=True)
     (decoy / "bin" / "docker").write_text("#!/bin/sh\n")
     (decoy / "home" / ".docker" / "cli-plugins").mkdir(parents=True)
-    monkeypatch.setattr(
-        task_module.shutil, "which", lambda _name: str(decoy / "bin" / "docker")
-    )
+    monkeypatch.setattr(shutil, "which", lambda _name: str(decoy / "bin" / "docker"))
     # What this observation actually fetched.
     mine = tmp_path / "release" / "home"
     (mine / ".docker" / "cli-plugins").mkdir(parents=True)
@@ -1744,8 +1802,8 @@ def test_the_walk_reads_the_home_it_made_not_the_one_on_path(monkeypatch, tmp_pa
         seen.update(env=os.environ.get("HOME"), given=home)
         return ToolSpec(name="d")
 
-    monkeypatch.setattr(task_module._drivers, "extract", fake_extract)
-    driver = task_module._drivers.find("docker")
+    monkeypatch.setattr(_drivers, "extract", fake_extract)
+    driver = _drivers.find("docker")
     assert driver is not None
     task_module._extract(driver, home=mine)
     assert seen["given"] == mine
@@ -1754,15 +1812,17 @@ def test_the_walk_reads_the_home_it_made_not_the_one_on_path(monkeypatch, tmp_pa
 
 
 def test_the_fetched_home_is_the_one_beside_what_was_installed(tmp_path):
-    """And nothing is claimed when the fetch made no home — a tool with no
+    """Locate a fetched plugin home beside the installed binary directory.
+
+    Nothing is claimed when the fetch made no home — a tool with no
     plugins, or a tier that places bare binaries.
     """
     from livery.toolroom.bench import _tasks as task_module
 
     placed = tmp_path / "release" / "bin"
     placed.mkdir(parents=True)
-    docker = task_module._drivers.find("docker")
-    ruff = task_module._drivers.find("ruff")
+    docker = _drivers.find("docker")
+    ruff = _drivers.find("ruff")
     assert docker is not None and ruff is not None
 
     assert task_module._fetched_home(docker, placed) is None  # not made yet
@@ -1778,9 +1838,7 @@ def test_a_tool_with_no_plugin_home_is_read_exactly_as_before(monkeypatch, tmp_p
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "docker").write_text("#!/bin/sh\n")
-    monkeypatch.setattr(
-        task_module.shutil, "which", lambda _name: str(bindir / "docker")
-    )
+    monkeypatch.setattr(shutil, "which", lambda _name: str(bindir / "docker"))
     before = os.environ.get("HOME")
     seen: dict[str, object] = {}
 
@@ -1788,8 +1846,8 @@ def test_a_tool_with_no_plugin_home_is_read_exactly_as_before(monkeypatch, tmp_p
         seen.update(home=os.environ.get("HOME"))
         return ToolSpec(name="d")
 
-    monkeypatch.setattr(task_module._drivers, "extract", fake_extract)
-    driver = task_module._drivers.find("docker")
+    monkeypatch.setattr(_drivers, "extract", fake_extract)
+    driver = _drivers.find("docker")
     assert driver is not None
     task_module._extract(driver)
     assert seen["home"] == before
@@ -1883,7 +1941,9 @@ def test_in_process_mode_is_detected_not_listed():
 
 
 def test_every_driver_mirrors_how_tools_py_builds_its_tool():
-    """A driver's `name`/`in_process` are a *label* — they feed the stub header
+    """Pin each driver's `name` and `in_process` flags to `tools.py`.
+
+    A driver's `name`/`in_process` are a *label* — they feed the stub header
     and `fm toolroom list`; `tools.py` is what actually runs. pytest
     drifted once (the Tool was in-process, the driver never said so, so its
     stub read "available"), so the two are pinned to each other here.
@@ -2368,13 +2428,13 @@ def test_resolve_is_path_and_nothing_else(tmp_path, monkeypatch):
     keg.mkdir(parents=True)
     (keg / "ruff").write_text("#!/bin/sh\n")
     (keg / "ruff").chmod(0o755)
-    monkeypatch.setattr(_drivers.shutil, "which", lambda n: f"/venv/bin/{n}")
+    monkeypatch.setattr(shutil, "which", lambda n: f"/venv/bin/{n}")
     assert _drivers._resolve("ruff") == "/venv/bin/ruff"
 
 
 def test_resolve_off_macos_uses_path(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr(_drivers.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(shutil, "which", lambda n: f"/usr/bin/{n}")
     assert _drivers._resolve("git") == "/usr/bin/git"
 
 
@@ -2382,7 +2442,9 @@ def test_resolve_off_macos_uses_path(monkeypatch):
 
 
 def test_version_tuple_reads_the_leading_integers_and_stops():
-    """One comparator for the whole framework — the snapshot guard and
+    """Parse only leading numeric version components so comparators agree.
+
+    One comparator serves the whole framework — the snapshot guard and
     `installed_version()` must not disagree about which build is newer.
 
     A build tail says nothing about which flags exist, and scraping its
@@ -2408,7 +2470,9 @@ def test_version_tuple_reads_the_leading_integers_and_stops():
 
 @needs_ruff
 def test_a_tool_older_than_the_snapshot_is_left_alone(stubs, capsys, monkeypatch):
-    """A machine behind the one that took the snapshot has nothing to add.
+    """Leave snapshots untouched when the local tool is older than the record.
+
+    A machine behind the one that took the snapshot has nothing to add.
     Reading it would rewrite the stub *backwards*, dropping flags that exist
     upstream — so audit ignores it and sync leaves the file untouched.
     """
@@ -2433,7 +2497,9 @@ def test_a_tool_older_than_the_snapshot_is_left_alone(stubs, capsys, monkeypatch
 
 @needs_ruff
 def test_a_tool_missing_from_the_prefix_is_left_alone(stubs, tmp_path, capsys):
-    """A partial provision must not read as drift: a provisioned tool that
+    """Skip tools missing from a `--prefix` rather than falling back to host.
+
+    A partial provision must not read as drift: a provisioned tool that
     isn't in the prefix falls back to nothing, never to the host's copy.
     """
     from livery.toolroom.bench import _tasks as tools_tasks
@@ -2446,7 +2512,9 @@ def test_a_tool_missing_from_the_prefix_is_left_alone(stubs, tmp_path, capsys):
 
 
 def test_the_prefix_launcher_counts_not_where_it_points(tmp_path):
-    """The node tier's scripts live in a shared node_modules and a provisioned
+    """Check the launcher's path inside the prefix, not its symlink target.
+
+    The node tier's scripts live in a shared node_modules and a provisioned
     interpreter in uv's store, so following the symlink out of the prefix
     would call two properly provisioned tools missing.
     """
@@ -2508,7 +2576,9 @@ def test_read_versions_keeps_a_retry_that_fails_another_way(monkeypatch):
 
 
 def test_every_installed_driver_reports_a_readable_version(capsys):
-    """A version-keyed history is only as good as this: a tool whose version
+    """Verify every installed curated driver reports a readable version.
+
+    A version-keyed history is only as good as this: a tool whose version
     can't be read would append events under an empty key, silently.
 
     Tools this machine lacks are skipped *and named*, the same doctrine
@@ -2539,7 +2609,9 @@ def test_every_installed_driver_reports_a_readable_version(capsys):
 
 
 def test_subcommand_groups_are_nested_classes():
-    """`docker compose up` is not a `DockerCompose` sitting beside `Docker`.
+    """Nest subcommand groups as inner classes under their tool's root class.
+
+    `docker compose up` is not a `DockerCompose` sitting beside `Docker`.
     Nesting says so where it can be said — and it is what lets one
     mkdocstrings directive document the whole tool, since a nested class is
     a member and the renderer walks members.
@@ -2583,7 +2655,9 @@ def test_subcommand_groups_are_nested_classes():
 
 
 def test_a_nested_class_flags_returns_self():
-    """A nested class cannot name itself from inside its own body, and `Self`
+    """Annotate `flags()` on nested classes as returning `Self`.
+
+    A nested class cannot name itself from inside its own body, and `Self`
     is what the chain means anyway: `docker.flags(host=…).compose.up()`.
     """
     from livery.toolroom.bench import _surfaces
@@ -2599,7 +2673,9 @@ def test_a_nested_class_flags_returns_self():
 
 
 def test_index_verbs_are_dotted_so_they_read_as_they_are_called(tmp_path):
-    """Flattened to bare names, `compose.up` reads as `up` and uv's two
+    """List nested verbs as dotted paths in the generated tools index.
+
+    Flattened to bare names, `compose.up` reads as `up` and uv's two
     `install` verbs collapse into one — the index then claims a tool has
     fewer verbs than it has.
     """
@@ -2618,7 +2694,9 @@ def test_index_verbs_are_dotted_so_they_read_as_they_are_called(tmp_path):
 
 
 def test_click_extraction_requires_the_import_and_the_binary_to_agree(monkeypatch):
-    """The entry point loads from this process's environment; the binary
+    """Fall back to help parsing when the Click import and binary disagree.
+
+    The entry point loads from this process's environment; the binary
     comes from PATH; nothing ties the two together. During a prime that
     difference is the whole point — the release venv's mkdocs 1.4.0 on PATH,
     ours importable — and the click path used to record OUR surface under
@@ -2692,7 +2770,9 @@ def test_a_flag_with_no_metavar_takes_its_arity_from_the_usage_line():
 
 
 def test_a_description_one_space_from_its_flag_is_still_a_description():
-    """markdownlint-cli2 aligns to its longest option, so `--configPointer`
+    """Recover an option's description when only one space separates it.
+
+    markdownlint-cli2 aligns to its longest option, so `--configPointer`
     sits one space from its prose while the others get a column. The block
     never splits, the whole line arrives as the flag column, and the
     description was dropped outright.
@@ -2709,7 +2789,9 @@ def test_a_description_one_space_from_its_flag_is_still_a_description():
 
 
 def test_a_stitched_options_block_is_not_read_as_usage_grammar():
-    """`_usage_line` joins indented continuations, and a tool whose options
+    """Ignore unbracketed options blocks stitched onto a `Usage:` line.
+
+    `_usage_line` joins indented continuations, and a tool whose options
     block is indented under `Usage:` hands the whole block back as one line.
     Unbracketed, so the descriptions there are prose and not metavars —
     otherwise `--dependencies   Emit import dependency information` makes a
@@ -2723,7 +2805,9 @@ def test_a_stitched_options_block_is_not_read_as_usage_grammar():
 
 
 def test_an_alternation_is_not_a_value():
-    """`[--quiet | --verbose]` groups two switches; it does not give --quiet a
+    """Treat `|` alternations in usage lines as separate options, not values.
+
+    `[--quiet | --verbose]` groups two switches; it does not give --quiet a
     value of "| --verbose". `[--installer {pip,uv} | --no-isolation]` does both
     at once — a real value, then an alternative that must not be swallowed.
     """
@@ -2767,7 +2851,9 @@ OPTIONS
 
 
 def test_a_manual_sentence_beginning_with_a_flag_is_not_an_option():
-    """A manual sets options at the same indent as its prose, so a sentence
+    """Require a paragraph break before treating a manual flag line as an option.
+
+    A manual sets options at the same indent as its prose, so a sentence
     that wraps onto a line starting with a flag is indistinguishable from a
     block opening — except that a block starts a paragraph.
 
@@ -2785,7 +2871,9 @@ def test_a_manual_sentence_beginning_with_a_flag_is_not_an_option():
 
 
 def test_a_wrapped_spelling_list_is_one_head_not_two():
-    """A stacked spelling continues the block; a spelling list that *wrapped*
+    """Join a manual's comma-wrapped option spelling list into one head.
+
+    A stacked spelling continues the block; a spelling list that *wrapped*
     continues the head, and the hanging comma says which. Read as a head of its
     own, the remainder splits one option in two — and only at the widths where
     the line happens to wrap.

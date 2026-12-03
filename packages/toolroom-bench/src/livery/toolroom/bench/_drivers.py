@@ -211,6 +211,14 @@ class Driver:
     means the tool is its own command and its options hang off `__call__`."""
     help_flag: str = "--help"
     """git's `--help` opens a man page; `-h` is the help text."""
+    probe_flag: str = ""
+    """Flag `verify-host` passes to verify the binary runs cleanly.
+
+    Defaults to `help_flag`. Tools whose help exits non-zero (such as
+    `ninja`, whose `-h`/`--help` prints usage and exits 1) set
+    `--version` here so the binary check still requires exit 0 while
+    surface extraction keeps reading `help_flag`.
+    """
     in_process: bool = False
     """Whether `tools.<attr>` prefers in-process, as `tools.py` builds it."""
 
@@ -698,6 +706,7 @@ DRIVERS: tuple[Driver, ...] = (
     ),
     Driver(
         "ninja",
+        probe_flag="--version",
         url="https://ninja-build.org/",
         provision=Provision(kind="github", repo="ninja-build/ninja"),
     ),
@@ -1006,7 +1015,7 @@ def _spellings_of(root: str) -> str:
 
 
 def _anonymous(spec: ToolSpec, *homes: Path) -> ToolSpec:
-    """Replace every home directory in *homes* with `~` throughout *spec*.
+    r"""Replace every home directory in *homes* with `~` throughout *spec*.
 
     The homes are given rather than looked up, because the walk gives a
     tool a home of its own and `Path.home()` cannot see it. Inside a run
@@ -1015,7 +1024,7 @@ def _anonymous(spec: ToolSpec, *homes: Path) -> ToolSpec:
     this process still reports the real one. Asking `Path.home()` matched
     nothing and scrubbed nothing, and the first Windows gather recorded
     docker's config default as
-    `C:\\Users\\…\\Temp\\footman-gather-2_wvx66g\\docker-29.6.2\\home\\.docker`
+    `C:\Users\…\Temp\footman-gather-2_wvx66g\docker-29.6.2\home\.docker`
     — a path with a *random* directory in it, so every run on every
     platform would have written a different value and disagreed with every
     other platform forever.

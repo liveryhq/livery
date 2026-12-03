@@ -29,3 +29,6 @@
 {"verb": "", "option": "metadata", "flags": ["--metadata"], "negation": "", "help": "print out a wheel's metadata in JSON format, building it first unless the source argument is already a .whl", "type": "bool", "default": null, "choices": []}
 {"verb": "", "option": "report", "flags": ["--report"], "negation": "", "help": "write a machine-readable JSON report of the built artifacts (name, path, kind, size and SHA-256 hash) to this path", "type": "str", "default": null, "choices": []}
 {"verb": "", "option": "sdist_extract_dir", "flags": ["--sdist-extract-dir"], "negation": "", "help": "extract the intermediate sdist to PATH (created if missing and kept afterwards) instead of a random temporary directory; reusing it across rebuilds gives compiler caches such as ccache/sccache a stable source path", "type": "str", "default": null, "choices": []}
+{"version": "1.6.0", "date": "2026-08-27", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}
+{"verb": "", "option": "outdir", "flags": ["--outdir", "-o"], "negation": "", "help": "output directory (defaults to {srcdir}/dist)", "type": "str", "default": null, "choices": []}
+{"version": "1.6.1", "date": "2026-09-10", "artifacts": {}, "read": {"platforms": ["macOS"], "extractor": 3}}

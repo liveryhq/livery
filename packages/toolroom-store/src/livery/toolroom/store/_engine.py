@@ -855,7 +855,15 @@ class Store:
         self._progress(Event(name, version, "probe"))
         present = self._probe_delegated(name, "npm", version)
         if present is not None:
-            return present
+            if sys.platform == "win32" and not _has_windows_launcher(
+                present.deployment.entry_points
+            ):
+                self._progress(
+                    Event(name, version, "stale", "no Windows launcher in bin")
+                )
+                shutil.rmtree(present.tool_dir, ignore_errors=True)
+            else:
+                return present
         cli = npm_cli(exe) if runtime == "node" else None
         tool_dir = self._delegated_dir(name, "npm", version)
         bin_dir = tool_dir / "bin"
@@ -1061,18 +1069,18 @@ class Store:
             )
         bin_dir = tool_dir / "bin"
         wanted = _package_bins(tool_dir, package)
-        for script in wanted or [Path(one).name for one in found]:
-            source = made / script
-            if not source.exists():
+        names = wanted or [Path(one).name for one in found]
+        if sys.platform == "win32" and not wanted:
+            cmds = [one for one in names if one.lower().endswith(".cmd")]
+            if cmds:
+                names = cmds
+        for script in names:
+            if not _place_npm_bin(made, bin_dir, script):
                 shutil.rmtree(tool_dir, ignore_errors=True)
                 raise StoreError(
                     f"{name} {version}: {package} declares {script}, which the"
                     f" install did not write to {made}"
                 )
-            # A link, never a copy: npm writes `.bin` as links into the
-            # package, and a copy of one lands the script away from the
-            # module it resolves against, so it runs nowhere.
-            _make_link(source, bin_dir / script)
         return Ensured(
             name, version, True, tool_dir, _delegated(_launchers(bin_dir)), None
         )
@@ -1131,15 +1139,16 @@ class Store:
                 f"{name} {version}: {package} declares no console script, so the"
                 " install offers nothing to run"
             )
+        scripts_dir = _venv_bin(venv)
         for script in wanted:
-            source = _venv_bin(venv) / script
-            if not source.is_file():
+            source = _script_file(scripts_dir, script)
+            if source is None:
                 shutil.rmtree(tool_dir, ignore_errors=True)
                 raise StoreError(
                     f"{name} {version}: {package} declares {script}, which its"
-                    f" install did not write to {_venv_bin(venv)}"
+                    f" install did not write to {scripts_dir}"
                 )
-            shutil.copy2(source, bin_dir / script)
+            shutil.copy2(source, bin_dir / source.name)
         launchers = _launchers(bin_dir)
         return Ensured(name, version, True, tool_dir, _delegated(launchers), None)
 
@@ -1475,6 +1484,61 @@ def _apply_shims(deployment: Deployment, into: Path) -> None:
         symlink(Path(target_name), link)
 
 
+_WINDOWS_LAUNCHERS = (".cmd", ".bat", ".exe", ".com")
+
+
+def _has_windows_launcher(entry_points: tuple[str, ...]) -> bool:
+    """Whether *entry_points* includes any suffix Windows `PATHEXT` executes."""
+    return any(
+        Path(entry).suffix.lower() in _WINDOWS_LAUNCHERS for entry in entry_points
+    )
+
+
+def _script_file(scripts_dir: Path, script: str) -> Path | None:
+    """Return the installed console script *script* under *scripts_dir*, or None.
+
+    A distribution's `console_scripts` metadata names the command without
+    its Windows `.exe` suffix, and installers strip a trailing `.py`
+    before appending `.exe` (so `clang-format-diff.py` lands as
+    `clang-format-diff.exe`). Check those forms on Windows before the
+    bare name.
+    """
+    if sys.platform == "win32":
+        candidates = [scripts_dir / f"{script}.exe"]
+        if script.lower().endswith(".py"):
+            candidates.append(scripts_dir / f"{script[:-3]}.exe")
+        candidates.append(scripts_dir / script)
+    else:
+        candidates = [scripts_dir / script]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _place_npm_bin(made: Path, bin_dir: Path, script: str) -> bool:
+    """Expose *script* from `node_modules/.bin` (*made*) in *bin_dir*.
+
+    On POSIX, a symlink preserves npm's relative module resolution: a
+    copy lands the script away from `node_modules`. On Windows, npm
+    writes `<script>.cmd` beside a POSIX shell shim; symlinking the
+    extensionless shim leaves it invisible to `PATHEXT`, and symlinking
+    the `.cmd` wrapper breaks `%~dp0` inside it, so a launcher invokes
+    the `.cmd` wrapper by absolute path instead.
+    """
+    if sys.platform == "win32":
+        cmd_name = script if script.lower().endswith(".cmd") else f"{script}.cmd"
+        cmd = made / cmd_name
+        if cmd.is_file():
+            _launcher(cmd, bin_dir / cmd_name)
+            return True
+    source = made / script
+    if not source.exists():
+        return False
+    _make_link(source, bin_dir / script)
+    return True
+
+
 def _make_link(target: Path, link: Path) -> None:
     """A symlink to *target* at *link*, or a launcher where the platform refuses."""
     try:
@@ -1487,7 +1551,9 @@ def _launcher(target: Path, link: Path) -> None:
     """A small script at *link* that runs *target* with the arguments it got."""
     if sys.platform == "win32":
         script = link.with_suffix(".cmd")
-        script.write_text(f'@echo off\r\n"{target}" %*\r\n', encoding="utf-8")
+        script.write_text(
+            f'@echo off\n"{target}" %*\n', encoding="utf-8", newline="\r\n"
+        )
         return
     link.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n', encoding="utf-8")
     link.chmod(link.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

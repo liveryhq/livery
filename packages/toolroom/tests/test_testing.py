@@ -137,8 +137,9 @@ def test_the_shown_line_redacts_a_secret_the_argv_keeps():
 
 
 class _Marked(str):
-    """footman's Secret, duck-typed on `reveal` — local so this suite
-    proves the seam without footman in the picture.
+    """Duck-typed stand-in for footman's `Secret` keyed on `reveal`.
+
+    Local so this suite proves the seam without footman in the picture.
     """
 
     def reveal(self) -> str:
@@ -267,9 +268,9 @@ def test_answers_wins_inside_a_recording():
 
 
 def test_from_toolroom_import_testing_is_the_module():
-    # `from livery.toolroom.tools import X` consults the package's __getattr__ before the
-    # import system tries the submodule — without the redirect this would be
-    # Tool("testing").
+    # `from livery.toolroom.tools import X` consults the package's __getattr__
+    # before the import system tries the submodule — without the redirect this
+    # would be Tool("testing").
     from livery.toolroom.tools import testing as mod
 
     assert mod.answers is answers

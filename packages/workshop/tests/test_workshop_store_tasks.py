@@ -80,7 +80,7 @@ def test_an_unreadable_series_fails_with_the_stores_reason(
     listed = _store_tasks.ls_flow(work)
     assert any(
         line.startswith(
-            "  metrics: remote, mirrored by sync, window 300; the metrics series"
+            "  metrics: remote, mirrored by sync, window 1000; the metrics series"
             " could not"
         )
         for line in listed
@@ -125,9 +125,9 @@ def test_ls_names_every_series_with_its_scope_window_and_count(work: Path) -> No
     skip_unless_installed("coverage")
     (work / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
     listed = _store_tasks.ls_flow(work)
-    assert "  metrics: remote, mirrored by sync, window 300; 0 row(s)" in listed
+    assert "  metrics: remote, mirrored by sync, window 1000; 0 row(s)" in listed
     assert "  durations/<leg>: remote, fetched on read, window 30; 0 key(s)" in listed
-    assert "  verified: remote, mirrored by sync, window 200; 1 row(s)" in listed
+    assert "  verified: remote, mirrored by sync, window 600; 1 row(s)" in listed
     assert (
         "  coverage/<base>/<leg>: remote, fetched on read, no window; 0 key(s)"
         in listed

@@ -79,7 +79,7 @@ def distribution_of(entry: EntryPoint) -> str:
     if found is not None:
         return found
     dist = getattr(entry, "dist", None)
-    return str(getattr(dist, "name", "") or "") if dist is not None else ""
+    return (getattr(dist, "name", "") or "") if dist is not None else ""
 
 
 def rescan_entry_points() -> None:

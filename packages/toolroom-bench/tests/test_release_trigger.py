@@ -8,15 +8,15 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.bench import _tasks
+from livery.toolroom.bench import _surfaces, _tasks
 from livery.toolroom.tools import Result
 
 
 def _classify(monkeypatch, spans: dict[str, dict[str, Any]]) -> bool:
-    monkeypatch.setattr(_tasks._surfaces, "load", lambda path: object())
+    monkeypatch.setattr(_surfaces, "load", lambda path: object())
     monkeypatch.setattr(_tasks, "_predecessor", lambda record, version: "0.0.0")
     monkeypatch.setattr(
-        _tasks._surfaces,
+        _surfaces,
         "changes",
         lambda record, *, since, until: spans[until],
     )
@@ -96,7 +96,9 @@ def test_a_refused_submit_names_the_branch_that_stands():
 
 
 def test_an_origin_that_will_not_answer_stops_the_submit_before_any_commit():
-    """Asking origin for the day's branch comes first, so a refresh that
+    """An unreachable origin halts `submit_refresh` before creating a commit.
+
+    Asking origin for the day's branch comes first, so a refresh that
     cannot ask makes no branch and no commit: it names origin's answer,
     and the files it wrote stand in the checkout as the walk left them.
     """
@@ -263,7 +265,7 @@ def test_the_event_versions_with_a_host_are_verified_and_a_finding_holds(monkeyp
         ),
     )
     records = {"tool": hosted}
-    monkeypatch.setattr(_tasks._surfaces, "load", lambda path: records.get(path.stem))
+    monkeypatch.setattr(_surfaces, "load", lambda path: records.get(path.stem))
     monkeypatch.setattr(_tasks, "_bench_store", lambda: "the store")
     asked: list[tuple[str, str]] = []
 
@@ -335,9 +337,11 @@ def test_the_submit_starts_the_runner_as_this_interpreter_s_module(monkeypatch):
 
 
 def test_the_runner_starts_with_no_fm_on_the_path(tmp_path, monkeypatch):
-    """The submit's spawn names this interpreter and the runner's module,
-    never the console script, so it starts where the task's environment
-    has no `fm` on its PATH, as on a hosted runner.
+    """Submit spawns the runner via `sys.executable -m`, needing no `fm` on PATH.
+
+    Naming this interpreter and the runner's module rather than the
+    console script ensures it starts where the task's environment has no
+    `fm` on its PATH, as on a hosted runner.
     """
     import os
 
@@ -432,9 +436,11 @@ def _on_its_own_tree(runner: Path, main: str) -> None:
 def test_a_refresh_that_differs_from_origin_s_branch_stops_for_a_person(
     tmp_path, monkeypatch
 ):
-    """The day's branch on origin holds an earlier refresh that wrote a
-    file differently: the refresh submits nothing, names the files, and
-    says what a person does. Building on that branch would move the
+    """Stop for review when origin's day branch differs from this refresh.
+
+    When the day's branch on origin holds an earlier refresh that wrote
+    a file differently, the refresh submits nothing, names the files,
+    and says what a person does. Building on that branch would move the
     checkout onto an older tree under the run that reads it.
     """
     from datetime import date
@@ -467,7 +473,9 @@ def test_a_refresh_that_differs_from_origin_s_branch_stops_for_a_person(
 
 
 def test_a_refresh_origin_already_holds_is_already_submitted(tmp_path, monkeypatch):
-    """A second refresh on one day, from a runner or a desk, meets the
+    """Skip submission when origin's day branch already holds identical files.
+
+    A second refresh on one day, from a runner or a desk, meets the
     day's branch on origin. When every file it wrote reads the same
     there, it submits nothing and says so, whatever else the branch
     holds; the commits main gained since the branch was cut are not a
@@ -498,7 +506,9 @@ def test_a_refresh_origin_already_holds_is_already_submitted(tmp_path, monkeypat
 
 
 def test_a_checkout_off_the_default_branch_submits_nothing(tmp_path, monkeypatch):
-    """A dispatched nightly runs on the branch it was given. The day's
+    """Refuse to submit a refresh from a checkout off the default branch.
+
+    A dispatched nightly runs on the branch it was given. The day's
     branch is cut from HEAD, so a refresh there would carry that
     branch's commits into its pull request: it submits nothing, makes
     no branch and no commit, and the files it wrote stand.
@@ -535,7 +545,9 @@ def test_a_checkout_off_the_default_branch_submits_nothing(tmp_path, monkeypatch
 def test_a_day_origin_has_no_branch_for_starts_one_from_the_checkout(
     tmp_path, monkeypatch
 ):
-    """Git answers 2 for a branch origin does not hold, and the refresh
+    """Cut the day's branch from HEAD when origin does not hold it yet.
+
+    Git answers 2 for a branch origin does not hold, and the refresh
     then cuts the day's branch from the checkout's own HEAD.
     """
     from datetime import date
