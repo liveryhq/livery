@@ -789,3 +789,19 @@ def test_observer_and_runner_internals_cover_edge_cases(
         record=True,
         sums_file=tmp_path / "ci_speed.json",
     )
+
+
+def test_observer_survives_monkeypatched_os_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Monkeypatching ``os.name`` in a test never breaks audit-hook path reads."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sample = repo / "sample.txt"
+    sample.write_text("hello\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    observer = _observer._ProcessObserver(repo, out_dir)
+    monkeypatch.setattr(os, "name", "posix" if _observer._HOST_IS_NT else "nt")
+    observer.audit("open", (str(sample), "r", 0))
+    assert "sample.txt" in observer.files

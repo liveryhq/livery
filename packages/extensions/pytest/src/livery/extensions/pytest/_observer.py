@@ -25,7 +25,7 @@ import sysconfig
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PosixPath, PurePosixPath, PureWindowsPath, WindowsPath
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -58,6 +58,11 @@ _PYTEST_CONFIG_NAMES: frozenset[str] = frozenset(
 
 #: Pattern matching Python interpreter basenames across platforms.
 _PYTHON_BASENAME = re.compile(r"^(?:pythonw?|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.I)
+
+#: Host platform captured at import time so monkeypatching ``os.name`` in a
+#: test cannot redirect audit-hook path construction to the wrong OS flavor.
+_HOST_IS_NT = os.name == "nt"
+_HOST_PATH: type[Path] = WindowsPath if _HOST_IS_NT else PosixPath
 
 _LOCAL = threading.local()
 _ACTIVE = False
@@ -190,12 +195,12 @@ def normalize_repo_path(
     is_win = (
         windows
         if windows is not None
-        else (os.name == "nt" or _looks_windows(text) or _looks_windows(str(root)))
+        else (_HOST_IS_NT or _looks_windows(text) or _looks_windows(str(root)))
     )
     cleaned = _strip_windows_prefix(text)
     root_text = _strip_windows_prefix(str(root))
 
-    if is_win and os.name != "nt":
+    if is_win and not _HOST_IS_NT:
         win_root = PureWindowsPath(root_text)
         win_raw = PureWindowsPath(cleaned)
         if not win_raw.is_absolute():
@@ -207,10 +212,10 @@ def normalize_repo_path(
             allow_root=allow_root,
         )
 
-    candidate = Path(cleaned)
+    candidate = _HOST_PATH(cleaned)
     if not candidate.is_absolute():
-        candidate = Path.cwd() / candidate
-    resolved_root = _resolve_with_junctions(Path(root_text))
+        candidate = _HOST_PATH.cwd() / candidate
+    resolved_root = _resolve_with_junctions(_HOST_PATH(root_text))
     resolved_path = _resolve_with_junctions(candidate)
     if real_case is not None:
         resolved_path = real_case(resolved_path)
