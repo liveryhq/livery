@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.0.1] - 2026-12-03
+
+### Fixed
+
+- Each conan call runs in a temp directory of its own by @willemkokke
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+
+### Changed
+
+- The base's last conan code moves to conan's declaration by @willemkokke
+
 ## [0.0.0] - 2026-10-17
 
 ### Fixed
