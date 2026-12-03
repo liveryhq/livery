@@ -30,6 +30,20 @@ RUN_U = _ci_context.RunContext("gitea", "3001", "push", "refs/heads/main", leg=U
 RUN_W = _ci_context.RunContext("gitea", "3002", "push", "refs/heads/main", leg=WINDOWS)
 
 
+@pytest.fixture(autouse=True)
+def _in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "GITHUB_EVENT_PATH",
+        "GITHUB_SHA",
+        "GITHUB_REF",
+        "GITHUB_JOB",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", RUN_U.run_id)
+
+
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
