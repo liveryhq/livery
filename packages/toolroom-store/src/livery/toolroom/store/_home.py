@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from livery.strongroom import Namespace, Source, Store
+from livery.strongroom import ManifestError, Namespace, Progress, Source, Store, silent
 
 TOOLS = "tools"
 """The namespace of installed tools: `tools/<name>@<version>` names the
@@ -95,21 +95,38 @@ class Home:
         return self.locks / f"{name}@{version}.lock"
 
     def open_store(
-        self, *, sources: Iterable[Source] = (), offline: bool = False
+        self,
+        *,
+        sources: Iterable[Source] = (),
+        offline: bool = False,
+        progress: Progress = silent,
     ) -> Store:
         """Open the home's strongroom store, creating it on first use.
 
         A store that exists is opened with the same namespaces it was
         created with; a directory that holds another layout refuses
-        as strongroom refuses it. *sources* are the tiers the store
-        consults for an object it lacks, and *offline* keeps it from
-        every origin.
+        as strongroom refuses it. Two processes creating the store at
+        once both open it: a creation that loses the race falls through
+        to open. *sources* are the tiers the store consults for an
+        object it lacks, *offline* keeps it from every origin, and
+        *progress* receives any source skips strongroom reports.
         """
-        if (self.store / "strongroom.json").is_file():
-            return Store.open(
-                self.store, namespaces=NAMESPACES, sources=sources, offline=offline
-            )
-        self.root.mkdir(parents=True, exist_ok=True)
-        return Store.create(
-            self.store, namespaces=NAMESPACES, sources=sources, offline=offline
+        if not (self.store / "strongroom.json").is_file():
+            self.root.mkdir(parents=True, exist_ok=True)
+            try:
+                return Store.create(
+                    self.store,
+                    namespaces=NAMESPACES,
+                    sources=sources,
+                    offline=offline,
+                    progress=progress,
+                )
+            except ManifestError:
+                pass
+        return Store.open(
+            self.store,
+            namespaces=NAMESPACES,
+            sources=sources,
+            offline=offline,
+            progress=progress,
         )
