@@ -1109,3 +1109,253 @@ def test_a_catalogue_read_roots_the_tools_tree_so_a_sweep_keeps_it(tmp_path):
     _pointer(index, {"ruff": {"tree": str(moved.digest), "record": "x"}})
     Catalogue.of_index(str(index), home=home).listed("ruff")
     assert kept.ref(TOOLS, "index/ruff") == moved.digest
+
+
+def test_home_open_store_survives_concurrent_create_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two processes racing to create a fresh store both open it cleanly."""
+    from livery.strongroom import ManifestError, Store
+    from livery.toolroom.store import Home
+
+    home = Home(tmp_path / "home")
+    real_create = Store.create
+
+    def raced_create(*args: Any, **kwargs: Any) -> Store:
+        # Simulate another worker creating the store just before us.
+        real_create(*args, **kwargs)
+        raise ManifestError("already exists")
+
+    monkeypatch.setattr(Store, "create", raced_create)
+    opened = home.open_store()
+    assert opened.root == home.store
+
+
+def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -> None:
+    """Re-read `pointer.json` once when an index redeploy replaces objects mid-read.
+
+    Covers all four lazy read paths (tool tree, version hosts, deployment
+    blob, and observation/surface blobs) as well as refusals when the
+    pointer has not moved, cannot be re-read, or is still missing after
+    one refresh.
+    """
+    from livery.strongroom import Digest, Entry
+    from livery.toolroom.store import Deployment, Home
+
+    index = tmp_path / "index"
+    store = _index_store(tmp_path)
+    axis = _delegated("ruff", "1.0.0").to_json()
+    about_old = {
+        "help": "old",
+        "platforms": ["Linux"],
+        "extractor": 1,
+        "absent": {},
+    }
+    about_new = {
+        "help": "new",
+        "platforms": ["Linux"],
+        "extractor": 1,
+        "absent": {},
+    }
+    dep_old = Deployment(
+        "https://example.test/ruff-old.tgz",
+        "a" * 64,
+        "",
+        "tar.gz",
+        "",
+        ("ruff",),
+        (),
+        {},
+        {},
+        (),
+    ).to_json()
+    dep_new = Deployment(
+        "https://example.test/ruff-new.tgz",
+        "b" * 64,
+        "",
+        "tar.gz",
+        "",
+        ("ruff",),
+        (),
+        {},
+        {},
+        (),
+    ).to_json()
+
+    def _build_tree(
+        about: dict[str, Any], dep: dict[str, Any], surface: dict[str, Any]
+    ) -> tuple[Entry, ...]:
+        dep_blob = _blob(store, "linux-x64", dep)
+        hosts_tree = _tree_entry(store, "hosts", [dep_blob])
+        obs_blob = _blob(store, "observation", about)
+        surf_blob = _blob(store, "surface", surface)
+        ver_tree = _tree_entry(store, "1.0.0", [hosts_tree, obs_blob, surf_blob])
+        top = _tree_entry(
+            store,
+            "ruff",
+            [_blob(store, "tool", axis), _blob(store, "versions", ["1.0.0"]), ver_tree],
+        )
+        return top, ver_tree, dep_blob, surf_blob
+
+    surf_old: dict[str, Any] = {
+        "old": {
+            "help": "",
+            "wraps": False,
+            "positional": "any",
+            "lead": "",
+            "options": {},
+        }
+    }
+    surf_new: dict[str, Any] = {}
+    old_top, _old_ver, _old_dep, _old_surf = _build_tree(about_old, dep_old, surf_old)
+    new_top, _new_ver, _new_dep, _new_surf = _build_tree(about_new, dep_new, surf_new)
+
+    def _evict(digest: Digest) -> None:
+        store.object_path(digest).unlink(missing_ok=True)
+
+    # 1. Missing tool tree -> pointer moved -> listed() refreshes and succeeds.
+    _pointer(index, {"ruff": {"tree": str(old_top.digest), "record": "old"}})
+    cat = Catalogue.of_index(str(index), home=Home(tmp_path / "h1"))
+    _evict(old_top.digest)
+    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    assert cat.listed("ruff").versions == ("1.0.0",)
+
+    # 2. Tool tree already read, then version tree evicted -> _LazyHosts refreshes.
+    old_top2, old_ver2, _old_dep2, _old_surf2 = _build_tree(
+        about_old, dep_old, surf_old
+    )
+    _pointer(index, {"ruff": {"tree": str(old_top2.digest), "record": "old"}})
+    cat2 = Catalogue.of_index(str(index), home=Home(tmp_path / "h2"))
+    listed2 = cat2.listed("ruff")
+    _evict(old_ver2.digest)
+    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    assert "linux-x64" in listed2.hosts["1.0.0"]
+
+    # 3. Hosts already read, then deployment blob evicted -> deployment() refreshes.
+    old_top3, _old_ver3, old_dep3, _old_surf3 = _build_tree(
+        about_old, dep_old, surf_old
+    )
+    _pointer(index, {"ruff": {"tree": str(old_top3.digest), "record": "old"}})
+    cat3 = Catalogue.of_index(str(index), home=Home(tmp_path / "h3"))
+    assert "linux-x64" in cat3.listed("ruff").hosts["1.0.0"]
+    _evict(old_dep3.digest)
+    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    assert cat3.deployment("ruff", "1.0.0", "linux-x64").sha256 == "b" * 64
+
+    # 4. Version tree evicted before stub() -> observation() refreshes on tree miss.
+    old_top4, old_ver4, _old_dep4, _old_surf4 = _build_tree(
+        about_old, dep_old, surf_old
+    )
+    _pointer(index, {"ruff": {"tree": str(old_top4.digest), "record": "old"}})
+    cat4 = Catalogue.of_index(str(index), home=Home(tmp_path / "h4"))
+    cat4.listed("ruff")
+    _evict(old_ver4.digest)
+    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    assert "ruff" in cat4.stub("ruff", "1.0.0")
+
+    # 5. Surface blob evicted before stub() -> observation() refreshes on blob miss.
+    old_top5, _old_ver5, _old_dep5, old_surf5 = _build_tree(
+        about_old, dep_old, surf_old
+    )
+    _pointer(index, {"ruff": {"tree": str(old_top5.digest), "record": "old"}})
+    cat5 = Catalogue.of_index(str(index), home=Home(tmp_path / "h5"))
+    cat5.listed("ruff")
+    _evict(old_surf5.digest)
+    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    assert "ruff" in cat5.stub("ruff", "1.0.0")
+
+    # 6. Refusal paths: pointer unchanged or unreadable names stale-index cause.
+    missing_digest = Digest("sha256", "0" * 64)
+    broken_axis = _tree_entry(
+        store,
+        "ruff",
+        [
+            Entry("tool", "blob", missing_digest, 0),
+            _blob(store, "versions", ["1.0.0"]),
+        ],
+    )
+    _pointer(index, {"ruff": {"tree": str(broken_axis.digest), "record": "bad"}})
+    cat6 = Catalogue.of_index(str(index), home=Home(tmp_path / "h6"))
+    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+        cat6.listed("ruff")
+    # Second call does not loop or re-refresh the same tool.
+    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+        cat6.listed("ruff")
+
+    # Missing deployment with unchanged pointer names stale-index cause.
+    old_top7, old_ver7, old_dep7, _old_surf7 = _build_tree(about_old, dep_old, surf_old)
+    _pointer(index, {"ruff": {"tree": str(old_top7.digest), "record": "old"}})
+    cat7 = Catalogue.of_index(str(index), home=Home(tmp_path / "h7"))
+    assert "linux-x64" in cat7.listed("ruff").hosts["1.0.0"]
+    _evict(old_dep7.digest)
+    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+        cat7.deployment("ruff", "1.0.0", "linux-x64")
+
+    # Missing version tree before stub() with unchanged pointer refuses cleanly.
+    _evict(old_ver7.digest)
+    cat8 = Catalogue.of_index(str(index), home=Home(tmp_path / "h8"))
+    cat8.listed("ruff")
+    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+        cat8.stub("ruff", "1.0.0")
+
+    # Missing surface blob with unreadable pointer on refresh refuses cleanly.
+    old_top9, _old_ver9, _old_dep9, old_surf9 = _build_tree(
+        about_old, dep_old, surf_old
+    )
+    _evict(old_surf9.digest)
+    _pointer(index, {"ruff": {"tree": str(old_top9.digest), "record": "old"}})
+    cat9 = Catalogue.of_index(str(index), home=Home(tmp_path / "h9"))
+    cat9.listed("ruff")
+    (index / "pointer.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(CatalogueError, match="the tool index may have moved"):
+        cat9.stub("ruff", "1.0.0")
+
+
+def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retry transient HTTP skips in `_read_object` and fail fast on HTTP 404."""
+    from livery.strongroom import MissingObject
+    from livery.toolroom.store import Home, _catalogue, _fetch
+
+    pauses: list[float] = []
+    monkeypatch.setattr(_fetch, "sleep", pauses.append)
+    assert not _catalogue._transient_skip([])
+    assert _catalogue._transient_skip(["skipped http https://x: timed out"])
+    assert _catalogue._transient_skip(["skipped http https://x: HTTP 503"])
+    assert _catalogue._transient_skip(["skipped http https://x: HTTP 429"])
+    assert not _catalogue._transient_skip(["skipped http https://x: HTTP 404"])
+
+    store = Home(tmp_path / "home").open_store()
+    blob = store.land(b"payload").digest
+    skips: list[str] = []
+    calls = 0
+
+    def flaky_fetch(digest: Digest) -> Path:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            skips.append("skipped http https://example.test: HTTP 503")
+            raise MissingObject(str(digest))
+        return store.object_path(digest)
+
+    monkeypatch.setattr(store, "fetch", flaky_fetch)
+    assert (
+        _catalogue._read_object(store, blob, retry_http=True, skips=skips) == b"payload"
+    )
+    assert calls == 2 and pauses == [_fetch.BACKOFF]
+
+    # HTTP 404 does not retry or sleep.
+    pauses.clear()
+    calls_404 = 0
+
+    def not_found_fetch(digest: Digest) -> Path:
+        nonlocal calls_404
+        calls_404 += 1
+        skips.append("skipped http https://example.test: HTTP 404")
+        raise MissingObject(str(digest))
+
+    monkeypatch.setattr(store, "fetch", not_found_fetch)
+    with pytest.raises(MissingObject):
+        _catalogue._read_object(store, blob, retry_http=True, skips=skips)
+    assert calls_404 == 1 and pauses == []
