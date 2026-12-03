@@ -855,7 +855,15 @@ class Store:
         self._progress(Event(name, version, "probe"))
         present = self._probe_delegated(name, "npm", version)
         if present is not None:
-            return present
+            if sys.platform == "win32" and not _has_windows_launcher(
+                present.deployment.entry_points
+            ):
+                self._progress(
+                    Event(name, version, "stale", "no Windows launcher in bin")
+                )
+                shutil.rmtree(present.tool_dir, ignore_errors=True)
+            else:
+                return present
         cli = npm_cli(exe) if runtime == "node" else None
         tool_dir = self._delegated_dir(name, "npm", version)
         bin_dir = tool_dir / "bin"
@@ -1476,19 +1484,32 @@ def _apply_shims(deployment: Deployment, into: Path) -> None:
         symlink(Path(target_name), link)
 
 
+_WINDOWS_LAUNCHERS = (".cmd", ".bat", ".exe", ".com")
+
+
+def _has_windows_launcher(entry_points: tuple[str, ...]) -> bool:
+    """Whether *entry_points* includes any suffix Windows `PATHEXT` executes."""
+    return any(
+        Path(entry).suffix.lower() in _WINDOWS_LAUNCHERS for entry in entry_points
+    )
+
+
 def _script_file(scripts_dir: Path, script: str) -> Path | None:
     """Return the installed console script *script* under *scripts_dir*, or None.
 
     A distribution's `console_scripts` metadata names the command without
-    its Windows `.exe` suffix, while the installer writes `<script>.exe`
-    under `Scripts/`. Check `<script>.exe` first on Windows, then the
+    its Windows `.exe` suffix, and installers strip a trailing `.py`
+    before appending `.exe` (so `clang-format-diff.py` lands as
+    `clang-format-diff.exe`). Check those forms on Windows before the
     bare name.
     """
-    candidates = (
-        (scripts_dir / f"{script}.exe", scripts_dir / script)
-        if sys.platform == "win32"
-        else (scripts_dir / script,)
-    )
+    if sys.platform == "win32":
+        candidates = [scripts_dir / f"{script}.exe"]
+        if script.lower().endswith(".py"):
+            candidates.append(scripts_dir / f"{script[:-3]}.exe")
+        candidates.append(scripts_dir / script)
+    else:
+        candidates = [scripts_dir / script]
     for candidate in candidates:
         if candidate.is_file():
             return candidate

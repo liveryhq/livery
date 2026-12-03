@@ -1639,9 +1639,18 @@ def test_windows_npm_graph_wraps_cmd_launchers_instead_of_linking_posix_shims(
         return 0
 
     monkeypatch.setattr(_engine, "run_installer_in", install_manifest)
-    ensured = store_of(home).ensure(
+    # A pre-existing Windows install with only extensionless POSIX shims is
+    # treated as stale and reinstalled with `.cmd` launchers.
+    stale_bin = home.npm / "tools" / "basedpyright@1.0.0" / "bin"
+    stale_bin.mkdir(parents=True)
+    (stale_bin / "basedpyright").write_text("#!/bin/sh\n", encoding="utf-8")
+    events: list[Event] = []
+    store = Store(home, host=HOST, progress=events.append)
+    ensured = store.ensure(
         _npm("basedpyright", "1.0.0"), "1.0.0", runtime=node, graph=graph
     )
+    assert ensured.installed
+    assert any(e.action == "stale" for e in events)
     assert ensured.deployment.entry_points == (
         "bin/basedpyright.cmd",
         "bin/pyright.cmd",
@@ -1650,6 +1659,11 @@ def test_windows_npm_graph_wraps_cmd_launchers_instead_of_linking_posix_shims(
     assert not launcher.is_symlink()
     target = ensured.tool_dir / "node_modules" / ".bin" / "basedpyright.cmd"
     assert launcher.read_text(encoding="utf-8") == f'@echo off\n"{target}" %*\n'
+    # Once `.cmd` launchers are present, a second ensure is a probe.
+    again = store.ensure(
+        _npm("basedpyright", "1.0.0"), "1.0.0", runtime=node, graph=graph
+    )
+    assert not again.installed
 
     # Unreadable manifest falls back to `.cmd` files in `.bin`, skipping shims.
     def install_fallback_cmd(argv: list[str], env: dict[str, str], where: Path) -> int:
@@ -1704,14 +1718,28 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
         if argv[1] == "venv":
             scripts = _engine._venv_bin(Path(argv[-1]))
             scripts.mkdir(parents=True, exist_ok=True)
-            for exe in ("py.test.exe", "pytest.exe", "python.exe", "ruff.exe"):
+            for exe in (
+                "clang-format-diff.exe",
+                "py.test.exe",
+                "pytest.exe",
+                "python.exe",
+                "ruff.exe",
+            ):
                 (scripts / exe).write_text("exe", encoding="utf-8")
         return 0
 
     monkeypatch.setattr(_engine, "run_installer", installing)
-    monkeypatch.setattr(_engine, "read_version", lambda argv: '["py.test", "pytest"]')
+    monkeypatch.setattr(
+        _engine,
+        "read_version",
+        lambda argv: '["clang-format-diff.py", "py.test", "pytest"]',
+    )
     ensured = store_of(home).ensure(_uv_tool("pytest", "9.2.0"), "9.2.0", graph=graph)
-    assert ensured.deployment.entry_points == ("bin/py.test.exe", "bin/pytest.exe")
+    assert ensured.deployment.entry_points == (
+        "bin/clang-format-diff.exe",
+        "bin/py.test.exe",
+        "bin/pytest.exe",
+    )
     assert not (ensured.tool_dir / "bin" / "python.exe").exists()
 
     # A script name that already carries `.exe` still resolves cleanly.
