@@ -16,6 +16,7 @@ from livery.workshop import (
     _diagnostics,
     _gate_record,
     _metrics,
+    _proved,
     _shard,
     _speed,
     _traces,
@@ -38,6 +39,8 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _metrics.RUNS,
     _shard.DURATIONS,
     _verified.SERIES,
+    _proved.FAMILY,
+    _proved.LOCAL,
     _speed.SERIES,
     _gate_record.SERIES,
     _diagnostics.SERIES,
@@ -81,3 +84,14 @@ def mirrored_series(root: Path) -> tuple[str, ...]:
     and a verb that needs a family opens a live snapshot.
     """
     return tuple(sorted(item.name for item in declared(root) if mirrored(item)))
+
+
+def mirrored_prefixes(root: Path) -> tuple[str, ...]:
+    """Bounded keyed-family prefixes a sync mirrors alongside `mirrored_series`.
+
+    Mirrors main's proved rows (``proved/main/``) in the same fetch
+    round trip so a desk reads CI's proved verdicts offline without
+    fetching feature-branch records or coverage families.
+    """
+    del root
+    return (_proved.MAIN_PREFIX,)

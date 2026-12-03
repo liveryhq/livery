@@ -117,6 +117,7 @@ def show_flow(
     *,
     key: str = "",
     row: str = "",
+    run: str = "",
     limit: int = 0,
     as_json: bool = False,
 ) -> list[str]:
@@ -124,7 +125,8 @@ def show_flow(
 
     Refuses an unknown name (naming the known ones), a negative
     *limit*, combining *row* and *limit*, a family without its key
-    (listing the keys it holds), a key of the wrong shape, an unknown
+    (listing the keys it holds, unless *run* filters the ``proved``
+    family's rows across keys), a key of the wrong shape, an unknown
     or ambiguous *row*, and a series the store cannot read (with the
     store's reason). Local series read directly from the checkout's git
     directory; remote series go through one listing of the remote
@@ -141,10 +143,57 @@ def show_flow(
             f"no series named {name!r}; the series are"
             f" {', '.join(each.name for each in declared)}"
         )
+    if run and name != "proved":
+        fail("--run applies only to the proved family")
     if item.local:
-        return _show_item(root, item, key=key, row=row, limit=limit, as_json=as_json)
+        return _show_item(
+            root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
+        )
     with git.remote_snapshot(state_store(root), fetch=(name,)):
-        return _show_item(root, item, key=key, row=row, limit=limit, as_json=as_json)
+        return _show_item(
+            root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
+        )
+
+
+def _show_proved_run(
+    root: Path, run_id: str, *, limit: int, as_json: bool
+) -> list[str]:
+    """Format every proved unit entry written by *run_id* across legs."""
+    from livery.workshop._proved import rows_for_run
+
+    matched, why = rows_for_run(root, run_id)
+    if why:
+        fail(why)
+    selected = matched[:limit] if limit else matched
+    if as_json:
+        payload = [
+            {
+                "base": base,
+                "leg": leg,
+                "platform": unit_row.platform.to_dict(),
+                "step": unit_row.step,
+                "target": unit_row.target,
+                "unit": unit_row.unit,
+                **entry.to_dict(),
+            }
+            for base, leg, unit_row, entry in selected
+        ]
+        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    if not selected:
+        return [f"  proved: no rows for run {run_id}"]
+    header = (
+        f"  proved (run {run_id}): showing {len(selected)} of {len(matched)} row(s)"
+        if limit and len(selected) < len(matched)
+        else f"  proved (run {run_id}): {len(matched)} row(s)"
+    )
+    lines = [header]
+    for base, leg, unit_row, entry in selected:
+        flaky = " [flaky]" if entry.flaky else ""
+        lines.append(
+            f"  {unit_row.unit}  [{base}/{leg}]  {entry.verdict}{flaky}"
+            f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
+        )
+    return lines
 
 
 def _show_item(
@@ -153,9 +202,12 @@ def _show_item(
     *,
     key: str = "",
     row: str = "",
+    run: str = "",
     limit: int = 0,
     as_json: bool = False,
 ) -> list[str]:
+    if run and item.name == "proved":
+        return _show_proved_run(root, run, limit=limit, as_json=as_json)
     parts = tuple(part for part in key.split(",") if part) if key else ()
     if isinstance(item, git.Keyed):
         if not parts:
@@ -222,6 +274,7 @@ def store_show(
     series: Annotated[str, doc("the series' name, as store.ls lists it")],
     key: Annotated[str, doc("a family's key, its parts comma-separated")] = "",
     row: Annotated[str, doc("one row by name or unique prefix, printed in full")] = "",
+    run: Annotated[str, doc("filter proved rows to one forge run id")] = "",
     limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
     json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
 ) -> None:
@@ -230,10 +283,13 @@ def store_show(
     Each row prints as its file name and stamp, then its fields on one
     line with containers by size; ``--row`` prints one row in full as
     JSON (by exact name or unique prefix, as the ``diagnostics:`` line
-    names it), ``--limit`` caps how many newest rows print, and
+    names it), ``--run`` lists every row written by one run in the
+    ``proved`` family, ``--limit`` caps how many newest rows print, and
     ``--json`` prints every selected row as JSON. A family
     (``store.ls`` shows its key parts) is shown one key at a time, and
     without ``--key`` lists the keys it holds.
     """
-    for line in show_flow(_root(), series, key=key, row=row, limit=limit, as_json=json):
+    for line in show_flow(
+        _root(), series, key=key, row=row, run=run, limit=limit, as_json=json
+    ):
         print(line)

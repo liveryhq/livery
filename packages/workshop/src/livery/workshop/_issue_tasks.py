@@ -527,11 +527,14 @@ def fetch_base(root: Path) -> None:
         Failed: when origin could not be fetched, in git's words.
     """
     from livery.git import fetch_store
-    from livery.workshop._series import mirrored_series
+    from livery.workshop._series import mirrored_prefixes, mirrored_series
     from livery.workshop._sync import store_lines
 
     fetched = fetch_store(
-        state_store(root), series=mirrored_series(root), branches=True
+        state_store(root),
+        series=mirrored_series(root),
+        prefixes=mirrored_prefixes(root),
+        branches=True,
     )
     if fetched.why:
         fail(f"origin could not be fetched: {fetched.why}")

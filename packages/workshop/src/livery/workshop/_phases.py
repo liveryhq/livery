@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -707,6 +707,21 @@ def phase_problems(phase: str, steps: Iterable[StepRecord]) -> list[str]:
     return problems
 
 
+@dataclass(frozen=True)
+class StepOutcome:
+    """Outcome of one step unit during a walk, for the proved record.
+
+    Attributes:
+        record: The step that ran or was skipped.
+        target: Package path (``packages/workshop``) or ``"."`` for workspace.
+        verdict: One of ``green``, ``red``, ``skipped``, ``unfinished``.
+    """
+
+    record: StepRecord
+    target: str
+    verdict: str
+
+
 class _Unit:
     """One footman step of a walk: a step record over one package, or over the whole.
 
@@ -717,10 +732,11 @@ class _Unit:
             package's path.
         done: Set once the unit ran, whatever happened.
         failed: Whether it failed; a unit that waits on it refuses.
+        verdict: Recorded outcome (``green``, ``red``, ``skipped``, ``unfinished``).
         needs: The units that run before it.
     """
 
-    __slots__ = ("done", "failed", "needs", "package", "record", "title")
+    __slots__ = ("done", "failed", "needs", "package", "record", "title", "verdict")
 
     def __init__(self, record: StepRecord, package: Package | None) -> None:
         self.record = record
@@ -728,6 +744,7 @@ class _Unit:
         self.title = record.name if package is None else f"{record.name} {package.path}"
         self.done = threading.Event()
         self.failed = False
+        self.verdict = "unfinished"
         self.needs: list[_Unit] = []
 
 
@@ -742,6 +759,7 @@ def walk_steps(
     *,
     inputs: Mapping[str, Mapping[str, object]] | None = None,
     fixing: bool = False,
+    outcomes: list[StepOutcome] | None = None,
 ) -> PhaseContext:
     """Run *steps* as footman steps inside one ``parallel()`` block.
 
@@ -828,24 +846,67 @@ def walk_steps(
                     f"  {record.name}: {package.path} skips ({deleter} deletes it:"
                     f" {reason})"
                 )
+                if outcomes is not None:
+                    outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
             if not reads_files(record, held, (package.path,)):
                 print(f"  {record.name}: {package.path} has no file it reads; not run")
+                if outcomes is not None:
+                    outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
             if not option_value(record, package, "enabled"):
                 print(
                     f"  {record.name}: {package.path} skips (turned off in"
                     f" {package.path}/workshop.toml)"
                 )
+                if outcomes is not None:
+                    outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
             units.append(_Unit(record, package))
     _link(units, ordered, after=not fixing)
     bodies = [_resolved(unit, fixing) for unit in units]
-    with parallel() as block:
-        for unit, body in zip(units, bodies, strict=True):
-            built = step(_body(held, unit, body), title=unit.title)
-            block(built.opts(capture=False)())
+    try:
+        with parallel() as block:
+            for unit, body in zip(units, bodies, strict=True):
+                built = step(_body(held, unit, body), title=unit.title)
+                block(built.opts(capture=False)())
+    finally:
+        if outcomes is not None:
+            _collect_unit_outcomes(held, units, outcomes)
     return held
+
+
+def _collect_unit_outcomes(
+    ctx: PhaseContext, units: Sequence[_Unit], outcomes: list[StepOutcome]
+) -> None:
+    """Append package-grain or workspace-grain `StepOutcome` rows for *units*."""
+    from livery.workshop._steps import (
+        judges_unit,
+        option_value,
+        reads_files,
+    )
+
+    for unit in units:
+        if unit.package is not None:
+            outcomes.append(StepOutcome(unit.record, unit.package.path, unit.verdict))
+            continue
+        record = unit.record
+        if record.extensions:
+            matched_any = False
+            for package in ctx.judged:
+                if not judges_unit(record, package):
+                    continue
+                matched_any = True
+                if not option_value(record, package, "enabled") or not reads_files(
+                    record, ctx, (package.path,)
+                ):
+                    outcomes.append(StepOutcome(record, package.path, "skipped"))
+                else:
+                    outcomes.append(StepOutcome(record, package.path, unit.verdict))
+            if not matched_any:
+                outcomes.append(StepOutcome(record, ".", unit.verdict))
+        else:
+            outcomes.append(StepOutcome(record, ".", unit.verdict))
 
 
 def run_registered(ctx: PhaseContext) -> PhaseContext:
@@ -1172,6 +1233,7 @@ def _body(
             if failed:
                 # Said here as well as refused: the block raises the
                 # earlier failure, and this reason rides the record.
+                unit.verdict = "skipped"
                 reason = f"{unit.title}: not run, since {failed[0].title} failed"
                 print(f"  {reason}")
                 fail(reason)
@@ -1184,8 +1246,15 @@ def _body(
                     f"  {record.name}: {unit.package.path} runs (a {matched} package)"
                 )
             body(view)
+            unit.verdict = "green"
+        except (KeyboardInterrupt, GeneratorExit):
+            unit.failed = True
+            unit.verdict = "unfinished"
+            raise
         except BaseException:
             unit.failed = True
+            if unit.verdict != "skipped":
+                unit.verdict = "red"
             raise
         finally:
             unit.done.set()

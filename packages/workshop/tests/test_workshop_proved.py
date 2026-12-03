@@ -1,0 +1,419 @@
+"""Phase B2 proved record tests: concurrency and skipped-never-green first."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from livery import git
+from livery.footman import Failed
+from livery.workshop import _proved, _quality, _steps, _store_tasks
+from livery.workshop._ci_context import RunContext
+from livery.workshop._packages import discover_packages
+from livery.workshop._phases import PhaseContext
+from livery.workshop._steps import PACKAGE, StepRecord, register_step
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _bare_and_clones(tmp_path: Path, count: int = 2) -> tuple[Path, list[Path]]:
+    """A bare origin repo with one initial commit and *count* working clones."""
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "--bare", "-q", "--initial-branch=main")
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", "-q", str(origin), str(seed))
+    _git(seed, "config", "user.name", "tester")
+    _git(seed, "config", "user.email", "tester@example.invalid")
+    _git(seed, "config", "commit.gpgsign", "false")
+    (seed / "workshop.toml").write_text("[workspace]\n")
+    _git(seed, "add", "workshop.toml")
+    _git(seed, "commit", "-q", "-m", "init")
+    _git(seed, "push", "-q", "-u", "origin", "main")
+    clones: list[Path] = []
+    for index in range(count):
+        clone = tmp_path / f"clone-{index}"
+        _git(tmp_path, "clone", "-q", str(origin), str(clone))
+        _git(clone, "config", "user.name", "tester")
+        _git(clone, "config", "user.email", "tester@example.invalid")
+        _git(clone, "config", "commit.gpgsign", "false")
+        clones.append(clone)
+    return origin, clones
+
+
+def _ci_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _obs(
+    step: str,
+    target: str,
+    verdict: str,
+    *,
+    fp: str = "a" * 64,
+    run: str = "100",
+    sha: str = "1" * 40,
+    branch: str = "main",
+    when: str = "2026-12-03T10:00:00Z",
+) -> _proved.Observation:
+    return _proved.Observation(
+        step=step,
+        target=target,
+        verdict=verdict,
+        fingerprint=fp,
+        platform=_proved.Platform("ubuntu-latest", "ubuntu24:20261201.1", "3.14.6"),
+        run=run,
+        sha=sha,
+        branch=branch,
+        attempt="1",
+        trigger="gate",
+        when=when,
+    )
+
+
+# --- Required B2 acceptance tests first (concurrency + skipped != green) ------
+
+
+def test_two_writers_of_one_ref_both_land(tmp_path: Path) -> None:
+    """Two concurrent writers to the same proved ref both land via CAS merge."""
+    _, (clone_a, clone_b) = _bare_and_clones(tmp_path, count=2)
+    barrier = threading.Barrier(2)
+    errors: list[str] = []
+
+    def writer(clone: Path, step_name: str, shared_verdict: str, run_id: str) -> None:
+        barrier.wait()
+        why = _proved.write_observations(
+            clone,
+            [
+                _obs(step_name, "packages/a", _proved.GREEN, run=run_id),
+                _obs("shared.step", "packages/a", shared_verdict, run=run_id),
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3.14",
+            store=_ci_store(clone),
+        )
+        if why:
+            errors.append(f"{step_name}: {why}")
+
+    t_a = threading.Thread(
+        target=writer, args=(clone_a, "lint.a", _proved.GREEN, "101")
+    )
+    t_b = threading.Thread(target=writer, args=(clone_b, "lint.b", _proved.RED, "102"))
+    t_a.start()
+    t_b.start()
+    t_a.join()
+    t_b.join()
+    assert errors == []
+
+    rows, why = _proved.read_unit_rows(
+        clone_a,
+        base="main",
+        leg="check-ubuntu-latest-3.14",
+        store=_ci_store(clone_a),
+    )
+    assert why == ""
+    by_unit = {row.unit: row for row in rows}
+    assert "lint.a@packages/a" in by_unit
+    assert "lint.b@packages/a" in by_unit
+    shared = by_unit["shared.step@packages/a"].latest
+    assert shared is not None
+    # Both concurrent writes to the same unit and fingerprint accumulated counts.
+    assert shared.counts[_proved.GREEN] == 1
+    assert shared.counts[_proved.RED] == 1
+    assert shared.flaky is True
+
+
+def test_a_skipped_step_writes_skipped_not_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Steps skipped by options, missing files, or failed deps write skipped."""
+    _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    pkg = clone / "packages" / "one"
+    (pkg / "src" / "one").mkdir(parents=True)
+    (pkg / "src" / "one" / "__init__.py").write_text("x = 1\n")
+    (pkg / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "acme-one"\n\n'
+        "[phases.lint.acme-off]\nenabled = false\n"
+    )
+    (pkg / "pyproject.toml").write_text('[project]\nname = "acme-one"\n')
+    _git(clone, "add", "packages")
+    _git(clone, "commit", "-q", "-m", "add package")
+
+    state = _steps.snapshot()
+    try:
+        _steps.restore({})
+
+        def ok_body(ctx: PhaseContext) -> None:
+            del ctx
+
+        def fail_body(ctx: PhaseContext) -> None:
+            del ctx
+            raise Failed("boom")
+
+        # 1. Step turned off in package workshop.toml -> skipped.
+        register_step(
+            StepRecord(
+                "acme-off",
+                "lint",
+                ok_body,
+                scope=PACKAGE,
+                extensions=("python",),
+            )
+        )
+        # 2. Step that runs and succeeds -> green.
+        register_step(
+            StepRecord(
+                "acme-pass",
+                "lint",
+                ok_body,
+                scope=PACKAGE,
+                extensions=("python",),
+            )
+        )
+        # 3. Step that fails -> red, and downstream step waiting on it -> skipped.
+        register_step(
+            StepRecord(
+                "acme-fail",
+                "lint",
+                fail_body,
+                scope=PACKAGE,
+                extensions=("python",),
+            )
+        )
+        register_step(
+            StepRecord(
+                "acme-after",
+                "lint",
+                ok_body,
+                scope=PACKAGE,
+                extensions=("python",),
+                after=("lint.acme-fail",),
+            )
+        )
+
+        run = RunContext(
+            forge="github",
+            run_id="555",
+            event="push",
+            ref="refs/heads/main",
+            head_sha="9" * 40,
+            leg="check-ubuntu-latest-3.14",
+            attempt="1",
+        )
+        monkeypatch.setattr(
+            "livery.workshop._ci_context.run_context", lambda environ=None: run
+        )
+        monkeypatch.setattr(
+            "livery.workshop._ci_context.state_store", lambda root: _ci_store(root)
+        )
+
+        packages = discover_packages(clone)
+        ctx = PhaseContext(root=clone, packages=packages)
+        with pytest.raises(Failed):
+            _quality.walk(ctx, record_proved=True)
+    finally:
+        _steps.restore(state)
+
+    rows, why = _proved.read_unit_rows(
+        clone,
+        base="main",
+        leg="check-ubuntu-latest-3.14",
+        store=_ci_store(clone),
+    )
+    assert why == ""
+    verdicts = {row.unit: row.latest.verdict for row in rows if row.latest is not None}
+    assert verdicts["lint.acme-off@packages/one"] == _proved.SKIPPED
+    assert verdicts["lint.acme-after@packages/one"] == _proved.SKIPPED
+    assert verdicts["lint.acme-fail@packages/one"] == _proved.RED
+    assert verdicts["lint.acme-pass@packages/one"] == _proved.GREEN
+
+
+# --- Retention cap, store.show proved --run, and desk mirroring --------------
+
+
+def test_unit_retains_only_newest_keep_read_sets(tmp_path: Path) -> None:
+    """Each unit keeps at most KEEP_READ_SETS (3) distinct fingerprints."""
+    _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    store = _ci_store(clone)
+    for index in range(5):
+        why = _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "lint.ruff",
+                    "packages/a",
+                    _proved.GREEN,
+                    fp=f"{index:064x}",
+                    run=str(200 + index),
+                    when=f"2026-12-03T10:0{index}:00Z",
+                )
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3.14",
+            store=store,
+        )
+        assert why == ""
+    rows, why = _proved.read_unit_rows(
+        clone, base="main", leg="check-ubuntu-latest-3.14", store=store
+    )
+    assert why == "" and len(rows) == 1
+    assert len(rows[0].entries) == _proved.KEEP_READ_SETS
+    assert [e.run for e in rows[0].entries] == ["204", "203", "202"]
+
+
+def test_store_show_proved_lists_a_runs_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fm store.show proved --run=<id>` lists every row written by that run."""
+    _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    store = _ci_store(clone)
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs("lint.ruff", "packages/a", _proved.GREEN, run="777"),
+                _obs("typecheck.mypy", "packages/a", _proved.SKIPPED, run="777"),
+                _obs("lint.ruff", "packages/b", _proved.GREEN, run="888"),
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3.14",
+            store=store,
+        )
+        == ""
+    )
+    monkeypatch.setattr(
+        "livery.workshop._store_tasks.state_store", lambda root: _ci_store(root)
+    )
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.state_store", lambda root: _ci_store(root)
+    )
+
+    lines = _store_tasks.show_flow(clone, "proved", run="777")
+    joined = "\n".join(lines)
+    assert "proved (run 777): 2 row(s)" in joined
+    assert "lint.ruff@packages/a" in joined
+    assert "typecheck.mypy@packages/a" in joined
+    assert "packages/b" not in joined
+
+    raw_json = _store_tasks.show_flow(clone, "proved", run="777", as_json=True)
+    parsed = json.loads(raw_json[0])
+    assert [item["unit"] for item in parsed] == [
+        "lint.ruff@packages/a",
+        "typecheck.mypy@packages/a",
+    ]
+    assert [item["verdict"] for item in parsed] == ["green", "skipped"]
+
+
+def test_step_fingerprint_moves_when_source_or_tool_version_moves(
+    tmp_path: Path,
+) -> None:
+    """Step fingerprint changes when a read file or pinned tool version changes."""
+    root = tmp_path / "ws"
+    pkg = root / "packages" / "one"
+    (pkg / "src" / "one").mkdir(parents=True)
+    (pkg / "src" / "one" / "__init__.py").write_text("x = 1\n")
+    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-one"\n')
+    (root / "workshop.toml").write_text("[workspace]\n")
+    (root / "toolroom.lock").write_text(
+        json.dumps({"schema": 1, "tools": {"ruff": {"version": "0.15.0"}}})
+    )
+    _git(root, "init", "-q")
+
+    record = StepRecord(
+        "ruff", "lint", lambda ctx: None, scope=PACKAGE, tools=("ruff",)
+    )
+    packages = discover_packages(root)
+    ctx = PhaseContext(root=root, packages=packages)
+    fp1 = _proved.step_fingerprint(record, ctx, "packages/one")
+    assert len(fp1) == 64
+
+    # Same tree -> identical fingerprint.
+    assert _proved.step_fingerprint(record, ctx, "packages/one") == fp1
+
+    # Editing source moves the fingerprint.
+    (pkg / "src" / "one" / "__init__.py").write_text("x = 2\n")
+    fp2 = _proved.step_fingerprint(record, ctx, "packages/one")
+    assert fp2 != fp1
+
+    # Bumping the pinned tool version in toolroom.lock moves the fingerprint.
+    (root / "toolroom.lock").write_text(
+        json.dumps({"schema": 1, "tools": {"ruff": {"version": "0.16.0"}}})
+    )
+    fp3 = _proved.step_fingerprint(record, ctx, "packages/one")
+    assert fp3 != fp2
+
+
+def test_sync_mirrors_main_proved_rows_for_offline_desk_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fetch_store_lines` mirrors `proved/main/*` so a desk reads them offline."""
+    from livery.workshop import _sync
+
+    _, (ci_clone, desk_clone) = _bare_and_clones(tmp_path, count=2)
+    assert (
+        _proved.write_observations(
+            ci_clone,
+            [_obs("lint.ruff", "packages/a", _proved.GREEN, run="901")],
+            base="main",
+            leg="check-ubuntu-latest-3.14",
+            store=_ci_store(ci_clone),
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            ci_clone,
+            [_obs("lint.ruff", "packages/a", _proved.GREEN, run="902")],
+            base="feat-branch",
+            leg="check-ubuntu-latest-3.14",
+            store=_ci_store(ci_clone),
+        )
+        == ""
+    )
+    desk_store = git.StateStore(
+        desk_clone,
+        in_ci=False,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+    monkeypatch.setattr("livery.workshop._sync.state_store", lambda root: desk_store)
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.state_store", lambda root: desk_store
+    )
+    lines = _sync.fetch_store_lines(desk_clone)
+    assert any("mirrored" in line for line in lines), lines
+
+    with git.fetched_snapshot(desk_store):
+        rows, why = _proved.read_unit_rows(
+            desk_clone,
+            base="main",
+            leg="check-ubuntu-latest-3.14",
+            store=desk_store,
+        )
+        assert why == "" and len(rows) == 1
+        assert rows[0].unit == "lint.ruff@packages/a"
+        # Feature branch proved refs are NOT mirrored by sync.
+        branch_rows, branch_why = _proved.read_unit_rows(
+            desk_clone,
+            base="feat-branch",
+            leg="check-ubuntu-latest-3.14",
+            store=desk_store,
+        )
+        assert branch_rows == () and "outside the mirror" in branch_why

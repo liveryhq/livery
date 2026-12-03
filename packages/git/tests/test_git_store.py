@@ -1514,3 +1514,106 @@ def test_a_local_familys_commit_times_are_read_in_one_call_and_no_fetch(
     old, young = family.series("1", "a").ref, family.series("2", "a").ref
     assert any(line.startswith(f"  {old}: ") and "dropped" in line for line in lines)
     assert f"  {young}: 1 row(s), within its bounds" in lines
+
+
+def test_put_merge_combines_concurrent_writes_to_the_same_file(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    import json
+
+    _, work = repos
+    other = _clone(tmp_path, "other", tmp_path / "origin.git")
+    series = git.Series("merged", ci_only=False)
+    assert (
+        series.put(_store(work), {"u.json": {"counts": {"green": 1}}}, message="a")
+        == ""
+    )
+
+    def merge_counts(
+        existing: dict[str, str], incoming: dict[str, str]
+    ) -> dict[str, str]:
+        out = dict(existing)
+        for name, raw in incoming.items():
+            if name not in out:
+                out[name] = raw
+                continue
+            left = json.loads(out[name])
+            right = json.loads(raw)
+            counts = dict(left.get("counts", {}))
+            for key, value in right.get("counts", {}).items():
+                counts[key] = counts.get(key, 0) + value
+            out[name] = json.dumps({**right, "counts": counts}, sort_keys=True)
+        return out
+
+    assert (
+        series.put(
+            _store(other),
+            {"u.json": {"counts": {"red": 2}}},
+            message="b",
+            merge=merge_counts,
+        )
+        == ""
+    )
+    row, why = series.row(_store(work), "u.json")
+    assert why == "" and row is not None
+    assert row.data["counts"] == {"green": 1, "red": 2}
+
+
+def test_fetch_store_mirrors_named_prefixes_and_fetched_snapshot_scopes_them(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    _, work = repos
+    other = _clone(tmp_path, "other", tmp_path / "origin.git")
+    proved = git.Keyed("proved", ("base", "leg"), ci_only=False)
+    assert (
+        proved.series("main", "ubuntu").put(
+            _store(other), {"a": {"ok": True}}, message="m"
+        )
+        == ""
+    )
+    assert (
+        proved.series("main", "macos").put(
+            _store(other), {"b": {"ok": True}}, message="m"
+        )
+        == ""
+    )
+    assert (
+        proved.series("feat", "ubuntu").put(
+            _store(other), {"c": {"ok": True}}, message="f"
+        )
+        == ""
+    )
+    metrics = git.Series("metrics", ci_only=False)
+    assert metrics.put(_store(other), {"r1": {"ok": True}}, message="r") == ""
+
+    fetched = git.fetch_store(
+        _store(work), series=("metrics",), prefixes=("proved/main/",)
+    )
+    assert fetched.why == ""
+    assert fetched.held == 3
+    with git.fetched_snapshot(_store(work)):
+        # Mirrored single series and mirrored family prefix both read offline.
+        assert metrics.rows(_store(work)).rows[0].name == "r1"
+        keys = proved.listed(_store(work), "main")
+        assert keys == [("main", "macos"), ("main", "ubuntu")]
+        assert proved.series("main", "ubuntu").rows(_store(work)).rows[0].name == "a"
+        # Missing key inside the mirrored prefix reads as absence, not failure.
+        missing = proved.series("main", "windows").rows(_store(work))
+        assert not missing.failed and missing.rows == ()
+        # Unmirrored branch key outside the prefix fails naming the scope.
+        outside = proved.series("feat", "ubuntu").rows(_store(work))
+        assert outside.failed and "proved/main/*" in outside.reason
+        # Listing the whole unmirrored family returns None rather than partial keys.
+        assert proved.listed(_store(work)) is None
+
+    # A stale prefix stamp with non-list prefixes is ignored cleanly.
+    assert (
+        git.FETCHED.put(
+            _store(work),
+            {"origin": {"refs": 1, "series": ["metrics"], "prefixes": "bad"}},
+            message="bad",
+        )
+        == ""
+    )
+    with git.fetched_snapshot(_store(work)):
+        assert proved.series("main", "ubuntu").rows(_store(work)).failed
