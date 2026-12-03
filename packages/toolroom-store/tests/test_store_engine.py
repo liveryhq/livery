@@ -1587,3 +1587,134 @@ def test_a_stage_without_exclusion_keeps_what_the_deployment_would_leave_out(
     whole = tmp_path / "whole"
     members = store.stage("tool", "download", "1.0.0", deployment, whole, exclude=False)
     assert "README" in members and (whole / "README").read_text() == "r"
+
+
+def test_windows_npm_graph_wraps_cmd_launchers_instead_of_linking_posix_shims(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expose npm `.cmd` wrappers via `.cmd` launchers on Windows.
+
+    On Windows, `npm ci` writes extensionless POSIX shims beside `.cmd`
+    and `.ps1` wrappers in `node_modules/.bin`. Linking the POSIX shim
+    leaves the command invisible to `PATHEXT`, and symlinking the `.cmd`
+    wrapper breaks `%~dp0` inside it, so `bin` holds a `.cmd` launcher
+    invoking the `.cmd` wrapper by absolute path.
+    """
+    monkeypatch.setattr(sys, "platform", "win32")
+    graph = tmp_path / "basedpyright.json"
+    graph.write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
+    node = _node(home)
+
+    # Refusal first: declared command has neither `.cmd` nor bare file.
+    def install_missing(argv: list[str], env: dict[str, str], where: Path) -> int:
+        made = where / "node_modules" / ".bin"
+        made.mkdir(parents=True, exist_ok=True)
+        (made / "other.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        manifest = where / "node_modules" / "cspell" / "package.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text('{"bin": {"cspell": "index.js"}}', encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer_in", install_missing)
+    with pytest.raises(StoreError, match=r"declares cspell, which the install did"):
+        store_of(home).ensure(
+            _npm("cspell", "1.0.0"), "1.0.0", runtime=node, graph=graph
+        )
+    assert not (home.npm / "tools" / "cspell@1.0.0").exists()
+
+    # Manifest names bare commands; only the package's `.cmd` wrappers reach `bin`.
+    def install_manifest(argv: list[str], env: dict[str, str], where: Path) -> int:
+        made = where / "node_modules" / ".bin"
+        made.mkdir(parents=True, exist_ok=True)
+        for cmd in ("basedpyright", "pyright", "dep-only"):
+            (made / cmd).write_text("#!/bin/sh\n", encoding="utf-8")
+            (made / f"{cmd}.cmd").write_text("@echo off\r\n", encoding="utf-8")
+            (made / f"{cmd}.ps1").write_text("# ps1\n", encoding="utf-8")
+        manifest = where / "node_modules" / "basedpyright" / "package.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            '{"bin": {"basedpyright": "index.js", "pyright": "pyright.js"}}',
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer_in", install_manifest)
+    ensured = store_of(home).ensure(
+        _npm("basedpyright", "1.0.0"), "1.0.0", runtime=node, graph=graph
+    )
+    assert ensured.deployment.entry_points == (
+        "bin/basedpyright.cmd",
+        "bin/pyright.cmd",
+    )
+    launcher = ensured.tool_dir / "bin" / "basedpyright.cmd"
+    assert not launcher.is_symlink()
+    target = ensured.tool_dir / "node_modules" / ".bin" / "basedpyright.cmd"
+    assert launcher.read_text(encoding="utf-8") == f'@echo off\n"{target}" %*\n'
+
+    # Unreadable manifest falls back to `.cmd` files in `.bin`, skipping shims.
+    def install_fallback_cmd(argv: list[str], env: dict[str, str], where: Path) -> int:
+        made = where / "node_modules" / ".bin"
+        made.mkdir(parents=True, exist_ok=True)
+        (made / "tool").write_text("#!/bin/sh\n", encoding="utf-8")
+        (made / "tool.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        (made / "tool.ps1").write_text("# ps1\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer_in", install_fallback_cmd)
+    fallback = store_of(home).ensure(
+        _npm("fallback", "1.0.0"), "1.0.0", runtime=node, graph=graph
+    )
+    assert fallback.deployment.entry_points == ("bin/tool.cmd",)
+
+    # Fallback with no `.cmd` wrappers links the bare executable as before.
+    def install_fallback_exe(argv: list[str], env: dict[str, str], where: Path) -> int:
+        made = where / "node_modules" / ".bin"
+        made.mkdir(parents=True, exist_ok=True)
+        (made / "plain.exe").write_text("exe", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer_in", install_fallback_exe)
+    plain = store_of(home).ensure(
+        _npm("plain", "1.0.0"), "1.0.0", runtime=node, graph=graph
+    )
+    assert plain.deployment.entry_points == ("bin/plain.exe",)
+
+
+def test_windows_pypi_graph_copies_exe_console_scripts(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copy `<script>.exe` from `Scripts/` when console script names omit `.exe`.
+
+    `importlib.metadata` reports bare `console_scripts` names (`py.test`,
+    `pytest`) on Windows while `uv pip install` writes `<name>.exe`
+    under `venv/Scripts/`.
+    """
+    monkeypatch.setattr(sys, "platform", "win32")
+    graph = tmp_path / "pytest.txt"
+    graph.write_text("pytest==9.2.0 --hash=sha256:00\n", encoding="utf-8")
+
+    # Refusal when neither `<script>.exe` nor `<script>` exists in Scripts/.
+    monkeypatch.setattr(_engine, "run_installer", lambda argv, env: 0)
+    monkeypatch.setattr(_engine, "read_version", lambda argv: '["missing"]')
+    with pytest.raises(StoreError, match=r"declares missing, which its install did"):
+        store_of(home).ensure(_uv_tool("missing", "1.0.0"), "1.0.0", graph=graph)
+    assert not (home.uv / "tools" / "missing@1.0.0").exists()
+
+    def installing(argv: list[str], env: dict[str, str]) -> int:
+        if argv[1] == "venv":
+            scripts = _engine._venv_bin(Path(argv[-1]))
+            scripts.mkdir(parents=True, exist_ok=True)
+            for exe in ("py.test.exe", "pytest.exe", "python.exe", "ruff.exe"):
+                (scripts / exe).write_text("exe", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer", installing)
+    monkeypatch.setattr(_engine, "read_version", lambda argv: '["py.test", "pytest"]')
+    ensured = store_of(home).ensure(_uv_tool("pytest", "9.2.0"), "9.2.0", graph=graph)
+    assert ensured.deployment.entry_points == ("bin/py.test.exe", "bin/pytest.exe")
+    assert not (ensured.tool_dir / "bin" / "python.exe").exists()
+
+    # A script name that already carries `.exe` still resolves cleanly.
+    monkeypatch.setattr(_engine, "read_version", lambda argv: '["ruff.exe"]')
+    direct = store_of(home).ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph)
+    assert direct.deployment.entry_points == ("bin/ruff.exe",)
