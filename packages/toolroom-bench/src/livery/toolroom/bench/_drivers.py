@@ -211,6 +211,14 @@ class Driver:
     means the tool is its own command and its options hang off `__call__`."""
     help_flag: str = "--help"
     """git's `--help` opens a man page; `-h` is the help text."""
+    probe_flag: str = ""
+    """Flag `verify-host` passes to verify the binary runs cleanly.
+
+    Defaults to `help_flag`. Tools whose help exits non-zero (such as
+    `ninja`, whose `-h`/`--help` prints usage and exits 1) set
+    `--version` here so the binary check still requires exit 0 while
+    surface extraction keeps reading `help_flag`.
+    """
     in_process: bool = False
     """Whether `tools.<attr>` prefers in-process, as `tools.py` builds it."""
 
@@ -698,6 +706,7 @@ DRIVERS: tuple[Driver, ...] = (
     ),
     Driver(
         "ninja",
+        probe_flag="--version",
         url="https://ninja-build.org/",
         provision=Provision(kind="github", repo="ninja-build/ninja"),
     ),
