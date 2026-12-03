@@ -1551,7 +1551,10 @@ def _sharded_contract(root: Path, shards: str) -> None:
 
 
 def _red_leg(
-    fake: FakeForge, monkeypatch: pytest.MonkeyPatch
+    fake: FakeForge,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    name: str = "check (windows-latest, 3.14, 1of2)",
 ) -> tuple[Repository, list[bool]]:
     """A repository with a failed check leg beside its gate job; each rerun asked."""
     from livery.forge import Job
@@ -1568,7 +1571,7 @@ def _red_leg(
         (only,) = fake.repository(OWNER, NAME).checks.jobs(run)
         leg = Job(
             id=only.id + 1,
-            name="check (windows-latest, 3.14, 1of2)",
+            name=name,
             status="completed",
             conclusion="failure",
             started_at="",
@@ -1603,11 +1606,53 @@ def test_rerun_runs_the_whole_run_when_a_check_leg_runs_as_shards(
     )
     rerun_flow(repo, root)
     assert asked == [False]
-    # Each split platform counts once, whichever key splits it.
     assert (
-        "  rerun: every job, since 2 check leg(s) run as shards and a rerun of one"
-        " shard partitions afresh" in capsys.readouterr().out
+        "rerun every job, since a failed check leg runs as shards and a rerun of"
+        " one shard partitions afresh" in capsys.readouterr().out
     )
+
+
+def test_rerun_keeps_failed_only_when_only_an_unsharded_leg_failed(
+    rig: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    pushes: ForgePushes,
+) -> None:
+    # With windows-latest sharded and macos-latest unsharded, a failure on
+    # macos-latest (plus gate) leaves the passing Windows shards untouched:
+    # rerun only the failed jobs.
+    from livery.forge import Job
+
+    fake, root = rig
+    pushes.outcome = "failure"
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    repo = _repo(fake)
+    asked: list[bool] = []
+    real = repo.checks.rerun
+
+    def record(run: int, *, failed_only: bool = True) -> None:
+        asked.append(failed_only)
+        real(run, failed_only=failed_only)
+
+    def unsharded_red(run: int) -> tuple[Job, ...]:
+        (only,) = fake.repository(OWNER, NAME).checks.jobs(run)
+        leg = Job(
+            id=only.id + 1,
+            name="check (macos-latest, 3.14)",
+            status="completed",
+            conclusion="cancelled",
+            started_at="",
+            completed_at="",
+            steps=(),
+        )
+        return (leg, only)
+
+    monkeypatch.setattr(repo.checks, "rerun", record)
+    monkeypatch.setattr(repo.checks, "jobs", unsharded_red)
+    _sharded_contract(root, 'shards = { "windows-latest" = 4 }')
+    rerun_flow(repo, root, settle_interval=0)
+    assert asked == [True]
+    assert "runs as shards" not in capsys.readouterr().out
 
 
 def test_rerun_of_every_job_says_nothing_about_shards(
@@ -1636,11 +1681,11 @@ def test_rerun_keeps_failed_only_on_an_unsharded_contract(
     fake, root = rig
     pushes.outcome = "failure"
     _submit(fake, root, armed=False, follow_to_verdict=False)
-    repo, asked = _red_leg(fake, monkeypatch)
+    repo, asked = _red_leg(fake, monkeypatch, name="check (windows-latest, 3.14)")
     _sharded_contract(root, 'shards = { "windows-latest" = 1 }')
     rerun_flow(repo, root)
     assert asked == [True]
-    assert "run as shards" not in capsys.readouterr().out
+    assert "runs as shards" not in capsys.readouterr().out
 
 
 def test_rerun_leaves_a_release_wave_to_the_train_off_main(
@@ -3444,6 +3489,89 @@ def test_ci_logs_surfaces_annotations_and_failure_reason_across_forges(
     degraded_out = capsys.readouterr().out
     assert "FAILED tests/test_a.py::test_b" in degraded_out
     assert "annotations:" not in degraded_out
+
+
+def test_status_and_ci_verbs_target_another_pr_by_number(
+    rig: tuple[FakeForge, Path],
+    capsys: pytest.CaptureFixture[str],
+    pushes: ForgePushes,
+) -> None:
+    from livery.workshop._ci_tasks import (
+        _sharded_failure,
+        _target_pr,
+        logs_flow,
+        runs_status_flow,
+    )
+    from livery.workshop._verdict import EXIT_CLOSED, follow_pull_request
+
+    fake, root = rig
+    pushes.outcome = "failure"
+    _submit(fake, root, armed=False, follow_to_verdict=False)
+    repo = _repo(fake)
+    first_pr = repo.pr.find_by_head(git.current_branch(root))
+    assert first_pr is not None
+
+    # Switch to an unrelated branch (main) so HEAD is NOT the PR's branch.
+    _git(root, "checkout", "main")
+    target = _target_pr(repo, root, f"#{first_pr.number}", allow_closed=True)
+    assert target is not None and target.number == first_pr.number
+    assert _target_pr(repo, root, "") is None
+
+    # status, ci.status, and ci.logs inspect PR #1 from main.
+    assert status_flow(repo, root, pr=target) == EXIT_CI_FAILED
+    assert "ci-failed" in capsys.readouterr().out
+
+    assert runs_status_flow(repo, root, pr=target) == EXIT_CI_FAILED
+    out = capsys.readouterr().out
+    assert f"PR #{first_pr.number}" in out
+
+    logs_flow(repo, root, pr=target)
+    assert "ci.yml / gate: failure" in capsys.readouterr().out
+
+    # ci.rerun targets PR #1 from main and re-queues its run.
+    rerun_flow(repo, root, settle_interval=0, pr=target)
+    assert "re-running ci.yml" in capsys.readouterr().out
+
+    # ci.cancel targets PR #1 from main and cancels its queued run.
+    cancel_flow(repo, root, pr=target)
+    assert "cancelled ci.yml" in capsys.readouterr().out
+    cancel_flow(repo, root, pr=target)
+    assert f"nothing running for PR #{first_pr.number}" in capsys.readouterr().out
+
+    # Mutually exclusive PR + --point fails cleanly.
+    with pytest.raises(Failed, match="not both"):
+        runs_status_flow(repo, root, point="nightly", pr=target)
+    with pytest.raises(Failed, match="not both"):
+        logs_flow(repo, root, point="nightly", pr=target)
+
+    # Closed PR is inspectable via status_flow (allow_closed=True),
+    # and follow_pull_request with pr_number tracks it from another branch.
+    repo.pr.close(first_pr.number)
+    closed = _target_pr(repo, root, str(first_pr.number), allow_closed=True)
+    assert closed is not None
+    assert status_flow(repo, root, pr=closed) == EXIT_CLOSED
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as ended:
+        follow_pull_request(
+            repo,
+            closed.head_branch,
+            root,
+            pr_number=closed.number,
+            interval=0,
+            timeout=5,
+        )
+    assert ended.value.code == EXIT_CLOSED
+    assert f"PR #{closed.number} is closed" in capsys.readouterr().out
+
+    # _sharded_failure covers bare GitLab "check", platform match, and non-shard jobs.
+    assert _sharded_failure(["check"], ["check-windows-latest-3.14"])
+    assert _sharded_failure(
+        ["check (windows-latest, 3.14)"], ["check-windows-latest-3.14"]
+    )
+    assert not _sharded_failure(
+        ["check (macos-latest, 3.14)", "gate"], ["check-windows-latest-3.14"]
+    )
+    assert not _sharded_failure(["docs"], [])
 
 
 def test_job_watch_falls_back_to_annotations_and_failure_reason_when_log_missing(
