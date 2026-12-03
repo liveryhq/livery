@@ -1530,7 +1530,9 @@ def _launcher(target: Path, link: Path) -> None:
     """A small script at *link* that runs *target* with the arguments it got."""
     if sys.platform == "win32":
         script = link.with_suffix(".cmd")
-        script.write_text(f'@echo off\r\n"{target}" %*\r\n', encoding="utf-8")
+        script.write_text(
+            f'@echo off\n"{target}" %*\n', encoding="utf-8", newline="\r\n"
+        )
         return
     link.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n', encoding="utf-8")
     link.chmod(link.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
