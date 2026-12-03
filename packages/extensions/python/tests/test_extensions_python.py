@@ -1276,3 +1276,48 @@ def test_an_entry_module_serves_what_the_defining_module_holds_at_each_read(
     assert python_module.run_isolated_test is tested
     monkeypatch.undo()
     assert python_module.run_isolated_test is _backend.run_isolated_test
+
+
+def test_run_test_delegates_to_item_runner_in_ci_and_reports_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In CI without filter flags, run_test calls python.test.item-runner."""
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    assert _backend._wants_single_session(("-k", "foo"))
+    assert _backend._wants_single_session(("-m=slow",))
+    assert not _backend._wants_single_session(("--as-livery", "-n", "0"))
+    assert _backend._is_serial_args(("-n0",))
+    assert _backend._is_serial_args(("-n", "0"))
+    assert not _backend._is_serial_args(("-n", "auto"))
+
+    member = tmp_path / "packages" / "core"
+    (member / "tests").mkdir(parents=True)
+    package = Package(
+        directory=member,
+        path="packages/core",
+        name="livery-core",
+        depends=(),
+        extensions=("python",),
+    )
+    seen: list[dict[str, object]] = []
+    results: list[list[str]] = [[], ["packages/core/tests/test_bad.py (exit 1)"]]
+
+    def _fake_item_runner(*args: str, **kwargs: object) -> list[str]:
+        seen.append({"args": args, **kwargs})
+        return results.pop(0)
+
+    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr("livery.workshop.answer", lambda root, query: _fake_item_runner)
+
+    # Passing item run completes cleanly.
+    _backend.run_test("-n", "0", packages=(package,), root=tmp_path, measured=False)
+    assert len(seen) == 1 and seen[0]["serial"] is True
+
+    # Failing item run calls fail() naming the failed item(s).
+    with pytest.raises(Failed, match="pytest failed in 1 item"):
+        _backend.run_test(packages=(package,), root=tmp_path, measured=False)

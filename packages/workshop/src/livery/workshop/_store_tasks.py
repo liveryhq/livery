@@ -118,6 +118,7 @@ def show_flow(
     key: str = "",
     row: str = "",
     run: str = "",
+    item: str = "",
     differences: bool = False,
     limit: int = 0,
     as_json: bool = False,
@@ -126,8 +127,8 @@ def show_flow(
 
     Refuses an unknown name (naming the known ones), a negative
     *limit*, combining *row* and *limit*, a family without its key
-    (listing the keys it holds, unless *run* or *differences* inspects
-    the ``proved`` family), a key of the wrong shape, an unknown
+    (listing the keys it holds, unless *run*, *item* or *differences*
+    inspects the ``proved`` family), a key of the wrong shape, an unknown
     or ambiguous *row*, and a series the store cannot read (with the
     store's reason). Local series read directly from the checkout's git
     directory; remote series go through one listing of the remote
@@ -138,31 +139,109 @@ def show_flow(
     if row and limit:
         fail("cannot combine --row and --limit")
     declared = _declared(root)
-    item = next((each for each in declared if each.name == name), None)
-    if item is None:
+    series_decl = next((each for each in declared if each.name == name), None)
+    if series_decl is None:
         fail(
             f"no series named {name!r}; the series are"
             f" {', '.join(each.name for each in declared)}"
         )
     if run and name != "proved":
         fail("--run applies only to the proved family")
+    if item and name != "proved":
+        fail("--item applies only to the proved family")
     if differences and name != "proved":
         fail("--differences applies only to the proved family")
-    if differences and (key or row or run):
-        fail("cannot combine --differences with --key, --row, or --run")
+    if differences and (key or row or run or item):
+        fail("cannot combine --differences with --key, --row, --run, or --item")
+    if item and (key or row or run):
+        fail("cannot combine --item with --key, --row, or --run")
     if differences:
         from livery.workshop._proved import SHADOW_DIFFS
 
         with git.remote_snapshot(state_store(root), fetch=(SHADOW_DIFFS.name,)):
             return _show_proved_differences(root, limit=limit, as_json=as_json)
-    if item.local:
+    if item:
+        with git.remote_snapshot(state_store(root), fetch=(name,)):
+            return _show_proved_item(root, item, limit=limit, as_json=as_json)
+    if series_decl.local:
         return _show_item(
-            root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
+            root,
+            series_decl,
+            key=key,
+            row=row,
+            run=run,
+            limit=limit,
+            as_json=as_json,
         )
     with git.remote_snapshot(state_store(root), fetch=(name,)):
         return _show_item(
-            root, item, key=key, row=row, run=run, limit=limit, as_json=as_json
+            root,
+            series_decl,
+            key=key,
+            row=row,
+            run=run,
+            limit=limit,
+            as_json=as_json,
         )
+
+
+def _show_proved_item(
+    root: Path, item_path: str, *, limit: int, as_json: bool
+) -> list[str]:
+    """Format recorded reads for one test *item_path* across proved refs."""
+    from livery.workshop._proved import item_read_details
+
+    matched, why = item_read_details(root, item_path)
+    if why:
+        fail(why)
+    selected = matched[:limit] if limit else matched
+    if as_json:
+        payload = [
+            {
+                "base": base,
+                "leg": leg,
+                "platform": unit_row.platform.to_dict(),
+                "reads": decoded.to_dict() if decoded is not None else None,
+                "step": unit_row.step,
+                "target": unit_row.target,
+                "unit": unit_row.unit,
+                **entry.to_dict(),
+            }
+            for base, leg, unit_row, entry, decoded in selected
+        ]
+        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    if not selected:
+        return [f"  proved: no rows for item {item_path}"]
+    lines = [f"  proved (item {item_path}): {len(selected)} record(s)"]
+    for base, leg, unit_row, entry, decoded in selected:
+        flaky = " [flaky]" if entry.flaky else ""
+        lines.append(
+            f"  {unit_row.unit}  [{base}/{leg}]  {entry.verdict}{flaky}"
+            f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
+        )
+        if decoded is None:
+            lines.append("    reads: (none recorded)")
+            continue
+        if decoded.unrecorded:
+            lines.append("    unrecorded: child lost observer hook")
+        lines.append(f"    files ({len(decoded.files)}):")
+        for path in sorted(decoded.files):
+            lines.append(f"      {path}")
+        if decoded.absent:
+            lines.append(f"    absent ({len(decoded.absent)}):")
+            for path in decoded.absent:
+                lines.append(f"      {path}")
+        if decoded.dirs:
+            lines.append(f"    dirs ({len(decoded.dirs)}):")
+            for path in sorted(decoded.dirs):
+                lines.append(f"      {path}")
+        if decoded.dists:
+            lines.append(f"    dists ({len(decoded.dists)}):")
+            for dist, ver in sorted(decoded.dists.items()):
+                lines.append(f"      {dist}=={ver}")
+        if decoded.native_tools:
+            lines.append(f"    native-tools: {', '.join(decoded.native_tools)}")
+    return lines
 
 
 def _show_proved_differences(root: Path, *, limit: int, as_json: bool) -> list[str]:
@@ -318,6 +397,7 @@ def store_show(
     key: Annotated[str, doc("a family's key, its parts comma-separated")] = "",
     row: Annotated[str, doc("one row by name or unique prefix, printed in full")] = "",
     run: Annotated[str, doc("filter proved rows to one forge run id")] = "",
+    item: Annotated[str, doc("show recorded reads for one proved test item path")] = "",
     differences: Annotated[
         bool, doc("list shadow comparison differences for the proved family")
     ] = False,
@@ -330,6 +410,7 @@ def store_show(
     line with containers by size; ``--row`` prints one row in full as
     JSON (by exact name or unique prefix, as the ``diagnostics:`` line
     names it), ``--run`` lists every row written by one run in the
+    ``proved`` family, ``--item`` lists what one test item read in the
     ``proved`` family, ``--differences`` lists shadow comparison
     disagreements recorded for the ``proved`` family, ``--limit`` caps
     how many newest rows print, and ``--json`` prints every selected
@@ -342,6 +423,7 @@ def store_show(
         key=key,
         row=row,
         run=run,
+        item=item,
         differences=differences,
         limit=limit,
         as_json=json,

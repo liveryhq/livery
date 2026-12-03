@@ -43,6 +43,13 @@ combine = "nearest"
 level = "workspace"
 combine = "nearest"
 
+# Optional per-item runner for CI check legs: when answered by a listed
+# test extension, CI runs each test file in its own observed process
+# instead of one pooled pytest invocation.
+[queries."python.test.item-runner"]
+level = "workspace"
+combine = "nearest"
+
 [queries."python.examples.runner"]
 level = "workspace"
 combine = "nearest"

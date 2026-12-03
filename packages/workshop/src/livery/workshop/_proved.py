@@ -145,6 +145,150 @@ def current_platform(
     return Platform(os=os_name, image=image, python=py)
 
 
+#: Blob directory holding deduplicated per-item read-sets on a proved ref.
+READS_PREFIX = "reads/"
+
+
+@dataclass(frozen=True)
+class ItemReadSet:
+    """What one test item read while executing, language-agnostic.
+
+    Attributes:
+        files: Repository-relative paths opened or imported, mapped to their
+            SHA-256 hex digest at observation time.
+        absent: Sorted repository-relative paths opened or checked that did
+            not exist at observation time; creating one invalidates the item.
+        dirs: Repository-relative directories listed during execution, mapped
+            to the SHA-256 digest of their sorted direct child names.
+        dists: Third-party distributions imported during execution, mapped to
+            their installed version string.
+        native_tools: Sorted basenames of non-Python executables spawned
+            while the item ran.
+        unrecorded: ``True`` when a child process lost the observer hook, so
+            the recorded reads cannot prove the item on their own.
+    """
+
+    files: Mapping[str, str]
+    absent: tuple[str, ...] = ()
+    dirs: Mapping[str, str] = field(default_factory=dict)
+    dists: Mapping[str, str] = field(default_factory=dict)
+    native_tools: tuple[str, ...] = ()
+    unrecorded: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a canonical JSON-compatible dictionary."""
+        return {
+            "absent": sorted(self.absent),
+            "dirs": dict(sorted(self.dirs.items())),
+            "dists": dict(sorted(self.dists.items())),
+            "files": dict(sorted(self.files.items())),
+            "native-tools": sorted(self.native_tools),
+            "unrecorded": self.unrecorded,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ItemReadSet:
+        """Deserialize from a ``reads/<digest>.json`` blob payload."""
+        raw_files = data.get("files")
+        raw_dirs = data.get("dirs")
+        raw_dists = data.get("dists")
+        raw_absent = data.get("absent")
+        raw_tools = data.get("native-tools")
+        return cls(
+            files={str(k): str(v) for k, v in raw_files.items()}
+            if isinstance(raw_files, Mapping)
+            else {},
+            absent=tuple(sorted(str(item) for item in raw_absent))
+            if isinstance(raw_absent, list)
+            else (),
+            dirs={str(k): str(v) for k, v in raw_dirs.items()}
+            if isinstance(raw_dirs, Mapping)
+            else {},
+            dists={str(k): str(v) for k, v in raw_dists.items()}
+            if isinstance(raw_dists, Mapping)
+            else {},
+            native_tools=tuple(sorted(str(item) for item in raw_tools))
+            if isinstance(raw_tools, list)
+            else (),
+            unrecorded=bool(data.get("unrecorded", False)),
+        )
+
+    def fingerprint(self) -> str:
+        """Deterministic SHA-256 hex digest of this read-set."""
+        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def read_set_blob_name(digest: str) -> str:
+    """Content-addressed blob path on a proved ref for read-set *digest*."""
+    return f"{READS_PREFIX}{digest}.json"
+
+
+def dir_listing_digest(root: Path, relative: str) -> str:
+    """SHA-256 of sorted direct entry names under ``root / relative``."""
+    target = root if relative in ("", ".") else root / relative
+    if not target.is_dir():
+        return "missing"
+    try:
+        names = sorted(
+            entry.name
+            for entry in target.iterdir()
+            if entry.name
+            not in (".git", ".workshop", ".venv", "__pycache__", ".pytest_cache")
+        )
+    except OSError:
+        return "unreadable"
+    return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+
+
+def item_read_set_matches(
+    read_set: ItemReadSet,
+    root: Path,
+    *,
+    installed_dists: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Whether *read_set* still matches *root* on disk, and the first mismatch.
+
+    Refuses an ``unrecorded`` read-set first, then checks opened files,
+    absent paths (a created file invalidates the item), listed
+    directories (an added or removed entry invalidates the item), and
+    imported third-party distributions.
+    """
+    if read_set.unrecorded:
+        return False, "unrecorded (child lost observer hook)"
+    for path, expected in sorted(read_set.files.items()):
+        if _file_digest(root, path) != expected:
+            return False, path
+    for path in sorted(read_set.absent):
+        if (root / path).exists():
+            return False, path
+    for dir_path, expected in sorted(read_set.dirs.items()):
+        if dir_listing_digest(root, dir_path) != expected:
+            return False, dir_path
+    if read_set.dists:
+        versions = (
+            installed_dists
+            if installed_dists is not None
+            else _installed_distributions()
+        )
+        for dist, expected in sorted(read_set.dists.items()):
+            if versions.get(dist, "") != expected:
+                return False, f"dist:{dist}"
+    return True, ""
+
+
+def _installed_distributions() -> dict[str, str]:
+    """Installed third-party distribution versions keyed by normalized name."""
+    import importlib.metadata
+
+    out: dict[str, str] = {}
+    for dist in importlib.metadata.distributions():
+        name = dist.name
+        if name:
+            out[name.lower().replace("_", "-")] = dist.version
+    return out
+
+
 @dataclass(frozen=True)
 class ReadSetEntry:
     """One fingerprint's verdict history on a unit row.
@@ -170,6 +314,7 @@ class ReadSetEntry:
     attempt: str = ""
     trigger: str = ""
     when: str = ""
+    read_set: str = ""
 
     @property
     def flaky(self) -> bool:
@@ -178,7 +323,7 @@ class ReadSetEntry:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
-        return {
+        out: dict[str, Any] = {
             "attempt": self.attempt,
             "branch": self.branch,
             "counts": {v: self.counts.get(v, 0) for v in VERDICTS},
@@ -189,6 +334,9 @@ class ReadSetEntry:
             "verdict": self.verdict,
             "when": self.when,
         }
+        if self.read_set:
+            out["read-set"] = self.read_set
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ReadSetEntry:
@@ -208,6 +356,7 @@ class ReadSetEntry:
             attempt=str(data.get("attempt", "")),
             trigger=str(data.get("trigger", "")),
             when=str(data.get("when", "")),
+            read_set=str(data.get("read-set", "")),
         )
 
 
@@ -301,6 +450,7 @@ class Observation:
     attempt: str = ""
     trigger: str = ""
     when: str = ""
+    read_set: ItemReadSet | None = None
 
     def __post_init__(self) -> None:
         if self.verdict not in VERDICTS:
@@ -353,6 +503,7 @@ FAMILY: git.Keyed = git.Keyed(
     schema=SCHEMA,
     current=current_keys,
     linger=timedelta(days=1),
+    blobs=READS_PREFIX,
 )
 
 #: The local desk series: rows written locally on a machine, never pushed.
@@ -362,6 +513,7 @@ LOCAL: git.Series = git.Series(
     ci_only=False,
     local=True,
     schema=SCHEMA,
+    blobs=READS_PREFIX,
 )
 
 #: Shadow comparison series: one compact row per CI leg recording where the
@@ -430,6 +582,7 @@ def _merge_entries(
             attempt=newer.attempt,
             trigger=newer.trigger,
             when=newer.when,
+            read_set=newer.read_set or existing.read_set,
         )
     ordered = sorted(
         by_fp.values(),
@@ -454,7 +607,7 @@ def merge_unit_files(
     """
     merged = dict(existing)
     for name, raw_new in incoming.items():
-        if name not in merged:
+        if name.startswith(READS_PREFIX) or name not in merged:
             merged[name] = raw_new
             continue
         try:
@@ -504,6 +657,7 @@ def _rows_from_observations(
             attempt=obs.attempt,
             trigger=obs.trigger,
             when=when,
+            read_set=obs.read_set.fingerprint() if obs.read_set is not None else "",
         )
         held = grouped.get(fname)
         if held is None:
@@ -543,6 +697,13 @@ def write_observations(
     target_store = state_store(root) if store is None else store
     series = LOCAL if local else FAMILY.series(base, leg)
     rows = _rows_from_observations(observations, keep=keep)
+    blobs: dict[str, str] = {}
+    for obs in observations:
+        if obs.read_set is not None:
+            digest = obs.read_set.fingerprint()
+            blobs[read_set_blob_name(digest)] = json.dumps(
+                obs.read_set.to_dict(), sort_keys=True
+            )
 
     def _merge(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
         return merge_unit_files(existing, incoming, keep=keep)
@@ -551,8 +712,118 @@ def write_observations(
         target_store,
         rows,
         message=f"proved: {len(rows)} unit(s)",
+        blobs=blobs or None,
         merge=_merge,
     )
+
+
+def record_item_observations(
+    root: Path,
+    step: str,
+    results: Sequence[tuple[str, str, ItemReadSet]],
+    *,
+    local: bool = False,
+    store: git.StateStore | None = None,
+) -> str:
+    """Write per-item verdicts and read-sets for *step* to the proved store.
+
+    *results* is a sequence of ``(item_path, verdict, read_set)`` tuples.
+    Inside CI writes to ``proved/<base>/<leg>``; when *local* is true
+    writes to ``proved-local``. Outside CI with ``local=False``, writes
+    nothing and returns ``""``.
+    """
+    if not results:
+        return ""
+    from livery.workshop._ci_context import POINT_VARIABLE, run_context
+
+    run = run_context()
+    if run is None and not local:
+        return ""
+    plat = current_platform(run.leg if run is not None else "")
+    branch = (
+        (run.head_ref or run.ref.removeprefix("refs/heads/")) if run is not None else ""
+    )
+    trigger = os.environ.get(POINT_VARIABLE, "gate")
+    observations = [
+        Observation(
+            step=step,
+            target=item,
+            verdict=verdict,
+            fingerprint=read_set.fingerprint(),
+            platform=plat,
+            run=run.run_id if run is not None else "",
+            sha=run.head_sha if run is not None else "",
+            branch=branch,
+            attempt=run.attempt if run is not None else "",
+            trigger=trigger,
+            read_set=read_set,
+        )
+        for item, verdict, read_set in results
+    ]
+    if local or run is None:
+        return write_observations(root, observations, local=True, store=store)
+    return write_observations(
+        root,
+        observations,
+        base=leg_base(run),
+        leg=leg_key(run),
+        store=store,
+    )
+
+
+def item_read_details(
+    root: Path,
+    item: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[tuple[tuple[str, str, UnitRow, ReadSetEntry, ItemReadSet | None], ...], str]:
+    """Find proved rows and decoded read-sets for *item* across proved refs.
+
+    Searches remote ``proved/<base>/<leg>`` refs (and local ``proved-local``
+    when remote has none), matching units whose ``target`` equals *item*
+    or whose ``unit`` equals *item*.
+    """
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    normalized = item.replace("\\", "/").lstrip("./")
+    matched: list[tuple[str, str, UnitRow, ReadSetEntry, ItemReadSet | None]] = []
+
+    def _scan_series(base: str, leg: str, series: git.Series) -> str:
+        found = series.rows(target_store)
+        if found.failed:
+            return found.reason
+        for raw in found.rows:
+            unit_row = UnitRow.from_dict(raw.data)
+            if unit_row.target != normalized and unit_row.unit != normalized:
+                continue
+            for entry in unit_row.entries:
+                decoded: ItemReadSet | None = None
+                if entry.read_set:
+                    text, why = series.file(
+                        target_store, read_set_blob_name(entry.read_set)
+                    )
+                    if not why and text is not None:
+                        try:
+                            blob_data = json.loads(text)
+                        except ValueError:
+                            blob_data = None
+                        if isinstance(blob_data, Mapping):
+                            decoded = ItemReadSet.from_dict(blob_data)
+                matched.append((base, leg, unit_row, entry, decoded))
+        return ""
+
+    keys = FAMILY.listed(target_store)
+    if keys is None:
+        return (), "proved: keys could not be listed"
+    for base, leg in keys:
+        why = _scan_series(base, leg, FAMILY.at(base, leg))
+        if why:
+            return (), why
+    if not matched:
+        _scan_series("local", "local", LOCAL)
+    matched.sort(key=lambda rec: (rec[3].when, rec[0], rec[1]), reverse=True)
+    return tuple(matched), ""
 
 
 def read_unit_rows(

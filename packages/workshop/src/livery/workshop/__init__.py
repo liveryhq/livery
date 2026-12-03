@@ -248,6 +248,12 @@ if TYPE_CHECKING:
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
+    from livery.workshop._proved import ItemReadSet as ItemReadSet
+    from livery.workshop._proved import dir_listing_digest as dir_listing_digest
+    from livery.workshop._proved import item_read_set_matches as item_read_set_matches
+    from livery.workshop._proved import (
+        record_item_observations as record_item_observations,
+    )
     from livery.workshop._provenance import generated_header as generated_header
     from livery.workshop._publish import discover_release as discover_release
     from livery.workshop._pythons import python_matrix as python_matrix
@@ -340,6 +346,7 @@ __all__ = [
     "Category",
     "Changes",
     "Edge",
+    "ItemReadSet",
     "LegScope",
     "Neighbours",
     "Package",
@@ -367,6 +374,7 @@ __all__ = [
     "ci_changes",
     "ci_run",
     "contributions_for",
+    "dir_listing_digest",
     "discover_packages",
     "discover_release",
     "extension_names",
@@ -380,6 +388,7 @@ __all__ = [
     "guidance",
     "holds_runtime_language",
     "is_example",
+    "item_read_set_matches",
     "leave_leg_file",
     "leave_section",
     "leave_shard",
@@ -397,6 +406,7 @@ __all__ = [
     "read_contract",
     "read_durations",
     "read_shard",
+    "record_item_observations",
     "registry",
     "release_notes",
     "release_tag",
@@ -472,6 +482,10 @@ _EXPORTS: dict[str, str] = {
     "check_shards": "livery.workshop._points",
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
+    "ItemReadSet": "livery.workshop._proved",
+    "dir_listing_digest": "livery.workshop._proved",
+    "item_read_set_matches": "livery.workshop._proved",
+    "record_item_observations": "livery.workshop._proved",
     "Shard": "livery.workshop._shard",
     "ShardMarker": "livery.workshop._shard",
     "checkout_time": "livery.workshop._shard",

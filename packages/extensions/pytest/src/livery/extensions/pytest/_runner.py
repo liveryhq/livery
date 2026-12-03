@@ -1,0 +1,393 @@
+"""Per-item pytest process runner with read-set recording (Phase C2).
+
+Runs each test file in its own pytest process, starting files with no
+recorded duration first and then the longest files first so the tail
+stays short. Each process runs under the ``.pth`` observer hook
+([livery.extensions.pytest._observer][]), and collected items write their
+verdicts and recorded read-sets to the workshop's proved record. An item
+that collects no tests (pytest exit code 5) writes no row and is not a
+failure.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
+from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
+from livery.extensions.pytest._observer import (
+    OBSERVER_VARIABLE,
+    collect_raw_reads,
+    ensure_pth,
+)
+from livery.workshop import (
+    SPEED_FILE_VARIABLE,
+    ItemReadSet,
+    checkout_time,
+    ci_run,
+    read_durations,
+    record_item_observations,
+)
+
+if TYPE_CHECKING:
+    from livery import git
+
+#: Pytest exit code when no tests were collected for the file at this trigger.
+EXIT_NO_TESTS = 5
+
+#: Pytest flags that take a following argument token when filtering xdist options.
+_XDIST_VALUE_FLAGS: frozenset[str] = frozenset({"-n", "--numprocesses", "--dist"})
+
+
+@dataclass(frozen=True)
+class ItemOutcome:
+    """Result of executing one test item in its own pytest process.
+
+    Attributes:
+        item: Repository-relative POSIX path of the test file.
+        code: Raw pytest exit code.
+        collected: ``False`` when pytest exited with code 5 (0 tests collected).
+        verdict: ``"green"``, ``"red"``, or ``"skipped"`` (when not collected).
+        stdout: Captured standard output.
+        stderr: Captured standard error.
+        read_set: Recorded `ItemReadSet`, or ``None`` when no tests collected.
+        duration: Wall-clock duration in seconds for this item's process.
+    """
+
+    item: str
+    code: int
+    collected: bool
+    verdict: str
+    stdout: str
+    stderr: str
+    read_set: ItemReadSet | None
+    duration: float
+
+
+def order_items(
+    items: Sequence[str], durations: Mapping[str, float]
+) -> tuple[str, ...]:
+    """Order *items* for scheduling: unmeasured first, then longest first.
+
+    A test file with no entry in *durations* starts before every measured
+    file (sorted alphabetically among unmeasured files). Measured files
+    follow in descending duration order, tie-broken alphabetically.
+    """
+    normalized = tuple(
+        dict.fromkeys(item.replace("\\", "/").lstrip("./") for item in items)
+    )
+    unknown = sorted(item for item in normalized if item not in durations)
+    known = sorted(
+        (item for item in normalized if item in durations),
+        key=lambda item: (-float(durations[item]), item),
+    )
+    return (*unknown, *known)
+
+
+def _strip_xdist_args(args: Sequence[str]) -> tuple[str, ...]:
+    """Drop outer xdist flags so each per-item process runs cleanly with ``-n 0``."""
+    out: list[str] = []
+    skip_next = False
+    for word in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if word in _XDIST_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if word.startswith(("-n=", "--numprocesses=", "--dist=")):
+            continue
+        if word.startswith("-n") and len(word) > 2 and word[2:].isdigit():
+            continue
+        out.append(word)
+    return tuple(out)
+
+
+def _merge_speed_files(speed_files: Sequence[Path], target: Path) -> None:
+    """Sum per-item speed JSON files into *target* for `speed_lines`."""
+    totals: dict[str, dict[str, float]] = {}
+    for path in speed_files:
+        if not path.is_file():
+            continue
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(loaded, dict):
+            continue
+        for package, entry in loaded.items():
+            if not isinstance(entry, dict):
+                continue
+            bucket = totals.setdefault(str(package), {"seconds": 0.0, "tests": 0.0})
+            bucket["seconds"] += float(entry.get("seconds", 0.0))
+            bucket["tests"] += float(entry.get("tests", 0))
+    if totals:
+        target.write_text(
+            json.dumps(
+                {
+                    package: {
+                        "seconds": round(data["seconds"], 1),
+                        "tests": int(data["tests"]),
+                    }
+                    for package, data in sorted(totals.items())
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def _run_one_item(
+    root: Path,
+    item: str,
+    item_scratch: Path,
+    *,
+    base_args: tuple[str, ...],
+    base_env: Mapping[str, str],
+    python_exe: str,
+    on_start: Callable[[str], None] | None,
+) -> tuple[ItemOutcome, Path]:
+    """Execute one *item* in an isolated pytest subprocess with observer armed."""
+    item_scratch.mkdir(parents=True, exist_ok=True)
+    obs_out = item_scratch / "obs"
+    obs_out.mkdir(parents=True, exist_ok=True)
+    config_file = item_scratch / "observer.json"
+    config_file.write_text(
+        json.dumps({"item": item, "out": str(obs_out), "root": str(root.resolve())}),
+        encoding="utf-8",
+    )
+    speed_file = item_scratch / "speed.json"
+
+    env = dict(base_env)
+    env[OBSERVER_VARIABLE] = str(config_file)
+    env[GUARD_VARIABLE] = "1"
+    env[SPEED_FILE_VARIABLE] = str(speed_file)
+
+    cmd = [python_exe, "-m", "pytest", *base_args, "-n", "0", item]
+    if on_start is not None:
+        on_start(item)
+    started = time.monotonic()
+    completed = subprocess.run(
+        cmd,
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    elapsed = time.monotonic() - started
+
+    if completed.returncode == EXIT_NO_TESTS:
+        return (
+            ItemOutcome(
+                item=item,
+                code=completed.returncode,
+                collected=False,
+                verdict="skipped",
+                stdout=completed.stdout,
+                stderr=completed.stderr,
+                read_set=None,
+                duration=elapsed,
+            ),
+            speed_file,
+        )
+
+    raw = collect_raw_reads(obs_out, root, item)
+    read_set = ItemReadSet(
+        files=raw.files,
+        absent=raw.absent,
+        dirs=raw.dirs,
+        dists=raw.dists,
+        native_tools=raw.native_tools,
+        unrecorded=raw.unrecorded,
+    )
+    verdict = "green" if completed.returncode == 0 else "red"
+    return (
+        ItemOutcome(
+            item=item,
+            code=completed.returncode,
+            collected=True,
+            verdict=verdict,
+            stdout=completed.stdout,
+            stderr=completed.stderr,
+            read_set=read_set,
+            duration=elapsed,
+        ),
+        speed_file,
+    )
+
+
+def run_items(
+    root: Path,
+    items: Sequence[str],
+    *,
+    pytest_args: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
+    durations: Mapping[str, float] | None = None,
+    max_workers: int | None = None,
+    record: bool = False,
+    local: bool = False,
+    sums_file: Path | None = None,
+    step: str = "test.pytest",
+    store: git.StateStore | None = None,
+    python_exe: str = "",
+    on_start: Callable[[str], None] | None = None,
+) -> tuple[ItemOutcome, ...]:
+    """Run every test file in *items* in its own observed pytest process.
+
+    Starts unmeasured files first, then longest files first. Records
+    collected items' verdicts and read-sets when *record* is true; an
+    item that collected no tests (exit code 5) writes no row.
+    """
+    ordered = order_items(items, durations or {})
+    if not ordered:
+        return ()
+    ensure_pth()
+    cleaned_args = _strip_xdist_args(pytest_args)
+    if GUARD_FLAG not in cleaned_args:
+        cleaned_args = (GUARD_FLAG, *cleaned_args)
+    base_env = dict(os.environ if env is None else env)
+    exe = python_exe or sys.executable
+    workers = (
+        max(1, max_workers)
+        if max_workers is not None
+        else max(1, min(len(ordered), os.cpu_count() or 4))
+    )
+
+    outcomes_by_index: dict[int, ItemOutcome] = {}
+    speed_files: list[Path] = []
+    with tempfile.TemporaryDirectory(prefix="livery-items-") as tmp:
+        tmp_root = Path(tmp)
+        if workers == 1:
+            for idx, item in enumerate(ordered):
+                outcome, speed_file = _run_one_item(
+                    root,
+                    item,
+                    tmp_root / f"item-{idx}",
+                    base_args=cleaned_args,
+                    base_env=base_env,
+                    python_exe=exe,
+                    on_start=on_start,
+                )
+                outcomes_by_index[idx] = outcome
+                speed_files.append(speed_file)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    (
+                        idx,
+                        pool.submit(
+                            _run_one_item,
+                            root,
+                            item,
+                            tmp_root / f"item-{idx}",
+                            base_args=cleaned_args,
+                            base_env=base_env,
+                            python_exe=exe,
+                            on_start=on_start,
+                        ),
+                    )
+                    for idx, item in enumerate(ordered)
+                ]
+                for idx, future in futures:
+                    outcome, speed_file = future.result()
+                    outcomes_by_index[idx] = outcome
+                    speed_files.append(speed_file)
+        if sums_file is not None:
+            _merge_speed_files(speed_files, sums_file)
+
+    outcomes = tuple(outcomes_by_index[i] for i in range(len(ordered)))
+    if record:
+        to_record = [
+            (o.item, o.verdict, o.read_set)
+            for o in outcomes
+            if o.collected and o.read_set is not None
+        ]
+        if to_record:
+            why = record_item_observations(
+                root, step, to_record, local=local, store=store
+            )
+            if why:
+                print(f"  proved (items): {why}")
+            else:
+                unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
+                suffix = f" ({unrec} unrecorded)" if unrec else ""
+                print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
+    return outcomes
+
+
+def _expand_targets(root: Path, targets: Sequence[str]) -> tuple[str, ...]:
+    """Expand test directories in *targets* to sorted repo-relative test files."""
+    found: list[str] = []
+    for raw in targets:
+        rel = raw.replace("\\", "/").lstrip("./")
+        candidate = root / rel
+        if candidate.is_file():
+            found.append(rel)
+        elif candidate.is_dir():
+            for path in sorted(candidate.rglob("*.py")):
+                if path.is_file() and (
+                    path.name.startswith("test_") or path.name.endswith("_test.py")
+                ):
+                    found.append(path.relative_to(root).as_posix())
+    return tuple(dict.fromkeys(found))
+
+
+def item_runner(root: Path) -> Callable[..., list[str]]:
+    """Answer ``python.test.item-runner`` with `ci_item_runner`."""
+    del root
+    return ci_item_runner
+
+
+def ci_item_runner(
+    *pytest_args: str,
+    dirs: tuple[str, ...],
+    root: Path,
+    env: Mapping[str, str],
+    serial: bool = False,
+    sums_file: Path | None = None,
+) -> list[str]:
+    """Answer ``python.test.item-runner``: run CI test items one process per file.
+
+    Returns a list of failure descriptions (empty when every item passed or
+    collected no tests). Prints captured output for every red item so CI
+    logs carry the full failure trace.
+    """
+    items = _expand_targets(root, dirs)
+    if not items:
+        return []
+    run = ci_run()
+    durations: dict[str, float] = {}
+    if run is not None and run.leg:
+        loaded, _head, _rows, _why = read_durations(
+            root, run.leg, before=checkout_time(root)
+        )
+        durations = dict(loaded)
+    outcomes = run_items(
+        root,
+        items,
+        pytest_args=pytest_args,
+        env=env,
+        durations=durations,
+        max_workers=1 if serial else None,
+        record=run is not None,
+        sums_file=sums_file,
+    )
+    failures: list[str] = []
+    for outcome in outcomes:
+        if outcome.verdict == "red":
+            if outcome.stdout:
+                print(outcome.stdout, end="")
+            if outcome.stderr:
+                print(outcome.stderr, end="")
+            failures.append(f"{outcome.item} (exit {outcome.code})")
+    return failures
