@@ -1200,6 +1200,38 @@ def ci_logs(
     )
 
 
+@ci.task(name="due")
+def ci_due(
+    *,
+    point: Annotated[str, doc("the scheduled point to check: e.g. nightly")],
+    only: Annotated[
+        str, doc("comma-separated tasks to consider; dispatch input when absent")
+    ] = "",
+    output: Annotated[
+        str, doc("file to append <job>=true|false lines to, such as $GITHUB_OUTPUT")
+    ] = "",
+) -> None:
+    """Decide which jobs of a scheduled point are due to run now.
+
+    Called by a scheduled workflow's first job so jobs whose tasks are off
+    their cadence or whose ``if-changed`` head has not moved since the last
+    verdict never boot a runner. A dispatch by hand runs regardless.
+    """
+    from livery.workshop._ci_context import dispatch_inputs
+    from livery.workshop._points import ONLY, due_jobs
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    resolved_only = only or dispatch_inputs((ONLY,)).get(ONLY, "")
+    due_jobs(
+        root,
+        point,
+        only=resolved_only,
+        output=Path(output) if output else None,
+    )
+
+
 @ci.task(name="run")
 def ci_run(
     *,

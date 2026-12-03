@@ -85,23 +85,23 @@ def test_an_empty_selection_is_green_beyond_the_default_points_only(
     pytester.makepyfile("def test_default():\n    pass\n")
     result = pytester.runpytest("-p", "no:cacheprovider", "-k", "nothing_matches")
     assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
-    # The nightly with no test declaring it: nothing to run, green.
-    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "nightly")
+    # Release with no test declaring it: nothing to run, green.
+    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "release")
     assert result.ret == pytest.ExitCode.OK
     result.stdout.fnmatch_lines(
-        ["*no test declares the nightly point: nothing to run there, green*"]
+        ["*no test declares the release point: nothing to run there, green*"]
     )
     # A test that does declare it runs, and a failure there is red.
     pytester.makepyfile(
         """
         import pytest
 
-        @pytest.mark.only_at("nightly")
-        def test_nightly():
+        @pytest.mark.only_at("release")
+        def test_release():
             assert False
         """
     )
-    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "nightly")
+    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "release")
     assert result.ret == pytest.ExitCode.TESTS_FAILED
 
 
@@ -112,7 +112,12 @@ def test_an_empty_selection_is_green_beyond_the_default_points_only(
         ("merge", {"test_default", "test_gate_and_nightly"}),
         (
             "nightly",
-            {"test_nightly_only", "test_gate_and_nightly", "test_release_or_nightly"},
+            {
+                "test_default",
+                "test_nightly_only",
+                "test_gate_and_nightly",
+                "test_release_or_nightly",
+            },
         ),
         ("release", {"test_release_or_nightly"}),
     ],
@@ -149,7 +154,7 @@ def test_the_option_wins_over_the_environment_and_gate_is_the_default(
         "--workshop-point",
         "nightly",
     )
-    result.assert_outcomes(passed=3, deselected=1)
+    result.assert_outcomes(passed=4, deselected=0)
 
 
 def test_the_plugin_rides_the_pytest11_entry_point() -> None:

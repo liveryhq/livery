@@ -749,13 +749,23 @@ def test_the_builtin_jobs_of_each_point(tmp_path: Path) -> None:
     # The nightly point runs the doctor, mending what footman can, then
     # the whole check, its own tests selected in, then records its row:
     # a point with no gate job has no other writer of the run's row.
-    assert _points.jobs_of(root, "nightly") == ("nightly",)
+    assert _points.jobs_of(root, "nightly") == ("nightly", "suite")
     assert _points.entries_for(root, "nightly", "nightly") == (
-        _points.Entry("nightly", "nightly", "doctor", ("--fix",)),
-        _points.Entry("nightly", "nightly", "check"),
+        _points.Entry("nightly", "nightly", "doctor", ("--fix",), if_changed=True),
+        _points.Entry("nightly", "nightly", "check", if_changed=True),
         _points.Entry(
             "nightly",
             "nightly",
+            "ci.metrics.record",
+            ("--point=nightly", "--job={display}"),
+            last=True,
+        ),
+    )
+    assert _points.entries_for(root, "nightly", "suite") == (
+        _points.Entry("nightly", "suite", "check", sharded=True, if_changed=True),
+        _points.Entry(
+            "nightly",
+            "suite",
             "ci.metrics.record",
             ("--point=nightly", "--job={display}"),
             last=True,
@@ -818,7 +828,7 @@ def test_a_declared_entry_joins_its_point(tmp_path: Path) -> None:
         'args = ["--all"]\n'
         '\n[[ci.schedule]]\npoint = "gate"\njob = "docs"\ntask = "docs.links"\n',
     )
-    assert _points.jobs_of(root, "nightly") == ("nightly",)
+    assert _points.jobs_of(root, "nightly") == ("nightly", "suite")
     # A job an entry names that no declaration has lists after the
     # declared ones.
     assert _points.jobs_of(root, "gate") == ("check", "docs", "gate")
@@ -1684,8 +1694,8 @@ def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> N
     )
     by_name = {point.name: point for point in _points.emitted_points(root)}
     nightly = by_name["nightly"]
-    assert [job.name for job in nightly.jobs] == ["nightly", "scale"]
-    model, added = nightly.jobs
+    assert [job.name for job in nightly.jobs] == ["nightly", "suite", "scale"]
+    model, _suite, added = nightly.jobs
     # One runner, no matrix; the point's own checkout and credential.
     assert added.matrix == ""
     assert (added.fetch, added.token, added.writes) == (
@@ -1694,7 +1704,7 @@ def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> N
         model.writes,
     )
     # The shell the job's call runs is the one `jobs_of` lists.
-    assert _points.jobs_of(root, "nightly") == ("nightly", "scale")
+    assert _points.jobs_of(root, "nightly") == ("nightly", "suite", "scale")
 
 
 def test_an_entry_on_a_declared_or_inherited_job_adds_no_job(tmp_path: Path) -> None:
@@ -1727,6 +1737,7 @@ def test_every_job_of_a_point_without_a_verdict_job_ends_with_the_record(
     }
     assert recorded == {
         ("nightly", "nightly"): ("--point=nightly", "--job={display}"),
+        ("nightly", "suite"): ("--point=nightly", "--job={display}"),
         ("nightly", "audit"): ("--point=nightly", "--job={display}"),
         ("release", "publish"): ("--point=release", "--job={display}"),
     }
@@ -1745,7 +1756,7 @@ def test_half_writers_are_the_legs_of_a_verdict_point_and_every_recording_job(
     assert _points.half_writers(root, "gate") == ("check",)
     # The merge point inherits the gate's legs.
     assert _points.half_writers(root, "merge") == ("check",)
-    assert _points.half_writers(root, "nightly") == ("nightly",)
+    assert _points.half_writers(root, "nightly") == ("nightly", "suite")
     assert _points.half_writers(root, "release") == ("publish",)
 
 

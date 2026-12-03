@@ -300,10 +300,12 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
         "schedule",
         "workflow_dispatch",
     ]
-    (job,) = nightly["jobs"].values()
+    assert list(nightly["jobs"]) == ["due", "nightly", "suite"]
+    job = nightly["jobs"]["nightly"]
     verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
     assert len(verbs) == 1 and "--point=nightly --job=nightly" in verbs[0]
-    assert "if" not in job and job["steps"][0]["with"]["fetch-depth"] == 0
+    assert job["if"] == "needs.due.outputs.nightly == 'true'"
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
     assert ".gitea/workflows/governance.yml" not in files
     assert ".gitea/workflows/docs.yml" not in files
     workflow = yaml.safe_load(files[".gitea/workflows/ci.yml"])
@@ -381,10 +383,12 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         "schedule",
         "workflow_dispatch",
     ]
-    (job,) = nightly["jobs"].values()
+    assert list(nightly["jobs"]) == ["due", "nightly", "suite"]
+    job = nightly["jobs"]["nightly"]
     verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
     assert len(verbs) == 1 and "--point=nightly --job=nightly" in verbs[0]
-    assert "if" not in job and job["steps"][0]["with"]["fetch-depth"] == 0
+    assert job["if"] == "needs.due.outputs.nightly == 'true'"
+    assert job["steps"][0]["with"]["fetch-depth"] == 0
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
         verbs = [run for run in runs if "ci.run" in run]
