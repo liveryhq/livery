@@ -272,6 +272,7 @@ def _bin_on_path(bindir: Path) -> Generator[None]:
 
 def _gh_auth_token() -> str:
     """Read a GitHub token from an authenticated `gh` CLI, or empty if unavailable."""
+    import os
     import shutil
     import subprocess
 
@@ -285,6 +286,8 @@ def _gh_auth_token() -> str:
             text=True,
             timeout=5,
             check=False,
+            cwd=Path.cwd(),
+            env=dict(os.environ),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -300,6 +303,8 @@ def _github_token() -> Generator[None]:
     forwards `FORGE_TOKEN` into `GH_TOKEN`; on a developer workstation `gh`
     keeps its token in the OS keyring and `GH_TOKEN` is usually unset, which
     otherwise spends GitHub's 60 req/hr unauthenticated budget mid-refresh.
+    Uses `_overlay` so footman scopes the write to this task without drawing
+    a raw `os.environ` note.
     """
     import os
 
@@ -310,11 +315,8 @@ def _github_token() -> Generator[None]:
     if not token:
         yield
         return
-    os.environ["GH_TOKEN"] = token
-    try:
+    with _overlay(GH_TOKEN=token):
         yield
-    finally:
-        os.environ.pop("GH_TOKEN", None)
 
 
 @contextmanager
