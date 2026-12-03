@@ -9,6 +9,24 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
+- Scope single-tool extractor bumps to Driver.extractor by @willemkokke
+
+### Fixed
+
+- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
+- Filter commit-SHA prereleases and fall back to gh auth token locally by @willemkokke
+- Route GH_TOKEN fallback through _overlay and pass explicit cwd/env to gh by @willemkokke
+- Add Driver.probe_flag for ninja and skip surface extraction for manual-surface tools in verify-host by @willemkokke
+
+### Changed
+
+- Bring toolroom and toolroom-bench docstrings and tests to house rules by @willemkokke
+
 ## [0.4.0] - 2026-10-17
 
 ### Added
