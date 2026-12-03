@@ -25,7 +25,7 @@ from livery.workshop import POINT_VARIABLE
 __all__ = ["POINT_VARIABLE"]
 
 #: The points a test runs at when it names none.
-DEFAULT_POINTS = frozenset({"gate", "merge"})
+DEFAULT_POINTS = frozenset({"gate", "merge", "nightly"})
 
 #: Every point a marker may name.
 POINTS = frozenset({"gate", "merge", "nightly", "release"})
@@ -49,7 +49,7 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "also_at(*points): the test runs at the named CI points as well as the"
-        " default ones (gate, merge)",
+        " default ones (gate, merge, nightly)",
     )
 
 

@@ -12,7 +12,32 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Decide which scheduled jobs are due on this run. A job whose tasks are
+  # off cadence or whose if-changed head has not moved since the last
+  # verdict does not start; a dispatch by hand runs regardless.
+  due:
+    runs-on: ubuntu-latest
+    outputs:
+      tool-hosts: ${{ steps.due.outputs.tool-hosts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.7"
+          enable-cache: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - id: due
+        name: Check due tasks
+        run: fm ci.due --point=tool-hosts --output="$GITHUB_OUTPUT"
   tool-hosts:
+    if: needs.due.outputs.tool-hosts == 'true'
+    needs: [due]
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +50,7 @@ jobs:
         with:
           version: "0.12.7"
           enable-cache: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/footman/toolroom
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
