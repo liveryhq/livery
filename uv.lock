@@ -1189,7 +1189,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-mkdocstrings"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/extensions/mkdocstrings" }
 dependencies = [
     { name = "livery-extensions-docs" },

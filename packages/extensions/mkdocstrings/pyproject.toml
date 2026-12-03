@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-mkdocstrings"
-version = "0.0.0"
+version = "0.1.0"
 description = "The python API reference on the livery workshop's docs site, a page per module, and the lint steps that judge the docstrings it publishes and the cross-references in them."
 readme = "README.md"
 license = "MIT"
