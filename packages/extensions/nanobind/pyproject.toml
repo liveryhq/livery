@@ -23,30 +23,30 @@ dependencies = [
     # resolves the extension module's C++ dependencies, and whose entry
     # module serves the conan workspace and the saved caches a wheels
     # leg reads.
-    "livery-extensions-conan>=0.0.0",
+    "livery-extensions-conan>=0.0.1",
     # The cpp extension nanobind requires, for the extension module's
     # C++ sources and the compilers the host provides.
-    "livery-extensions-cpp>=0.0.0",
+    "livery-extensions-cpp>=0.0.1",
     # The python extension nanobind requires: the package is a python
     # distribution, and python's entry module serves the embedded docs
     # and the isolated test a wheels leg reads.
-    "livery-extensions-python>=0.0.0",
-    "livery-footman>=0.61.0",
+    "livery-extensions-python>=0.1.0",
+    "livery-footman>=0.62.0",
     # Every git call goes through livery.git: the epoch of the release
     # a wheels leg builds.
-    "livery-git>=0.3.0",
+    "livery-git>=0.4.0",
     # The store's uv, through its toolroom handle, builds the sdist and
     # runs cibuildwheel, so the version is the one the checkout's lock
     # pins.
-    "livery-toolroom>=0.12.0",
+    "livery-toolroom>=0.12.1",
     # The base.
-    "livery-workshop>=0.11.0",
+    "livery-workshop>=0.12.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-forge>=0.8.0", "livery-toolroom-store>=0.5.0"]
+test = ["livery-forge>=0.9.0", "livery-toolroom-store>=0.5.1"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

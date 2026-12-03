@@ -9,38 +9,38 @@ description = "A C or C++ package's conan recipe, as an extension of the livery 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.11.0"
+floor = "0.12.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.61.0"
+floor = "0.62.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.8.0"
+floor = "0.9.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.12.0"
+floor = "0.12.1"
 
 [[depends]]
 path = "packages/toolroom-store"
 kind = "runtime"
-floor = "0.5.0"
+floor = "0.5.1"
 
 [[depends]]
 path = "packages/extensions/cpp"
 kind = "runtime"
-floor = "0.0.0"
+floor = "0.0.1"
 
 # The suite reads what a change touched through livery.git.
 [[depends]]
 path = "packages/git"
 kind = "test"
-floor = "0.3.0"
+floor = "0.4.0"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
