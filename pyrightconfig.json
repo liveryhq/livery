@@ -25,15 +25,11 @@
   // The repository's own settings, each line ending with a comma. A key
   // set here wins over the same key above: basedpyright reads the last.
   // -- workshop: region settings, yours to edit; the render keeps it --
-  // The imported footman, toolroom and bench tests drive their
-  // packages' internals by design (`_app`, `_paths`, module attributes
-  // they monkeypatch): each suite is its framework's own, and its
-  // subjects are private modules, which basedpyright reads as
-  // private-import use.
+  // The imported footman tests drive their package's internals by design
+  // (`_app`, `_paths`, module attributes they monkeypatch), which
+  // basedpyright reads as private-import use.
   "executionEnvironments": [
     { "root": "packages/footman/tests", "reportPrivateImportUsage": false },
-    { "root": "packages/toolroom/tests", "reportPrivateImportUsage": false },
-    { "root": "packages/toolroom-bench/tests", "reportPrivateImportUsage": false },
   ],
   // -- workshop: end settings --
 }

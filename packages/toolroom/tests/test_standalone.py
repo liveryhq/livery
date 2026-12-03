@@ -171,7 +171,7 @@ def test_no_color_beats_a_force_variable(monkeypatch, uncoloured):
 
 
 def test_a_dumb_terminal_is_no_terminal(monkeypatch, uncoloured):
-    monkeypatch.setattr(_host.sys, "stdout", _Tty())
+    monkeypatch.setattr(sys, "stdout", _Tty())
     assert _host.color_on() is True
     monkeypatch.setenv("TERM", "dumb")
     assert _host.color_on() is False
@@ -261,7 +261,9 @@ def test_a_spawned_tool_inherits_the_silence(monkeypatch, uncoloured):
 
 
 def test_a_capability_hint_is_left_alone(monkeypatch, uncoloured):
-    """`COLORTERM` says what the terminal can *render*, not whether to
+    """`COLORTERM` passes through untouched alongside the colour switches.
+
+    `COLORTERM` says what the terminal can *render*, not whether to
     colour, so toolroom writes the four switches and passes the rest
     through — the child sees the hint exactly as this process had it.
     """
@@ -299,9 +301,11 @@ def test_container_error_wording_matches_the_doors():
 
 
 class _Marked(str):
-    """footman's Secret, duck-typed: the marker is the *type*, `reveal()` the
-    explicit unwrap the bridge keys on. Local on purpose — this suite proves
-    the seam without footman in the picture.
+    """Duck-typed stand-in for footman's `Secret`.
+
+    The marker is the *type* and `reveal()` is the explicit unwrap the
+    bridge keys on. Local on purpose — this suite proves the seam
+    without footman in the picture.
     """
 
     def reveal(self) -> str:

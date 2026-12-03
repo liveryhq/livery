@@ -36,10 +36,12 @@ def _zip(path: Path, arcname: str, data: bytes) -> None:
 
 
 def test_only_takes_a_set_of_tools(tmp_path):
-    """A gather drives the tiers from `uv` and `bun` and installs each
+    """`only` accepts a comma-separated set of tools to provision.
+
+    A gather drives the tiers from `uv` and `bun` and installs each
     release itself, so those two are all a refresh needs in its prefix.
-    Fetching the other 26 was work nothing read — and 26 more chances for a
-    dropped connection to cost a platform its observations.
+    Fetching the other 26 was work nothing read — and 26 more chances
+    for a dropped connection to cost a platform its observations.
     """
     drivers = (Driver("ruff"), Driver("uv"), Driver("bun"))
     outcomes = _provision.provision(drivers, tmp_path / "p", only="uv,bun")
@@ -64,11 +66,13 @@ def test_a_spent_fetch_is_a_provision_error_naming_the_url(tmp_path, monkeypatch
 
 
 def test_strict_turns_a_failed_tier_into_a_failed_run(tmp_path, monkeypatch):
-    """`ok` for a prefix that is missing tools is right for a person and
-    wrong for a job. A refresh run where bun hit a rate limit still said
-    `ok`, and the half-provisioned prefix went into the gather unremarked
-    — cspell and markdownlint were skipped for want of the tool that had
-    failed two steps earlier.
+    """`--strict` fails the run when any provisioned tier fails.
+
+    Reporting `ok` for a prefix missing tools is fine interactively and
+    wrong for a job: a refresh run where bun hit a rate limit still said
+    `ok`, and the half-provisioned prefix went into the gather
+    unremarked — cspell and markdownlint were skipped for want of the
+    tool that had failed two steps earlier.
     """
     from livery.footman import Failed
     from livery.toolroom.bench import _tasks as tools
@@ -181,7 +185,9 @@ def test_node_tier_installs_through_each_runtime(tmp_path, monkeypatch):
     outcomes = _provision.provision(drivers, tmp_path)
     assert all(o.status == "ok" for o in outcomes)
     on_node, on_bun = calls
-    assert on_node[0][:2] == [str(node), str(_provision.npm_cli(node))]
+    from livery.toolroom.store import npm_cli
+
+    assert on_node[0][:2] == [str(node), str(npm_cli(node))]
     assert on_node[0][2:4] == ["install", "--global"]
     assert on_node[0][-1] == "basedpyright"
     assert on_bun[0][1:3] == ["add", "--global"]
@@ -192,8 +198,11 @@ def test_node_tier_installs_through_each_runtime(tmp_path, monkeypatch):
 
 
 def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypatch):
-    """The whole tree, since npm is a script node ships beside itself, and a
-    `node` beside the launchers for the ones the node tier writes.
+    """Unpack node's full tree and link `node` into the prefix `bin/`.
+
+    The whole tree stays intact because npm is a script node ships
+    beside itself, and `node` sits beside the launchers the node tier
+    writes.
     """
     from livery.toolroom.bench import _toolfetch
 
@@ -233,7 +242,9 @@ def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypa
     node = _provision.provisioned_node(tmp_path)
     assert node is not None
     assert (node.parent if windows else node.parent.parent).name == root
-    assert _provision.npm_cli(node).is_file()
+    from livery.toolroom.store import npm_cli
+
+    assert npm_cli(node).is_file()
     link = _provision.bin_dir(tmp_path) / (
         "node.cmd" if sys.platform == "win32" else "node"
     )
@@ -247,8 +258,10 @@ def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypa
 
 @pytest.fixture
 def mac_arm(monkeypatch):
-    monkeypatch.setattr(_provision.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(_provision.platform, "machine", lambda: "arm64")
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
 
 
 def test_pick_asset_matches_aliases_and_prefers_archive(mac_arm):
@@ -349,14 +362,18 @@ def test_pick_asset_no_match_raises(mac_arm):
 
 @pytest.fixture
 def win_amd64(monkeypatch):
-    monkeypatch.setattr(_provision.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(_provision.platform, "machine", lambda: "AMD64")
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
 
 
 def test_pick_asset_win_never_matches_the_tail_of_darwin(win_amd64):
-    """Bun's spelling. `bun-darwin-x64.zip` contains `win` and is one
-    character shorter than the Windows asset, so substring matching plus the
-    shortest-name tiebreak shipped a Mach-O binary to every Windows box.
+    """Windows asset matching never confuses `darwin` for `win`.
+
+    `bun-darwin-x64.zip` contains `win` and is one character shorter
+    than the Windows asset, so substring matching plus the shortest-name
+    tiebreak shipped a Mach-O binary to every Windows box.
     """
     assets = [
         ("bun-darwin-x64.zip", "mac"),
@@ -413,9 +430,11 @@ def test_place_binary_places_a_bare_download_as_it_is(tmp_path):
 def test_place_binary_unpacks_whole_and_the_launcher_runs_the_tool_in_its_tree(
     tmp_path,
 ):
-    """A PyInstaller directory app (conan's release) loads its runtime from
-    beside the binary, so the tree stays whole and the launcher runs the
-    binary where it lies.
+    """Unpack directory apps whole so the launcher runs the binary in place.
+
+    A PyInstaller directory app (such as conan's release) loads its
+    runtime from beside the binary, so the tree stays whole and the
+    launcher invokes the binary where it lies.
     """
     archive = tmp_path / "app-1.0-linux.tgz"
     script = b'#!/bin/sh\nprintf \'%s\' "$(dirname "$0")"\n'
@@ -438,7 +457,9 @@ def test_place_binary_unpacks_whole_and_the_launcher_runs_the_tool_in_its_tree(
 
 
 def test_place_binary_names_a_cmd_launcher_on_windows(tmp_path):
-    """`cmd` resolves a tool through PATHEXT, so the launcher is a `.cmd`
+    """Windows launchers are `.cmd` shims that forward `%*`.
+
+    `cmd` resolves a tool through PATHEXT, so the launcher is a `.cmd`
     that forwards `%*`. The platform arrives as a parameter (the
     `_bash_path` idiom): patching `os.name` takes down the xdist worker.
     """
@@ -452,7 +473,9 @@ def test_place_binary_names_a_cmd_launcher_on_windows(tmp_path):
 
 
 def test_place_binary_finds_the_file_not_a_directory_of_the_same_name(tmp_path):
-    """Docker's tarball is `docker/docker`: a directory whose name matches
+    """Skip directories whose name matches the target binary inside an archive.
+
+    Docker's tarball is `docker/docker`: a directory whose name matches
     the tool, listed before the binary it holds.
     """
     archive = tmp_path / "docker-27.5.1.tgz"
@@ -617,8 +640,9 @@ def test_task_prints_table_and_export(tmp_path, monkeypatch, capsys):
 
 
 def test_task_sync_runs_the_reading_against_the_prefix(tmp_path, monkeypatch):
-    """`--sync` hands the prefix to `read`, which puts its `bin/` on PATH for
-    the read — the same `--prefix` any caller can pass by hand.
+    """`--sync` forwards the prefix to `read` so its `bin/` leads PATH.
+
+    Uses the same `--prefix` parameter any caller can pass by hand.
     """
     import os
 
@@ -698,10 +722,12 @@ def test_task_clean_removes_prefix(tmp_path, monkeypatch):
 
 
 def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeypatch):
-    """Windows grants symlinks only with developer mode or elevation, and a
-    copied `python.exe` is a broken interpreter — CPython finds its standard
-    library relative to the real executable, so a lone copy finds nothing.
-    A launcher is the one fallback that still runs.
+    """Symlink the interpreter where allowed, falling back to a launcher on Windows.
+
+    Windows grants symlinks only with developer mode or elevation, and a
+    copied `python.exe` is a broken interpreter — CPython finds its
+    standard library relative to the real executable, so a lone copy
+    finds nothing. A launcher is the one fallback that still runs.
     """
     import os
 
@@ -718,7 +744,7 @@ def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeyp
     def refuse(*_a, **_k):
         raise OSError("a required privilege is not held by the client")
 
-    monkeypatch.setattr(_provision.Path, "symlink_to", refuse)
+    monkeypatch.setattr(Path, "symlink_to", refuse)
     monkeypatch.setattr(os, "name", "nt")
     placed = _provision._place_interpreter(tmp_path / "win", target)
     assert placed is not None and placed.name == "python.cmd"
@@ -812,8 +838,11 @@ def test_nuget_tier_fails_without_dotnet_and_installs_through_it(tmp_path, monke
 
 
 def test_dotnet_tier_unpacks_the_sdk_whole_and_links_it_into_bin(tmp_path, monkeypatch):
-    """The whole tree, since the muxer finds its SDK beside itself, and a
-    `dotnet` beside the launchers for the nuget tier to install through.
+    """Unpack the .NET SDK tree whole and link `dotnet` into `bin/`.
+
+    The whole tree stays intact because the muxer finds its SDK beside
+    itself, and `dotnet` sits beside the launchers for the nuget tier to
+    install through.
     """
     from livery.toolroom.bench import _toolfetch
 

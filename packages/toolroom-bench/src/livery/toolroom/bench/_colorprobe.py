@@ -1,5 +1,4 @@
-"""Probe a tool's colour control by running it — the engine behind
-`fm toolroom.color`.
+"""Probe a tool's colour control by running it (`fm toolroom.color`).
 
 footman forces colour into the tools it spawns (see `context.color_env`): by the
 environment for the modern set, by the tool's own flag for the few that ignore
@@ -122,8 +121,11 @@ class ColourFlag:
 
 
 def flag_candidate(key: str, spec: ToolSpec) -> ColourFlag | None:
-    """The colour switch to try for a tool: a curated quirk (git), else a
-    `--color=always/never` detected from its stub (`ToolSpec.color_flags`).
+    """Return the colour switch to try for *key*, or None when none is known.
+
+    Uses a curated quirk (such as git's pre-verb config) when listed,
+    otherwise a `--color=always/never` switch detected from *spec*
+    (`ToolSpec.color_flags`).
     """
     if key in _CURATED:
         on, off, pre = _CURATED[key]
@@ -147,8 +149,10 @@ class Verdict:
 
 
 def _fm_run(*args: Any, **kwargs: Any) -> Any:
-    """`context.run`, imported at call time (the probe is reachable from the
-    stub tooling, which has no interest in the run machinery).
+    """Call `footman.run`, imported lazily at call time.
+
+    The probe is reachable from the stub tooling, which has no interest
+    in importing the run machinery upfront.
     """
     from livery.footman import run
 
@@ -198,11 +202,11 @@ def _argv(
 
 
 def _capture(argv: list[str], cwd: Path, env_add: dict[str, str]) -> str:
-    """Run *argv* over a pipe with a clean-plus-*env_add* environment; return
-    its combined stdout+stderr (empty on failure to launch).
+    """Run *argv* over a pipe with *env_add* and return combined output.
 
-    A real `TERM` is set when the ambient one is empty or `dumb` — many tools
-    (mypy, …) refuse colour without one even under `FORCE_COLOR`, and the probe
+    Returns an empty string on failure to launch. A real `TERM` is set
+    when the ambient one is empty or `dumb` — many tools (mypy, …)
+    refuse colour without one even under `FORCE_COLOR`, and the probe
     must judge them as they behave from a genuine terminal, not a bare CI env.
 
     A tool must not phone home here for a reason of its own: gh's update

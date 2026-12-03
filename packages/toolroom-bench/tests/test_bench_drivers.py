@@ -18,9 +18,12 @@ def test_manual_source_driver_is_never_extracted():
 
 
 def test_one_parser_serves_the_extractor_and_the_bridge():
-    """A stub's recorded version and a task's `installed_version()` may
-    disagree about *which binary* they asked — `_resolve` prefers a Homebrew
-    keg for host-read tools — but never about how a version string reads.
+    """Extractor and bridge share the same version-string parser.
+
+    A stub's recorded version and a task's `installed_version()` may
+    disagree about *which binary* they asked — `_resolve` prefers a
+    Homebrew keg for host-read tools — but never about how a version
+    string reads.
     """
     from livery.toolroom.bench import _drivers
 
@@ -30,7 +33,9 @@ def test_one_parser_serves_the_extractor_and_the_bridge():
 
 
 def test_click_extraction_reads_the_real_negations():
-    """Click states a negatable flag as opts + secondary_opts — the fact
+    """Click extraction reads real secondary negation options from mkdocs.
+
+    Click states a negatable flag as opts + secondary_opts — the fact
     `off` needs and cannot infer. This is the extractor that fills the
     table, run against the real mkdocs.
     """
@@ -56,9 +61,11 @@ def test_click_extraction_reads_the_real_negations():
 
 
 def test_negation_table_matches_what_the_tools_say():
-    """The committed table is a cache of what the tools state; if a tool
-    changes its spelling, this fails rather than emitting a flag the tool
-    will reject.
+    """The committed negation table matches what mkdocs currently declares.
+
+    The table is a cache of what the tools state; if a tool changes its
+    spelling, this fails rather than emitting a flag the tool will
+    reject.
     """
     pytest.importorskip("mkdocs")
     # An optional tool: importorskip above guards the run, and the

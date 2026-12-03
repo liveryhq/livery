@@ -396,9 +396,11 @@ def test_a_verb_bound_view_of_another_binary_records_nothing(
 def test_a_universal_asset_is_recorded_for_every_host_without_a_listing(
     store: Store, monkeypatch
 ) -> None:
-    """A release that lists no asset (cmake-conan's provider is one file at a
-    versioned address) is recorded from the driver's URL template, the same
-    bytes on every host, and no forge listing is asked for.
+    """Universal assets record from their URL template without a forge listing.
+
+    A release that lists no asset (cmake-conan's provider is one file at
+    a versioned address) records the same bytes on every host from the
+    driver's URL template, and no forge listing is asked for.
     """
     from livery.toolroom.bench import _provision
     from livery.toolroom.bench._drivers import Driver, Provision

@@ -1,4 +1,4 @@
-"""The six-host point's task: each failure first, then the tool that installs, runs and reads."""
+"""The six-host verification task: failures first, then install, run, and read."""
 
 from __future__ import annotations
 
@@ -214,8 +214,10 @@ def test_the_bench_declares_the_six_host_point_fortnightly():
 def test_a_file_that_is_not_a_program_is_checked_for_presence_alone(
     tmp_path, monkeypatch
 ):
-    """cmake-conan's provider is a CMake module: nothing runs, nothing is
-    read; missing from the tree it fails, present it passes.
+    """Non-executable downloads such as cmake-conan are checked for presence alone.
+
+    Nothing runs and nothing is read; missing from the tree it fails,
+    present it passes.
     """
     from livery.toolroom.bench import _drivers
 
@@ -242,8 +244,10 @@ def test_a_file_that_is_not_a_program_is_checked_for_presence_alone(
 def test_probe_flag_overrides_help_flag_for_tools_whose_help_exits_nonzero(
     tmp_path, monkeypatch
 ):
-    """A tool whose `--help` exits non-zero (such as ninja) probes with `probe_flag`
-    and still runs surface extraction afterwards.
+    """Tools whose `--help` exits non-zero probe with `probe_flag`.
+
+    Ninja exits 1 on `--help`, so `verify-host` probes it with
+    `--version` and still runs surface extraction afterwards.
     """
     from livery.toolroom.bench import _drivers
 
@@ -281,9 +285,11 @@ def test_probe_flag_overrides_help_flag_for_tools_whose_help_exits_nonzero(
 def test_a_manual_surface_tool_verifies_the_binary_runs_without_extracting(
     tmp_path, monkeypatch
 ):
-    """A downloaded tool with a hand-written surface (such as pwsh) still fails
-    when its binary exits non-zero, and passes once it runs cleanly without
-    demanding auto-extracted options.
+    """Manual-surface downloads verify the binary runs without auto-extracting.
+
+    A downloaded tool with a hand-written surface (such as pwsh) still
+    fails when its binary exits non-zero, and passes once it runs
+    cleanly without demanding auto-extracted options.
     """
     root = tmp_path / "records"
     Record(

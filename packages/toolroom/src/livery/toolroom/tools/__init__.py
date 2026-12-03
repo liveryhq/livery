@@ -260,10 +260,12 @@ class _ColorFlag(NamedTuple):
 
 
 def _load_color() -> dict[str, dict[str, _ColorFlag]]:
-    """Build the forcing table from probed `_colordata.py`, keyed
-    `{argv0: {verb: flag}}` (verb `""` = tool-wide). Only a tool that a
-    direction reports `flag` for gets an entry; everyone else obeys the
-    environment. A missing data file degrades to no flag-forcing (env only).
+    """Build the colour-forcing table from probed `_colordata.py`.
+
+    Keyed `{argv0: {verb: flag}}` (verb `""` = tool-wide). Only a tool
+    that a direction reports `flag` for gets an entry; everyone else
+    obeys the environment. A missing data file degrades to no
+    flag-forcing (env only).
     """
     try:
         from livery.toolroom.tools import _colordata
@@ -490,9 +492,11 @@ def _shown(value: str) -> str:
 
 
 def _quote(text: str) -> str:
-    """Quote a token so the shown line round-trips through a paste — POSIX via
-    `shlex.quote`, Windows via stdlib `subprocess.list2cmdline` (which cmd and
-    PowerShell can read, unlike shlex's POSIX single-quotes).
+    """Quote a token so the shown line round-trips through a paste.
+
+    Uses POSIX `shlex.quote` on non-Windows platforms and stdlib
+    `subprocess.list2cmdline` on Windows (which cmd and PowerShell can
+    read, unlike shlex's POSIX single-quotes).
     """
     if _sys.platform == "win32":
         return _subprocess.list2cmdline([text])
@@ -749,6 +753,7 @@ class Tool:
         version_argv: tuple[str, ...] = ("--version",),
         policy: dict[str, Any] | None = None,
     ) -> None:
+        """Create a tool handle bound to *name* and any *base* subcommands."""
         self._argv0 = name  # the name shown, and the console script looked up
         self._base = list(base)
         self._prefer_in_process = in_process
@@ -796,15 +801,17 @@ class Tool:
         return t
 
     def __getattr__(self, verb: str) -> Tool:
+        """Chain *verb* (underscores converted to dashes) onto this handle."""
         if verb.startswith("_"):
             raise AttributeError(verb)
         return self._sub(verb.replace("_", "-"))
 
     def opts(self, **overrides: Any) -> Tool:
-        """Set footman run-control policy for the call — the same `.opts()` a task
-        has, mirroring its policy-vs-work split. A closed vocabulary
-        (`nofail`, `in_process`, `capture`, `title`, `step`) that rides *beside*
-        the call, never becoming a tool flag:
+        """Set footman run-control policy for the call.
+
+        Mirrors a task's `.opts()` policy-vs-work split: a closed
+        vocabulary (`nofail`, `in_process`, `capture`, `title`, `step`)
+        that rides *beside* the call, never becoming a tool flag:
 
             git.opts(nofail=True).push()          # tolerate a non-zero exit
             pytest.opts(capture=False)("-s")      # stream this run live
@@ -854,8 +861,10 @@ class Tool:
         return t
 
     def at(self, path: str | _Path) -> Tool:
-        """Rebind this handle to an executable — the *identity* channel,
-        beside `.opts()` (policy) and `.flags()` (the tool's own argv).
+        """Rebind this handle to an executable at *path*.
+
+        The *identity* channel, beside `.opts()` (policy) and `.flags()`
+        (the tool's own argv).
 
         Everything else rides along: verbs, bound flags, policy — including
         a pending `input=` payload, whose cell is shared, not copied. What
@@ -944,6 +953,7 @@ class Tool:
         return [self._argv0, *self._base, *positionals, *flags]
 
     def __call__(self, *args: Any, **kwargs: Any) -> Result:
+        """Invoke this tool handle with positional arguments and flag keywords."""
         # Run-control comes from `.opts()` (policy), never the call — so every
         # kwarg here is a tool flag, with no reserved name to collide with a real
         # option (pytest's own `--capture`, say).
@@ -1136,8 +1146,7 @@ class Tool:
         return _spawn()
 
     def _inprocess_loader(self) -> Any | None:
-        """A callable that imports and returns the in-process target — or None
-        when there is nothing to run in-process (so the call spawns instead).
+        """Return a loader for the in-process target, or None to spawn instead.
 
         A recorded `entry` override wins over the console script: pytest's
         console entry is the private `_console_main`, whose broken-pipe branch
@@ -1215,6 +1224,7 @@ class ArgvTool(Tool):
     __slots__ = ()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Result:
+        """Build and return this call's `Argv` without executing it."""
         # Builds and answers before anything with a side effect happens —
         # notably before a pending `input=` is consumed, since building a
         # command line feeds no child. The cast keeps the inherited
