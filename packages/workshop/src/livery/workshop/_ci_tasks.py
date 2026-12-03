@@ -197,8 +197,8 @@ def _confirm_rerun(
 
 #: A shard suffix in a job display name or leg label (``1of4``, ``2of3``).
 _SHARD_SUFFIX = re.compile(r"(?:,\s*|-)(\d+)of(\d+)\b")
-#: The platform part of a check job display name: ``check (<os>, <python>...)``.
-_CHECK_LEG = re.compile(r"^check \((?P<os>[^,]+),\s*(?P<python>[^,)]+)")
+#: The platform part of a check job display name: ``check (<os>, <version>...)``.
+_CHECK_LEG = re.compile(r"^check \((?P<os>[^,]+),\s*(?P<version>[^,)]+)")
 
 
 def _sharded_failure(red: list[str], sharded: list[str]) -> bool:
@@ -221,7 +221,7 @@ def _sharded_failure(red: list[str], sharded: list[str]) -> bool:
             return True
         match = _CHECK_LEG.match(name)
         if match is not None:
-            leg = f"check-{match['os'].strip()}-{match['python'].strip()}"
+            leg = f"check-{match['os'].strip()}-{match['version'].strip()}"
             if leg in sharded_set:
                 return True
     return False
