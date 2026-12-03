@@ -401,6 +401,7 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
     path = _record_path(driver.key)
     surface = _surfaces.surface_of(spec)
     version = spec.version or "unknown"
+    extractor = _surfaces.extractor_for(driver.extractor)
     record = _surfaces.load(path)
     if record is None:
         record = _surfaces.new(
@@ -412,6 +413,7 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
             platforms=[_platform()],
             prime=driver.provision.floor,
             runtime=driver.provision.runtime,
+            extractor=extractor,
         )
     elif version in record.versions:
         # A reading of a version the record already holds: a re-sync on
@@ -420,7 +422,11 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
         # with one platform's, erasing every recorded absence while the
         # platforms went on claiming they had looked.
         record, _moved = _surfaces.merge(
-            record, version=version, surface=surface, platforms=[_platform()]
+            record,
+            version=version,
+            surface=surface,
+            platforms=[_platform()],
+            extractor=extractor,
         )
     else:
         chain = _surfaces.versions(record)
@@ -441,6 +447,7 @@ def _observe(driver: _drivers.Driver, spec: ToolSpec) -> Record:
             date=_today(),
             surface=surface,
             platforms=[_platform()],
+            extractor=extractor,
         )
         if placed is not None:
             record = placed
@@ -1367,7 +1374,15 @@ def _work_to_do(
         if record is None or not _surfaces.versions(record):
             skipped.append(f"{driver.key} (no record — run `sync` first)")
             continue
-        work += [(driver, r) for r in _plan_gather(record, listings[driver.key], count)]
+        work += [
+            (driver, r)
+            for r in _plan_gather(
+                record,
+                listings[driver.key],
+                count,
+                extractor=_surfaces.extractor_for(driver.extractor),
+            )
+        ]
     return work, skipped, unreachable
 
 
@@ -1470,7 +1485,11 @@ def _report_gather(found: Gathered) -> None:
 
 
 def _plan_gather(
-    record: Record, listing: list[_toolfetch.Release], count: int
+    record: Record,
+    listing: list[_toolfetch.Release],
+    count: int,
+    *,
+    extractor: int | None = None,
 ) -> list[_toolfetch.Release]:
     """Everything this platform still owes an answer on, newest first.
 
@@ -1489,6 +1508,7 @@ def _plan_gather(
     acted on rather than merely noted.
     """
     here = _platform()
+    target_extractor = _surfaces.EXTRACTOR if extractor is None else extractor
     known = set(_surfaces.versions(record))
     floor = _surfaces.floor(record)
     wanted = [
@@ -1501,7 +1521,7 @@ def _plan_gather(
         found = _surfaces.observation(record, release.version)
         if found is None:
             continue
-        if here not in found.platforms or found.extractor < _surfaces.EXTRACTOR:
+        if here not in found.platforms or found.extractor < target_extractor:
             wanted.append(release)
     if count:
         wanted += _plan_prime(record, listing, count)[0]
@@ -1686,7 +1706,12 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
         # What the record already reached, before this fold. A release
         # above it is news; one below it is history being filled in.
         highest = (_surfaces.versions(record) or [""])[0]
-        record, fresh, touched = _fold_into(record, versions, meta[tool])
+        record, fresh, touched = _fold_into(
+            record,
+            versions,
+            meta[tool],
+            extractor=_surfaces.extractor_for(driver.extractor),
+        )
         if fresh:
             read[tool] = fresh
             if _artifacts.lists_assets(driver) and not driver.base:
@@ -1742,6 +1767,8 @@ def _fold_into(
     record: Record,
     versions: dict[str, dict[str, dict[str, Any]]],
     meta: dict[str, dict[str, Any]],
+    *,
+    extractor: int | None = None,
 ) -> tuple[Record, list[str], bool]:
     """Fold every platform's reading of each release into one record.
 
@@ -1767,6 +1794,7 @@ def _fold_into(
                 surface=surface,
                 platforms=platforms,
                 absent=absent,
+                extractor=extractor,
             )
             touched = touched or moved or record != before
             continue
@@ -1777,6 +1805,7 @@ def _fold_into(
             surface=surface,
             platforms=platforms,
             absent=absent,
+            extractor=extractor,
         )
         if placed is not None:
             record = placed
@@ -2673,6 +2702,7 @@ def _assemble(
     the order a reader tells the story in, and the holes.
     """
     observed_here = surfaces.get(driver.key, {})
+    extractor = _surfaces.extractor_for(driver.extractor)
     fresh: list[str] = []
     holes: list[str] = []
     for release in planned:
@@ -2686,6 +2716,7 @@ def _assemble(
             date=release.date,
             surface=surface,
             platforms=[_platform()],
+            extractor=extractor,
         )
         if placed is not None:
             record = placed

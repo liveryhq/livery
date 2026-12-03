@@ -251,6 +251,12 @@ class Driver:
     plugins: tuple[Plugin, ...] = field(default_factory=tuple)
     """Companion programs some of the verbs really come from, each released
     on its own line — see `Plugin`."""
+    extractor: int = 0
+    """Per-tool extractor generation override, for an extraction fix that
+    applies to this tool alone (such as ``DOCKER_BUILDKIT`` on docker).
+    Effective generation is ``max(EXTRACTOR, driver.extractor)``, so a
+    single-tool fix re-reads that tool alone instead of every tool's
+    history."""
 
     @property
     def key(self) -> str:
@@ -429,6 +435,9 @@ DRIVERS: tuple[Driver, ...] = (
         "docker",
         # Docker publishes static per-platform builds of every release, so
         # it is fetched like any other tool rather than read from the host.
+        # Generation 4 pins DOCKER_BUILDKIT for the read so Windows reads
+        # buildx alongside Linux and macOS rather than the pre-2019 builder.
+        extractor=4,
         provision=Provision(kind="docker"),
         plugins=(
             Plugin(
