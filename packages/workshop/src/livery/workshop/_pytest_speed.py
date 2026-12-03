@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop import SPEED_FILE_VARIABLE, package_of
+from livery.workshop._pytest_common import SPEED_FILE_VARIABLE, package_of
 
 _sums: dict[str, dict[str, float]] = defaultdict(lambda: {"seconds": 0.0, "tests": 0})
 

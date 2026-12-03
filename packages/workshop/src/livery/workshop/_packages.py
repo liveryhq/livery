@@ -22,6 +22,15 @@ from itertools import takewhile
 from pathlib import Path, PurePosixPath
 
 from livery.workshop._contract import load_contract
+from livery.workshop._pytest_common import (
+    PACKAGES_DIR as PACKAGES_DIR,
+)
+from livery.workshop._pytest_common import (
+    is_group as is_group,
+)
+from livery.workshop._pytest_common import (
+    package_directories as package_directories,
+)
 
 
 @dataclass(frozen=True)
@@ -129,10 +138,6 @@ class Package:
         return self.directory.parents[len(parts) - 1]
 
 
-#: The directory every package lives under, relative to the root.
-PACKAGES_DIR = "packages"
-
-
 #: How git sees a directory under ``packages/`` that has no contract.
 RESIDUE = "residue"
 TRACKED = "tracked"
@@ -227,47 +232,6 @@ def _no_contract(root: Path, directory: Path) -> str:
         f" {PACKAGES_DIR}/{member}: it holds only ignored files, what a removed"
         f" package leaves behind. `{footman.prog()} sync` removes the directory"
     )
-
-
-def is_group(directory: Path) -> bool:
-    """Whether *directory* under ``packages/`` groups packages rather than being one.
-
-    A group has no ``workshop.toml`` of its own and at least one
-    subdirectory that has one. Groups do not nest.
-    """
-    if (directory / "workshop.toml").is_file():
-        return False
-    return any((child / "workshop.toml").is_file() for child in directory.iterdir())
-
-
-def package_directories(root: Path) -> tuple[Path, ...]:
-    """List every directory under ``packages/`` that should hold a package.
-
-    A package lives at ``packages/<name>/`` or, inside a group
-    directory, at ``packages/<group>/<name>/``. A group is a directory
-    with no ``workshop.toml`` of its own and at least one subdirectory
-    that has one. The directories are listed whether or not they carry
-    a contract, and nothing in them is judged;
-    [livery.workshop.discover_packages][] reads and judges the
-    contracts. Reach for this where a glob would assume one level.
-
-    Args:
-        root: The workspace root.
-
-    Returns:
-        The directories, sorted by path; empty when *root* has no
-        ``packages/`` directory.
-    """
-    packages_dir = root / PACKAGES_DIR
-    if not packages_dir.is_dir():
-        return ()
-    found: list[Path] = []
-    for directory in (p for p in packages_dir.iterdir() if p.is_dir()):
-        if is_group(directory):
-            found.extend(p for p in directory.iterdir() if p.is_dir())
-        else:
-            found.append(directory)
-    return tuple(sorted(found, key=lambda path: path.as_posix()))
 
 
 _RELEASE_TAG = re.compile(rf"({PACKAGES_DIR}(?:/[^/]+)+)/v(\d+\.\d+\.\d+)")

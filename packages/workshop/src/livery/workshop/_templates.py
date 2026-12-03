@@ -499,55 +499,6 @@ def _create(template: str, name: str, answers: Mapping[str, object]) -> None:
     footman.run([str(runner), "new.wire", name], cwd=root, capture=False)
 
 
-@new.task(name="wire", hidden=True)
-def new_wire(name: _Name) -> None:
-    """Wire the package under packages/<name> into the workspace.
-
-    Writes the project files again, so every per-package list picks the
-    member up, then locks and syncs the environment and the tools. A
-    template's verb runs it in the runner the workspace's environment
-    holds once the member is written, and it is the recovery after a
-    wiring that stopped part way. A member that does not hold python
-    joins the roster without a dev-group entry: there is no
-    distribution to install.
-    """
-    wire_member(_root(), name)
-
-
-def wire_member(root: Path, name: str) -> None:
-    """Wire the package under ``packages/<name>`` into *root*.
-
-    Writes the composed and generated files again, so every
-    per-package list picks the member up, then locks and syncs the
-    environment and the tools. ``fm new.wire`` runs it in the runner
-    the workspace's environment holds, after a template's verb wrote the
-    member.
-
-    Raises:
-        Failed: when *name* breaks the package naming rule, or
-            ``packages/<name>`` holds no package.
-    """
-    _check_member_name(name)
-    if not (root / "packages" / name / "workshop.toml").is_file():
-        fail(
-            f"packages/{name} holds no package to wire:"
-            f" `{footman.prog()} new.package.<template> {name}` creates one"
-        )
-    for changed in apply_project(root):
-        print(f"  rendered: {changed}")
-    from livery.workshop._tool_tasks import sync_tools
-    from livery.workshop._uv import run_uv
-
-    run_uv("lock", root=root)
-    run_uv("sync", root=root)
-    # A member's extensions bring tools of their own (a native
-    # member's build tools and the steps that judge it), so the tool
-    # lock moves with the member and the store supplies what it names:
-    # the gate that follows finds them, as it does after a birth.
-    sync_tools(root)
-    print(f"  packages/{name}: seeded, wired, and installed")
-
-
 def _check_member_name(name: str) -> None:
     """Refuse a package name ``packages/<name>`` cannot hold."""
     if not re.fullmatch(r"([a-z][a-z0-9-]*/)?[a-z][a-z0-9-]*", name):
