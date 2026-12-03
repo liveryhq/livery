@@ -1505,7 +1505,9 @@ def abandon(
     )
 
 
-def pull_request_named(repo: Repository, root: Path, ref: str) -> PullRequest:
+def pull_request_named(
+    repo: Repository, root: Path, ref: str, *, allow_closed: bool = False
+) -> PullRequest:
     """Find the pull request *ref* numbers; this branch's when *ref* is empty.
 
     *ref* is read by [livery.workshop._submit.parse_number][], the
@@ -1516,18 +1518,21 @@ def pull_request_named(repo: Repository, root: Path, ref: str) -> PullRequest:
     head branch the merge deleted: after a merge, the answer is that
     it merged. Every other answer fails and names the next action: a
     *ref* that is no number, a number no pull request has, a branch
-    without an open or merged pull request, and a pull request closed
-    without merging.
+    without an open or merged pull request, and, unless *allow_closed*
+    is set, a pull request closed without merging.
 
     Args:
         repo: The workspace's repository on its forge.
         root: The checkout whose current branch an empty *ref* means.
         ref: A pull request number, with or without ``#``; empty for
             the current branch's.
+        allow_closed: Return a closed-unmerged pull request instead of
+            failing (for read-only inspection verbs such as ``status``,
+            ``ci.status``, and ``ci.logs``).
 
     Returns:
-        The pull request, open or merged. What a merged one means is
-        the verb's to decide.
+        The pull request. What a merged or closed one means is the
+        verb's to decide.
     """
     prog = footman.prog()
     if ref:
@@ -1553,7 +1558,7 @@ def pull_request_named(repo: Repository, root: Path, ref: str) -> PullRequest:
                 f"no open pull request for {branch}: `{prog} submit` opens"
                 " one, or name a pull request's number"
             )
-    if pr.state != "open" and not pr.merged:
+    if not allow_closed and pr.state != "open" and not pr.merged:
         fail(
             f"PR #{pr.number} is closed: `{prog} submit` on {pr.head_branch}"
             " opens a new one"
@@ -1679,14 +1684,15 @@ def _open_pull_numbers() -> list[str]:
         return []
 
 
-#: The pull request argument the three verbs share: its help text, and
+#: The pull request argument the PR verbs share: its help text, and
 #: the open pull requests' numbers as its completion. Module level,
 #: because footman reads a task's annotations in its module's namespace.
-_PullRef = Annotated[
+PullRef = Annotated[
     Arg[str],
     doc("a pull request number; this branch's when absent"),
     suggest(_open_pull_numbers, strict=False),
 ]
+_PullRef = PullRef
 
 
 @submit.task(name="merge")
