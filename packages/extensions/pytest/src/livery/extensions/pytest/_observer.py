@@ -6,30 +6,24 @@ When `OBSERVER_VARIABLE` is unset the ``.pth`` file imports nothing and
 costs a single environment lookup. When armed, `start()` attaches a
 coarse `sys.addaudithook` (file opens, directory listings, subprocess
 spawns) and an `atexit` flush that records imported first-party modules
-and third-party distributions without importing anything from
-``livery.workshop`` or ``pytest``.
+and top-level import names without importing ``pathlib``, ``dataclasses``,
+``importlib.metadata``, ``livery.workshop``, or ``pytest``.
 """
 
 from __future__ import annotations
 
 import atexit
-import contextlib
-import hashlib
-import importlib.metadata
 import json
 import os
-import re
-import shutil
 import sys
-import sysconfig
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
-from pathlib import Path, PosixPath, PurePosixPath, PureWindowsPath, WindowsPath
-from typing import TYPE_CHECKING, Any
 
+TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path, PureWindowsPath
     from types import FrameType
+    from typing import Any
 
 #: Environment variable that arms the observer in a test item process and
 #: every Python child process that inherits the environment. Holds the
@@ -56,25 +50,25 @@ _PYTEST_CONFIG_NAMES: frozenset[str] = frozenset(
     {"pyproject.toml", "pytest.toml", "pytest.ini", "setup.cfg", "tox.ini"}
 )
 
-#: Pattern matching Python interpreter basenames across platforms.
-_PYTHON_BASENAME = re.compile(r"^(?:pythonw?|pypy)(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.I)
-
 #: Host platform captured at import time so monkeypatching ``os.name`` in a
 #: test cannot redirect audit-hook path construction to the wrong OS flavor.
 _HOST_IS_NT = os.name == "nt"
-_HOST_PATH: type[Path] = WindowsPath if _HOST_IS_NT else PosixPath
 
 _LOCAL = threading.local()
 _ACTIVE = False
+_DIST_CACHE: dict[str, tuple[tuple[str, str], ...]] | None = None
 
 
 def ensure_pth(site_packages: Path | None = None) -> Path:
     """Idempotently install `PTH_NAME` into *site_packages* (or active purelib)."""
-    target_dir = (
-        site_packages
-        if site_packages is not None
-        else Path(sysconfig.get_path("purelib"))
-    )
+    from pathlib import Path
+
+    if site_packages is not None:
+        target_dir = site_packages
+    else:
+        import sysconfig
+
+        target_dir = Path(sysconfig.get_path("purelib"))
     target = target_dir / PTH_NAME
     if target.is_file() and target.read_text(encoding="utf-8") == PTH_CONTENT:
         return target
@@ -156,7 +150,7 @@ def _relative_from_parts(
     tail = path_parts[len(root_parts) :]
     if not tail:
         return "." if allow_root else None
-    rel_posix = PurePosixPath(*tail).as_posix()
+    rel_posix = "/".join(tail)
     return None if _is_ignored_relative(rel_posix) else rel_posix
 
 
@@ -189,6 +183,8 @@ def normalize_repo_path(
     recovers on-disk case when present, and returns ``None`` for paths
     outside *root* or under ignored cache/VCS directories.
     """
+    from pathlib import PosixPath, PureWindowsPath, WindowsPath
+
     text = os.fsdecode(raw)
     if not text:
         return None
@@ -212,10 +208,11 @@ def normalize_repo_path(
             allow_root=allow_root,
         )
 
-    candidate = _HOST_PATH(cleaned)
+    host_path = WindowsPath if _HOST_IS_NT else PosixPath
+    candidate = host_path(cleaned)
     if not candidate.is_absolute():
-        candidate = _HOST_PATH.cwd() / candidate
-    resolved_root = _resolve_with_junctions(_HOST_PATH(root_text))
+        candidate = host_path.cwd() / candidate
+    resolved_root = _resolve_with_junctions(host_path(root_text))
     resolved_path = _resolve_with_junctions(candidate)
     if real_case is not None:
         resolved_path = real_case(resolved_path)
@@ -240,9 +237,19 @@ def _is_pytest_config_search() -> bool:
     return False
 
 
+def _matches_python_basename(name: str) -> bool:
+    """Whether *name* matches a Python interpreter executable basename."""
+    low = name.lower().removesuffix(".exe")
+    for prefix in ("pythonw", "python", "pypy"):
+        if low.startswith(prefix):
+            rest = low[len(prefix) :]
+            return not rest or all(part.isdigit() for part in rest.split("."))
+    return False
+
+
 def _is_python_executable(cmd: str) -> bool:
     """Whether *cmd* names a Python interpreter executable."""
-    if _PYTHON_BASENAME.match(os.path.basename(cmd)):
+    if _matches_python_basename(os.path.basename(cmd)):
         return True
     try:
         return os.path.samefile(cmd, sys.executable)
@@ -254,6 +261,8 @@ def _executable_exists(cmd: str) -> bool:
     """Whether *cmd* resolves to an existing executable on disk or PATH."""
     if os.path.sep in cmd or (os.path.altsep and os.path.altsep in cmd):
         return os.path.isfile(cmd)
+    import shutil
+
     return shutil.which(cmd) is not None
 
 
@@ -271,9 +280,17 @@ def _env_has_observer(env: Any) -> bool:
 class _ProcessObserver:
     """In-process audit collector for one observed Python process."""
 
-    def __init__(self, root: Path, out_dir: Path) -> None:
-        self.root = root.resolve()
-        self.out_dir = out_dir
+    def __init__(
+        self, root: str | os.PathLike[str], out_dir: str | os.PathLike[str]
+    ) -> None:
+        self.root = os.path.realpath(_strip_windows_prefix(os.fspath(root)))
+        sep = os.sep
+        self._root_prefix = self.root if self.root.endswith(sep) else self.root + sep
+        self._root_cmp = self.root.lower() if _HOST_IS_NT else self.root
+        self._root_prefix_cmp = (
+            self._root_prefix.lower() if _HOST_IS_NT else self._root_prefix
+        )
+        self.out_dir = os.fspath(out_dir)
         self.pid = os.getpid()
         self.ppid = os.getppid()
         self.files: set[str] = set()
@@ -281,13 +298,46 @@ class _ProcessObserver:
         self.native_tools: set[str] = set()
         self.spawned_python_children = 0
         self.lost_child_hook = False
+        self._seen_open: set[str] = set()
+        self._seen_dir: set[str] = set()
+        self._dir_cache: dict[str, str] = {}
         self._lock = threading.Lock()
+
+    def _normalize(self, text: str, *, allow_root: bool) -> str | None:
+        """Fast path-to-repo-relative normalization using cached parent resolutions."""
+        cleaned = _strip_windows_prefix(text)
+        if not os.path.isabs(cleaned):
+            cleaned = os.path.join(os.getcwd(), cleaned)
+        parent_str, name = os.path.split(cleaned)
+        if (
+            ".." not in cleaned
+            and name not in ("", ".", "..")
+            and not os.path.islink(cleaned)
+        ):
+            parent_resolved = self._dir_cache.get(parent_str)
+            if parent_resolved is None:
+                parent_resolved = os.path.realpath(parent_str)
+                with self._lock:
+                    self._dir_cache[parent_str] = parent_resolved
+            resolved = os.path.join(parent_resolved, name)
+        else:
+            resolved = os.path.realpath(cleaned)
+        cmp = resolved.lower() if _HOST_IS_NT else resolved
+        if cmp == self._root_cmp:
+            return "." if allow_root else None
+        if not cmp.startswith(self._root_prefix_cmp):
+            return None
+        rel = resolved[len(self._root_prefix) :].replace("\\", "/")
+        return None if _is_ignored_relative(rel) else rel
 
     def write_alive(self) -> None:
         """Record that this process loaded the observer hook at startup."""
-        flag = self.out_dir / f"alive-{self.pid}-{self.ppid}.flag"
-        with contextlib.suppress(OSError):
-            flag.write_text("1", encoding="utf-8")
+        flag = os.path.join(self.out_dir, f"alive-{self.pid}-{self.ppid}.flag")
+        try:
+            with open(flag, "w", encoding="utf-8") as handle:
+                handle.write("1")
+        except OSError:
+            pass
 
     def audit(self, event: str, args: tuple[Any, ...]) -> None:
         """`sys.addaudithook` callback recording reads, listings, and spawns."""
@@ -316,14 +366,30 @@ class _ProcessObserver:
         ):
             return
         text = os.fsdecode(raw_path)
-        if not text:
+        if not text or (text[0] == "<" and text[-1] == ">"):
+            return
+        is_abs = os.path.isabs(text)
+        if mode is None:
+            # Raw os.open(..., dir_fd=...) fires with mode=None and a bare
+            # relative entry name whose base directory is not in the audit args.
+            if not is_abs:
+                return
+            flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+            if flags & (os.O_WRONLY | os.O_CREAT | os.O_TRUNC) and not (
+                flags & os.O_RDWR
+            ):
+                return
+        key = text if is_abs else f"{os.getcwd()}\0{text}"
+        if key in self._seen_open:
             return
         if (
             os.path.basename(text) in _PYTEST_CONFIG_NAMES
             and _is_pytest_config_search()
         ):
             return
-        rel = normalize_repo_path(text, self.root)
+        with self._lock:
+            self._seen_open.add(key)
+        rel = self._normalize(text, allow_root=False)
         if rel is not None:
             with self._lock:
                 self.files.add(rel)
@@ -332,7 +398,15 @@ class _ProcessObserver:
         raw_path = args[0] if args and args[0] is not None else os.getcwd()
         if not isinstance(raw_path, (str, bytes, os.PathLike)):
             return
-        rel = normalize_repo_path(raw_path, self.root, allow_root=True)
+        text = os.fsdecode(raw_path)
+        if not text:
+            return
+        key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
+        if key in self._seen_dir:
+            return
+        with self._lock:
+            self._seen_dir.add(key)
+        rel = self._normalize(text, allow_root=True)
         if rel is not None:
             with self._lock:
                 self.dirs.add(rel)
@@ -369,44 +443,35 @@ class _ProcessObserver:
             self.native_tools.add(tool)
 
     def flush(self) -> None:
-        """Scan loaded modules and distributions, then write this process's trace."""
+        """Scan loaded modules and write this process's trace without metadata I/O."""
         _LOCAL.busy = True
         try:
-            pkg_to_dists = importlib.metadata.packages_distributions()
             first_party_roots: set[str] = set()
             imported_tops: set[str] = set()
             for mod_name, mod in list(sys.modules.items()):
                 top = mod_name.split(".", 1)[0]
                 mod_file = getattr(mod, "__file__", None)
                 if isinstance(mod_file, str) and mod_file:
-                    rel = normalize_repo_path(mod_file, self.root)
+                    rel = self._normalize(mod_file, allow_root=False)
                     if rel is not None:
                         self.files.add(rel)
                         first_party_roots.add(top)
                         continue
                 imported_tops.add(top)
-            dists: dict[str, str] = {}
-            for top in sorted(imported_tops - first_party_roots):
-                for dist_name in pkg_to_dists.get(top, ()):
-                    norm = dist_name.lower().replace("_", "-")
-                    if norm not in dists:
-                        with contextlib.suppress(
-                            importlib.metadata.PackageNotFoundError
-                        ):
-                            dists[norm] = importlib.metadata.version(dist_name)
             payload = {
                 "dirs": sorted(self.dirs),
-                "dists": dists,
                 "files": sorted(self.files),
+                "imported-tops": sorted(imported_tops - first_party_roots),
                 "lost-child-hook": self.lost_child_hook,
                 "native-tools": sorted(self.native_tools),
                 "pid": self.pid,
                 "ppid": self.ppid,
                 "spawned-python-children": self.spawned_python_children,
             }
-            target = self.out_dir / f"proc-{self.pid}-{self.ppid}.json"
-            tmp = self.out_dir / f".proc-{self.pid}-{self.ppid}.tmp"
-            tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+            target = os.path.join(self.out_dir, f"proc-{self.pid}-{self.ppid}.json")
+            tmp = os.path.join(self.out_dir, f".proc-{self.pid}-{self.ppid}.tmp")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True)
             os.replace(tmp, target)
         finally:
             _LOCAL.busy = False
@@ -421,7 +486,8 @@ def start() -> bool:
     if not config_path:
         return False
     try:
-        config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        with open(config_path, encoding="utf-8") as handle:
+            config = json.load(handle)
     except (OSError, ValueError):
         return False
     if not isinstance(config, dict):
@@ -430,10 +496,9 @@ def start() -> bool:
     out_raw = config.get("out")
     if not isinstance(root_raw, str) or not isinstance(out_raw, str):
         return False
-    out_dir = Path(out_raw)
-    if not out_dir.is_dir():
+    if not os.path.isdir(out_raw):
         return False
-    observer = _ProcessObserver(Path(root_raw), out_dir)
+    observer = _ProcessObserver(root_raw, out_raw)
     _ACTIVE = True
     observer.write_alive()
     sys.addaudithook(observer.audit)
@@ -441,19 +506,65 @@ def start() -> bool:
     return True
 
 
-@dataclass(frozen=True)
 class RawReads:
     """Collected reads across a test item's process tree, ready for `ItemReadSet`."""
 
-    files: dict[str, str]
-    absent: tuple[str, ...]
-    dirs: dict[str, str]
-    dists: dict[str, str]
-    native_tools: tuple[str, ...]
-    unrecorded: bool
+    __slots__ = ("absent", "dirs", "dists", "files", "native_tools", "unrecorded")
+
+    def __init__(
+        self,
+        *,
+        files: dict[str, str],
+        absent: tuple[str, ...],
+        dirs: dict[str, str],
+        dists: dict[str, str],
+        native_tools: tuple[str, ...],
+        unrecorded: bool,
+    ) -> None:
+        self.files = files
+        self.absent = absent
+        self.dirs = dirs
+        self.dists = dists
+        self.native_tools = native_tools
+        self.unrecorded = unrecorded
+
+
+def _dist_versions_by_top() -> dict[str, tuple[tuple[str, str], ...]]:
+    """Cached map from top-level import name to ``(norm_dist, version)`` pairs."""
+    global _DIST_CACHE
+    if _DIST_CACHE is not None:
+        return _DIST_CACHE
+    import importlib.metadata
+
+    versions: dict[str, str] = {}
+    resolved: dict[str, tuple[tuple[str, str], ...]] = {}
+    for top, dist_names in importlib.metadata.packages_distributions().items():
+        pairs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for dist_name in dist_names:
+            norm = dist_name.lower().replace("_", "-")
+            if norm in seen:
+                continue
+            seen.add(norm)
+            ver = versions.get(dist_name)
+            if ver is None:
+                try:
+                    ver = importlib.metadata.version(dist_name)
+                except importlib.metadata.PackageNotFoundError:
+                    ver = None
+                else:
+                    versions[dist_name] = ver
+            if ver is not None:
+                pairs.append((norm, ver))
+        if pairs:
+            resolved[top] = tuple(pairs)
+    _DIST_CACHE = resolved
+    return resolved
 
 
 def _dir_digest(root: Path, relative: str) -> str:
+    import hashlib
+
     target = root if relative in ("", ".") else root / relative
     if not target.is_dir():
         return "missing"
@@ -465,6 +576,8 @@ def _dir_digest(root: Path, relative: str) -> str:
 
 def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     """Merge every process trace in *out_dir* into one `RawReads` for *item*."""
+    import hashlib
+
     procs: list[dict[str, Any]] = []
     alive_pids: set[int] = set()
     for flag in sorted(out_dir.glob("alive-*-*.flag")):
@@ -485,20 +598,25 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
     all_files: set[str] = set()
     all_dirs: set[str] = set()
     all_dists: dict[str, str] = {}
+    all_tops: set[str] = set()
     all_tools: set[str] = set()
     unrecorded = not procs
     total_spawned = 0
     for proc in procs:
         all_files.update(str(p) for p in proc.get("files", ()))
         all_dirs.update(str(d) for d in proc.get("dirs", ()))
-        raw_dists = proc.get("dists")
-        if isinstance(raw_dists, dict):
-            for k, v in raw_dists.items():
-                all_dists[str(k)] = str(v)
+        raw_tops = proc.get("imported-tops")
+        if isinstance(raw_tops, list):
+            all_tops.update(str(t) for t in raw_tops)
         all_tools.update(str(t) for t in proc.get("native-tools", ()))
         if proc.get("lost-child-hook"):
             unrecorded = True
         total_spawned += int(proc.get("spawned-python-children", 0))
+    if all_tops:
+        by_top = _dist_versions_by_top()
+        for top in sorted(all_tops):
+            for norm, ver in by_top.get(top, ()):
+                all_dists.setdefault(norm, ver)
     # Every spawned Python child must register in out_dir (counting by distinct
     # alive PIDs rather than direct PPID so Windows venv launcher shims do not
     # break the parent-child link).

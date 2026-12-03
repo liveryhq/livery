@@ -597,21 +597,36 @@ def test_observer_and_runner_internals_cover_edge_cases(
     obs.audit("open", (str(repo / "src" / "a.py"), "r", 0))
     _observer._LOCAL.busy = False
     assert not obs.files
-    # Regular open, write-only skip, non-path skip, empty path skip, config search skip.
+    # Regular open, write-only skip, non-path skip, empty/synthetic skip,
+    # os.open (mode=None) dir_fd/flags handling, dedupe, and config search skip.
     obs.audit("open", (123, "r", 0))
     obs.audit("open", ("", "r", 0))
+    obs.audit("open", ("<unknown>", "r", 0))
     obs.audit("open", (str(repo / "src" / "a.py"), "w", 0))
+    obs.audit("open", ("00", None, os.O_RDONLY))
+    obs.audit("open", (str(repo / "src" / "a.py"), None, os.O_WRONLY))
+    obs.audit("open", (str(repo / "src" / "a.py"), None, os.O_RDWR | os.O_CREAT))
     obs.audit("open", (str(repo / "src" / "a.py"), "r", 0))
+    obs.audit("open", (str(repo / "src" / "a.py"), "r", 0))
+    obs.audit("open", ("src/a.py", "r", 0))
+    obs.audit("open", (str(repo / "src" / ".." / "src" / "a.py"), "r", 0))
+    obs.audit("open", (str(repo), "r", 0))
     obs.audit("open", (str(tmp_path / "outside.txt"), "r", 0))
-    obs.audit("open", (str(repo / "pyproject.toml"), "r", 0))
     with monkeypatch.context() as mp:
         mp.setattr(_observer, "_is_pytest_config_search", lambda: True)
         obs.audit("open", (str(repo / "pyproject.toml"), "r", 0))
-    # listdir: None (cwd), non-path, outside repo, inside repo.
+    obs.audit("open", (str(repo / "pyproject.toml"), "r", 0))
+    assert "00" not in obs.files
+    assert "pyproject.toml" in obs.files
+    # listdir: None (cwd), empty, non-path, dedupe, outside repo, inside repo.
     obs.audit("os.listdir", (None,))
+    obs.audit("os.listdir", ("",))
     obs.audit("os.scandir", (123,))
     obs.audit("os.listdir", (str(tmp_path),))
     obs.audit("os.listdir", (str(repo / "src"),))
+    obs.audit("os.listdir", (str(repo / "src"),))
+    # write_alive suppresses OSError when out_dir is missing.
+    _observer._ProcessObserver(repo, tmp_path / "no_such_obs_dir").write_alive()
     # popen: executable str, list argv, quoted str argv, unquoted str argv, empty,
     # missing python, real python (env ok & env stripped), native tool, unknown event.
     obs.audit("subprocess.Popen", (None, [], None, None))
@@ -685,6 +700,35 @@ def test_observer_and_runner_internals_cover_edge_cases(
     shim_raw = _observer.collect_raw_reads(shim_dir, repo, "src/a.py")
     assert shim_raw.unrecorded is False
 
+    # _dist_versions_by_top: dedupes names, skips missing packages, caches result.
+    import importlib.metadata as _im
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_observer, "_DIST_CACHE", None)
+        mp.setattr(
+            _im,
+            "packages_distributions",
+            lambda: {
+                "dup_mod": ["My_Pkg", "my-pkg"],
+                "ghost_mod": ["ghost-pkg"],
+                "shared_mod": ["My_Pkg"],
+            },
+        )
+
+        def _fake_version(name: str) -> str:
+            if name == "ghost-pkg":
+                raise _im.PackageNotFoundError(name)
+            return "1.2.3"
+
+        mp.setattr(_im, "version", _fake_version)
+        first = _observer._dist_versions_by_top()
+        assert first == {
+            "dup_mod": (("my-pkg", "1.2.3"),),
+            "shared_mod": (("my-pkg", "1.2.3"),),
+        }
+        assert _observer._dist_versions_by_top() is first
+    monkeypatch.setattr(_observer, "_DIST_CACHE", None)
+
     # start() guards: already active, unset var, bad json, non-dict, bad out.
     monkeypatch.setattr(_observer, "_ACTIVE", True)
     assert _observer.start() is False
@@ -733,6 +777,27 @@ def test_observer_and_runner_internals_cover_edge_cases(
     assert json.loads(merged_speed.read_text()) == {
         "packages/a": {"seconds": 1.2, "tests": 2}
     }
+
+    # _merge_profile_fragments edge cases: missing dir, bad json, non-dict,
+    # non-list traceEvents, non-dict entries, metadata filtering, empty events.
+    prof_target = tmp_path / "prof_target"
+    bad_dir = tmp_path / "prof_bad"
+    bad_dir.mkdir()
+    (bad_dir / "pytest-1.json").write_text("{bad", encoding="utf-8")
+    (bad_dir / "pytest-2.json").write_text("[]", encoding="utf-8")
+    (bad_dir / "pytest-3.json").write_text(
+        json.dumps({"traceEvents": "not-a-list"}), encoding="utf-8"
+    )
+    (bad_dir / "pytest-4.json").write_text(
+        json.dumps({"traceEvents": [123, {"ph": "M", "name": "process_name"}]}),
+        encoding="utf-8",
+    )
+    assert (
+        _runner._merge_profile_fragments(
+            ((0, tmp_path / "missing_prof"), (1, bad_dir)), prof_target
+        )
+        is None
+    )
 
     # Parallel run_items + ci_item_runner with one passing and one failing item.
     tdir = repo / "tests"
@@ -789,6 +854,51 @@ def test_observer_and_runner_internals_cover_edge_cases(
         record=True,
         sums_file=tmp_path / "ci_speed.json",
     )
+
+
+def test_per_item_runner_consolidates_perfetto_fragments_into_one_process(
+    tmp_path: Path,
+) -> None:
+    """Per-item profile fragments merge into one process track per worker slot."""
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    items = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    for idx, item in enumerate(items):
+        (repo / item).write_text(
+            f"def test_ok_{idx}() -> None:\n    assert True\n", encoding="utf-8"
+        )
+
+    for workers in (1, 2):
+        prof_dir = tmp_path / f"profile-{workers}"
+        prof_dir.mkdir()
+        env = {**os.environ, _runner.PROFILE_DIR_VARIABLE: str(prof_dir)}
+        outcomes = _runner.run_items(
+            repo,
+            items,
+            pytest_args=("-o", "addopts="),
+            env=env,
+            max_workers=workers,
+        )
+        assert all(o.verdict == "green" for o in outcomes)
+        fragments = sorted(prof_dir.glob("pytest-*.json"))
+        assert len(fragments) == 1
+        trace = json.loads(fragments[0].read_text(encoding="utf-8"))
+        events = trace["traceEvents"]
+        proc_meta = [
+            e for e in events if e.get("ph") == "M" and e.get("name") == "process_name"
+        ]
+        thread_meta = [
+            e for e in events if e.get("ph") == "M" and e.get("name") == "thread_name"
+        ]
+        spans = [e for e in events if e.get("ph") == "X"]
+        assert len(proc_meta) == 1
+        assert proc_meta[0]["args"]["name"] == "pytest"
+        pid = proc_meta[0]["pid"]
+        assert 1 <= len(thread_meta) <= workers
+        assert all(m["args"]["name"].startswith("worker-") for m in thread_meta)
+        valid_tids = {m["tid"] for m in thread_meta}
+        assert len(spans) >= len(items)
+        assert all(s["pid"] == pid and s["tid"] in valid_tids for s in spans)
 
 
 def test_observer_survives_monkeypatched_os_name(

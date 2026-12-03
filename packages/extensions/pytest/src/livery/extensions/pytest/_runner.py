@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
 from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
@@ -44,6 +45,9 @@ if TYPE_CHECKING:
 
 #: Pytest exit code when no tests were collected for the file at this trigger.
 EXIT_NO_TESTS = 5
+
+#: Footman profile drop-directory environment variable.
+PROFILE_DIR_VARIABLE = "FM_PROFILE_DIR"
 
 #: Pytest flags that take a following argument token when filtering xdist options.
 _XDIST_VALUE_FLAGS: frozenset[str] = frozenset({"-n", "--numprocesses", "--dist"})
@@ -146,6 +150,67 @@ def _merge_speed_files(speed_files: Sequence[Path], target: Path) -> None:
         )
 
 
+def _merge_profile_fragments(
+    slot_dirs: Sequence[tuple[int, Path]], target_dir: Path
+) -> Path | None:
+    """Merge per-item pytest profile fragments into one process track per worker slot.
+
+    Without merging, each per-item pytest subprocess drops its own
+    ``pytest-<pid>.json`` fragment and explodes Perfetto into hundreds of
+    one-thread process rows. Rewriting every item's test spans onto a
+    single ``pytest`` process with one thread per pool worker slot
+    restores the compact horizontal timeline xdist produced.
+    """
+    runner_pid = os.getpid()
+    events: list[dict[str, Any]] = []
+    active_slots: set[int] = set()
+    for slot, frag_dir in slot_dirs:
+        if not frag_dir.is_dir():
+            continue
+        for frag in sorted(frag_dir.glob("pytest-*.json")):
+            try:
+                loaded = json.loads(frag.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            raw_events = loaded.get("traceEvents") if isinstance(loaded, dict) else None
+            if not isinstance(raw_events, list):
+                continue
+            for entry in raw_events:
+                if not isinstance(entry, dict) or entry.get("ph") == "M":
+                    continue
+                rewritten = dict(entry)
+                rewritten["pid"] = runner_pid
+                rewritten["tid"] = slot + 1
+                events.append(rewritten)
+                active_slots.add(slot)
+    if not events:
+        return None
+    metadata: list[dict[str, Any]] = [
+        {
+            "ph": "M",
+            "name": "process_name",
+            "pid": runner_pid,
+            "args": {"name": "pytest"},
+        }
+    ]
+    for slot in sorted(active_slots):
+        metadata.append(
+            {
+                "ph": "M",
+                "name": "thread_name",
+                "pid": runner_pid,
+                "tid": slot + 1,
+                "args": {"name": f"worker-{slot}"},
+            }
+        )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"pytest-{runner_pid}-{id(slot_dirs)}.json"
+    tmp = target_dir / f".pytest-{runner_pid}-{id(slot_dirs)}.tmp"
+    tmp.write_text(json.dumps({"traceEvents": metadata + events}), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
 def _run_one_item(
     root: Path,
     item: str,
@@ -155,6 +220,7 @@ def _run_one_item(
     base_env: Mapping[str, str],
     python_exe: str,
     on_start: Callable[[str], None] | None,
+    profile_dir: Path | None = None,
 ) -> tuple[ItemOutcome, Path]:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -171,6 +237,9 @@ def _run_one_item(
     env[OBSERVER_VARIABLE] = str(config_file)
     env[GUARD_VARIABLE] = "1"
     env[SPEED_FILE_VARIABLE] = str(speed_file)
+    if profile_dir is not None:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        env[PROFILE_DIR_VARIABLE] = str(profile_dir)
 
     cmd = [python_exe, "-m", "pytest", *base_args, "-n", "0", item]
     if on_start is not None:
@@ -265,45 +334,69 @@ def run_items(
 
     outcomes_by_index: dict[int, ItemOutcome] = {}
     speed_files: list[Path] = []
+    outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
+    profile_fragments: list[tuple[int, Path]] = []
     with tempfile.TemporaryDirectory(prefix="livery-items-") as tmp:
         tmp_root = Path(tmp)
         if workers == 1:
             for idx, item in enumerate(ordered):
+                item_scratch = tmp_root / f"item-{idx}"
+                item_profile = (item_scratch / "profile") if outer_profile else None
                 outcome, speed_file = _run_one_item(
                     root,
                     item,
-                    tmp_root / f"item-{idx}",
+                    item_scratch,
                     base_args=cleaned_args,
                     base_env=base_env,
                     python_exe=exe,
                     on_start=on_start,
+                    profile_dir=item_profile,
                 )
                 outcomes_by_index[idx] = outcome
                 speed_files.append(speed_file)
+                if item_profile is not None:
+                    profile_fragments.append((0, item_profile))
         else:
+            slots: queue.SimpleQueue[int] = queue.SimpleQueue()
+            for slot in range(workers):
+                slots.put(slot)
+
+            def _run_slotted(
+                idx: int, item: str
+            ) -> tuple[int, ItemOutcome, Path, Path | None]:
+                slot = slots.get()
+                try:
+                    item_scratch = tmp_root / f"item-{idx}"
+                    item_profile = (item_scratch / "profile") if outer_profile else None
+                    outcome, speed_file = _run_one_item(
+                        root,
+                        item,
+                        item_scratch,
+                        base_args=cleaned_args,
+                        base_env=base_env,
+                        python_exe=exe,
+                        on_start=on_start,
+                        profile_dir=item_profile,
+                    )
+                    return slot, outcome, speed_file, item_profile
+                finally:
+                    slots.put(slot)
+
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [
-                    (
-                        idx,
-                        pool.submit(
-                            _run_one_item,
-                            root,
-                            item,
-                            tmp_root / f"item-{idx}",
-                            base_args=cleaned_args,
-                            base_env=base_env,
-                            python_exe=exe,
-                            on_start=on_start,
-                        ),
-                    )
+                    (idx, pool.submit(_run_slotted, idx, item))
                     for idx, item in enumerate(ordered)
                 ]
                 for idx, future in futures:
-                    outcome, speed_file = future.result()
+                    slot, outcome, speed_file, item_profile = future.result()
                     outcomes_by_index[idx] = outcome
                     speed_files.append(speed_file)
+                    if item_profile is not None:
+                        profile_fragments.append((slot, item_profile))
         if sums_file is not None:
             _merge_speed_files(speed_files, sums_file)
+        if outer_profile and profile_fragments:
+            _merge_profile_fragments(profile_fragments, Path(outer_profile))
 
     outcomes = tuple(outcomes_by_index[i] for i in range(len(ordered)))
     if record:
