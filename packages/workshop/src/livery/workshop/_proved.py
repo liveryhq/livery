@@ -27,16 +27,17 @@ import json
 import os
 import platform as _platform
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from livery import git
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
+    from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
     from livery.workshop._steps import StepRecord
@@ -664,83 +665,60 @@ class FingerprintContext:
     def channel_of_path(self, relative: str) -> str:
         """Provenance channel for *relative*, cached across steps."""
         if self._channels is None:
-            from livery.workshop import _provenance
+            from livery.workshop._provenance import classify_channels
 
-            batch = getattr(_provenance, "classify_channels", None)
-            if callable(batch):
-                channels = cast("dict[str, str]", batch(self.root, self.files))
-            else:
-                emitted = (
-                    _provenance.emitted_paths(self.root)
-                    if (self.root / "workshop.toml").is_file()
-                    else frozenset()
-                )
-                channels = {
-                    path: _provenance.classify(
-                        self.root, Path(path), emitted=emitted
-                    ).channel
-                    for path in self.files
-                }
-            self._channels = channels
+            self._channels = classify_channels(self.root, self.files)
         return self._channels.get(relative, "")
 
     def sets_of_path(self, relative: str) -> frozenset[str]:
         """Named sets containing *relative*, cached across steps."""
         if self._sets is None:
-            from livery.workshop import _influence
+            from livery.workshop._extensions import extension_names, extension_provider
+            from livery.workshop._influence import sets_of
 
-            sets_fn = getattr(_influence, "sets_of", None)
-            if callable(sets_fn):
-                pkg_dirs = frozenset(p.path for p in self.packages)
-                sets_map: dict[str, frozenset[str]] = {
-                    path: cast(
-                        "frozenset[str]",
-                        sets_fn(
-                            self.root,
-                            path,
-                            packages=self.packages,
-                            package_dirs=pkg_dirs,
-                        ),
+            pkg_dirs = frozenset(p.path for p in self.packages)
+            providers: tuple[str, ...] = ()
+            if (self.root / "workshop.toml").is_file() and self.packages:
+                providers = tuple(
+                    sorted(
+                        {
+                            provider
+                            for name in extension_names(self.root)
+                            if (provider := extension_provider(name, self.packages))
+                        }
                     )
-                    for path in self.files
-                }
-            else:
-                sets_map = {}
-            self._sets = sets_map
+                )
+            self._sets = {
+                path: sets_of(
+                    self.root,
+                    path,
+                    package_dirs=pkg_dirs,
+                    providers=providers,
+                )
+                for path in self.files
+            }
         return self._sets.get(relative, frozenset())
 
 
 def _matches_entry(
-    entry: object,
+    entry: InputEntry,
     path: str,
     target: str,
     cache: FingerprintContext,
 ) -> bool:
-    """Whether *path* is matched by an input/claim entry under *target*."""
-    from pathlib import PurePosixPath
-
-    # Target scoping: for a package target, only files inside that package
-    # (or root configuration files for root-scoped reads) belong to the unit.
-    in_target = target == "." or path.startswith(target + "/")
-    if isinstance(entry, str):
-        from livery.workshop._categories import matches
-
-        return in_target and matches(entry, path)
-    category = getattr(entry, "category", "")
-    channel = getattr(entry, "channel", "")
-    named_set = getattr(entry, "set", "")
-    suffixes = getattr(entry, "suffixes", ())
-    if suffixes and PurePosixPath(path).suffix not in suffixes:
+    """Whether *path* is matched by an input entry under *target*."""
+    if not entry.matches_suffix(path):
         return False
-    if category:
+    in_target = target == "." or path.startswith(target + "/")
+    if entry.category:
         unit_path, cat = cache.category_of_path(path)
-        if cat != category:
+        if cat != entry.category:
             return False
         return target == "." or unit_path == target
-    if channel:
-        return in_target and cache.channel_of_path(path) == channel
-    if named_set:
-        return in_target and named_set in cache.sets_of_path(path)
+    if entry.channel:
+        return in_target and cache.channel_of_path(path) == entry.channel
+    if entry.set:
+        return in_target and entry.set in cache.sets_of_path(path)
     return False
 
 
@@ -748,23 +726,11 @@ def _matched_files(
     record: StepRecord, target: str, cache: FingerprintContext
 ) -> list[str]:
     """Sorted workspace-relative files read or widened by *record* on *target*."""
-    entries: list[object] = []
-    if record.inputs is not None:
-        raw_reads: Any = record.inputs.reads
-        reads_items = cast(
-            "Iterable[object]",
-            raw_reads(cache.root) if callable(raw_reads) else raw_reads,
-        )
-        entries.extend(reads_items)
-        raw_widens: Any = record.inputs.widens
-        widens_items = cast(
-            "Iterable[object]",
-            raw_widens(cache.root) if callable(raw_widens) else raw_widens,
-        )
-        entries.extend(widens_items)
-    claims = getattr(record, "claims", ())
-    if claims:
-        entries.extend(claims)
+    entries: tuple[InputEntry, ...] = (
+        (*record.inputs.reads, *record.inputs.widens)
+        if record.inputs is not None
+        else ()
+    )
     if not entries:
         # Step declares no explicit inputs: hash files under target (or root
         # contracts for workspace-wide steps).

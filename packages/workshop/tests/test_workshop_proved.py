@@ -475,8 +475,8 @@ def test_proved_helpers_platform_keys_and_edge_cases(
 
 def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> None:
     """Fingerprint reads declared inputs, options, and handles missing lock files."""
-    from livery.workshop._influence import Inputs
-    from livery.workshop._steps import Claim, Option
+    from livery.workshop._influence import InputEntry, Inputs
+    from livery.workshop._steps import Option
 
     root = tmp_path / "ws"
     pkg = root / "packages" / "one"
@@ -498,8 +498,13 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
         lambda ctx: None,
         scope=PACKAGE,
         options=(opt,),
-        claims=(Claim("configuration", suffixes=(".py",)),),
-        inputs=Inputs(reads=("docs/**/*.md",)),
+        inputs=Inputs(
+            reads=(
+                InputEntry(category="source", suffixes=(".py",)),
+                InputEntry(channel="contract"),
+            ),
+            widens=(InputEntry(set="graph"),),
+        ),
     )
     packages = discover_packages(root)
     ctx = PhaseContext(root=root, packages=packages)
@@ -507,6 +512,7 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
     assert cache.tool_version("ruff") == "unlocked"
     assert cache.digest("nonexistent.txt") == "missing"
     assert cache.channel_of_path("workshop.toml") == "contract"
+    assert "graph" in cache.sets_of_path("workshop.toml")
     fp_strict = _proved.step_fingerprint(record, ctx, "packages/one", cache=cache)
     (pkg / "workshop.toml").write_text(
         'extensions = []\nname = "acme-one"\n\n[phases.lint.acme]\nstrict = false\n'

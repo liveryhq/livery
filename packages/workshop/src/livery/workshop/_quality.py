@@ -870,7 +870,6 @@ def _run_check(
                                 safe=safe,
                                 shard=shard,
                                 changes=changes,
-                                record_proved=run is not None,
                             )
                         _remember_local(
                             root_for_ci,
@@ -910,7 +909,6 @@ def _run_check(
                             safe=safe,
                             shard=shard,
                             changes=changes,
-                            record_proved=run is not None,
                         )
                         _remember_local(
                             root_for_ci,
@@ -1096,7 +1094,6 @@ def _scoped_check(
     safe: bool = False,
     shard: Shard = ONE,
     changes: Changes | None = None,
-    record_proved: bool = False,
 ) -> None:
     """The gate over *subset* only: the registry's walk, narrowed.
 
@@ -1108,6 +1105,8 @@ def _scoped_check(
     *between* runs after the fixers under ``--fix``, as
     [livery.workshop._quality.walk][] says.
     """
+    from livery.workshop._ci_context import run_context
+
     walk(
         _context(
             subset=subset,
@@ -1120,7 +1119,7 @@ def _scoped_check(
             changes=changes,
         ),
         between=between,
-        record_proved=record_proved,
+        record_proved=run_context() is not None,
     )
 
 
