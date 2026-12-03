@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-docs"
-version = "0.0.0"
+version = "0.1.0"
 description = "The livery workshop's documentation site: its verbs build, serve and publish it from the workspace's docs/ and each package's docs/, and a lint step judges the links in the authored pages."
 readme = "README.md"
 license = "MIT"
