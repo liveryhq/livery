@@ -277,7 +277,9 @@ def test_start_fails_when_origin_cannot_be_fetched(
     monkeypatch.setattr(
         git,
         "fetch_store",
-        lambda at, *, series, branches=False: git.Fetched(0, "could not resolve host"),
+        lambda at, *, series, prefixes=(), branches=False: git.Fetched(
+            0, "could not resolve host"
+        ),
     )
     monkeypatch.setattr(git, "fetch", lambda root: pytest.fail("a second fetch"))
     with pytest.raises(_FAILURES, match="could not be fetched: could not resolve host"):
@@ -297,8 +299,13 @@ def test_start_fetches_origins_heads_and_the_store_in_one_round_trip(
     fetches: list[tuple[Path, tuple[str, ...], bool]] = []
 
     def fetch_store(
-        at: git.StateStore, *, series: Iterable[str], branches: bool = False
+        at: git.StateStore,
+        *,
+        series: Iterable[str],
+        prefixes: Iterable[str] = (),
+        branches: bool = False,
     ) -> git.Fetched:
+        del prefixes
         fetches.append((at.root, tuple(series), branches))
         return git.Fetched(3, "", 1)
 
