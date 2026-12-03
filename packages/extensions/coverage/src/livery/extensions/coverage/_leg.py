@@ -504,6 +504,7 @@ def unrecorded(
     suite and the records need no backfill.
     """
     from livery.extensions.coverage._record import closure_id, recorded
+    from livery.workshop import checkout_time
 
     if not units:
         return ()
@@ -514,7 +515,20 @@ def unrecorded(
                 " has no label)"
             )
         return units
-    held = {base: recorded(root, leg=run.leg, base=base) for base in bases}
+    bound = None
+    if run.shard.count > 1:
+        try:
+            bound = checkout_time(root)
+        except git.GitError:
+            bound = None
+    held = {
+        base: (
+            recorded(root, leg=run.leg, base=base, before=bound)
+            if bound is not None
+            else recorded(root, leg=run.leg, base=base)
+        )
+        for base in bases
+    }
     out: list[Package] = []
     for unit in units:
         try:

@@ -225,6 +225,7 @@ class Unit:
     sha: str
     parts: tuple[dict[str, Any], ...] = ()
     facts: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    since: str = field(default="", compare=False, repr=False)
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -499,13 +500,16 @@ def in_closure(packages: tuple[Package, ...], package: Package, filename: str) -
 
 def unit_fields(unit: Unit) -> dict[str, Any]:
     """*unit* as a row and a leg's file hold it: its parts, without their facts."""
-    return {
+    fields: dict[str, Any] = {
         "unit": unit.path,
         "closure": unit.closure,
         "run": unit.run,
         "sha": unit.sha,
         "parts": list(unit.parts),
     }
+    if unit.since:
+        fields["since"] = unit.since
+    return fields
 
 
 def units_facts(units: Iterable[Unit]) -> dict[str, Any]:
@@ -550,6 +554,7 @@ def _parse_unit(
             sha=str(raw.get("sha", "")),
             parts=tuple(parts),
             facts=facts if facts is not None else {},
+            since=str(raw.get("since", "") or raw.get("when", "") or ""),
         ),
         "",
     )
@@ -739,7 +744,33 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
     return legs, ""
 
 
-def recorded(root: Path, *, leg: str, base: str = MAIN) -> Record:
+def _written_before(when: str, bound: datetime) -> bool:
+    """Whether a row stamped *when* was already live before UTC *bound*.
+
+    A row counts when its stamp is strictly before *bound*; an absent or
+    unparseable stamp never counts. Mirrors
+    ``livery.workshop._verified.written_before`` so every shard of a
+    check leg reads the coverage record under the same checkout-time
+    bound as ``verified`` and ``durations``.
+    """
+    try:
+        moment = datetime.fromisoformat(when) if when else None
+    except ValueError:
+        moment = None
+    if moment is None:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment < bound
+
+
+def recorded(
+    root: Path,
+    *,
+    leg: str,
+    base: str = MAIN,
+    before: datetime | None = None,
+) -> Record:
     """*base*'s record on *leg*, main's by default: every recorded unit, in one read.
 
     An absent record is no units and no failure; a record the store
@@ -750,7 +781,12 @@ def recorded(root: Path, *, leg: str, base: str = MAIN) -> Record:
     content, so its unit is a miss and is measured afresh. A row named
     by its unit, closure and moment (`kept_name`) is a kept one, named
     in the record and read, with its facts, only when the union asks
-    for it (`Record.at`). The record is the platform leg's
+    for it (`Record.at`), or when *before* bounds the read and a unit's
+    current row moved or disappeared at or after *before*. In that case
+    the earliest kept row stamped at or after *before* stands in for the
+    row that was live before *before*, so every shard of a sharded leg
+    sees one snapshot of the record even if another run updates it while
+    the shards start. The record is the platform leg's
     ([livery.workshop.platform_leg][]), so a shard's label reads its
     platform's. A leg without a label, or an empty base, has no record
     to read.
@@ -767,12 +803,46 @@ def recorded(root: Path, *, leg: str, base: str = MAIN) -> Record:
     facts: dict[str, Any] = {}
     units: dict[str, Unit] = {}
     skipped = list(found.skipped)
+    held = tuple(name for name in found.unread if series.blob(name))
+    kept = tuple(Kept(name) for name in found.unread if not series.blob(name))
+    bound = (
+        before
+        if before is None or before.tzinfo is not None
+        else before.replace(tzinfo=UTC)
+    )
     for row in found.rows:
         unit, why = _parse_unit(row.data, facts=facts)
         if unit is None:
             skipped.append(git.Skipped(row.name, why))
             continue
+        if bound is not None and not _written_before(unit.since or row.when, bound):
+            continue
         units[unit.path] = unit
+    if bound is not None:
+        live_slugs = {git.slug(path) for path in units}
+        post_kept: dict[str, list[Kept]] = {}
+        for item in kept:
+            if (
+                item.slug
+                and item.slug not in live_slugs
+                and item.when is not None
+                and item.when >= bound
+            ):
+                post_kept.setdefault(item.slug, []).append(item)
+        for _slug, candidates in sorted(post_kept.items()):
+            # Earliest write at or after *bound* kept the row that stood at *bound*.
+            for item in sorted(candidates, key=attrgetter("name")):
+                kept_row, _why = series.row(store, item.name)
+                if (
+                    kept_row is None
+                    or (kept_unit := _parse_unit(kept_row.data, facts=facts)[0]) is None
+                ):
+                    continue
+                raw_since = str(kept_row.data.get("since", "") or "")
+                if raw_since and not _written_before(raw_since, bound):
+                    continue
+                units[kept_unit.path] = kept_unit
+                break
     why = _read_facts(series, store, facts, units.values())
     if why:
         return Record({}, failed=True, reason=why)
@@ -789,8 +859,6 @@ def recorded(root: Path, *, leg: str, base: str = MAIN) -> Record:
             return None
         return unit if all(name in facts for name in unit.named) else None
 
-    held = tuple(name for name in found.unread if series.blob(name))
-    kept = tuple(Kept(name) for name in found.unread if not series.blob(name))
     return Record(
         units,
         tuple(skipped),
@@ -1004,8 +1072,16 @@ def put_record(
     except PartError as error:
         return f"refusing: {error}"
     moment = now or datetime.now(UTC)
+    stamp = moment.astimezone(UTC).isoformat()
     removed = list(remove)
-    rows = {row_name(path): unit_fields(unit) for path, unit in sorted(fresh.items())}
+    rows: dict[str, dict[str, Any]] = {}
+    for path, unit in sorted(fresh.items()):
+        existing = current.units.get(path)
+        same_closure = (
+            existing is not None and existing.closure == unit.closure and existing.since
+        )
+        since = existing.since if same_closure and existing is not None else stamp
+        rows[row_name(path)] = unit_fields(replace(unit, since=since))
     named: dict[str, str] = {}
     for unit in fresh.values():
         named.update(unit.named)

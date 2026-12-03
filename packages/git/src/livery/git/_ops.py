@@ -609,21 +609,21 @@ def subjects_ahead(root: Path, base: str) -> list[str]:
         ]
 
 
-def behind_base(root: Path, base: str) -> int:
-    """How many commits ``origin/<base>`` is ahead of HEAD."""
+def behind_base(root: Path, base: str, head: str = "HEAD") -> int:
+    """How many commits ``origin/<base>`` is ahead of *head*."""
     with _opened(root) as repo:
-        return len(_walk_span(repo, f"HEAD..origin/{base}", root))
+        return len(_walk_span(repo, f"{head}..origin/{base}", root))
 
 
-def conflicts_with_base(root: Path, base: str) -> bool:
-    """Whether merging ``origin/<base>`` into HEAD would conflict.
+def conflicts_with_base(root: Path, base: str, head: str = "HEAD") -> bool:
+    """Whether merging ``origin/<base>`` into *head* would conflict.
 
     Probed with ``git merge-tree`` so nothing in the working tree
     moves; exit 1 with conflicts is the answer, any other failure
     raises.
     """
     result = call(
-        root, "merge-tree", "--write-tree", "--name-only", "HEAD", f"origin/{base}"
+        root, "merge-tree", "--write-tree", "--name-only", head, f"origin/{base}"
     )
     if result.code in (0, 1):
         return result.code == 1
