@@ -1750,3 +1750,38 @@ def test_a_re_read_clears_a_claim_the_older_extractor_caused():
     )
     assert not _surfaces.absent_of(record, "5.1.0")  # withdrawn by evidence
     assert _surfaces.platforms_of(record, "5.1.0") == sorted([here, elsewhere()])
+
+
+def test_a_per_driver_extractor_re_reads_only_that_driver():
+    """A driver-scoped extractor override re-queues that driver's older
+    readings without forcing a re-read of every other curated tool.
+    """
+    from livery.toolroom.bench import _tasks as tools
+
+    surface = with_flags("quiet")
+    record = history(
+        "docker",
+        ("28.1.0", "2026-02-02", surface),
+        ("28.0.0", "2026-02-01", surface),
+    )
+    listing = [_release(v) for v in ("28.1.0", "28.0.0")]
+    higher = _surfaces.EXTRACTOR + 1
+
+    assert _surfaces.extractor_for(0) == _surfaces.EXTRACTOR
+    assert _surfaces.extractor_for(higher) == higher
+    # Default driver stays at global EXTRACTOR: nothing owed.
+    assert tools._plan_gather(record, listing, 0) == []
+    # Driver pinned to a higher generation re-queues its older readings.
+    offered = [
+        r.version for r in tools._plan_gather(record, listing, 0, extractor=higher)
+    ]
+    assert offered == ["28.1.0", "28.0.0"]
+    # Folding with that generation stamps the record so nothing remains owed.
+    record, fresh, touched = tools._fold_into(
+        record,
+        {"28.1.0": {platform(): surface}, "28.0.0": {platform(): surface}},
+        {"28.1.0": {"date": "2026-02-02"}, "28.0.0": {"date": "2026-02-01"}},
+        extractor=higher,
+    )
+    assert fresh == [] and touched
+    assert tools._plan_gather(record, listing, 0, extractor=higher) == []

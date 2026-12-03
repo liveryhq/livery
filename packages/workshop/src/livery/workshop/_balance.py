@@ -1114,38 +1114,42 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     repo = this_repository(root)
     fetch_base(root)
     start_here(root, repo, branch)
-    write(root, balance)
-    sync_checkout(root)
-    subject = _subject(balance, verdict.tables)
-    # The submit's gate judges this tree next; a gate at the commit
-    # would judge the same tree twice.
-    commit_flow(
-        root,
-        "chore",
-        subject,
-        scope="ci",
-        body=(
-            f"the predicted {verdict.what} wall moves from {verdict.before:.0f} s"
-            f" to {verdict.after:.0f} s"
-        ),
-        check=False,
-    )
-    with forge_failures_named():
-        number = submit_flow(
-            repo,
+    try:
+        write(root, balance)
+        sync_checkout(root)
+        subject = _subject(balance, verdict.tables)
+        # The submit's gate judges this tree next; a gate at the commit
+        # would judge the same tree twice.
+        commit_flow(
             root,
-            title=f"chore(ci): {subject}",
-            armed=False,
-            armed_reason="the balancer, which never arms",
-            follow_to_verdict=False,
+            "chore",
+            subject,
+            scope="ci",
+            body=(
+                f"the predicted {verdict.what} wall moves from {verdict.before:.0f} s"
+                f" to {verdict.after:.0f} s"
+            ),
+            check=False,
         )
-    print(f"  submitted unarmed: PR #{number} waits for a person")
-    if git.local_branch_exists(root, came_from):
-        git.switch(root, came_from)
-        print(f"  back on {came_from}")
-    else:
-        git.run(root, "checkout", "--detach", came_from)
-        print(f"  back at {came_from[:12]}, detached as before")
+        with forge_failures_named():
+            number = submit_flow(
+                repo,
+                root,
+                title=f"chore(ci): {subject}",
+                armed=False,
+                armed_reason="the balancer, which never arms",
+                follow_to_verdict=False,
+            )
+        print(f"  submitted unarmed: PR #{number} waits for a person")
+    finally:
+        if not git.is_clean(root):
+            git.call(root, "reset", "--hard", "HEAD")
+        if git.local_branch_exists(root, came_from):
+            git.switch(root, came_from)
+            print(f"  back on {came_from}")
+        else:
+            git.run(root, "checkout", "--detach", came_from)
+            print(f"  back at {came_from[:12]}, detached as before")
 
 
 def _subject(balance: Balance, tables: Mapping[str, Mapping[str, int]]) -> str:

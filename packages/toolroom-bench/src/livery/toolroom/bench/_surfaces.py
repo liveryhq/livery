@@ -34,14 +34,16 @@ from typing import Any
 from livery.toolroom.store import RecordDelta, Surface, spec_from
 from livery.toolroom.tools import version_tuple
 
-EXTRACTOR = 4
-"""The extractor generation that produced an observation.
+EXTRACTOR = 3
+"""The global extractor generation that produced an observation.
 
 Recorded per release so improving `_toolhelp`/`_toolspec`, or a tool
 flipping between the click and `--help` paths, rewrites state without
-counting as the tool having changed. Bump it when extraction starts
-producing different words for the same tool, and a gather will offer those
-releases again: a reading is only as good as the extractor that took it.
+counting as the tool having changed. Bump this global generation when
+extraction starts producing different words across tools; for a fix
+scoped to one driver (like docker's `DOCKER_BUILDKIT` opt-in at
+generation 4), set `Driver.extractor` instead so only that tool's
+history is re-read.
 
 **2**, reading each release in the era it shipped in. Under today's
 dependencies twine 5.1.0 indexes `metadata["home-page"]`, which
@@ -60,15 +62,12 @@ URL, had the signature stored as its description, and bun's trailing
 build stamp went in with the sentence it followed. Each of those made a
 version bump read back as the tool rewording itself, and none of them was
 ever what the tool said it did.
-
-**4**, reading the builder docker actually installs. `docker build` is
-buildx wherever buildx is installed, and the driver installs it, but with
-`DOCKER_BUILDKIT` unset the CLI only routes `build` that way for a Linux
-daemon and a reader has no daemon. Linux and macOS read buildx while
-Windows read the builder docker shipped with before 2019, so one verb was
-stored as two surfaces and twelve options were recorded as a per-platform
-difference that no user has. The opt-in is pinned for the read now.
 """
+
+
+def extractor_for(driver_extractor: int = 0) -> int:
+    """Effective extractor generation for a driver: global floor or its override."""
+    return max(EXTRACTOR, driver_extractor)
 
 
 class LossyReading(Exception):
@@ -555,6 +554,7 @@ def new(
     platforms: list[str],
     prime: str = "",
     runtime: str = "",
+    extractor: int | None = None,
 ) -> Record:
     """A record of one version read. A record this short is a valid record,
     which is what lets a tool ship before anything has been primed.
@@ -564,6 +564,7 @@ def new(
     """
     from livery.toolroom.store import Record
 
+    generation = EXTRACTOR if extractor is None else extractor
     return Record(
         name,
         kind=kind,
@@ -576,7 +577,7 @@ def new(
                 date,
                 surface=Surface(
                     tuple(sorted(platforms)),
-                    EXTRACTOR,
+                    generation,
                     surface.get("help", ""),
                     _ordered(surface.get("verbs", {})),
                 ),
@@ -593,6 +594,7 @@ def place(
     surface: dict[str, Any],
     platforms: list[str],
     absent: dict[str, list[str]] | None = None,
+    extractor: int | None = None,
 ) -> Record | None:
     """*version* placed at its own position in the record, wherever that is.
 
@@ -621,6 +623,7 @@ def place(
     """
     from livery.toolroom.bench._toolfetch import _patchlevel
 
+    generation = EXTRACTOR if extractor is None else extractor
     readings = _readings(record)
     for reading in readings:
         if reading.delta.version == version:
@@ -632,7 +635,7 @@ def place(
                 surface=surface,
                 platforms=platforms,
                 absent=absent or {},
-                extractor=EXTRACTOR,
+                extractor=generation,
             )
 
     def placed(name: str, when: str) -> tuple[tuple[int, ...], int, str]:
@@ -656,7 +659,7 @@ def place(
                 "verbs": _ordered(surface.get("verbs", {})),
             },
             sorted(platforms),
-            EXTRACTOR,
+            generation,
             absent or {},
         ),
     )
@@ -670,6 +673,7 @@ def merge(
     surface: dict[str, Any],
     platforms: list[str],
     absent: dict[str, list[str]] | None = None,
+    extractor: int | None = None,
 ) -> tuple[Record, bool]:
     """Fold another platform's reading into a version the record already has.
 
@@ -681,13 +685,15 @@ def merge(
     where it says who failed to find it rather than that it stopped
     existing, so the surface only grows, and the versions either side of
     this one move only when the tool differs, never when coverage does.
-    The reading is stamped with today's `EXTRACTOR`, whatever it found.
+    The reading is stamped with *extractor* (today's `EXTRACTOR` by
+    default), whatever it found.
 
     Returns the record and whether the stored surface changed. A merge
     that only widened coverage answers `False` and costs the neighbours
     nothing. A version tracked but never read takes the reading whole;
     a version the record does not track is left alone.
     """
+    generation = EXTRACTOR if extractor is None else extractor
     if version not in record.versions:
         return record, False
     stored = at(record, version)
@@ -699,7 +705,7 @@ def merge(
                 surface=surface,
                 platforms=platforms,
                 absent=absent or {},
-                extractor=EXTRACTOR,
+                extractor=generation,
             ),
             True,
         )
@@ -780,7 +786,7 @@ def merge(
             surface=widened,
             platforms=observers,
             absent={key: who for key, who in tidy.items() if who},
-            extractor=EXTRACTOR,
+            extractor=generation,
         ),
         moved,
     )

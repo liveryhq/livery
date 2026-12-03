@@ -24,10 +24,15 @@ from typing import TYPE_CHECKING, Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import Arg, doc, fail, hidden
+from livery.footman import Arg, doc, fail, group, hidden
 from livery.forge import Forge, ForgeError, Repository
 from livery.workshop._contract import toml_string
-from livery.workshop._templates import new as new_group
+from livery.workshop._templates import NEW_HELP, PACKAGE_HELP
+
+new_group = group("new", help=NEW_HELP)
+
+#: The group of the templates' verbs: ``fm new.package.<template>``.
+package = new_group.group("package", help=PACKAGE_HELP)
 
 if TYPE_CHECKING:
     from livery.toolroom.tools import Result
@@ -570,7 +575,7 @@ def _add_extension(root: Path, extension: str) -> None:
     already-listed extension walks past.
     """
     from livery.workshop._sync import sync_workspace
-    from livery.workshop._templates import render_member, wire_member
+    from livery.workshop._templates import render_member
 
     if (root / "packages" / extension).exists():
         print(f"  extension: packages/{extension} already scaffolded")
@@ -658,3 +663,57 @@ def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
     except ForgeError as error:
         fail(f"the setup PR did not open:\n{error}")
     print(f"  setup PR: opened #{opened.number}, unarmed")
+
+
+@new_group.task(name="wire", hidden=True)
+def new_wire(
+    name: Annotated[str, doc("the package's path under packages/")],
+) -> None:
+    """Wire the package under packages/<name> into the workspace.
+
+    Writes the project files again, so every per-package list picks the
+    member up, then locks and syncs the environment and the tools. A
+    template's verb runs it in the runner the workspace's environment
+    holds once the member is written, and it is the recovery after a
+    wiring that stopped part way. A member that does not hold the
+    runtime language joins the roster without a dev-group entry: there
+    is no distribution to install.
+    """
+    from livery.workshop._templates import _root
+
+    wire_member(_root(), name)
+
+
+def wire_member(root: Path, name: str) -> None:
+    """Wire the package under ``packages/<name>`` into *root*.
+
+    Writes the composed and generated files again, so every
+    per-package list picks the member up, then locks and syncs the
+    environment and the tools. ``fm new.wire`` runs it in the runner
+    the workspace's environment holds, after a template's verb wrote the
+    member.
+
+    Raises:
+        Failed: when *name* breaks the package naming rule, or
+            ``packages/<name>`` holds no package.
+    """
+    from livery.workshop._templates import _check_member_name, apply_project
+    from livery.workshop._tool_tasks import sync_tools
+    from livery.workshop._uv import run_uv
+
+    _check_member_name(name)
+    if not (root / "packages" / name / "workshop.toml").is_file():
+        fail(
+            f"packages/{name} holds no package to wire:"
+            f" `{footman.prog()} new.package.<template> {name}` creates one"
+        )
+    for changed in apply_project(root):
+        print(f"  rendered: {changed}")
+    run_uv("lock", root=root)
+    run_uv("sync", root=root)
+    # A member's extensions bring tools of their own (a native
+    # member's build tools and the steps that judge it), so the tool
+    # lock moves with the member and the store supplies what it names:
+    # the gate that follows finds them, as it does after a birth.
+    sync_tools(root)
+    print(f"  packages/{name}: seeded, wired, and installed")

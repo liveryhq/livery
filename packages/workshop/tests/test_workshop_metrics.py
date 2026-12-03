@@ -1539,3 +1539,215 @@ def test_render_folds_a_platforms_shards_into_its_section_with_a_line_per_shard(
     assert lines[at - 1].startswith("    wall_ms")
     assert lines[at + 3] == "  gate"
     assert "  movers: the last 1 run(s) against the 1 before" in lines
+
+
+def test_a_red_run_writes_a_row_with_its_verdict(work: Path, tmp_path: Path) -> None:
+    # A red run whose check leg failed before writing a half still writes a
+    # metrics row carrying the forge's jobs, verdict="red", attempt, trigger,
+    # entry (PR number), and base, and writes no durations row.
+    from typing import Any, cast
+
+    from livery.forge import Repository
+    from livery.forge._types import Job, Run
+    from livery.workshop._shard import DURATIONS
+
+    sha = "a" * 40
+    run = _ci_context.RunContext(
+        "github",
+        "901",
+        "pull_request",
+        "refs/pull/42/merge",
+        head_sha=sha,
+        base_ref="main",
+        attempt="1",
+        pull_request=42,
+    )
+    forge_run = Run(
+        id=901,
+        workflow="ci.yml",
+        head_sha=sha,
+        event="pull_request",
+        status="running",
+        conclusion="",
+        created_at="2026-12-03T01:00:00Z",
+        started_at="2026-12-03T01:00:05Z",
+    )
+    jobs = (
+        Job(
+            1,
+            "check (ubuntu-latest, 3.14)",
+            "completed",
+            "failure",
+            "2026-12-03T01:00:10Z",
+            "2026-12-03T01:04:10Z",
+            (),
+        ),
+        Job(2, "gate", "running", "", "2026-12-03T01:04:20Z", "", ()),
+    )
+
+    class _Checks:
+        def runs(self, *, head_sha: str = "", event: str = "") -> tuple[Run, ...]:
+            return (forge_run,)
+
+        def jobs(self, run_id: int) -> tuple[Job, ...]:
+            return jobs
+
+    class _Repo:
+        checks = _Checks()
+
+    repo = cast(Repository, cast(Any, _Repo()))
+    lines = _metrics.collect(work, repo, run, sha=sha, trigger="gate")
+    assert f"  {_metrics.SERIES.ref}: run 901 recorded, 2 job(s)" in lines
+    rows = git.read(state_store(work), _metrics.SERIES.ref).files
+    assert rows is not None
+    entry = json.loads(rows[_metrics.run_file("901")])
+    assert entry["verdict"] == "red"
+    assert entry["attempt"] == 1
+    assert entry["trigger"] == "gate"
+    assert entry["entry"] == 42
+    assert entry["base"] == "main"
+    assert entry["jobs"]["check (ubuntu-latest, 3.14)"]["conclusion"] == "failure"
+    # Red runs never write durations.
+    assert git.list_refs(state_store(work), DURATIONS.prefix) == {}
+
+
+def test_reruns_keep_each_attempts_row_in_chronological_order(
+    work: Path, tmp_path: Path
+) -> None:
+    from typing import Any, cast
+
+    from livery.forge import Repository
+    from livery.forge._types import Job, Run
+    from livery.workshop import _verified
+
+    sha = "b" * 40
+    forge_run = Run(
+        id=902,
+        workflow="ci.yml",
+        head_sha=sha,
+        event="pull_request",
+        status="running",
+        conclusion="",
+        created_at="2026-12-03T01:10:00Z",
+        started_at="2026-12-03T01:10:05Z",
+    )
+    current_jobs: list[Job] = [
+        Job(
+            1,
+            "check (ubuntu-latest, 3.14)",
+            "completed",
+            "failure",
+            "2026-12-03T01:10:10Z",
+            "2026-12-03T01:12:10Z",
+            (),
+        )
+    ]
+
+    class _Checks:
+        def runs(self, *, head_sha: str = "", event: str = "") -> tuple[Run, ...]:
+            return (forge_run,)
+
+        def jobs(self, run_id: int) -> tuple[Job, ...]:
+            return tuple(current_jobs)
+
+    class _Repo:
+        checks = _Checks()
+
+    repo = cast(Repository, cast(Any, _Repo()))
+    run_a1 = _ci_context.RunContext(
+        "github",
+        "902",
+        "pull_request",
+        "refs/pull/43/merge",
+        head_sha=sha,
+        base_ref="main",
+        attempt="1",
+        pull_request=43,
+    )
+    _metrics.collect(work, repo, run_a1, sha=sha, verdict="red", trigger="gate")
+
+    current_jobs[0] = Job(
+        1,
+        "check (ubuntu-latest, 3.14)",
+        "completed",
+        "success",
+        "2026-12-03T01:20:10Z",
+        "2026-12-03T01:22:10Z",
+        (),
+    )
+    run_a2 = _ci_context.RunContext(
+        "github",
+        "902",
+        "pull_request",
+        "refs/pull/43/merge",
+        head_sha=sha,
+        base_ref="main",
+        attempt="2",
+        pull_request=43,
+    )
+    trace = _trace(tmp_path / "t.json", tasks={"check": 100.0})
+    assert (
+        _metrics.put_leg(
+            work,
+            run_a2,
+            job="check (ubuntu-latest, 3.14)",
+            label="check-ubuntu-latest-3.14",
+            trace=trace,
+        )[1]
+        == ""
+    )
+    _metrics.collect(work, repo, run_a2, sha=sha, trigger="gate")
+
+    f1 = _metrics.run_file("902", attempt="1")
+    f2 = _metrics.run_file("902", attempt="2")
+    assert f1 < f2
+    rows = git.read(state_store(work), _metrics.SERIES.ref).files
+    assert rows is not None and f1 in rows and f2 in rows
+    assert json.loads(rows[f1])["verdict"] == "red"
+    assert json.loads(rows[f1])["attempt"] == 1
+    assert json.loads(rows[f2])["verdict"] == "green"
+    assert json.loads(rows[f2])["attempt"] == 2
+    assert _metrics.SERIES.window == 1000
+    assert _verified.SERIES.window == 600
+
+
+def test_run_context_extracts_pull_request_number(tmp_path: Path) -> None:
+    payload = tmp_path / "event.json"
+    payload.write_text(
+        json.dumps(
+            {
+                "pull_request": {
+                    "number": 1915,
+                    "head": {"sha": "c" * 40, "ref": "feat/1915"},
+                    "base": {"ref": "main"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx = _ci_context.run_context(
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_RUN_ID": "99",
+            "GITHUB_EVENT_NAME": "pull_request",
+            "GITHUB_REF": "refs/pull/1915/merge",
+            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_EVENT_PATH": str(payload),
+        }
+    )
+    assert ctx is not None
+    assert ctx.pull_request == 1915
+    assert ctx.attempt == "2"
+    assert ctx.base_ref == "main"
+    gl = _ci_context.run_context(
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_ID": "55",
+            "CI_PIPELINE_SOURCE": "merge_request_event",
+            "CI_COMMIT_REF_NAME": "feat/1915",
+            "CI_COMMIT_SHA": "d" * 40,
+            "CI_MERGE_REQUEST_IID": "77",
+            "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main",
+        }
+    )
+    assert gl is not None and gl.pull_request == 77

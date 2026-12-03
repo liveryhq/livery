@@ -98,10 +98,11 @@ govern:
     - fm ci.run --point=merge --job=govern
 
 # A verification checks the tree out at a release tag. A pull request a
-# scheduled task opens with the job token starts no workflow, so the
-# repository's token carries the nightly where there is one. The job's
-# profile trace rides the state store at its end, which needs the write
-# grant as the check legs' puts do.
+# scheduled task opens with the job token starts no workflow and cannot
+# push a workflow file, so the repository's token carries the checkout and
+# the nightly where there is one. The job's profile trace rides the state
+# store at its end, which needs the write grant as the check legs' puts
+# do.
 nightly:
   stage: check
   image: ghcr.io/astral-sh/uv:python3.13-bookworm
@@ -113,6 +114,7 @@ nightly:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "nightly.yml"'
     - if: '$FORGE_WORKFLOW == "nightly.yml"'
   script:
+    - git fetch --tags
     - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
     - source setup.sh gitlab
     - fm ci.run --point=nightly --job=nightly --python="3.13"
