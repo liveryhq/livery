@@ -330,13 +330,15 @@ DECLARED: tuple[Point, ...] = (
                 fetch="full",
                 token="repository",
                 writes=True,
+                pushes=True,
                 note=(
                     "A verification checks the tree out at a release tag. A pull"
                     " request a scheduled task opens with the job token starts"
-                    " no workflow, so the repository's token carries the"
-                    " nightly where there is one. The job's profile trace"
-                    " rides the state store at its end, which needs the write"
-                    " grant as the check legs' puts do."
+                    " no workflow and cannot push a workflow file, so the"
+                    " repository's token carries the checkout and the nightly"
+                    " where there is one. The job's profile trace rides the"
+                    " state store at its end, which needs the write grant as"
+                    " the check legs' puts do."
                 ),
             ),
         ),
@@ -2026,6 +2028,18 @@ def run_point(
             remote_snapshot(state_store(root), publish=True)
         )
         env = {**os.environ, LEG_VARIABLE: label, POINT_VARIABLE: resolved}
+        if (
+            run is not None
+            and run.forge == "github"
+            and env.get("FORGE_TOKEN")
+            and not env.get("GH_TOKEN")
+            and not env.get("GITHUB_TOKEN")
+        ):
+            # Tools that read GitHub's API (such as toolroom.refresh)
+            # authenticate with GH_TOKEN / GITHUB_TOKEN; the rendered step
+            # hands the run's token as FORGE_TOKEN alone. Only on GitHub:
+            # a Gitea or GitLab token must never reach GitHub's API host.
+            env["GH_TOKEN"] = env["FORGE_TOKEN"]
         if published:
             env[SNAPSHOT_VARIABLE] = published
         if drop is not None:
