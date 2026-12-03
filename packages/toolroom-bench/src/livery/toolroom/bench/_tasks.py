@@ -1043,8 +1043,9 @@ def verify_host(
             )
             continue
         entry = ensured.tool_dir / ensured.deployment.entry_points[0]
+        flag = driver.probe_flag or driver.help_flag
         try:
-            code, tail = (run or _run_entry)([str(entry), driver.help_flag])
+            code, tail = (run or _run_entry)([str(entry), flag])
         except OSError as error:
             checks.append(
                 HostCheck(
@@ -1061,7 +1062,7 @@ def verify_host(
                     driver.key,
                     version,
                     "failed",
-                    f"{entry.name} {driver.help_flag} did not return in time",
+                    f"{entry.name} {flag} did not return in time",
                 )
             )
             continue
@@ -1071,7 +1072,17 @@ def verify_host(
                     driver.key,
                     version,
                     "failed",
-                    f"{entry.name} {driver.help_flag} exited {code}: {tail}",
+                    f"{entry.name} {flag} exited {code}: {tail}",
+                )
+            )
+            continue
+        if driver.source == "manual":
+            checks.append(
+                HostCheck(
+                    driver.key,
+                    version,
+                    "ok",
+                    f"{entry.name} runs (hand-written surface)",
                 )
             )
             continue
