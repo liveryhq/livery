@@ -1317,6 +1317,7 @@ def selected(record: StepRecord, ctx: PhaseContext) -> Selection:
         record.inputs,
         changes,
         provider=extension_provider(record.extension, ctx.packages),
+        packages=ctx.packages or None,
     )
 
 

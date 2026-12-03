@@ -210,11 +210,20 @@ def sets_of(
 class _PathIndex:
     """Lazy per-call classification cache over a batch of paths in *root*."""
 
-    def __init__(self, root: Path, paths: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        root: Path,
+        paths: tuple[str, ...],
+        packages: Sequence[Package] | None = None,
+    ) -> None:
         self.root = root
         self.paths = paths
-        self._packages: tuple[Package, ...] | None = None
-        self._pkg_dirs: frozenset[str] | None = None
+        self._packages: tuple[Package, ...] | None = (
+            tuple(packages) if packages is not None else None
+        )
+        self._pkg_dirs: frozenset[str] | None = (
+            frozenset(p.path for p in packages) if packages is not None else None
+        )
         self._providers: tuple[str, ...] | None = None
         self._categories: dict[str, str] | None = None
         self._channels: dict[str, str] | None = None
@@ -323,7 +332,13 @@ def provider_of(extension: str, packages: tuple[Package, ...]) -> str:
     return ""
 
 
-def select(inputs: Inputs, changes: Changes | None, *, provider: str = "") -> Selection:
+def select(
+    inputs: Inputs,
+    changes: Changes | None,
+    *,
+    provider: str = "",
+    packages: Sequence[Package] | None = None,
+) -> Selection:
     """What a step with *inputs* judges for *changes*.
 
     Everything when nothing is known of what changed, when the step's
@@ -341,7 +356,7 @@ def select(inputs: Inputs, changes: Changes | None, *, provider: str = "") -> Se
             return WHOLE
     elif LOCK in paths:
         return WHOLE
-    index = _PathIndex(changes.root, paths)
+    index = _PathIndex(changes.root, paths, packages=packages)
     if index.matched(inputs.widens):
         return WHOLE
     if inputs.on_removal and changes.removed():
