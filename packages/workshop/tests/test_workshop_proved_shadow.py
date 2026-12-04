@@ -10,11 +10,10 @@ import pytest
 
 from livery import git
 from livery.footman import Failed
-from livery.workshop import _proved, _quality, _store_tasks
+from livery.workshop import _proved, _store_tasks
 from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
-from livery.workshop._shard import ONE
 from livery.workshop._steps import PACKAGE, StepRecord
 
 _ENV = {
@@ -232,43 +231,6 @@ def test_flaky_non_green_and_mismatched_platform_units_are_never_proved() -> Non
     assert _proved.is_proved_from_rows(
         (_row(verdict="green"),), fp, ci_plat, exact_image=True
     ) == (True, "proved")
-
-
-def test_shadow_compare_degrades_gracefully_on_unavailable_store(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A store failure or exception during shadow never fails the gate."""
-    _, clone = _bare_and_clone(tmp_path)
-    step = StepRecord("fake", "lint", lambda ctx: None, scope=PACKAGE)
-    ctx = PhaseContext(root=clone, packages=())
-
-    monkeypatch.setattr(_quality, "_context", lambda **kw: ctx)
-    monkeypatch.setattr(_quality, "_candidate_units", lambda c: [(step, ".")])
-
-    # Desk with unmirrored store: silent return.
-    monkeypatch.setattr(
-        _proved,
-        "lookup_proved_rows",
-        lambda root, **kw: ({}, "proved mirror unavailable"),
-    )
-    _quality._shadow_compare(clone, today_ctx=None, run=None, point="", shard=ONE)
-    assert capsys.readouterr().out == ""
-
-    # CI with unreachable store: prints reason, does not raise.
-    run = RunContext("github", "6001", "pull_request", "refs/pull/1/merge", leg="u")
-    _quality._shadow_compare(clone, today_ctx=None, run=run, point="gate", shard=ONE)
-    assert "proved (shadow): proved mirror unavailable" in capsys.readouterr().out
-
-    # Unexpected exception: prints failure message, does not raise.
-    monkeypatch.setattr(
-        _proved,
-        "lookup_proved_rows",
-        lambda root, **kw: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
-    _quality._shadow_compare(clone, today_ctx=None, run=run, point="gate", shard=ONE)
-    assert "proved (shadow): comparison failed (boom)" in capsys.readouterr().out
 
 
 # --- Shadow evaluation, storage, and store.show proved --differences ---------

@@ -18,9 +18,17 @@ from extensions_coverage_steps import python_steps_fixture  # noqa: F401
 from livery import git
 from livery.extensions.coverage import _leg as coverage_leg
 from livery.extensions.coverage import _record as coverage_record
-from livery.workshop import LegScope, _quality, _verified, leg_scope
+from livery.workshop import (
+    LegScope,
+    _quality,
+    _scope,
+    _steps,
+    leg_scope,
+)
+from livery.workshop import (
+    _proved as workshop_proved,
+)
 from livery.workshop._ci_context import RunContext
-from livery.workshop._gate_record import Plan
 from livery.workshop._packages import Package
 
 
@@ -53,18 +61,34 @@ def _member(root: Path, name: str, *, suite: bool = True) -> Package:
     )
 
 
-def _stepping(
-    monkeypatch: pytest.MonkeyPatch, *paths: str, bases: list[str] | None = None
-) -> list[str]:
-    """Hand the leg a plan stepping from tree ``b...`` over *paths*; the bases asked."""
-    asked = [] if bases is None else bases
-
-    def _plan(root: Path, base: str, run: RunContext) -> Plan:
-        asked.append(base)
-        return Plan("step", "t" * 40, base_tree="b" * 40, paths=tuple(paths))
-
-    monkeypatch.setattr("livery.workshop._quality._leg_plan", _plan)
-    return asked
+def _mock_proved_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    packages: tuple[Package, ...],
+    running_targets: tuple[str, ...],
+    *,
+    proved_units: frozenset[str] = frozenset({"test.fake@packages/y"}),
+) -> None:
+    """Mock `_quality._proved_decision` with *running_targets* as running test units."""
+    rec = _steps.StepRecord(
+        step="fake",
+        phase="test",
+        run=lambda _ctx: None,
+        scope=_steps.PACKAGE,
+    )
+    decision = workshop_proved.UnitDecision(
+        proved=proved_units,
+        running=tuple((rec, tgt, "changed") for tgt in running_targets),
+    )
+    plat = workshop_proved.Platform(os="Linux", image="img", python="3.14.0")
+    monkeypatch.setattr(
+        "livery.workshop._quality._candidate_units",
+        lambda ctx: [(rec, p.path) for p in packages],
+    )
+    monkeypatch.setattr(
+        "livery.workshop._quality._proved_decision",
+        lambda *a, **kw: (_quality._context(), decision, plat),
+    )
 
 
 # --- the coverage store decides which skipped suites run anyway ---------------
@@ -156,8 +180,7 @@ def test_a_suite_the_store_holds_stays_skipped_and_a_miss_runs(
         "livery.workshop._ci_context.run_context",
         lambda environ=None: _run("pull_request", "main"),
     )
-    _stepping(monkeypatch, "packages/x/a.py")
-    monkeypatch.setattr("livery.workshop._quality._affected", lambda root, step: (x,))
+    _mock_proved_decision(monkeypatch, root, (x, y, z), ("packages/x",))
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     # The record holds y at the current closure and z at another: one
     # read decides both, and only z runs.
@@ -174,21 +197,21 @@ def test_a_suite_the_store_holds_stays_skipped_and_a_miss_runs(
         return coverage_record.Record(held)
 
     monkeypatch.setattr(coverage_record, "recorded", _recorded)
-    gated: list[tuple[str, ...]] = []
+    walked_skip: list[frozenset[str]] = []
     monkeypatch.setattr(
-        "livery.workshop._quality._scoped_check",
-        lambda subset, *, fix=False, tests=None, examples=(), **_rest: gated.append(
-            tuple(p.path for p in subset)
+        "livery.workshop._quality.walk",
+        lambda ctx, *, skip_units=frozenset(), **_rest: walked_skip.append(
+            frozenset(skip_units)
         ),
     )
-    # The gate judges what the change affects and reads no record.
+    # The gate judges what the proved decision says to run and reads no coverage record.
     _quality.check()
     out = capsys.readouterr().out
-    assert gated == [("packages/x",)]
+    assert walked_skip == [frozenset({"test.fake@packages/y"})]
     assert reads == []
-    assert "affected: packages/x" in out
+    assert "running 1 unit(s)" in out
     marker = leg_scope(root)
-    assert marker == LegScope("affected", ("packages/x",), "check-a", "b" * 40)
+    assert marker == LegScope("affected", ("packages/x",), "check-a")
     # The coverage leg then measures the suite no record can supply.
     ran = _measured(monkeypatch)
     measured = coverage_leg.top_up(root, (x, y, z), marker)
@@ -201,9 +224,7 @@ def test_a_suite_the_store_holds_stays_skipped_and_a_miss_runs(
     )
     assert "packages/y runs" not in out
     assert "measuring: packages/z run for their lines alone\n" in out
-    assert measured == LegScope(
-        "affected", ("packages/x", "packages/z"), "check-a", "b" * 40
-    )
+    assert measured == LegScope("affected", ("packages/x", "packages/z"), "check-a")
     # An unreadable record runs every skipped suite and names the reason.
     monkeypatch.setattr(
         coverage_record,
@@ -287,10 +308,7 @@ def test_a_workspace_tests_change_narrows_to_that_unit(
         "livery.workshop._ci_context.run_context",
         lambda environ=None: _run("pull_request", "main"),
     )
-    _stepping(monkeypatch, "tests/test_it.py")
-    monkeypatch.setattr(
-        "livery.workshop._quality._affected", lambda root, step: (unit,)
-    )
+    _mock_proved_decision(monkeypatch, root, (x, y, unit), ("tests",))
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     held = {
         path: coverage_record.Unit(path, "k" * 64, "5", "a" * 40, ())
@@ -301,24 +319,22 @@ def test_a_workspace_tests_change_narrows_to_that_unit(
         "recorded",
         lambda root, *, leg, base="main": coverage_record.Record(held),
     )
-    gated: list[tuple[str, ...]] = []
+    walked: list[frozenset[str]] = []
     monkeypatch.setattr(
-        "livery.workshop._quality._scoped_check",
-        lambda subset, *, fix=False, tests=None, examples=(), **_rest: gated.append(
-            tuple(p.path for p in subset)
+        "livery.workshop._quality.walk",
+        lambda ctx, *, skip_units=frozenset(), **_rest: walked.append(
+            frozenset(skip_units)
         ),
     )
     _quality.check()
-    out = capsys.readouterr().out
-    assert gated == [("tests",)]
-    assert "affected: tests" in out
-    assert leg_scope(root) == LegScope("affected", ("tests",), "check-a", "b" * 40)
+    assert len(walked) == 1
+    assert leg_scope(root) == LegScope("affected", ("tests",), "check-a")
     # A suite the records cannot supply runs in the coverage leg, beside
     # the unit, which stays in the scope its file names.
     del held["packages/y"]
-    gated.clear()
+    walked.clear()
     _quality.check()
-    assert gated == [("tests",)]
+    assert len(walked) == 1
     ran = _measured(monkeypatch)
     measured = coverage_leg.top_up(root, (x, y), leg_scope(root))
     assert ran == [("packages/y",)]
@@ -347,16 +363,9 @@ def _proved(
         "livery.workshop._ci_context.run_context",
         lambda environ=None: _run("push", "", "check-a"),
     )
-    proved = _verified.Verified(
-        "t", "5", "a" * 40, "full", ("check-a",), branch="feat/x"
-    )
+    _mock_proved_decision(monkeypatch, root, (x, y), ())
     monkeypatch.setattr(
-        "livery.workshop._quality.verified_already",
-        lambda root, leg="", before=None: proved,
-    )
-    monkeypatch.setattr(_verified, "tree_id", lambda root, ref="HEAD": "t")
-    monkeypatch.setattr(
-        _verified, "record", lambda root, tree, before=None: (proved, "")
+        _scope, "verified_branch", lambda root: _scope.VerifiedBranch("feat/x")
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     return root, (x, y), _measured(monkeypatch)
@@ -450,9 +459,9 @@ def test_a_proved_tree_whose_verified_row_is_unread_asks_mains_record_alone(
     # The row naming the branch whose run proved the tree cannot be read
     # once the gate has run: the leg reads main's record, and says why.
     monkeypatch.setattr(
-        _verified,
-        "record",
-        lambda root, tree, before=None: (None, "the store is unreachable"),
+        _scope,
+        "verified_branch",
+        lambda root: _scope.VerifiedBranch("", "the store is unreachable"),
     )
     assert coverage_leg.top_up(root, packages, marker) == marker
     assert reads == [("check-a", "main")]
@@ -532,7 +541,7 @@ def test_a_proved_leg_brings_main_s_record_and_still_reads_the_proving_branch_s(
     brought = _snapshots(monkeypatch)
     assert coverage_leg.top_up(root, packages, marker) == marker
     assert ran == []
-    assert brought == [("verified", git.NAMESPACE + "coverage/main/")]
+    assert brought == [("proved/", git.NAMESPACE + "coverage/main/")]
     assert reads == [("check-a", "feat/x"), ("check-a", "main")]
 
 
@@ -569,7 +578,7 @@ def test_a_pull_request_leg_brings_its_branch_s_record_and_main_s_and_no_other(
     assert coverage_leg.top_up(root, (x, y), marker) == marker
     assert brought == [
         (
-            "verified",
+            "proved/",
             git.NAMESPACE + "coverage/feat-x/",
             git.NAMESPACE + "coverage/main/",
         )

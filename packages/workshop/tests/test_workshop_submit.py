@@ -2609,8 +2609,7 @@ def test_the_gate_is_the_reflex_whatever_the_contract_declares(
     _submit(fake, root, local_check=True, armed=False, follow_to_verdict=False)
     assert calls == [{"full": False, "fix": False, "base": "main"}]
     out = capsys.readouterr().out
-    assert "gate: no chain of green gates reaches tree" in out
-    assert "running the gate" in out
+    assert "gate: no proved record yet; running the gate" in out
     calls.clear()
     _submit(
         fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
@@ -2623,27 +2622,34 @@ def test_the_gate_skips_a_tree_this_machines_check_proved(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from livery.workshop import _gate_record
+    from livery.workshop import _proved, _quality
 
     fake, root = rig
     monkeypatch.setattr("livery.footman.data_dir", lambda: root.parent / "home")
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("livery.workshop._quality.check", _recording_check(calls))
     _declare(root, "[workspace]\n\n[ci]\naffected-legs = true\n")
-    # No row: the gate runs. A full row for this tree: the gate is
-    # skipped, with and without --fix, and the line names the check.
+    # No row: the gate runs. Once every unit is proved green: the gate is
+    # skipped, with and without --fix.
     _submit(fake, root, local_check=True, armed=False, follow_to_verdict=False)
     assert len(calls) == 1
-    from livery.workshop._verified import tree_id
-
-    assert "recorded" in _gate_record.remember(root, tree=tree_id(root), packages=None)
+    plat = _proved.Platform(os="Linux", image="img", python="3.14.0")
+    proved_decision = _proved.UnitDecision(
+        proved=frozenset({"drift.check@."}), running=()
+    )
+    monkeypatch.setattr(
+        _quality,
+        "_proved_decision",
+        lambda *a, **kw: (_quality._context(), proved_decision, plat),
+    )
     calls.clear()
     _submit(
         fake, root, local_check=True, fix=True, armed=False, follow_to_verdict=False
     )
     assert calls == []
-    assert "proved green by fm check (a full gate of" in capsys.readouterr().out
-    # A new commit is another tree: the gate runs again.
+    assert "all 1 unit(s) proved green; skipping" in capsys.readouterr().out
+    # An unproved unit makes the gate run again.
+    monkeypatch.setattr(_quality, "_proved_decision", lambda *a, **kw: None)
     (root / "more.txt").write_text("more\n")
     _git(root, "add", ".")
     _git(root, "commit", "-m", "feat: more")
@@ -2676,7 +2682,7 @@ def test_the_gate_narrows_against_the_base_when_the_legs_do(
     # request merges into, with the fix mode the caller asked for.
     assert calls == [{"full": False, "fix": True, "base": "develop"}]
     out = capsys.readouterr().out
-    assert "no chain of green gates reaches tree" in out
+    assert "running the gate" in out
 
 
 def test_the_self_heal_gate_narrows_the_same_way(

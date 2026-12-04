@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import _proved, _quality, _steps, _verified
+from livery.workshop import _proved, _quality, _scope, _steps
 from livery.workshop._ci_context import RunContext
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
@@ -454,7 +454,7 @@ def test_ci_main_push_copies_branch_rows_and_item_blobs_and_skips_gate(
     assert executed == []
     assert "copied 7 unit(s) from branch record onto proved/main/" in out
     assert "skipping the gate" in out
-    assert _verified.leg_scope(clone).scope == _verified.VERIFIED
+    assert _scope.leg_scope(clone).scope == _scope.VERIFIED
 
     # Verify proved/main/<leg> now has the copied unit rows AND item read-set blob.
     main_rows, why = _proved.read_unit_rows(
@@ -566,6 +566,6 @@ def test_ci_partial_proved_skip_sets_affected_marker_for_running_tests_only(
     assert ("test.fake", "packages/consumer") not in executed
 
     # Coverage leg marker lists ONLY packages/alone (never proved packages!).
-    scope = _verified.leg_scope(clone)
-    assert scope.scope == _verified.AFFECTED
+    scope = _scope.leg_scope(clone)
+    assert scope.scope == _scope.AFFECTED
     assert scope.packages == ("packages/alone",)

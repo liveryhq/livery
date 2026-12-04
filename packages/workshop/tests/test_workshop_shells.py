@@ -14,11 +14,9 @@ from pathlib import Path
 import pytest
 
 import workshop_python_steps as fake_steps
-from livery import git
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
 from livery.workshop import _ci_tasks, _graph, _phases, _quality
-from livery.workshop._packages import Package
 
 # The site's jobs are the docs extension's, added as the mount adds them.
 from workshop_docs_declared import docs_jobs  # noqa: F401
@@ -151,43 +149,25 @@ def test_check_affected_scopes_or_says_nothing(
     # The block contract runs unstubbed, deliberately: stubbing
     # parallel and step here once certified a gate whose steps were
     # built and never run (livery#291). Execution is the property.
-    # A tree the record proves runs nothing: the reflex says so.
-    from livery.workshop import _gate_record
-    from livery.workshop._verified import tree_id
+    # A tree the proved record covers runs nothing.
+    from livery.workshop import _ci_context, _proved
 
-    _gate_record.remember(root, tree=tree_id(root), packages=None)
+    _quality.check()
+    assert set(ran) == {"format", "lint", "types", "test"}
+    ran.clear()
     _quality.check()
     out = capsys.readouterr().out
-    assert "proved: tree" in out and "nothing to run" in out
+    assert "proved:" in out and "nothing to run" in out
     assert ran == []
-    # A one-package change: the scoped verbs run.
+    # A one-package change runs only the changed package's units.
     (root / "packages" / "thing" / "src" / "livery" / "thing" / "mod.py").write_text(
         "x = 3\n"
     )
-    monkeypatch.setattr(
-        _quality,
-        "_packages",
-        lambda: (
-            Package(
-                directory=root / "packages" / "thing",
-                path="packages/thing",
-                name="livery-thing",
-                depends=(),
-                extensions=("python",),
-            ),
-            Package(
-                directory=root / "packages" / "ghost",
-                path="packages/ghost",
-                name="livery-ghost",
-                depends=(),
-                extensions=("python",),
-            ),
-        ),
-    )
     _quality.check()
     out = capsys.readouterr().out
-    assert "affected: packages/thing" in out
+    assert "proved:" in out and "running" in out
     assert set(ran) == {"format", "lint", "types", "test"}
+    assert _proved.LOCAL.rows(_ci_context.state_store(root)).rows
 
 
 def test_a_dispatched_run_sets_the_verified_record_aside(
@@ -200,7 +180,7 @@ def test_a_dispatched_run_sets_the_verified_record_aside(
     # A person dispatched the gate for this tree: the run proves it
     # now, whatever an earlier run stamped, so the record is never
     # read and every verb runs.
-    _, root = rig
+    _, _root = rig
     ran: list[str] = []
     monkeypatch.setattr(fake_steps, "run_format", lambda **kwargs: ran.append("format"))
     monkeypatch.setattr(fake_steps, "run_lint", lambda **kwargs: ran.append("lint"))
@@ -208,21 +188,17 @@ def test_a_dispatched_run_sets_the_verified_record_aside(
         fake_steps, "run_typecheck", lambda **kwargs: ran.append("types")
     )
     monkeypatch.setattr(fake_steps, "run_test", lambda **kwargs: ran.append("test"))
-    from livery.workshop import _gate_record
-    from livery.workshop._verified import tree_id
-
-    _gate_record.remember(root, tree=tree_id(root), packages=None)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("GITHUB_RUN_ID", "7")
 
-    def never(root: Path, leg: str = "") -> None:
-        raise AssertionError(f"the verified record was read for {root}")
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the proved record was read on workflow_dispatch")
 
-    monkeypatch.setattr(_quality, "verified_already", never)
+    monkeypatch.setattr(_quality, "_proved_decision", never)
     _quality.check()
     out = capsys.readouterr().out
-    assert "dispatched: the whole gate, the verified record set aside" in out
+    assert "dispatched: the whole gate, the proved record set aside" in out
     assert set(ran) == {"format", "lint", "types", "test"}
 
 
@@ -273,11 +249,11 @@ def test_check_fix_rewrites_serially_then_judges_the_rest(
     assert name0 == "format" and isinstance(kw0, dict) and kw0["check"] is False
     assert name1 == "lint" and isinstance(kw1, dict) and kw1["fix"] is True
     assert {name for name, _ in calls[3:]} == {"types", "test"}
-    # The row names the tree the rewrite left, not the one the plan measured.
-    from livery.workshop import _gate_record
+    # The proved record wrote rows for the tree the rewrite left.
+    from livery.workshop import _proved
 
-    rows, why = _gate_record.rows(root)
-    assert why == "" and rows[0].tree == git.working_tree_id(root)
+    rows, why = _proved.read_unit_rows(root, local=True)
+    assert why == "" and len(rows) > 0
     calls.clear()
     # Without --fix nothing rewrites: format checks and lint reports.
     # The tree is proved by now, so the run is asked for in full.

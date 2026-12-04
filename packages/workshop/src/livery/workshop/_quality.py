@@ -16,11 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from livery import git
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
-    from livery.workshop._gate_record import Plan
     from livery.workshop._influence import Changes
-    from livery.workshop._verified import Verified
 
 import livery.footman as footman
 from livery.footman import Forward, doc, fail, group, task
@@ -313,77 +309,6 @@ def _proved_decision(
         return None
 
 
-def _planned_units(ctx: PhaseContext) -> frozenset[str]:
-    """Canonical unit ids that today's gate decision will execute for *ctx*."""
-    from livery.workshop._proved import unit_id
-
-    running: set[str] = set()
-    active = _steps.on_this_shard(_steps.with_files(_steps.judges(ctx), ctx), ctx)
-    for name in active:
-        record = _steps.step_for(name)
-        if record.scope == _steps.PACKAGE or record.extensions:
-            matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
-            for package in matched:
-                running.add(unit_id(record.name, package.path))
-        else:
-            running.add(unit_id(record.name, "."))
-    return frozenset(running)
-
-
-def _shadow_compare(
-    root: Path,
-    *,
-    today_ctx: PhaseContext | None,
-    run: RunContext | None,
-    point: str,
-    shard: Shard,
-) -> None:
-    """Compare today's gate decision against the proved record in shadow.
-
-    Never alters what runs and never fails the gate; prints where the
-    proved record differs from today and records the comparison on
-    ``proved/differences`` inside CI. When *today_ctx* is ``None``,
-    today's decision skips every unit on this shard.
-    """
-    from livery.workshop import _proved
-
-    try:
-        ctx_all = _context(point=point, shard=shard)
-        candidates = _candidate_units(ctx_all)
-        if not candidates:
-            return
-        plat = _proved.current_platform(run.leg if run is not None else "")
-        rows_by_unit, why = _proved.lookup_proved_rows(root, run=run, platform=plat)
-        if why and not rows_by_unit:
-            if run is not None:
-                print(f"  proved (shadow): {why}")
-            return
-        today_running = frozenset() if today_ctx is None else _planned_units(today_ctx)
-        report = _proved.evaluate_shadow(
-            ctx_all,
-            today_running=today_running,
-            candidate_units=candidates,
-            rows_by_unit=rows_by_unit,
-            platform=plat,
-            exact_image=run is not None,
-        )
-        for line in report.format_lines():
-            print(line)
-        if run is not None:
-            write_why = _proved.write_shadow_report(
-                root,
-                report,
-                run=run,
-                leg=_proved.leg_key(run),
-                trigger=_current_point(),
-                platform=plat,
-            )
-            if write_why:
-                print(f"  proved (shadow): {write_why}")
-    except Exception as error:
-        print(f"  proved (shadow): comparison failed ({error})")
-
-
 def _refuse_both(fix: bool, safe_fix: bool) -> None:
     if fix and safe_fix:
         fail(
@@ -414,9 +339,7 @@ def ci_affected_base(root: Path, run: RunContext | None) -> str:
 
     Empty outside CI, when the contract does not declare
     ``[ci] affected-legs``, on any event but a pull request, and when
-    the payload names no base. A push's legs take their plan from
-    `ci_push_base` instead; the nightly and a dispatch pay the whole
-    gate, and say so, so a full leg is never a silent fallback.
+    the payload names no base.
     """
     if run is None or not affected_legs(root):
         return ""
@@ -432,22 +355,6 @@ def ci_affected_base(root: Path, run: RunContext | None) -> str:
         print("  affected-legs: the event payload names no base branch; full gate")
         return ""
     return run.base_ref
-
-
-def ci_push_base(root: Path, run: RunContext | None) -> str:
-    """The branch a push's check leg stands on, for its plan; empty off a push.
-
-    Empty outside CI, without ``[ci] affected-legs``, on any event but
-    a push, and on a push of a ref that is not a branch. A push's leg
-    measures from the nearest tree CI's record proves in HEAD's
-    history, the previous push's as a rule, and pays the whole gate
-    when the record proves none: on the pushed branch the merge base
-    is HEAD itself, so it is never the step's base (`_leg_plan`).
-    """
-    if run is None or not affected_legs(root) or run.event != "push":
-        return ""
-    prefix = "refs/heads/"
-    return run.ref[len(prefix) :] if run.ref.startswith(prefix) else ""
 
 
 def ci_changes(root: Path) -> Changes | None:
@@ -479,110 +386,6 @@ def ci_changes(root: Path) -> Changes | None:
         )
         return None
     return Changes(root, paths, before)
-
-
-def verified_already(
-    root: Path, leg: str = "", *, before: datetime | None = None
-) -> Verified | None:
-    """The record's full row for this tree and *leg*, or ``None`` to run the gate.
-
-    Prints the run that proved it when it does, and the reason when
-    the record could not decide (an unreadable store, an entry of
-    another shape); an absent entry or a narrowed scope is the
-    ordinary case and stays quiet. A full entry that names other
-    legs and not *leg* is named, and the gate runs: a row proves its
-    tree for the platforms that ran it. With *leg* empty any full
-    entry counts. Never skips on anything but a full entry for this
-    exact tree. The row names the branch whose run proved it. With
-    *before*, an entry stamped at or after it reads as absent, so the
-    shards of a leg skip together or run together.
-    """
-    from livery.workshop import _verified
-
-    try:
-        tree = _verified.tree_id(root)
-    except git.GitError as error:
-        print(f"  verified: this checkout has no tree id ({error}); running the gate")
-        return None
-    found, why = _verified.record(root, tree, before=before)
-    if why:
-        print(f"  verified: {why}; running the gate")
-        return None
-    if found is None or found.scope != _verified.FULL:
-        return None
-    if not _verified.proves(found, leg):
-        print(
-            f"  verified: tree {tree[:12]} proved green by run {found.run} on"
-            f" {', '.join(found.legs)}, not on {leg}; running the gate"
-        )
-        return None
-    basis = f" on top of tree {found.base_tree[:12]}" if found.base_tree else ""
-    print(
-        f"  verified: tree {tree[:12]} proved green by run {found.run}"
-        f" at {found.sha[:12]}{basis}; skipping the gate"
-    )
-    return found
-
-
-def _shared_bound(root: Path, run: RunContext) -> datetime | None:
-    """The bound every shard of this leg reads CI's record under; ``None`` unsharded.
-
-    The committer time of the commit the leg checked out, which every
-    shard of the run checks out alike, and a rerun too: a row another
-    run writes while the shards start counts for all of them or for
-    none, so they measure from one tree and skip together. An unsharded
-    leg reads the whole record, as one leg cannot disagree with itself.
-    """
-    if run.shard.count <= 1:
-        return None
-    return checkout_time(root)
-
-
-def _leg_plan(root: Path, base: str, run: RunContext) -> Plan:
-    """Where this CI leg measures its change from, said in one line.
-
-    The reflex's rule over CI's record ([livery.workshop._gate_record.leg_plan][]):
-    the proved tree nearest HEAD's, an earlier push's merge included,
-    or the merge base with *base* when the record proves none. A merge
-    base git cannot compute (a shallow checkout, a base the fetch did
-    not bring) falls open to everything, with git's words.
-    """
-    from livery.workshop import _gate_record
-    from livery.workshop._gate_record import Plan
-
-    git.fetch(root)
-    step = _gate_record.leg_plan(
-        root,
-        base=base,
-        branch=run.head_ref,
-        leg=run.leg,
-        before=_shared_bound(root, run),
-    )
-    if run.event == "push" and step.mode == _gate_record.MERGE_BASE:
-        # On the pushed branch the merge base is HEAD itself, and a step
-        # from it would judge nothing: a push with no proved tree in
-        # reach pays the whole gate.
-        step = Plan("full", step.tree, why=f"{step.why}; a push pays the whole gate")
-    count = f"{len(step.paths)} path(s) changed"
-    if step.mode == _gate_record.MERGE_BASE:
-        print(f"  from the merge base, tree {step.base_tree[:12]}: {step.why}; {count}")
-    elif step.mode == "step":
-        print(f"  since tree {step.base_tree[:12]} ({step.why}): {count}")
-    elif run.event == "push":
-        print(f"  affected: {step.why}; everything runs")
-    else:
-        print(f"  affected: {step.why}; failing open to everything")
-    return step
-
-
-def _affected(root: Path, step: Plan) -> tuple[Package, ...] | None:
-    """The packages *step*'s paths reach; None means everything."""
-    from livery.workshop._graph import affected_by
-
-    if step.mode == "full":
-        return None
-    scope = affected_by(root, step.paths, before=step.base_tree)
-    return None if scope is None else scope.packages
 
 
 @task
@@ -618,26 +421,13 @@ def check(
     a share of the gate ran. A shard outside the form, ``0of2``,
     refuses naming it.
 
-    On a machine the gate is the reflex: it runs what the working
-    tree changed since the nearest tree this checkout's own green
-    gates proved, the packages that delta can influence (their
-    dependents' closure), and records the working tree as proved on
-    the local gate record ([livery.workshop._gate_record][]). A tree
-    the record already proves runs nothing. The chain of records
-    rests on a full gate here or on CI's record of the merge base
-    with ``--base``, so a fresh branch off main starts proved. A
-    change outside the packages configures every gate, so it runs
-    everything and roots a new chain; ``--full`` runs everything
-    whatever the record says. ty and pyrefly always check their
-    configured whole either way.
-
-    Inside CI, when the contract declares ``[ci] affected-legs``, a
-    pull request's legs measure by the same rule from CI's own record,
-    read for the leg's own platform: from the proved tree nearest the
-    checkout's, an earlier push's merge among them, or from the merge
-    base with the pull request's base when the record proves none.
-    Without the key they run the whole workspace. The local record is
-    never read or written there.
+    On a machine and inside CI, the gate reads the proved record
+    ([livery.workshop._proved][]): each unit whose inputs match an
+    existing green row for this platform is skipped, and every unproved
+    unit runs and records its verdict. ``--full`` runs everything
+    whatever the record says. On a push to ``main``, matched branch rows
+    are copied onto ``proved/main/<leg>`` so an already-proved tree
+    skips the gate.
 
     ``--fix`` runs format and lint in their fix modes: each prints
     what it found, rewrites what is mechanical, and still fails on
@@ -891,35 +681,37 @@ def _run_check(
             " keeps and hide the finding from the verdict. Run"
             f" `{footman.prog()} check --fix` locally and push the result."
         )
-    from livery.workshop import _verified
+    from livery.workshop import _proved, _scope
     from livery.workshop._ci_context import run_context
 
+    del base
     root_for_ci = workspace_root()
     run = run_context()
     if root_for_ci is not None and run is not None:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)
-    # The nightly point pays the whole gate: the record it would skip on
-    # was stamped by a run that selected the gate's tests, not its own,
-    # and a narrowed nightly would be no nightly. A dispatched run sets
-    # the record aside too: a person asked for this tree to be proved
-    # now, and a skip would answer with what an earlier run said. Its
-    # narrowing is the affected-legs decision's, which pays the full
-    # gate on every event but a pull request and says so.
+    # The nightly point and a manual dispatch pay the whole gate: the
+    # proved record is set aside so a scheduled audit or an explicit
+    # dispatch proves the checkout fresh.
     nightly = _current_point() == "nightly"
     dispatched = run is not None and run.event == "workflow_dispatch"
     if nightly:
-        print(
-            "  nightly: the whole gate, the verified record and the narrowing set aside"
-        )
+        print("  nightly: the whole gate, the proved record set aside")
     elif dispatched:
-        print("  dispatched: the whole gate, the verified record set aside")
+        print("  dispatched: the whole gate, the proved record set aside")
     if not (nightly or dispatched) and root_for_ci is not None and run is not None:
-        from livery.workshop import _proved
-
         decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
         if decided is not None:
             ctx_all, decision, plat = decided
+            proving_branch = ""
             if _proved.leg_base(run) == _proved.MAIN and decision.copied:
+                proving_branch = next(
+                    (
+                        obs.branch
+                        for obs in decision.copied
+                        if obs.branch and obs.branch != _proved.MAIN
+                    ),
+                    "",
+                )
                 copy_why = _proved.copy_branch_rows_to_main(
                     root_for_ci,
                     observations=decision.copied,
@@ -940,7 +732,12 @@ def _run_check(
                 say_skipped(
                     f"proved: all {total_units} unit(s) proved green; skipping the gate"
                 )
-                _verified.write_marker(root_for_ci, _verified.VERIFIED, leg=run.leg)
+                _scope.write_marker(
+                    root_for_ci,
+                    _scope.VERIFIED,
+                    leg=run.leg,
+                    branch=proving_branch,
+                )
                 return
             print(
                 f"  proved: {len(decision.proved)}/{total_units} unit(s) proved"
@@ -961,121 +758,31 @@ def _run_check(
                 if rec.phase == "test" and tgt != "."
             }
             if not running_test_pkgs:
-                _verified.write_marker(root_for_ci, _verified.NOTHING, leg=run.leg)
-            elif all_test_pkgs and running_test_pkgs >= all_test_pkgs:
-                _verified.write_marker(root_for_ci, _verified.FULL, leg=run.leg)
-            else:
-                _verified.write_marker(
+                _scope.write_marker(
                     root_for_ci,
-                    _verified.AFFECTED,
+                    _scope.NOTHING,
+                    leg=run.leg,
+                    branch=proving_branch,
+                )
+            elif all_test_pkgs and running_test_pkgs >= all_test_pkgs:
+                _scope.write_marker(
+                    root_for_ci,
+                    _scope.FULL,
+                    leg=run.leg,
+                    branch=proving_branch,
+                )
+            else:
+                _scope.write_marker(
+                    root_for_ci,
+                    _scope.AFFECTED,
                     tuple(sorted(running_test_pkgs)),
                     leg=run.leg,
+                    branch=proving_branch,
                 )
             walk(ctx_all, skip_units=decision.proved, record_proved=True)
             return
-
-        from livery.git import remote_snapshot
-
-        with remote_snapshot(state_store(root_for_ci), fetch=("verified",)):
-            proved = verified_already(
-                root_for_ci, leg=run.leg, before=_shared_bound(root_for_ci, run)
-            )
-            if proved is not None:
-                _shadow_compare(
-                    root_for_ci,
-                    today_ctx=None,
-                    run=run,
-                    point=point,
-                    shard=shard,
-                )
-                _verified.write_marker(root_for_ci, _verified.VERIFIED, leg=run.leg)
-                return
-    ci_base = push_base = ""
-    if not nightly and root_for_ci is not None and run is not None:
-        ci_base = ci_affected_base(root_for_ci, run)
-        push_base = ci_push_base(root_for_ci, run)
-    if (ci_base or push_base) and root_for_ci is not None and run is not None:
-        from livery.workshop._influence import Changes
-
-        if ci_base:
-            print(f"  affected-legs: the scoped gate against origin/{ci_base}")
-        else:
-            print(
-                "  affected-legs: the scoped gate from the record's nearest proved tree"
-            )
-        step = _leg_plan(root_for_ci, ci_base or push_base, run)
-        subset = _affected(root_for_ci, step)
-        if subset is not None:
-            packages = _packages()
-            changes = Changes(root_for_ci, step.paths, step.base_tree)
-            if not subset:
-                # The same walk as a local run: the workspace steps whose
-                # inputs changed judge, and no package's steps run.
-                ws_ctx = _context(subset=(), changes=changes, point=point, shard=shard)
-                if _steps.workspace_selected(ws_ctx):
-                    _shadow_compare(
-                        root_for_ci,
-                        today_ctx=ws_ctx,
-                        run=run,
-                        point=point,
-                        shard=shard,
-                    )
-                    print("  no package affected: the workspace steps run")
-                    _scoped_check(
-                        (), fix=fix, point=point, shard=shard, changes=changes
-                    )
-                else:
-                    _shadow_compare(
-                        root_for_ci,
-                        today_ctx=None,
-                        run=run,
-                        point=point,
-                        shard=shard,
-                    )
-                    say_skipped(f"nothing affected: {_nothing_reason(step.paths)}")
-                _verified.write_marker(
-                    root_for_ci,
-                    _verified.NOTHING,
-                    leg=run.leg,
-                    base_tree=step.base_tree,
-                )
-                return
-            from livery.workshop._packages import WORKSPACE_TESTS
-
-            members = [p for p in subset if p.path != WORKSPACE_TESTS]
-            if len(members) < len(packages):
-                names = ", ".join(package.path for package in subset)
-                print(f"  affected: {names}")
-                _shadow_compare(
-                    root_for_ci,
-                    today_ctx=_context(
-                        subset=subset,
-                        changes=changes,
-                        point=point,
-                        shard=shard,
-                    ),
-                    run=run,
-                    point=point,
-                    shard=shard,
-                )
-                _verified.write_marker(
-                    root_for_ci,
-                    _verified.AFFECTED,
-                    tuple(package.path for package in subset),
-                    leg=run.leg,
-                    base_tree=step.base_tree,
-                )
-                _scoped_check(
-                    subset, fix=fix, point=point, shard=shard, changes=changes
-                )
-                return
-    proved_tree = ""
     if run is None and root_for_ci is not None:
-        from livery.workshop import _gate_record
-        from livery.workshop._graph import affected_from_paths
-
         if full:
-            proved_tree = git.working_tree_id(root_for_ci)
             print("  full: everything runs, whatever the record proves")
         else:
             pre_fix = (
@@ -1111,213 +818,12 @@ def _run_check(
                     record_proved=shard == ONE,
                 )
                 return
-            reflex = _gate_record.plan(root_for_ci, base=base)
-            proved_tree = reflex.tree
-            if reflex.mode == "proved":
-                _shadow_compare(
-                    root_for_ci,
-                    today_ctx=None,
-                    run=None,
-                    point=point,
-                    shard=shard,
-                )
-                say_skipped(
-                    f"proved: tree {reflex.tree[:12]} is green already"
-                    f" ({reflex.why}); nothing to run"
-                )
-                return
-            if reflex.mode == "step":
-                packages = _packages()
-                print(
-                    f"  since tree {reflex.base_tree[:12]}: {len(reflex.paths)}"
-                    " path(s) changed"
-                )
-                scope = affected_from_paths(
-                    root_for_ci,
-                    packages,
-                    reflex.paths,
-                    before=reflex.base_tree,
-                )
-                if scope is not None:
-                    from livery.workshop._influence import Changes
-                    from livery.workshop._packages import WORKSPACE_TESTS
-
-                    subset = scope.packages
-                    members = [p for p in subset if p.path != WORKSPACE_TESTS]
-                    changes = Changes(
-                        root_for_ci, tuple(reflex.paths), reflex.base_tree
-                    )
-                    if not subset:
-                        # No package's steps: the workspace steps whose
-                        # inputs changed still judge what changed.
-                        ws_ctx = _context(
-                            subset=(), changes=changes, point=point, shard=shard
-                        )
-                        if not _steps.workspace_selected(ws_ctx):
-                            _shadow_compare(
-                                root_for_ci,
-                                today_ctx=None,
-                                run=None,
-                                point=point,
-                                shard=shard,
-                            )
-                            say_skipped(
-                                "nothing affected: no file a step reads changed"
-                                " since the proved tree"
-                            )
-                        else:
-                            _shadow_compare(
-                                root_for_ci,
-                                today_ctx=ws_ctx,
-                                run=None,
-                                point=point,
-                                shard=shard,
-                            )
-                            print("  no package affected: the workspace steps run")
-                            _scoped_check(
-                                (),
-                                fix=fix,
-                                safe=safe,
-                                shard=shard,
-                                changes=changes,
-                            )
-                        _remember_local(
-                            root_for_ci,
-                            run,
-                            tree=reflex.tree,
-                            packages=(),
-                            base_tree=reflex.base_tree,
-                            shard=shard,
-                        )
-                        return
-                    if len(members) < len(packages) or scope.tests:
-                        names = ", ".join(package.path for package in subset)
-                        print(f"  affected: {names}")
-                        _shadow_compare(
-                            root_for_ci,
-                            today_ctx=_context(
-                                subset=subset,
-                                tests=scope.tests,
-                                examples=scope.examples,
-                                changes=changes,
-                                point=point,
-                                shard=shard,
-                            ),
-                            run=None,
-                            point=point,
-                            shard=shard,
-                        )
-                        for path, files in sorted(scope.tests.items()):
-                            print(
-                                f"  {path}: {len(files)} test file(s) changed and"
-                                " nothing else; they run alone"
-                            )
-                        for path in scope.examples:
-                            print(
-                                f"  {path}: its examples changed and nothing else;"
-                                " they run and no suite"
-                            )
-                        tree = reflex.tree
-
-                        def measure_step() -> None:
-                            nonlocal tree
-                            tree = _rewritten_tree(root_for_ci, run, tree)
-
-                        _scoped_check(
-                            subset,
-                            fix=fix,
-                            tests=scope.tests,
-                            examples=scope.examples,
-                            between=measure_step,
-                            point=point,
-                            safe=safe,
-                            shard=shard,
-                            changes=changes,
-                        )
-                        _remember_local(
-                            root_for_ci,
-                            run,
-                            tree=tree,
-                            packages=tuple(package.path for package in subset),
-                            base_tree=reflex.base_tree,
-                            shard=shard,
-                        )
-                        return
-                    print("  every package is affected: everything runs")
-                else:
-                    print("  everything runs, and roots a new chain")
-            else:
-                print(f"  full: {reflex.why}")
-    # The marker is a CI leg's fact for its metrics row and the stamp;
-    # a local run leaves none, since an untracked root file would read
-    # as a root change on the next affected gate.
     if root_for_ci is not None and run is not None:
-        _verified.write_marker(root_for_ci, _verified.FULL, leg=run.leg)
-
-    if root_for_ci is not None and not (nightly or dispatched or full):
-        _shadow_compare(
-            root_for_ci,
-            today_ctx=_context(point=point, shard=shard),
-            run=run,
-            point=point,
-            shard=shard,
-        )
-
-    # The whole gate is the registry's walk, the tree measured between
-    # the fixers and the judges so the row names what the judges read.
-    def measure_whole() -> None:
-        nonlocal proved_tree
-        proved_tree = _rewritten_tree(root_for_ci, run, proved_tree)
+        _scope.write_marker(root_for_ci, _scope.FULL, leg=run.leg)
 
     walk(
         _context(fix=fix, safe=safe, point=point, shard=shard),
-        between=measure_whole,
         record_proved=(run is not None) or (shard == ONE),
-    )
-    _remember_local(root_for_ci, run, tree=proved_tree, packages=None, shard=shard)
-
-
-def _rewritten_tree(root: Path | None, run: RunContext | None, tree: str) -> str:
-    """The working tree's id after the rewriters ran: the tree the judges read.
-
-    The plan measures the tree before a fix run rewrites files, and a
-    row naming that tree would leave the proved tree one rewrite
-    behind the commit that follows. Measured between the rewriters and
-    the judges, so an edit made while the judges run stays unproved.
-    Outside a local run there is no row, and *tree* stands as given.
-    """
-    if root is None or run is not None or not tree:
-        return tree
-
-    return git.working_tree_id(root)
-
-
-def _remember_local(
-    root: Path | None,
-    run: RunContext | None,
-    *,
-    tree: str,
-    packages: tuple[str, ...] | None,
-    base_tree: str = "",
-    shard: Shard = ONE,
-) -> None:
-    """Record a green local gate on this machine's gate record; CI never writes it.
-
-    A sharded run ran a share of the gate, so it records nothing and
-    says so.
-    """
-    if root is None or run is not None or not tree:
-        return
-    if shard != ONE:
-        print(
-            f"  shard {shard}: a share of the gate ran; the tree is not recorded"
-            " as proved"
-        )
-        return
-    from livery.workshop import _gate_record
-
-    print(
-        _gate_record.remember(root, tree=tree, packages=packages, base_tree=base_tree)
     )
 
 
@@ -1400,60 +906,6 @@ def say_skipped(text: str) -> None:
     print(f"  {text}")
     if footman.current().in_task:
         footman.mark(f"skipped: {text}")
-
-
-def _nothing_reason(changed: tuple[str, ...]) -> str:
-    """Why nothing is affected: only prose and site files changed, or nothing."""
-    from livery.workshop._graph import is_prose, is_site
-
-    quiet = [path for path in changed if is_prose(path) or is_site(path)]
-    if changed and len(quiet) == len(changed):
-        return (
-            f"only prose and site files changed ({len(quiet)} file(s) under"
-            " notes/, markdown, the root docs/ tree, or zensical.toml); the gate"
-            " skips, the site build judges them"
-        )
-    return "the branch changes no files"
-
-
-def _scoped_check(
-    subset: tuple[Package, ...],
-    *,
-    fix: bool = False,
-    tests: Mapping[str, tuple[str, ...]] | None = None,
-    examples: tuple[str, ...] = (),
-    between: Callable[[], None] | None = None,
-    point: str = "",
-    safe: bool = False,
-    shard: Shard = ONE,
-    changes: Changes | None = None,
-) -> None:
-    """The gate over *subset* only: the registry's walk, narrowed.
-
-    A workspace step with declared inputs judges what *changes*
-    touched of them, and nothing when they touched none
-    ([livery.workshop._steps.selected][]). *tests* names, per package
-    path, the test files that stand for the package's suite in this
-    run; *examples* the packages whose examples alone changed;
-    *between* runs after the fixers under ``--fix``, as
-    [livery.workshop._quality.walk][] says.
-    """
-    from livery.workshop._ci_context import run_context
-
-    walk(
-        _context(
-            subset=subset,
-            fix=fix,
-            tests=tests,
-            examples=examples,
-            point=point,
-            safe=safe,
-            shard=shard,
-            changes=changes,
-        ),
-        between=between,
-        record_proved=(run_context() is not None) or (shard == ONE),
-    )
 
 
 def _git_identity(root: Path) -> str:

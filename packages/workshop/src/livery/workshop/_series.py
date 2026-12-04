@@ -14,13 +14,11 @@ from typing import TYPE_CHECKING
 from livery import git
 from livery.workshop import (
     _diagnostics,
-    _gate_record,
     _metrics,
     _proved,
     _shard,
     _speed,
     _traces,
-    _verified,
 )
 
 if TYPE_CHECKING:
@@ -39,7 +37,6 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _metrics.RUNS,
     _shard.PLANS,
     _shard.DURATIONS,
-    _verified.SERIES,
     _proved.FAMILY,
     _proved.LOCAL,
     _proved.SHADOW_DIFFS,
@@ -47,7 +44,6 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _proved.ESCAPES,
     _proved.LOCAL_ESCAPES,
     _speed.SERIES,
-    _gate_record.SERIES,
     _diagnostics.SERIES,
     _traces.TRACES,
     _traces.ABOUT,

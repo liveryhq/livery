@@ -44,10 +44,10 @@ from livery.workshop._e2e_rows import (
     RunFacts,
     durations_row,
     marks,
+    proved_branch,
+    proved_by,
     record_units,
     run_facts,
-    verified_by,
-    verified_tree,
 )
 from livery.workshop._series import LOOP
 from livery.workshop._verdict import FollowTimedOut, ForgeUnreachable, Pending, follow
@@ -2369,24 +2369,16 @@ def _require_record(
         )
 
 
-def _require_verified(
-    root: Path, run: Run, *, composed: bool, branch: str = ""
-) -> None:
-    """Fail unless *run* stamped its tree as asked: composed or not, naming *branch*."""
-    entry = verified_by(root, run.id)
-    if bool(entry.base_tree) != composed:
-        rests = "rests on no base"
-        if entry.base_tree:
-            rests = f"rests on {entry.base_tree[:12]}"
-        fail(
-            f"run {run.id}: the verified row of tree {entry.tree[:12]} {rests},"
-            f" expected {'a composed row' if composed else 'a full row'}"
-        )
-    if branch and entry.branch != branch:
-        fail(
-            f"run {run.id}: the verified row of tree {entry.tree[:12]} names branch"
-            f" {entry.branch!r}, expected {branch!r}"
-        )
+def _require_proved(root: Path, run: Run, *, branch: str = "") -> None:
+    """Fail unless *run* recorded proved rows, naming *branch* when given."""
+    rows = proved_by(root, run.id)
+    if branch:
+        branches = {entry.branch for _base, _leg, _row, entry in rows if entry.branch}
+        if branch not in branches:
+            fail(
+                f"run {run.id}: proved rows name branches {sorted(branches)},"
+                f" expected {branch!r}"
+            )
 
 
 def _require_mark(
@@ -2557,15 +2549,14 @@ def _prove_verified_skip(root: Path, kind: str) -> None:
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     from livery.workshop._new_project import _SETUP_BRANCH
-    from livery.workshop._verified import tree_id
 
     run, _jobs = _completed_run(repo, head, event="push")
     facts = run_facts(root, run.id)
     _require_scope(run, facts, scope="verified")
-    proved = verified_tree(root, tree_id(root, head))
-    if proved.branch != _SETUP_BRANCH:
+    branch = proved_branch(root)
+    if branch != _SETUP_BRANCH:
         fail(
-            f"run {run.id}: main's tree is proved by a row naming {proved.branch!r},"
+            f"run {run.id}: main's tree is proved by rows naming {branch!r},"
             f" expected {_SETUP_BRANCH!r}, the branch whose record main copies"
         )
     # The units main's union reuses are the ones the workspace has at
@@ -2724,28 +2715,24 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
         kind="ratchet",
         by=f"run {run.id}",
     )
-    _require_verified(root, run, composed=True, branch="chore/scoped-leg")
+    _require_proved(root, run, branch="chore/scoped-leg")
     _prove_shards(root, run, facts, ran=True)
     print(
         "  scoped leg: proven on a member-only pull request (affected:"
         " packages/loop-echo; the union reused the other members from main's"
-        " record and wrote the branch's; the mark ratcheted; the stamp"
-        " composed with main's tree)"
+        " record and wrote the branch's; the mark ratcheted; the proved rows"
+        " landed)"
     )
-    # The narrowed run rested on main's verified tree, so its stamp
-    # composed naming the branch, and main's push after the squash
-    # skips the gate, measures nothing, and copies the branch's
-    # record, every unit at the closures the squash lands.
-    from livery.workshop._verified import tree_id
-
+    # Main's push after the squash skips the gate, measures nothing, and
+    # copies the branch's rows and coverage record.
     landed = git.head_sha(root)
     run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
     _require_scope(run, facts, scope="verified")
-    proved = verified_tree(root, tree_id(root, landed))
-    if proved.branch != "chore/scoped-leg":
+    branch = proved_branch(root)
+    if branch != "chore/scoped-leg":
         fail(
-            f"run {run.id}: main's tree is proved by a row naming {proved.branch!r},"
+            f"run {run.id}: main's tree is proved by rows naming {branch!r},"
             " expected 'chore/scoped-leg', the branch whose record main copies"
         )
     _require_record(
@@ -2821,7 +2808,7 @@ def _prove_unproven_push(root: Path, kind: str) -> None:
         carried=carried,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
-    _require_verified(root, run, composed=True)
+    _require_proved(root, run)
     _prove_shards(root, run, facts, ran=True)
     print(
         f"  unproven push: proven on main's run {run.id}; the leg measured from the"
@@ -2872,7 +2859,6 @@ def _prove_prose_leg(root: Path, kind: str) -> None:
         root, run, "chore/prose-leg", facts.job("check").leg, fresh=(), carried=units
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
-    _require_verified(root, run, composed=True, branch="chore/prose-leg")
     _prove_shards(root, run, facts, ran=False)
     print(
         f"  prose leg: proven on a note-only pull request (run {run.id}: the"
@@ -2936,7 +2922,7 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
         carried=members,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
-    _require_verified(root, run, composed=True, branch="chore/tests-leg")
+    _require_proved(root, run, branch="chore/tests-leg")
     _prove_shards(root, run, facts, ran=True)
     print(
         f"  tests leg: proven on a workspace-tests pull request (run {run.id}: the"

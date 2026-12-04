@@ -33,7 +33,7 @@ from livery.extensions.coverage import _union as coverage_union
 from livery.extensions.coverage._format import Merged
 from livery.extensions.python import _backend as _python
 from livery.footman import Failed
-from livery.workshop import LegScope, _verified
+from livery.workshop import LegScope, _scope
 from livery.workshop._packages import Package
 
 _FAILURES = (SystemExit, Failed)
@@ -755,7 +755,7 @@ def _capture_leaves(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
 def test_a_leg_that_ran_its_suites_and_left_no_part_of_any_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     x = _suite(tmp_path, "x")
     write_marker(tmp_path, FULL, leg="check-a")
@@ -770,7 +770,7 @@ def test_a_leg_that_ran_its_suites_and_left_no_part_of_any_refuses(
 def test_a_part_that_does_not_validate_refuses_naming_the_file_and_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     n = _native_suite(tmp_path, "n")
     write_marker(tmp_path, FULL, leg="check-a")
@@ -846,7 +846,7 @@ def test_a_workspace_with_no_packages_puts_its_scope_alone(
     capsys: pytest.CaptureFixture[str],
     python_steps: object,
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     # A project just born has no packages: its own tests ran unmetered
     # and reached no package source. That is not a dead meter: the
@@ -866,7 +866,7 @@ def test_a_workspace_with_no_packages_puts_its_scope_alone(
     # A skipped leg names no unit whatever the packages, so the union
     # carries the tests unit from the record instead of finding it
     # named and unmeasured.
-    from livery.workshop._verified import VERIFIED
+    from livery.workshop._scope import VERIFIED
 
     write_marker(tmp_path, VERIFIED, leg="check-a")
     coverage_leg.gather_leg(tmp_path, ())
@@ -879,7 +879,7 @@ def test_a_workspace_with_no_packages_leaves_nothing_outside_ci(
     capsys: pytest.CaptureFixture[str],
     python_steps: object,
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     _own_tests(tmp_path)
     for name in ("GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
@@ -954,7 +954,7 @@ def test_a_root_listing_no_python_measures_its_packages_and_misses_no_part_for_t
     capsys: pytest.CaptureFixture[str],
     python_steps: object,
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     # The root lists pytest and coverage, not python. Its own tests hold
     # the root's set, so no test step runs them, though they exist.
@@ -1002,7 +1002,7 @@ def test_a_leg_puts_each_suite_it_ran_within_its_closure(
     capsys: pytest.CaptureFixture[str],
     python_steps: object,
 ) -> None:
-    from livery.workshop._verified import AFFECTED, FULL, write_marker
+    from livery.workshop._scope import AFFECTED, FULL, write_marker
 
     _measured_by_pytest(tmp_path)
     x = _suite(tmp_path, "x")
@@ -1087,7 +1087,7 @@ def test_a_leg_asks_the_reductions_for_each_suite_s_tests_and_closure(
     python_steps: object,
 ) -> None:
     from livery.workshop._packages import Edge
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     base = _suite(tmp_path, "base")
     top = _suite(tmp_path, "top")
@@ -1159,7 +1159,7 @@ def test_a_leg_asks_the_reductions_for_each_suite_s_tests_and_closure(
 def test_a_leg_that_cannot_leave_its_lines_is_red_and_a_skipped_leg_leaves_its_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from livery.workshop._verified import FULL, VERIFIED, write_marker
+    from livery.workshop._scope import FULL, VERIFIED, write_marker
 
     n = _native_suite(tmp_path, "n")
     leave_part(tmp_path, "packages/n", {_NATIVE: {1: 1}})
@@ -1270,9 +1270,9 @@ def _union(
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     monkeypatch.setattr(coverage_union, "_moved_on", lambda git, run, branch: ("", ""))
-    row = _verified.Verified("t", "5", "a" * 40, "full", ("check-a",), branch=proved)
-    monkeypatch.setattr(_verified, "tree_id", lambda git, ref="HEAD": "t")
-    monkeypatch.setattr(_verified, "record", lambda root, tree: (row, ""))
+    monkeypatch.setattr(
+        _scope, "verified_branch", lambda root: _scope.VerifiedBranch(proved)
+    )
     written: list[tuple[str, str, list[str], list[str]]] = []
 
     def _put(
@@ -2356,7 +2356,9 @@ def test_a_push_whose_verified_row_cannot_be_read_carries_from_main_alone(
         proved="feat/x",
     )
     monkeypatch.setattr(
-        _verified, "record", lambda root, tree: (None, "the store is unreachable")
+        _scope,
+        "verified_branch",
+        lambda root: _scope.VerifiedBranch("", "the store is unreachable"),
     )
     assert coverage_union.combine_union(tmp_path, (x,)) == (x,)
     out = capsys.readouterr().out
@@ -2492,7 +2494,7 @@ def test_a_source_file_no_test_reached_is_left_out_of_the_figure(
 ) -> None:
     from coverage import CoverageData
 
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     _measured_by_pytest(tmp_path)
     x = _suite(tmp_path, "x")
@@ -2529,7 +2531,7 @@ def test_the_preview_and_the_union_leave_out_a_file_the_meter_named_with_no_line
 ) -> None:
     from coverage import CoverageData
 
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     _measured_by_pytest(tmp_path)
     x = _suite(tmp_path, "x")
@@ -2598,7 +2600,7 @@ def _native_unit(
 def test_a_leg_puts_a_native_suites_lines_beside_the_python_arcs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     x = _suite(tmp_path, "x")
     n = _native_suite(tmp_path, "n")
@@ -2851,7 +2853,7 @@ def test_a_suite_the_slice_did_not_partition_leaves_its_parts_on_the_first_shard
     from datetime import UTC, datetime
 
     from livery.workshop import Shard, leave_shard
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")
@@ -2915,7 +2917,7 @@ def test_a_shard_leaves_parts_for_the_suites_its_share_touched_alone(
     from datetime import UTC, datetime
 
     from livery.workshop import Shard, leave_shard
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     _measured_by_pytest(tmp_path, python=False)
     x = _suite(tmp_path, "x")

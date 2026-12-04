@@ -2492,3 +2492,107 @@ def step_fingerprint(
                 feed(f"dep:{path}", fp_cache.digest(path))
 
     return hasher.hexdigest()
+
+
+def proving_branch(
+    root: Path, *, store: git.StateStore | None = None
+) -> tuple[str, str]:
+    """Return ``(branch, reason)`` for the pull request branch proving *root*'s tree.
+
+    Scans ``proved/main/*`` and lingering ``proved/<branch>/*`` refs for the
+    newest green entry naming a non-main branch whose recorded fingerprint
+    matches a current judge unit on *root* (or whose SHA matches ``HEAD``
+    when no registered step matches). Returns ``("", reason)`` when the store
+    cannot be listed.
+    """
+    from livery.footman import Failed
+    from livery.workshop import _steps
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._shard import ONE
+
+    target_store = state_store(root) if store is None else store
+    keys = FAMILY.listed(target_store)
+    if keys is None:
+        return "", "proved: keys could not be listed"
+    if not keys:
+        return "", ""
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        packages = ()
+    try:
+        head = git.head_sha(root)
+    except git.GitError:
+        head = ""
+    fp_cache = FingerprintContext.for_root(root, packages)
+    ctx = PhaseContext(root=root, packages=packages, point="gate", shard=ONE)
+    computed_fps: dict[tuple[str, str], str] = {}
+
+    def _current_fp(step_name: str, target: str) -> str:
+        key = (step_name, target)
+        if key not in computed_fps:
+            try:
+                record = _steps.step_for(step_name)
+            except (KeyError, Failed):
+                computed_fps[key] = ""
+            else:
+                computed_fps[key] = step_fingerprint(
+                    record, ctx, target, cache=fp_cache
+                )
+        return computed_fps[key]
+
+    best_when = ""
+    best_branch = ""
+    for base_key, leg_name in keys:
+        found = FAMILY.at(base_key, leg_name).rows(target_store)
+        if found.failed:
+            continue
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            for entry in row.entries:
+                if not entry.branch or entry.branch == MAIN:
+                    continue
+                if entry.counts.get(GREEN, 0) <= 0 or entry.flaky:
+                    continue
+                if entry.when < best_when:
+                    continue
+                expected_fp = _current_fp(row.step, row.target)
+                matched = (bool(expected_fp) and entry.fingerprint == expected_fp) or (
+                    not expected_fp and bool(head) and entry.sha == head
+                )
+                if matched:
+                    best_when = entry.when
+                    best_branch = entry.branch
+    return best_branch, ""
+
+
+def base_proved(
+    root: Path, base: str, *, store: git.StateStore | None = None
+) -> tuple[bool, str]:
+    """Whether ``proved/main/*`` already has green rows for ``origin/<base>``'s tip."""
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._points import check_legs
+
+    try:
+        sha = git.remote_head(root, base)
+    except git.GitError as error:
+        return False, str(error)
+    if not sha:
+        return False, f"no commit at origin/{base}"
+    target_store = state_store(root) if store is None else store
+    legs = check_legs(root)
+    if not legs:
+        return False, ""
+    for leg in legs:
+        found = FAMILY.series(MAIN, git.slug(leg)).rows(target_store)
+        if found.failed:
+            return False, found.reason
+        if not any(
+            entry.sha == sha and entry.counts.get(GREEN, 0) > 0 and not entry.flaky
+            for raw in found.rows
+            for entry in UnitRow.from_dict(raw.data).entries
+        ):
+            return False, ""
+    return True, ""

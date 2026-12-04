@@ -195,7 +195,7 @@ def test_the_scoped_gate_runs_every_verb(
     package = _package(tmp_path)
     # A scoped gate that knows nothing of what changed reads every
     # input of every workspace step.
-    _quality._scoped_check((package,))
+    _quality.walk(_quality._context(subset=(package,)))
     assert sorted(ran) == sorted(
         (
             "format.fake",
@@ -211,7 +211,9 @@ def test_the_scoped_gate_runs_every_verb(
     # none of the workspace steps that read no source.
     ran.clear()
     source = "packages/one/src/one/a.py"
-    _quality._scoped_check((package,), changes=Changes(tmp_path, (source,)))
+    _quality.walk(
+        _quality._context(subset=(package,), changes=Changes(tmp_path, (source,)))
+    )
     assert sorted(ran) == sorted(
         ("format.fake", *LAYERING_STEPS, "lint.fake", *PYTHON_JUDGES)
     )
@@ -229,7 +231,7 @@ def test_the_workspace_tests_are_a_unit_of_the_scoped_gate_with_no_kind(
     (tmp_path / "tests" / "test_root.py").write_text("")
     unit = workspace_suite(tmp_path)
     assert unit is not None
-    _quality._scoped_check((unit,))
+    _quality.walk(_quality._context(subset=(unit,)))
     # The unit is every unit this workspace has, so style and types run
     # over the configured whole; the tests run as the one suite, and no
     # kind step for it.
@@ -251,7 +253,7 @@ def test_the_workspace_tests_are_a_unit_of_the_scoped_gate_with_no_kind(
     (other / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-two"\n'
     )
-    _quality._scoped_check((package, unit))
+    _quality.walk(_quality._context(subset=(package, unit)))
     by_verb = {c["verb"]: c for c in calls}
     assert by_verb["format.fake"]["paths"] == ("packages/one/tests", "tests")
     assert by_verb["test.fake"]["packages"] == (package, unit)
@@ -267,7 +269,7 @@ def test_the_scoped_fix_mode_rewrites_first_and_still_checks(
     ran, calls = _record(monkeypatch, tmp_path)
     package = _package(tmp_path)
     source = Changes(tmp_path, ("packages/one/src/one/a.py",))
-    _quality._scoped_check((package,), fix=True, changes=source)
+    _quality.walk(_quality._context(subset=(package,), fix=True, changes=source))
     # The base's fixers first, then a listed extension's in its order:
     # the formatter before the linter.
     assert ran[:3] == [LAYERING_FIXER, "format.fake", "lint.fake"]
@@ -301,11 +303,9 @@ def test_the_scoped_fix_mode_rewrites_first_and_still_checks(
         )
         ran.clear()
         between: list[list[str]] = []
-        _quality._scoped_check(
-            (package,),
-            fix=True,
+        _quality.walk(
+            _quality._context(subset=(package,), fix=True, changes=source),
             between=lambda: between.append(list(ran)),
-            changes=source,
         )
     finally:
         _steps.restore(state)
@@ -405,12 +405,6 @@ def _whole_gate(
     monkeypatch.setattr(fake_steps, "run_lint", named("lint.fake"))
     monkeypatch.setattr(fake_steps, "run_typecheck", typecheck)
     monkeypatch.setattr(fake_steps, "run_test", named("test.fake"))
-
-    def rewritten(root: object, run: object, tree: str) -> str:
-        trees.append(tree)
-        return tree + "-after"
-
-    monkeypatch.setattr(_quality, "_rewritten_tree", rewritten)
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     if python:
         member = tmp_path / "packages" / "one"
@@ -461,17 +455,19 @@ def test_the_whole_gate_runs_every_member_in_one_parallel_block(
     )
 
 
-def _remembered(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
-    """What the local gate record is asked to remember; the record itself untouched."""
-    rows: list[dict[str, object]] = []
+def _remembered(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Counts of observations written to proved-local."""
+    from collections.abc import Sequence
 
-    def remember(root: Path, **row: object) -> str:
-        del root
-        rows.append(row)
-        return "  remembered"
+    writes: list[int] = []
 
-    monkeypatch.setattr("livery.workshop._gate_record.remember", remember)
-    return rows
+    def write_obs(root: Path, observations: Sequence[object], **kw: object) -> str:
+        del root, kw
+        writes.append(len(observations))
+        return ""
+
+    monkeypatch.setattr("livery.workshop._proved.write_observations", write_obs)
+    return writes
 
 
 def test_a_later_shard_runs_the_steps_that_read_it_alone_and_names_the_rest(
@@ -511,11 +507,8 @@ def test_a_later_shard_runs_the_steps_that_read_it_alone_and_names_the_rest(
             "typecheck.fake",
         )
     )
-    # A share of the gate proves no tree.
+    # A share of the gate outside CI records nothing locally.
     assert rows == []
-    assert (
-        "shard 2of3: a share of the gate ran; the tree is not recorded as proved" in out
-    )
 
 
 def test_the_first_shard_runs_every_step_and_names_none(
@@ -540,14 +533,12 @@ def test_the_first_shard_runs_every_step_and_names_none(
     )
     out = capsys.readouterr().out
     assert "left to the first shard" not in out
-    # The first shard still ran a share of the tests, so it proves no tree
-    # either; one shard of one does.
+    # The first shard still ran a share of the tests, so it records nothing
+    # locally; one shard of one does.
     assert rows == []
-    assert "shard 1of3: a share of the gate ran" in out
     ran.clear()
     _quality._run_check(full=True, fix=False, base="")
-    assert len(rows) == 1
-    assert "a share of the gate ran" not in capsys.readouterr().out
+    assert len(rows) == 1 and rows[0] > 0
 
 
 def test_a_workspace_without_python_starts_no_python_step(
@@ -600,19 +591,6 @@ def test_the_fixing_gate_rewrites_serially_then_judges_in_parallel(
     ]
     assert sorted(blocks[-1]) == sorted((*LAYERING_JUDGES, *PYTHON_JUDGES))
     assert ran[-1] == ">parallel"
-
-
-def test_the_judges_read_the_tree_the_rewriters_left(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
-) -> None:
-    """The tree is recomputed between the two, and only under --fix."""
-    ran, trees = _whole_gate(monkeypatch, tmp_path)
-    _quality._run_check(full=True, fix=True, base="")
-    assert len(trees) == 1
-    ran.clear()
-    trees.clear()
-    _quality._run_check(full=True, fix=False, base="")
-    assert trees == []
 
 
 def test_one_refusing_member_is_the_gate_s_verdict(

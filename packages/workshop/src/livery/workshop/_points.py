@@ -1514,14 +1514,10 @@ BUILTIN: tuple[Entry, ...] = (
     # The verdict waits for the check and for every contributed job that
     # gates; `schedule` writes the composed list into this entry.
     Entry("gate", "gate", "ci.verdict", ("--needs=check",)),
-    # After a green verdict only: a red verdict fails the job before
-    # this entry, so the record never names a tree a run proved red.
-    Entry("gate", "gate", "ci.verified.stamp"),
-    # After the stamp, so the forge's merge follows it as closely as
+    # After a green verdict, so the forge's merge follows it as closely as
     # it can: a release pull request whose base moved under its set is
-    # refused before the merge, where the publish would refuse it
-    # after. Green off a release branch. The stamp before it holds
-    # either way: it records the tree, and the tree is green.
+    # refused before the merge, where the publish would refuse it after.
+    # Green off a release branch.
     Entry("gate", "gate", "workflow.release.check-fresh"),
     # Last of all, after a green verdict and whatever the extensions
     # add: the legs' per-run refs go only once this job has nothing

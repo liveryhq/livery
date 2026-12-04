@@ -19,7 +19,7 @@ import pytest
 from livery import git
 from livery.footman import Failed
 from livery.forge import Conclusion
-from livery.workshop import _ci_context, _fold, _metrics, _shard, _speed, _verified
+from livery.workshop import _ci_context, _fold, _metrics, _shard, _speed
 from livery.workshop._ci_context import state_store
 from livery.workshop._queries import Folder
 from workshop_seeds import (  # noqa: F401
@@ -876,13 +876,6 @@ def test_the_stamp_and_the_speed_judge_read_the_platform_leg_past_the_shards_row
     # The drop, the gate job's last entry, takes the folded ref too.
     lines = _metrics.drop_halves(work, repo, RUN, sha="d" * 40, job="gate", writers=())
     assert f"  {_metrics.run_ref(RUN, WINDOWS)}: dropped" in lines
-    # The stamp names the platform legs: the shards' forge rows carry
-    # no scope and block nothing.
-    tree = _verified.tree_id(work)
-    line = _verified.stamp_from_metrics(work, RUN, sha="d" * 40)
-    assert line == f"  verified: tree {tree[:12]} recorded as proved green by run 1013"
-    found, why = _verified.record(work, tree)
-    assert why == "" and found is not None and found.legs == (UBUNTU, WINDOWS)
     # The speed judge samples the platform leg with the shards' sums.
     verdicts, why_not = _speed.judge_run(work, RUN)
     assert why_not == []

@@ -852,7 +852,7 @@ def test_collect_writes_a_legs_file_seconds_onto_its_platforms_durations(
     work: Path, tmp_path: Path
 ) -> None:
     from livery.workshop import _shard
-    from livery.workshop._verified import write_marker
+    from livery.workshop._scope import write_marker
 
     fake = FakeForge()
     fake.create_repo("owner", "repo")
@@ -1624,7 +1624,6 @@ def test_reruns_keep_each_attempts_row_in_chronological_order(
 
     from livery.forge import Repository
     from livery.forge._types import Job, Run
-    from livery.workshop import _verified
 
     sha = "b" * 40
     forge_run = Run(
@@ -1714,7 +1713,6 @@ def test_reruns_keep_each_attempts_row_in_chronological_order(
     assert json.loads(rows[f2])["verdict"] == "green"
     assert json.loads(rows[f2])["attempt"] == 2
     assert _metrics.SERIES.window == 1000
-    assert _verified.SERIES.window == 600
 
 
 def test_run_context_extracts_pull_request_number(tmp_path: Path) -> None:

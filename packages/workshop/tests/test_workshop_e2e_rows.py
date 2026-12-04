@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 
+from livery import git
 from livery.footman import Failed
-from livery.workshop import _ci_context, _e2e_rows, _metrics, _shard, _verified
+from livery.workshop import _ci_context, _e2e_rows, _metrics, _proved, _shard
 from livery.workshop._ci_context import state_store
-from livery.workshop._verified import tree_id
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
 RUN = _ci_context.RunContext("gitea", "77", "push", "refs/heads/main")
@@ -49,13 +49,13 @@ def test_a_run_with_no_row_fails_naming_the_series_and_the_file(work: Path) -> N
     assert _metrics.run_file("77") in message and "run 77" in message
 
 
-def test_a_run_nobody_stamped_fails_naming_the_verified_series(work: Path) -> None:
+def test_a_run_with_no_proved_rows_fails_naming_the_proved_family(work: Path) -> None:
     with pytest.raises(_FAILURES) as caught:
-        _e2e_rows.verified_by(work, "77")
-    assert _verified.SERIES.ref in str(caught.value)
+        _e2e_rows.proved_by(work, "77")
+    assert _proved.FAMILY.prefix in str(caught.value)
     with pytest.raises(_FAILURES) as caught:
-        _e2e_rows.verified_tree(work, "f" * 40)
-    assert _verified.SERIES.ref in str(caught.value)
+        _e2e_rows.proved_branch(work)
+    assert _proved.FAMILY.prefix in str(caught.value)
 
 
 def test_a_row_naming_two_jobs_of_one_prefix_fails_naming_them(
@@ -259,19 +259,26 @@ def test_a_run_s_row_answers_each_job_s_scope_its_tasks_and_what_was_judged(
     assert facts.coverage == {"packages/loop-echo": 100.0, "packages/loop-cpp": 97.5}
 
 
-def test_a_verified_row_is_found_by_its_run_and_by_its_tree(
+def test_a_proved_row_is_found_by_its_run_and_its_proving_branch(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _as_ci(monkeypatch)
-    tree = tree_id(work)
-    why = _verified.stamp(
-        work, RUN, tree=tree, sha="a" * 40, legs=(JOB,), branch="feat/1-x"
+    sha = git.head_sha(work)
+    obs = _proved.Observation(
+        step="custom.step",
+        target=".",
+        verdict=_proved.GREEN,
+        fingerprint="fp-1",
+        platform=_proved.Platform(os="Linux", image="img", python="3.14.0"),
+        run="77",
+        sha=sha,
+        branch="feat/1-x",
     )
-    assert why == ""
-    by_run = _e2e_rows.verified_by(work, "77")
-    assert by_run.tree == tree and by_run.branch == "feat/1-x"
-    assert by_run.base_tree == ""
-    assert _e2e_rows.verified_tree(work, tree) == by_run
+    assert _proved.write_observations(work, [obs], base="main", leg=LEG) == ""
+    by_run = _e2e_rows.proved_by(work, "77")
+    assert len(by_run) == 1
+    assert by_run[0][3].branch == "feat/1-x"
+    assert _e2e_rows.proved_branch(work) == "feat/1-x"
 
 
 def test_a_base_s_record_answers_each_unit_s_run_and_skips_the_kept_rows(

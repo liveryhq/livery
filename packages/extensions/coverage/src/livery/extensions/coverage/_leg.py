@@ -631,7 +631,7 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     # (`remote_snapshot` brings a ref's whole key group), so it is not
     # missing from the prefixes here.
     with remote_snapshot(
-        state_store(root), fetch=("verified", *record_prefixes(run.head_ref))
+        state_store(root), fetch=("proved/", *record_prefixes(run.head_ref))
     ):
         if scope == "verified":
             units = unrecorded(
