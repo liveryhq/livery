@@ -749,3 +749,173 @@ def test_rotating_runner_images_coexist_on_one_unit_row(tmp_path: Path) -> None:
         False,
         "platform differs",
     )
+
+
+def test_is_item_proved_refuses_flaky_unrecorded_non_green_and_missing_reads(
+    tmp_path: Path,
+) -> None:
+    """Refusal-first rules for item-level proof: flaky, unrecorded, red, missing."""
+    (tmp_path / "src.py").write_text("x = 1\n", encoding="utf-8")
+    rs_ok = _proved.ItemReadSet(
+        files={"src.py": _proved._file_digest(tmp_path, "src.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=False,
+    )
+    rs_unrec = _proved.ItemReadSet(
+        files={"src.py": _proved._file_digest(tmp_path, "src.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=True,
+    )
+    plat = _proved.Platform("ubuntu-latest", "ubuntu24:1", "3.14.6")
+    other_plat = _proved.Platform("ubuntu-latest", "ubuntu24:2", "3.14.6")
+
+    # 1. No rows -> refused.
+    assert _proved.is_item_proved((), tmp_path, plat, exact_image=True) == (
+        False,
+        "no row",
+    )
+
+    def _make_row(
+        verdict: str,
+        fp: str,
+        *,
+        read_set: str = "",
+        p: _proved.Platform = plat,
+        when: str = "2026-12-03T10:00:00+00:00",
+    ) -> _proved.UnitRow:
+        return _proved.UnitRow(
+            unit="test.pytest@tests/test_x.py",
+            step="test.pytest",
+            target="tests/test_x.py",
+            platform=p,
+            entries=(
+                _proved.ReadSetEntry(
+                    fingerprint=fp,
+                    verdict=verdict,
+                    counts={verdict: 1},
+                    run="1",
+                    sha="a" * 40,
+                    branch="main",
+                    attempt="1",
+                    trigger="gate",
+                    when=when,
+                    platform=p,
+                    read_set=read_set,
+                ),
+            ),
+        )
+
+    # 2. Platform differs -> refused.
+    row_other = _make_row(
+        "green", rs_ok.fingerprint(), read_set=rs_ok.fingerprint(), p=other_plat
+    )
+    assert _proved.is_item_proved(
+        [(row_other, {rs_ok.fingerprint(): rs_ok})], tmp_path, plat, exact_image=True
+    ) == (False, "platform differs")
+
+    # 3. Non-green only -> refused.
+    row_red = _make_row("red", rs_ok.fingerprint(), read_set=rs_ok.fingerprint())
+    assert _proved.is_item_proved(
+        [(row_red, {rs_ok.fingerprint(): rs_ok})], tmp_path, plat, exact_image=True
+    ) == (False, "verdict is red")
+
+    # 4. Flaky across refs (green on ref A + red on ref B for same fp) -> refused.
+    row_green = _make_row("green", rs_ok.fingerprint(), read_set=rs_ok.fingerprint())
+    assert _proved.is_item_proved(
+        [
+            (row_green, {rs_ok.fingerprint(): rs_ok}),
+            (row_red, {rs_ok.fingerprint(): rs_ok}),
+        ],
+        tmp_path,
+        plat,
+        exact_image=True,
+    ) == (False, "flaky")
+
+    # 5. Missing read-set blob -> refused.
+    assert _proved.is_item_proved(
+        [(row_green, {})], tmp_path, plat, exact_image=True
+    ) == (False, "no read-set")
+
+    # 6. Unrecorded read-set -> refused.
+    row_unrec = _make_row(
+        "green", rs_unrec.fingerprint(), read_set=rs_unrec.fingerprint()
+    )
+    assert _proved.is_item_proved(
+        [(row_unrec, {rs_unrec.fingerprint(): rs_unrec})],
+        tmp_path,
+        plat,
+        exact_image=True,
+    ) == (False, "unrecorded (child lost observer hook)")
+
+    # 7. Matching green row proves; editing src.py invalidates naming src.py.
+    assert _proved.is_item_proved(
+        [(row_green, {rs_ok.fingerprint(): rs_ok})], tmp_path, plat, exact_image=True
+    ) == (True, "proved")
+    (tmp_path / "src.py").write_text("x = 2\n", encoding="utf-8")
+    assert _proved.is_item_proved(
+        [(row_green, {rs_ok.fingerprint(): rs_ok})], tmp_path, plat, exact_image=True
+    ) == (False, "src.py")
+
+
+def test_shadow_select_items_desk_offline_and_empty_measures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Desk shadow reads local + mirrored main rows; empty measures formats cleanly."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _desk_store(clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+
+    assert _store_tasks.show_flow(clone, "measures") == [
+        "  measures: no rows recorded yet"
+    ]
+    empty_sel, empty_why = _proved.shadow_select_items(
+        clone, (), step="test.pytest", run=None, store=store
+    )
+    assert empty_why == "" and empty_sel.selected == () and empty_sel.skipped == ()
+
+    (clone / "a.py").write_text("A = 1\n", encoding="utf-8")
+    rs = _proved.ItemReadSet(
+        files={"a.py": _proved._file_digest(clone, "a.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=False,
+    )
+    plat = _proved.current_platform()
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="tests/test_a.py",
+                    verdict="green",
+                    fingerprint=rs.fingerprint(),
+                    platform=plat,
+                    read_set=rs,
+                )
+            ],
+            local=True,
+            store=store,
+        )
+        == ""
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
+    sel, why = _proved.shadow_select_items(
+        clone,
+        ["tests/test_a.py", "tests/test_missing.py"],
+        step="test.pytest",
+        store=store,
+    )
+    assert why == ""
+    assert sel.skipped == ("tests/test_a.py",)
+    assert sel.selected == ("tests/test_missing.py",)
+    assert sel.reasons["tests/test_a.py"] == "proved"
+    assert sel.reasons["tests/test_missing.py"] == "no row"

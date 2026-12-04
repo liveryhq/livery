@@ -42,6 +42,7 @@ BASE: tuple[git.Series | git.Keyed, ...] = (
     _proved.FAMILY,
     _proved.LOCAL,
     _proved.SHADOW_DIFFS,
+    _proved.MEASURES,
     _speed.SERIES,
     _gate_record.SERIES,
     _diagnostics.SERIES,

@@ -915,3 +915,153 @@ def test_observer_survives_monkeypatched_os_name(
     monkeypatch.setattr(os, "name", "posix" if _observer._HOST_IS_NT else "nt")
     observer.audit("open", (str(sample), "r", 0))
     assert "sample.txt" in observer.files
+
+
+def test_shadow_item_selection_runs_all_items_and_records_measures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Phase C3: shadow mode runs every item, logs selection, and writes measures."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+
+    (clone / "tests").mkdir()
+    (clone / "data").mkdir()
+    (clone / "data" / "a.txt").write_text("alpha-v1\n", encoding="utf-8")
+    (clone / "data" / "b.txt").write_text("beta-v1\n", encoding="utf-8")
+    (clone / "tests" / "test_alpha.py").write_text(
+        "from pathlib import Path\n"
+        "def test_a() -> None:\n"
+        '    assert Path("data/a.txt").read_text()\n',
+        encoding="utf-8",
+    )
+    (clone / "tests" / "test_beta.py").write_text(
+        "from pathlib import Path\n"
+        "def test_b() -> None:\n"
+        '    assert Path("data/b.txt").read_text()\n',
+        encoding="utf-8",
+    )
+
+    items = ["tests/test_alpha.py", "tests/test_beta.py"]
+    run1 = RunContext(
+        "github",
+        "8101",
+        "push",
+        "refs/heads/main",
+        head_sha="a" * 40,
+        head_ref="main",
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run1)
+    monkeypatch.setattr(_runner, "ci_run", lambda: run1)
+
+    from livery.workshop import ItemSelection
+
+    # Refusal / fallback first: shadow lookup failure and measure write failure
+    # never abort the test run; every item still executes.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            _runner,
+            "shadow_select_items",
+            lambda root, its, **kw: (
+                ItemSelection(
+                    selected=tuple(its),
+                    skipped=(),
+                    reasons=dict.fromkeys(its, "store offline"),
+                ),
+                "store offline",
+            ),
+        )
+        outcomes_failopen = _runner.run_items(
+            clone,
+            items,
+            pytest_args=("-o", "addopts="),
+            max_workers=1,
+            record=False,
+            shadow=True,
+            store=store,
+        )
+        assert len(outcomes_failopen) == 2
+        assert "proved (shadow items): store offline" in capsys.readouterr().out
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            _runner,
+            "record_selection_measure",
+            lambda *a, **kw: "measures write refused",
+        )
+        outcomes_mfail = _runner.run_items(
+            clone,
+            items,
+            pytest_args=("-o", "addopts="),
+            max_workers=1,
+            record=False,
+            shadow=True,
+            store=store,
+        )
+        assert len(outcomes_mfail) == 2
+        assert "measures: measures write refused" in capsys.readouterr().out
+
+    # Seed main's proved item rows in run #1 (no prior rows -> 2/2 selected).
+    outcomes1 = _runner.run_items(
+        clone,
+        items,
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        record=True,
+        shadow=True,
+        store=store,
+    )
+    assert [o.verdict for o in outcomes1] == ["green", "green"]
+    out1 = capsys.readouterr().out
+    assert "would run 2/2 item(s), skipping 0" in out1
+
+    # Change ONLY data/a.txt; run #2 on a PR branch must still execute BOTH
+    # items, report 1/2 would run (skipping test_beta.py), and write measures.
+    (clone / "data" / "a.txt").write_text("alpha-v2\n", encoding="utf-8")
+    run2 = RunContext(
+        "github",
+        "8102",
+        "pull_request",
+        "refs/pull/77/merge",
+        head_sha="b" * 40,
+        head_ref="feat/c3-test",
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run2)
+    monkeypatch.setattr(_runner, "ci_run", lambda: run2)
+
+    outcomes2 = _runner.run_items(
+        clone,
+        items,
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        record=True,
+        shadow=True,
+        store=store,
+    )
+    assert [o.verdict for o in outcomes2] == ["green", "green"]
+    out2 = capsys.readouterr().out
+    assert "would run 1/2 item(s), skipping 1" in out2
+
+    lines = _store_tasks.show_flow(clone, "measures")
+    joined = "\n".join(lines)
+    assert "measures: 2 row(s)" in joined
+    assert "run=8102" in joined
+    assert "1/2 items (50.0%)" in joined
+
+    payload = json.loads(
+        _store_tasks.show_flow(clone, "measures", limit=1, as_json=True)[0]
+    )
+    assert len(payload) == 1
+    row = payload[0]
+    assert row["measure"] == "selected"
+    assert row["run"] == "8102"
+    assert row["items-total"] == 2
+    assert row["items-selected"] == 1
+    assert row["items-skipped"] == 1
+    assert row["items-ratio"] == 0.5
+    assert row["seconds-total"] > 0
+    assert row["reasons"] == {"data/a.txt": 1}

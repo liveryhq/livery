@@ -254,16 +254,42 @@ def item_read_set_matches(
     directories (an added or removed entry invalidates the item), and
     imported third-party distributions.
     """
+    return _item_read_set_matches_cached(
+        read_set,
+        root,
+        file_cache={},
+        dir_cache={},
+        installed_dists=installed_dists,
+    )
+
+
+def _item_read_set_matches_cached(
+    read_set: ItemReadSet,
+    root: Path,
+    *,
+    file_cache: dict[str, str],
+    dir_cache: dict[str, str],
+    installed_dists: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Cached implementation of `item_read_set_matches` shared across items."""
     if read_set.unrecorded:
         return False, "unrecorded (child lost observer hook)"
     for path, expected in sorted(read_set.files.items()):
-        if _file_digest(root, path) != expected:
+        actual = file_cache.get(path)
+        if actual is None:
+            actual = _file_digest(root, path)
+            file_cache[path] = actual
+        if actual != expected:
             return False, path
     for path in sorted(read_set.absent):
         if (root / path).exists():
             return False, path
     for dir_path, expected in sorted(read_set.dirs.items()):
-        if dir_listing_digest(root, dir_path) != expected:
+        actual_dir = dir_cache.get(dir_path)
+        if actual_dir is None:
+            actual_dir = dir_listing_digest(root, dir_path)
+            dir_cache[dir_path] = actual_dir
+        if actual_dir != expected:
             return False, dir_path
     if read_set.dists:
         versions = (
@@ -532,6 +558,14 @@ LOCAL: git.Series = git.Series(
 #: proved record differed from today's decision (empty list when they agree).
 SHADOW_DIFFS: git.Series = git.Series(
     "proved/differences",
+    window=400,
+    schema=SCHEMA,
+)
+
+#: Measure series: compact per-leg rows recording operational measures such as
+#: ``selected`` (the share of test items and seconds item rows would run).
+MEASURES: git.Series = git.Series(
+    "measures",
     window=400,
     schema=SCHEMA,
 )
@@ -1202,6 +1236,345 @@ def read_shadow_differences(
     if limit > 0:
         non_empty = non_empty[:limit]
     return total, tuple(non_empty), ""
+
+
+# --- Item-level shadow selection and measures (Phase C3) ---------------------
+
+
+@dataclass(frozen=True)
+class ItemSelection:
+    """Shadow (or live) selection verdict for a set of test items.
+
+    Attributes:
+        selected: Repository-relative test items that would run.
+        skipped: Repository-relative test items proved by existing rows.
+        reasons: Per-item explanation (``"proved"`` for skipped items, or the
+            first mismatch / refusal reason for selected items).
+    """
+
+    selected: tuple[str, ...]
+    skipped: tuple[str, ...]
+    reasons: Mapping[str, str]
+
+
+def lookup_proved_item_rows(
+    root: Path,
+    target_units: frozenset[str],
+    *,
+    run: RunContext | None,
+    platform: Platform,
+    store: git.StateStore | None = None,
+) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
+    """Load candidate proved rows and decoded read-set blobs for *target_units*.
+
+    Fetches only the branch and main leg refs in CI (or reads local plus
+    mirrored ``proved/main/*`` offline on a desk), decoding only blobs
+    referenced by entries belonging to *target_units*.
+    """
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    grouped: dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]] = {}
+
+    def _load_series(series: git.Series, *, filter_platform: bool) -> str:
+        found = series.rows(target_store)
+        if found.failed:
+            return found.reason
+        blob_cache: dict[str, ItemReadSet | None] = {}
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            if row.unit not in target_units:
+                continue
+            if filter_platform and not (
+                any(
+                    _entry_platform(entry, row).matches(platform, exact_image=False)
+                    for entry in row.entries
+                )
+                or row.platform.matches(platform, exact_image=False)
+            ):
+                continue
+            decoded_map: dict[str, ItemReadSet] = {}
+            for entry in row.entries:
+                if not entry.read_set:
+                    continue
+                if entry.read_set not in blob_cache:
+                    text, why = series.file(
+                        target_store, read_set_blob_name(entry.read_set)
+                    )
+                    decoded: ItemReadSet | None = None
+                    if not why and text is not None:
+                        try:
+                            blob_data = json.loads(text)
+                        except ValueError:
+                            blob_data = None
+                        if isinstance(blob_data, Mapping):
+                            decoded = ItemReadSet.from_dict(blob_data)
+                    blob_cache[entry.read_set] = decoded
+                cached = blob_cache[entry.read_set]
+                if cached is not None:
+                    decoded_map[entry.read_set] = cached
+            grouped.setdefault(row.unit, []).append((row, decoded_map))
+        return ""
+
+    if run is not None:
+        base = leg_base(run)
+        leg = leg_key(run)
+        targets: list[tuple[str, str]] = []
+        if base != MAIN:
+            targets.append((base, leg))
+        targets.append((MAIN, leg))
+        prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
+        with git.remote_snapshot(target_store, fetch=prefixes):
+            for b, lg in targets:
+                why = _load_series(FAMILY.series(b, lg), filter_platform=False)
+                if why:
+                    return grouped, why
+        return grouped, ""
+
+    _load_series(LOCAL, filter_platform=False)
+    main_keys = FAMILY.listed(target_store, MAIN)
+    if main_keys is None:
+        return grouped, "proved mirror unavailable"
+    for key in main_keys:
+        why = _load_series(FAMILY.at(*key), filter_platform=True)
+        if why:
+            return grouped, why
+    return grouped, ""
+
+
+def is_item_proved(
+    candidates: Sequence[tuple[UnitRow, Mapping[str, ItemReadSet]]],
+    root: Path,
+    platform: Platform,
+    *,
+    exact_image: bool,
+    file_cache: dict[str, str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Whether *candidates* prove a test item on *root* and *platform*.
+
+    Refuses absence, platform mismatch, flaky fingerprints (both green and
+    red observed across refs), missing or unrecorded read-sets, non-green
+    verdicts, and any changed file, created absent path, modified listed
+    directory, or moved third-party distribution.
+    """
+    if not candidates:
+        return False, "no row"
+    matched_entries: list[tuple[ReadSetEntry, ItemReadSet | None]] = []
+    for row, read_sets in candidates:
+        for entry in row.entries:
+            if _entry_platform(entry, row).matches(platform, exact_image=exact_image):
+                rs = read_sets.get(entry.read_set) if entry.read_set else None
+                matched_entries.append((entry, rs))
+    if not matched_entries:
+        return False, "platform differs"
+
+    by_fp: dict[str, list[tuple[ReadSetEntry, ItemReadSet | None]]] = {}
+    for entry, rs in matched_entries:
+        by_fp.setdefault(entry.fingerprint, []).append((entry, rs))
+
+    ordered_fps = sorted(
+        by_fp.items(),
+        key=lambda item: max(e.when for e, _ in item[1]),
+        reverse=True,
+    )
+    f_cache = {} if file_cache is None else file_cache
+    d_cache = {} if dir_cache is None else dir_cache
+    first_reason = ""
+    saw_green = False
+    for _fp, group in ordered_fps:
+        counts = {
+            v: sum(entry.counts.get(v, 0) for entry, _ in group) for v in VERDICTS
+        }
+        if counts[GREEN] == 0:
+            continue
+        saw_green = True
+        if counts[RED] > 0:
+            first_reason = first_reason or "flaky"
+            continue
+        read_set = next((rs for _, rs in group if rs is not None), None)
+        if read_set is None:
+            first_reason = first_reason or "no read-set"
+            continue
+        ok, mismatch = _item_read_set_matches_cached(
+            read_set,
+            root,
+            file_cache=f_cache,
+            dir_cache=d_cache,
+            installed_dists=installed_dists,
+        )
+        if ok:
+            return True, "proved"
+        first_reason = first_reason or mismatch
+
+    if not saw_green:
+        latest = max((entry for entry, _ in matched_entries), key=lambda e: e.when)
+        return False, f"verdict is {latest.verdict}"
+    return False, first_reason or "changed"
+
+
+def shadow_select_items(
+    root: Path,
+    items: Sequence[str],
+    *,
+    step: str,
+    run: RunContext | None = None,
+    store: git.StateStore | None = None,
+    exact_image: bool | None = None,
+) -> tuple[ItemSelection, str]:
+    """Compute which *items* existing proved rows would select or skip.
+
+    Fails open on store errors (selecting every item) while returning the
+    reason string so callers can log it without failing the run.
+    """
+    from livery.workshop._ci_context import run_context
+
+    normalized = tuple(
+        dict.fromkeys(item.replace("\\", "/").lstrip("./") for item in items)
+    )
+    if not normalized:
+        return ItemSelection(selected=(), skipped=(), reasons={}), ""
+    active_run = run_context() if run is None else run
+    plat = current_platform(active_run.leg if active_run is not None else "")
+    strict = (active_run is not None) if exact_image is None else exact_image
+    target_units = frozenset(unit_id(step, item) for item in normalized)
+    rows_by_unit, why = lookup_proved_item_rows(
+        root,
+        target_units,
+        run=active_run,
+        platform=plat,
+        store=store,
+    )
+    if why:
+        return (
+            ItemSelection(
+                selected=normalized,
+                skipped=(),
+                reasons=dict.fromkeys(normalized, why),
+            ),
+            why,
+        )
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
+    installed_dists = _installed_distributions()
+    selected: list[str] = []
+    skipped: list[str] = []
+    reasons: dict[str, str] = {}
+    for item in normalized:
+        proved, reason = is_item_proved(
+            rows_by_unit.get(unit_id(step, item), ()),
+            root,
+            plat,
+            exact_image=strict,
+            file_cache=file_cache,
+            dir_cache=dir_cache,
+            installed_dists=installed_dists,
+        )
+        reasons[item] = reason
+        if proved:
+            skipped.append(item)
+        else:
+            selected.append(item)
+    return (
+        ItemSelection(
+            selected=tuple(selected),
+            skipped=tuple(skipped),
+            reasons=reasons,
+        ),
+        "",
+    )
+
+
+def record_selection_measure(
+    root: Path,
+    *,
+    run: RunContext,
+    selection: ItemSelection,
+    durations: Mapping[str, float],
+    step: str,
+    trigger: str = "",
+    store: git.StateStore | None = None,
+) -> str:
+    """Record one ``selected`` share measure row in `MEASURES` for a CI leg."""
+    from livery.workshop._ci_context import state_store
+
+    total_items = len(selection.selected) + len(selection.skipped)
+    if total_items == 0:
+        return ""
+    selected_items = len(selection.selected)
+    skipped_items = len(selection.skipped)
+    selected_seconds = sum(
+        float(durations.get(item, 0.0)) for item in selection.selected
+    )
+    skipped_seconds = sum(float(durations.get(item, 0.0)) for item in selection.skipped)
+    total_seconds = selected_seconds + skipped_seconds
+    items_ratio = round(selected_items / total_items, 4)
+    seconds_ratio = (
+        round(selected_seconds / total_seconds, 4)
+        if total_seconds > 0.0
+        else items_ratio
+    )
+    reason_counts: dict[str, int] = {}
+    for item in selection.selected:
+        cause = selection.reasons.get(item, "unknown")
+        reason_counts[cause] = reason_counts.get(cause, 0) + 1
+    top_reasons = dict(
+        sorted(reason_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+    )
+    leg = run.leg or "check"
+    branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    row_file = f"{run.run_id}-{git.slug(leg)}.json"
+    payload: dict[str, Any] = {
+        "branch": branch,
+        "items-ratio": items_ratio,
+        "items-selected": selected_items,
+        "items-skipped": skipped_items,
+        "items-total": total_items,
+        "leg": leg,
+        "measure": "selected",
+        "reasons": top_reasons,
+        "run": run.run_id,
+        "schema": SCHEMA,
+        "seconds-ratio": seconds_ratio,
+        "seconds-selected": round(selected_seconds, 2),
+        "seconds-skipped": round(skipped_seconds, 2),
+        "seconds-total": round(total_seconds, 2),
+        "sha": run.head_sha,
+        "step": step,
+        "trigger": trigger,
+        "when": datetime.now(UTC).isoformat(),
+    }
+    target_store = state_store(root) if store is None else store
+    return MEASURES.put(
+        target_store,
+        {row_file: payload},
+        message=f"measures: selected {selected_items}/{total_items} on {leg}",
+    )
+
+
+def read_measures(
+    root: Path,
+    *,
+    measure: str = "",
+    limit: int = 0,
+    store: git.StateStore | None = None,
+) -> tuple[tuple[dict[str, Any], ...], str]:
+    """Read measure rows newest first from `MEASURES`."""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    found = MEASURES.rows(target_store)
+    if found.failed:
+        return (), found.reason
+    rows = [
+        dict(row.data)
+        for row in found.rows
+        if not measure or row.data.get("measure") == measure
+    ]
+    if limit > 0:
+        rows = rows[:limit]
+    return tuple(rows), ""
 
 
 # --- Step fingerprinting ------------------------------------------------------
