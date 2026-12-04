@@ -14,6 +14,34 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Decide each check leg's shard count from its selected test items. A
+  # leg whose selected items fit in fewer shards than [ci] shards starts
+  # only the shards it needs; the planned counts are written on the run's
+  # plan ref for the gate job's fold.
+  legs:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - id: legs
+        name: Plan check legs
+        run: fm ci.legs --point=gate --output="$GITHUB_OUTPUT"
   # The check legs: each runs the gate, and its row rides its per-run ref
   # on the state store, in one write with the files its other entries
   # left, for the gate job. The scoped gate measures from the proved tree
@@ -21,18 +49,12 @@ jobs:
   # commits among them, or from the merge base with the pull request's
   # base branch; each needs history a shallow clone lacks.
   check:
+    needs: [legs]
     permissions:
       contents: write
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-latest, python: "3.14"}
-          - {os: macos-latest, python: "3.14"}
-          - {os: windows-latest, python: "3.14", shard: 1of4}
-          - {os: windows-latest, python: "3.14", shard: 2of4}
-          - {os: windows-latest, python: "3.14", shard: 3of4}
-          - {os: windows-latest, python: "3.14", shard: 4of4}
+      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

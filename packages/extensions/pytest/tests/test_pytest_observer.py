@@ -665,8 +665,18 @@ def test_observer_and_runner_internals_cover_edge_cases(
     before_root = _observer._dir_digest(repo, ".")
     (repo / ".coverage.host.123").write_text("x", encoding="utf-8")
     (repo / "fm-profile-check.json").write_text("{}", encoding="utf-8")
+    (repo / "fm-profile.json").write_text("{}", encoding="utf-8")
+    (repo / "fm-profile.d").mkdir()
+    (repo / "fm-gate.json").write_text("{}", encoding="utf-8")
+    (repo / ".ruff_cache").mkdir()
+    (repo / ".mypy_cache").mkdir()
+    (repo / "htmlcov").mkdir()
+    (repo / ".DS_Store").write_text("x", encoding="utf-8")
     assert _observer._dir_digest(repo, ".") == before_root
     assert dir_listing_digest(repo, ".") == before_root
+    assert _observer._is_ignored_relative(".ruff_cache/x") is True
+    assert _observer._is_ignored_relative("fm-profile.json") is True
+    assert _observer._is_ignored_relative("fm-gate.json") is True
 
     # Windows venv launcher shim: child registers with intermediate launcher PPID.
     shim_dir = tmp_path / "shim_out"
