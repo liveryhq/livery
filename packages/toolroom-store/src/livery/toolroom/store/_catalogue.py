@@ -291,27 +291,48 @@ class _LazyTools(Mapping[str, Listed]):
         self._read: dict[str, Listed] = {}
         self._members: dict[str, dict[str, Any]] = {}
         self._refreshed: set[str] = set()
+        self._propagation_retries: dict[str, int] = {}
 
     def refresh(self, name: str) -> bool:
-        """Re-read the pointer once if *name*'s tree moved at the source."""
-        if name in self._refreshed:
+        """Re-read the pointer when *name*'s tree moved, or retry HTTP 404 propagation.
+
+        When the pointer at the source moved to a new tree for *name*,
+        replaces the snapshot once and returns True. When the current
+        live pointer on an HTTP index names an object that returned
+        HTTP 404 (CDN or deploy propagation lag), backs off for up to
+        `_fetch.TRIES - 1` retries so the caller re-attempts the fetch.
+        """
+        from livery.toolroom.store import _fetch
+
+        if name not in self._refreshed:
+            self._refreshed.add(name)
+            try:
+                fresh = _parse_pointer_entries(
+                    self._source, _read_pointer(self._source)
+                )
+            except CatalogueError:
+                return False
+            if fresh.get(name, {}).get("tree") != self._entries.get(name, {}).get(
+                "tree"
+            ):
+                self._entries = fresh
+                self._read.pop(name, None)
+                self._members.pop(name, None)
+                return True
+        if not self.retry_http or not _not_found_skip(self.skips):
             return False
-        self._refreshed.add(name)
-        try:
-            fresh = _parse_pointer_entries(self._source, _read_pointer(self._source))
-        except CatalogueError:
+        attempt = self._propagation_retries.get(name, 0) + 1
+        if attempt >= _fetch.TRIES:
             return False
-        if fresh.get(name, {}).get("tree") == self._entries.get(name, {}).get("tree"):
-            return False
-        self._entries = fresh
-        self._read.pop(name, None)
-        self._members.pop(name, None)
+        self._propagation_retries[name] = attempt
+        _fetch.sleep(_fetch.BACKOFF * attempt)
         return True
 
     def _refresh_members(self, name: str) -> dict[str, Any] | None:
         if not self.refresh(name):
             return None
-        self._load(name)
+        if name not in self._members:
+            self._load(name)
         return self._members.get(name)
 
     def _load(self, name: str) -> Listed:
@@ -462,31 +483,24 @@ class _LazyHosts(Mapping[str, Mapping[str, Digest]]):
             raise KeyError(version)
         held = self._read.get(version)
         if held is None:
-            try:
-                held = _hosts_of(
-                    self._store,
-                    self._members,
-                    version,
-                    where=self._where,
-                    retry_http=self._retry_http,
-                    skips=self._skips,
-                )
-            except CatalogueError as error:
-                if isinstance(error.__cause__, MissingObject):
-                    fresh = self._refresh()
-                    if fresh is not None:
-                        self._members = fresh
-                        held = _hosts_of(
-                            self._store,
-                            self._members,
-                            version,
-                            where=self._where,
-                            retry_http=self._retry_http,
-                            skips=self._skips,
-                        )
-                        self._read[version] = held
-                        return held
-                raise
+            while True:
+                try:
+                    held = _hosts_of(
+                        self._store,
+                        self._members,
+                        version,
+                        where=self._where,
+                        retry_http=self._retry_http,
+                        skips=self._skips,
+                    )
+                    break
+                except CatalogueError as error:
+                    if isinstance(error.__cause__, MissingObject):
+                        fresh = self._refresh()
+                        if fresh is not None:
+                            self._members = fresh
+                            continue
+                    raise
             self._read[version] = held
         return held
 
@@ -638,6 +652,14 @@ def _transient_skip(skips: list[str]) -> bool:
         return True
     status = int(match[1])
     return status in (408, 429) or 500 <= status < 600
+
+
+def _not_found_skip(skips: list[str]) -> bool:
+    """Whether the last HTTP skip recorded by strongroom was HTTP 404."""
+    if not skips:
+        return False
+    match = _HTTP_STATUS.search(skips[-1])
+    return match is not None and int(match[1]) == 404
 
 
 def _hint(error: BaseException) -> str:

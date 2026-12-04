@@ -1700,6 +1700,13 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
         try:
             text = listing.stub(name, version)
         except CatalogueError as error:
+            # A tool/version genuinely never observed has no underlying
+            # cause and is skipped; an unreadable object in the index
+            # (missing blob/tree, transport error) fails closed rather
+            # than silently falling back to a bare stub and writing a
+            # standing receipt.
+            if error.__cause__ is not None:
+                fail(str(error))
             skipped[name] = str(error)
             continue
         path = directory / f"{name}.pyi"

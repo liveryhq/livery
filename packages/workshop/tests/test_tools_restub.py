@@ -378,3 +378,31 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     _tools.forget_catalogues()
     assert _tools.catalogue(root) is not first
     assert len(reads) == 4
+
+
+def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable index object fails closed instead of leaving a bare stub."""
+    from livery.footman import Failed
+    from livery.strongroom import MissingObject
+    from livery.toolroom.store import Catalogue, CatalogueError
+
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff"]\n',
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    _tools.write_lock(root)
+
+    def broken_stub(self: object, name: str, version: str) -> str:
+        raise CatalogueError(
+            f"{name} {version}: the surface cannot be read"
+        ) from MissingObject("sha256:00")
+
+    monkeypatch.setattr(Catalogue, "stub", broken_stub)
+    with pytest.raises(Failed, match="the surface cannot be read"):
+        _tools.write_stubs(root)
+    assert not (_tools.stubs_dir(root) / "ruff.pyi").exists()
+    assert not (root / _tools.STUBS_RECEIPT).exists()
