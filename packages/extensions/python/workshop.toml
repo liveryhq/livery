@@ -39,3 +39,6 @@ name = "workshop.extensions.python"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

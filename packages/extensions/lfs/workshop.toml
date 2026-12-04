@@ -32,3 +32,6 @@ name = "workshop.extensions.lfs"
 
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

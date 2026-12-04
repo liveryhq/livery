@@ -55,3 +55,6 @@ name = "workshop.extensions.conan"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

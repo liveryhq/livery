@@ -54,3 +54,6 @@ name = "workshop.extensions.coverage"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

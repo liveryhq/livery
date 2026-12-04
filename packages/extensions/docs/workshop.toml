@@ -58,3 +58,6 @@ name = "workshop.extensions.docs"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

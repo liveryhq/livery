@@ -31,3 +31,6 @@ floor = 92
 users = ["willemkokke"]
 teams = []
 approvals = 0
+
+[tests]
+selection = "on"
