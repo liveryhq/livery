@@ -35,7 +35,10 @@ def test_an_unknown_key_refuses_naming_the_known_ones(tmp_path: Path) -> None:
     path = _workspace(tmp_path, '\n[ci]\nrunner = ["ubuntu-latest"]\n')
     message = _refusal(lambda: _contract.load_contract(path))
     assert message.startswith(f"{path}:\n")
-    assert "[ci] has no key 'runner': it takes affected-legs, automerge" in message
+    assert (
+        "[ci] has no key 'runner': it takes affected-legs, auto-balance, automerge"
+        in message
+    )
     assert "; did you mean 'runners'?" in message
     # A package's dead table refuses the same way, at its top level.
     member = _workspace(tmp_path, "", 'extensions = ["python"]\nname = "m"\n[verbs]\n')

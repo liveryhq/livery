@@ -154,6 +154,7 @@ def test_the_surface_is_declared() -> None:
         "holds_runtime_language",
         "is_example",
         "item_read_set_matches",
+        "item_selection_disabled",
         "leave_leg_file",
         "leave_section",
         "leave_shard",

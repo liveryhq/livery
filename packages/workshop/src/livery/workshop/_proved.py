@@ -22,12 +22,14 @@ instead of clobbering one another.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import platform as _platform
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -517,6 +519,50 @@ class Observation:
             raise ValueError(
                 f"verdict {self.verdict!r} is not one of {', '.join(VERDICTS)}"
             )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this observation (excluding item read-sets) for spooling."""
+        return {
+            "step": self.step,
+            "target": self.target,
+            "verdict": self.verdict,
+            "fingerprint": self.fingerprint,
+            "platform": self.platform.to_dict(),
+            "run": self.run,
+            "sha": self.sha,
+            "branch": self.branch,
+            "attempt": self.attempt,
+            "trigger": self.trigger,
+            "when": self.when,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Observation:
+        """Deserialize a spooled observation written by `to_dict`."""
+        raw_plat = data.get("platform")
+        plat = (
+            Platform.from_dict(raw_plat)
+            if isinstance(raw_plat, Mapping)
+            else Platform(os="", image="", python="")
+        )
+        return cls(
+            step=str(data.get("step", "")),
+            target=str(data.get("target", "")),
+            verdict=str(data.get("verdict", "")),
+            fingerprint=str(data.get("fingerprint", "")),
+            platform=plat,
+            run=str(data.get("run", "")),
+            sha=str(data.get("sha", "")),
+            branch=str(data.get("branch", "")),
+            attempt=str(data.get("attempt", "")),
+            trigger=str(data.get("trigger", "")),
+            when=str(data.get("when", "")),
+        )
+
+
+#: Per-run spool file carrying non-red shardable-step proved observations from
+#: each shard until `ci.fold` proves every shard of the platform succeeded.
+PROVED_SHARDED_FILE = "proved-sharded.json"
 
 
 def unit_id(step: str, target: str) -> str:
@@ -1710,6 +1756,31 @@ RAN_ITEMS_FILE = ".workshop/ran-items.json"
 #: Environment variable that disables live per-item selection for a forced
 #: measurement pass (for example a coverage top-up over missing parts).
 NO_SELECT_VARIABLE = "WORKSHOP_PROVED_NO_SELECT"
+
+_NO_SELECT_LOCK = threading.Lock()
+_NO_SELECT_DEPTH = 0
+
+
+@contextlib.contextmanager
+def without_item_selection() -> Generator[None]:
+    """Temporarily disable live per-item selection in this process."""
+    global _NO_SELECT_DEPTH
+    with _NO_SELECT_LOCK:
+        _NO_SELECT_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _NO_SELECT_LOCK:
+            _NO_SELECT_DEPTH -= 1
+
+
+def item_selection_disabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether live per-item selection is disabled by context or environment."""
+    with _NO_SELECT_LOCK:
+        if _NO_SELECT_DEPTH > 0:
+            return True
+    source = os.environ if env is None else env
+    return bool(source.get(NO_SELECT_VARIABLE, os.environ.get(NO_SELECT_VARIABLE, "")))
 
 
 @dataclass(frozen=True)

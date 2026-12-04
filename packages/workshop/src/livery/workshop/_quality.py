@@ -203,8 +203,10 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             else ""
         )
         trigger = _current_point()
-        observations = [
-            _proved.Observation(
+        immediate: list[_proved.Observation] = []
+        deferred: list[_proved.Observation] = []
+        for outcome in outcomes:
+            obs = _proved.Observation(
                 step=outcome.record.name,
                 target=outcome.target,
                 verdict=outcome.verdict,
@@ -218,26 +220,53 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
                 attempt=run.attempt if run is not None else "",
                 trigger=trigger,
             )
-            for outcome in outcomes
-        ]
+            # On a sharded CI leg, shardable steps (e.g. test steps) run only a
+            # slice of each unit on each shard. Writing a green whole-unit row
+            # mid-run would let a later-starting shard skip its slice and diverge
+            # in scope; spool them until ci.fold proves every shard succeeded.
+            if (
+                run is not None
+                and ctx.shard.count > 1
+                and "shard" in outcome.record.flags
+                and outcome.verdict != _proved.RED
+            ):
+                deferred.append(obs)
+            else:
+                immediate.append(obs)
         if run is None:
-            why = _proved.write_observations(ctx.root, observations, local=True)
+            why = _proved.write_observations(ctx.root, immediate, local=True)
             if not why:
                 print(
-                    f"  proved: wrote {len(observations)} unit(s) to"
-                    f" {_proved.LOCAL.name}"
+                    f"  proved: wrote {len(immediate)} unit(s) to {_proved.LOCAL.name}"
                 )
             elif "not a git repository" not in why:
                 print(f"  proved: {why}")
             return
         base = _proved.leg_base(run)
         leg = _proved.leg_key(run)
-        why = _proved.write_observations(ctx.root, observations, base=base, leg=leg)
-        if why:
-            print(f"  proved: {why}")
-        else:
+        if immediate:
+            why = _proved.write_observations(ctx.root, immediate, base=base, leg=leg)
+            if why:
+                print(f"  proved: {why}")
+            else:
+                print(
+                    f"  proved: wrote {len(immediate)} unit(s) to"
+                    f" {_proved.FAMILY.name}/{base}/{leg}"
+                )
+        if deferred:
+            from livery.workshop._metrics import leave_leg_file
+
+            leave_leg_file(
+                ctx.root,
+                _proved.PROVED_SHARDED_FILE,
+                {
+                    "base": base,
+                    "leg": leg,
+                    "observations": [obs.to_dict() for obs in deferred],
+                },
+            )
             print(
-                f"  proved: wrote {len(observations)} unit(s) to"
+                f"  proved: spooled {len(deferred)} sharded unit(s) for fold on"
                 f" {_proved.FAMILY.name}/{base}/{leg}"
             )
     except Exception as error:
@@ -649,8 +678,6 @@ def run_phase_over(
     Inside CI the leg's label names the shard the run is, as `check`
     reads it without the flag.
     """
-    import os
-
     from livery.workshop import _proved
 
     names = tuple(
@@ -660,18 +687,11 @@ def run_phase_over(
     )
     if not names:
         return
-    previous = os.environ.get(_proved.NO_SELECT_VARIABLE)
-    os.environ[_proved.NO_SELECT_VARIABLE] = "1"
-    try:
+    with _proved.without_item_selection():
         walk(
             _context(subset=packages, shard=_current_shard(), tests=tests),
             only=frozenset(names),
         )
-    finally:
-        if previous is None:
-            os.environ.pop(_proved.NO_SELECT_VARIABLE, None)
-        else:
-            os.environ[_proved.NO_SELECT_VARIABLE] = previous
 
 
 def fix_files(paths: tuple[str, ...], *, safe: bool = True) -> None:

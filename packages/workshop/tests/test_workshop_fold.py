@@ -965,3 +965,73 @@ def test_shards_none_of_which_partitioned_fold_on_their_scopes_and_files_alone(
         _FAILURES, match=rf"{WINDOWS}: {WIN2} left no ref \(1 of 2 shards did: {WIN1}\)"
     ):
         _fold.fold_run(work, RUN, folders=FOLDERS)
+
+
+def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
+    work: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Rerun scaling shards (3->2 or 2->1) drops stale plan refs and flushes proved."""
+    from livery.workshop import _proved
+    from livery.workshop._shard import write_shard_plan
+
+    _contract(work, 'shards = { "windows-latest" = 3 }')
+    # 1. Attempt 1 left 1of3/2of3 with a different scope; attempt 2 scaled to 2
+    #    shards in the plan ref and left 1of2/2of2 with deferred proved rows.
+    win1_3 = f"{WINDOWS}-1of3"
+    win2_3 = f"{WINDOWS}-2of3"
+    stale_1 = _row(WIN1, scope="full")
+    stale_1["scope"] = {**stale_1["scope"], "leg": win1_3}
+    stale_2 = _row(WIN2, scope="affected", packages=("packages/a",))
+    stale_2["scope"] = {**stale_2["scope"], "leg": win2_3}
+    _put(work, win1_3, stale_1)
+    _put(work, win2_3, stale_2)
+    obs = _proved.Observation(
+        step="test.pytest",
+        target="packages/a",
+        verdict=_proved.GREEN,
+        fingerprint="a" * 64,
+        platform=_proved.Platform(os="windows-latest", image="w:1", python="3.14.0"),
+        run=RUN.run_id,
+        sha="d" * 40,
+        branch="main",
+    )
+    deferred = {
+        "base": _proved.MAIN,
+        "leg": git.slug(WINDOWS),
+        "observations": [obs.to_dict()],
+    }
+    _put(
+        work,
+        WIN1,
+        _row(WIN1, marker=_marker("1of2", FILES[:1])),
+        **{
+            "coverage.json": _coverage(WIN1, {"packages/a": ["a1"]}),
+            _proved.PROVED_SHARDED_FILE: deferred,
+        },
+    )
+    _put(
+        work,
+        WIN2,
+        _row(WIN2, marker=_marker("2of2", FILES[1:])),
+        **{"coverage.json": _coverage(WIN2, {"packages/a": ["a2"]})},
+    )
+    assert write_shard_plan(work, RUN.run_id, {WINDOWS: 2}) == ""
+
+    _fold.fold_run(work, RUN, folders=FOLDERS)
+    out = capsys.readouterr().out
+    assert f"  fold: {WINDOWS}: 2 shard(s) folded, 3 item(s) ran" in out
+    assert f"flushed 1 proved sharded unit(s) to proved/main/{git.slug(WINDOWS)}" in out
+    assert _refs(work) == {_metrics.run_ref(RUN, WINDOWS)}
+    rows, why = _proved.read_unit_rows(
+        work, base=_proved.MAIN, leg=git.slug(WINDOWS), store=state_store(work)
+    )
+    assert why == "" and [r.unit for r in rows] == ["test.pytest@packages/a"]
+
+    # 2. Attempt 2 scales down from 2 shards to 1 unsharded leg.
+    _clear(work)
+    _put(work, WIN1, _row(WIN1, marker=_marker("1of2", FILES[:1])))
+    _put(work, WINDOWS, _row(WINDOWS, sums={"a": (10.0, 1)}))
+    assert write_shard_plan(work, RUN.run_id, {WINDOWS: 1}) == ""
+    _fold.fold_run(work, RUN, folders=FOLDERS)
+    assert "planned as 1 shard; dropped 1 stale shard ref(s)" in capsys.readouterr().out
+    assert _refs(work) == {_metrics.run_ref(RUN, WINDOWS)}

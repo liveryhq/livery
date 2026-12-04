@@ -101,6 +101,7 @@ class _Ref:
     marker: ShardMarker | None
     why: str
     skipped: tuple[str, ...]
+    deferred_proved: Mapping[str, Any] | None = None
 
     @property
     def shard(self) -> Shard:
@@ -154,8 +155,11 @@ def _read_ref(store: git.StateStore, key: tuple[str, ...]) -> _Ref:
             f"{series.ref}: {found.reason}; the fold proves nothing from a ref it"
             " cannot read"
         )
+    from livery.workshop._proved import PROVED_SHARDED_FILE
+
     rows = {row.name: row.data for row in found.rows}
     row = rows.pop(ROW_FILE, None)
+    deferred_proved = rows.pop(PROVED_SHARDED_FILE, None)
     label = key[-1]
     marker: ShardMarker | None = None
     why = ""
@@ -175,6 +179,9 @@ def _read_ref(store: git.StateStore, key: tuple[str, ...]) -> _Ref:
         marker,
         why,
         tuple(skipped.name for skipped in found.skipped),
+        deferred_proved=deferred_proved
+        if isinstance(deferred_proved, Mapping)
+        else None,
     )
 
 
@@ -243,8 +250,15 @@ def fold_run(
             f"{RUNS.prefix}{run.run_id}/*: the remote could not be listed; the fold"
             " proves nothing from refs it cannot read"
         )
+    from livery.workshop._shard import read_shard_plan
+
     refs = [_read_ref(store, key) for key in keys]
     expected = expected_shards(root, run)
+    planned_counts: dict[str, int] = {}
+    if (root / "workshop.toml").is_file() and run.run_id:
+        planned, plan_why = read_shard_plan(root, run.run_id)
+        if not plan_why and planned is not None:
+            planned_counts = dict(planned)
     # Grouped by the platform's slug, since a ref without a row has no
     # label but its key, which is one; named by the matrix's spelling
     # or the first row's.
@@ -269,12 +283,66 @@ def fold_run(
         if not shards and not wanted and not any(ref.folded for ref in held):
             continue
         folded += 1
-        _fold_platform(store, run, platform, shards, held, wanted, folders)
+        _fold_platform(
+            root,
+            store,
+            run,
+            platform,
+            shards,
+            held,
+            wanted,
+            folders,
+            planned_count=planned_counts.get(platform),
+        )
     if not folded:
         print("  fold: no check leg ran as shards; nothing to fold")
 
 
+def _flush_deferred_proved(
+    root: Path, store: git.StateStore, chosen: Sequence[_Ref]
+) -> None:
+    """Publish spooled shardable-step proved rows once every shard succeeded."""
+    from livery.workshop import _proved
+
+    by_target: dict[
+        tuple[str, str], dict[tuple[str, str, str], _proved.Observation]
+    ] = {}
+    for ref in chosen:
+        payload = ref.deferred_proved
+        if not payload:
+            continue
+        base = str(payload.get("base", "") or "")
+        leg = str(payload.get("leg", "") or "")
+        raw_obs = payload.get("observations")
+        if not base or not leg or not isinstance(raw_obs, list):
+            continue
+        bucket = by_target.setdefault((base, leg), {})
+        for item in raw_obs:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                obs = _proved.Observation.from_dict(item)
+            except ValueError:
+                continue
+            bucket[(obs.step, obs.target, obs.fingerprint)] = obs
+    for (base, leg), obs_map in sorted(by_target.items()):
+        observations = list(obs_map.values())
+        if not observations:
+            continue
+        why = _proved.write_observations(
+            root, observations, base=base, leg=leg, store=store
+        )
+        if why:
+            print(f"  fold: proved flush ({base}/{leg}) failed ({why})")
+        else:
+            print(
+                f"  fold: flushed {len(observations)} proved sharded unit(s) to"
+                f" {_proved.FAMILY.name}/{base}/{leg}"
+            )
+
+
 def _fold_platform(
+    root: Path,
     store: git.StateStore,
     run: RunContext,
     platform: str,
@@ -282,6 +350,8 @@ def _fold_platform(
     held: list[_Ref],
     wanted: tuple[str, ...],
     folders: Mapping[str, Folder],
+    *,
+    planned_count: int | None = None,
 ) -> None:
     """Prove *platform*'s *shards* are one leg's work, put the folded ref, drop theirs.
 
@@ -294,6 +364,17 @@ def _fold_platform(
     whole = [ref for ref in held if not ref.sharded]
     already = [ref for ref in whole if ref.folded]
     stray = [ref for ref in whole if not ref.folded]
+    # A rerun via `fm ci.legs` can scale a platform down from N shards to 1
+    # unsharded leg; drop the stale shard refs from the earlier attempt and
+    # keep the unsharded leg ref.
+    if planned_count == 1 and stray and shards and not wanted:
+        for ref in shards:
+            _drop(store, ref.ref)
+        print(
+            f"  fold: {platform}: planned as 1 shard; dropped {len(shards)} stale"
+            " shard ref(s) from an earlier attempt"
+        )
+        return
     if stray and (shards or wanted):
         fail(
             f"{platform}: {', '.join(ref.ref for ref in stray)} carries no shard"
@@ -318,6 +399,20 @@ def _fold_platform(
             f" shard(s); {len(shards)} ref(s) a failed drop left behind dropped"
         )
         return
+    # A rerun via `fm ci.legs` can change the shard count between attempts
+    # (for example 3 -> 2). Drop shard refs belonging to an older plan count
+    # instead of folding two attempts together.
+    stale_plan: list[_Ref] = []
+    if wanted:
+        wanted_slugs = {git.slug(label) for label in wanted}
+        stale_plan = [
+            ref
+            for ref in shards
+            if git.slug(ref.label) not in wanted_slugs
+            and _label_shard(ref.label).count != len(wanted)
+        ]
+        if stale_plan:
+            shards = [ref for ref in shards if ref not in stale_plan]
     chosen, items, whole_set, unpartitioned = _prove(platform, shards, wanted)
     row = _folded_row(platform, chosen, shards)
     folded_files = _fold_files(platform, chosen, folders)
@@ -331,7 +426,8 @@ def _fold_platform(
             f"{platform}: the folded ref could not be put ({why}); the shards' refs"
             " stay for the next run of the fold"
         )
-    for ref in shards:
+    _flush_deferred_proved(root, store, chosen)
+    for ref in (*shards, *stale_plan):
         _drop(store, ref.ref)
     print(
         f"  fold: {platform}: {len(shards)} shard(s) folded, {len(items)} item(s) ran"

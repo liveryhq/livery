@@ -460,3 +460,13 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
     monkeypatch.setenv(NO_SELECT_VARIABLE, "1")
     assert _runner.ci_item_runner(dirs=(item_a,), root=repo, env=dict(os.environ)) == []
     assert seen_select == [False]
+
+    monkeypatch.delenv(NO_SELECT_VARIABLE, raising=False)
+    from livery.workshop._proved import without_item_selection
+
+    with without_item_selection():
+        assert (
+            _runner.ci_item_runner(dirs=(item_a,), root=repo, env=dict(os.environ))
+            == []
+        )
+    assert seen_select == [False, False]

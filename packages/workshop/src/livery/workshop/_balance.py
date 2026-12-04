@@ -1039,8 +1039,19 @@ def on_default_branch(root: Path) -> bool:
     return answer.code == 0
 
 
+def auto_balance(root: Path) -> bool:
+    """Whether ``[ci] auto-balance`` arms auto-merge on balancer pull requests."""
+    from livery.workshop._contract import load_contract
+
+    ci = load_contract(root / "workshop.toml").get("ci") or {}
+    return bool(ci.get("auto-balance", False))
+
+
 def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
-    """Land a due change on the day's branch and open its pull request, never armed.
+    """Land a due change on the day's branch and open its pull request.
+
+    Armed when ``[ci] auto-balance = true`` in the root contract, unarmed
+    otherwise.
 
     The act, each step printed: off origin's default branch nothing is
     read or written, the line names the branch, and the verb exits
@@ -1132,16 +1143,22 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
             ),
             check=False,
         )
+        arm = auto_balance(root)
         with forge_failures_named():
             number = submit_flow(
                 repo,
                 root,
                 title=f"chore(ci): {subject}",
-                armed=False,
-                armed_reason="the balancer, which never arms",
+                armed=arm,
+                armed_reason=(
+                    "[ci] auto-balance" if arm else "the balancer, which never arms"
+                ),
                 follow_to_verdict=False,
             )
-        print(f"  submitted unarmed: PR #{number} waits for a person")
+        if arm:
+            print(f"  submitted armed: PR #{number} merges when green")
+        else:
+            print(f"  submitted unarmed: PR #{number} waits for a person")
     finally:
         if not git.is_clean(root):
             git.call(root, "reset", "--hard", "HEAD")

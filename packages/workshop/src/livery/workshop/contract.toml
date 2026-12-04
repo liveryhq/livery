@@ -28,6 +28,10 @@ doc = "how the CI runs: its runners, its Pythons, its scheduled tasks, its trace
 types = ["bool"]
 doc = "whether a pull request's check legs run only the packages its change can reach, the others' results read from the coverage store; false when absent"
 
+[contract.root.ci.auto-balance]
+types = ["bool"]
+doc = "whether ci.balance --submit arms auto-merge on the pull request it opens; false when absent"
+
 [contract.root.ci.automerge]
 types = ["bool"]
 doc = "whether fm submit arms auto-merge when neither --armed nor WORKSHOP_AUTOMERGE decides; false when absent"
