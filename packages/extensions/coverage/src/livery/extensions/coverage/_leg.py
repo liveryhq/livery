@@ -814,12 +814,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         if not item_candidates:
             return marker
         pkg_candidates: tuple[Package, ...] = ()
-        bases = record_bases(run.head_ref)
+        branch = marker.branch or run.head_ref
     elif scope == "verified":
         expanded = expand_units(root, tested(units_of(root, packages)))
         pkg_candidates = tuple(unit.owner for unit in expanded if not unit.item)
         item_candidates = tuple(unit for unit in expanded if unit.item)
-        bases = record_bases(_proving_branch(root))
+        branch = _proving_branch(root)
     else:
         expanded = expand_units(root, units_of(root, packages))
         pkg_candidates = tuple(
@@ -838,12 +838,13 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                 or (unit.path in ran_state.skipped and unit.path not in ran_state.ran)
             )
         )
-        bases = record_bases(run.head_ref)
+        branch = marker.branch or run.head_ref
 
+    bases = record_bases(branch)
     missing_pkgs: tuple[Package, ...] = ()
     missing_items: list[CoverageUnit] = []
     with remote_snapshot(
-        state_store(root), fetch=("proved/", *record_prefixes(run.head_ref))
+        state_store(root), fetch=("proved/", *record_prefixes(branch))
     ):
         missing_pkgs = unrecorded(root, run, packages, pkg_candidates, bases=bases)
         if item_candidates:

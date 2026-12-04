@@ -993,3 +993,117 @@ def test_sharded_ci_leg_ignores_per_vm_image_version_while_unsharded_stays_stric
         is not None
     )
     assert seen_exact == [False, True]
+
+
+def test_copy_branch_rows_to_main_updates_published_snapshot_for_next_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copying branch item rows onto main refreshes the published snapshot file."""
+    from livery import git
+    from livery.git import _store as git_store
+
+    _, clone = _bare_and_clone(tmp_path)
+    store = git.StateStore(
+        clone,
+        in_ci=True,
+        identity=_ci_store(clone).identity,
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+    (clone / "a.py").write_text("A = 1\n", encoding="utf-8")
+    rs_old = _proved.ItemReadSet(
+        files={"a.py": "0" * 64},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=False,
+    )
+    rs_new = _proved.ItemReadSet(
+        files={"a.py": _proved._file_digest(clone, "a.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=False,
+    )
+    plat = _platform("ubuntu-latest", "ubuntu26:20261129.15.1", "3.14.10")
+    leg = "check-ubuntu-latest-3-14"
+    # Pre-merge main holds stale read-set; PR branch holds fresh read-set.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="tests/test_a.py",
+                    verdict="green",
+                    fingerprint=rs_old.fingerprint(),
+                    platform=plat,
+                    read_set=rs_old,
+                )
+            ],
+            base="main",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="tests/test_a.py",
+                    verdict="green",
+                    fingerprint=rs_new.fingerprint(),
+                    platform=plat,
+                    branch="feat/fresh-pr",
+                    read_set=rs_new,
+                )
+            ],
+            base="feat-fresh-pr",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    monkeypatch.delenv("WORKSHOP_SNAPSHOT", raising=False)
+    with git.remote_snapshot(store, publish=True) as published:
+        assert published is not None
+        monkeypatch.setenv("WORKSHOP_SNAPSHOT", published)
+        # Child 1 (fm check): copies PR branch item rows onto proved/main/<leg>.
+        git_store._SNAPSHOTS.clear()
+        why_copy = _proved.copy_branch_rows_to_main(
+            clone,
+            observations=(),
+            leg=leg,
+            matched_branches=("feat-fresh-pr",),
+            platform=plat,
+            exact_image=False,
+            store=store,
+        )
+        assert why_copy == ""
+        # Child 2 (fm coverage.leg): reads proved/main/<leg> via the published snapshot.
+        git_store._SNAPSHOTS.clear()
+        main_run = RunContext(
+            "github",
+            "6001",
+            "push",
+            "refs/heads/main",
+            leg="check-ubuntu-latest-3.14-1of2",
+        )
+        sel, why_sel = _proved.shadow_select_items(
+            clone,
+            ["tests/test_a.py"],
+            step="test.pytest",
+            run=main_run,
+            platform=plat,
+            store=store,
+            bases=("main",),
+        )
+        assert why_sel == ""
+        assert sel.skipped == ("tests/test_a.py",)
+        assert sel.selected == ()
+        monkeypatch.delenv("WORKSHOP_SNAPSHOT")

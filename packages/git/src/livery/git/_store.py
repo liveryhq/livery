@@ -1057,6 +1057,22 @@ def _write_published(key: Path, snapshot: _Snapshot) -> None:
         snapshot.published = None
 
 
+def _record_published_write(
+    store: StateStore, snapshot: _Snapshot | None, ref: str, commit: str | None
+) -> None:
+    """Record a remote put or drop in the active or published snapshot."""
+    key = store.root.resolve()
+    target = snapshot if snapshot is not None else _published_snapshot(store, key)
+    if target is None or target.refs is None:
+        return
+    if commit is None:
+        target.refs.pop(ref, None)
+    else:
+        target.refs[ref] = commit
+        target.local.add(commit)
+    _write_published(key, target)
+
+
 def _relist(store: StateStore, snapshot: _Snapshot) -> None:
     """List the namespace again after another writer moved a ref."""
     snapshot.refs, snapshot.reason = _list_namespace(store)
@@ -1461,10 +1477,7 @@ def put(
                     _relist(store, snapshot)
                 continue
             return f"push refused: {_words(pushed)}"
-        if snapshot is not None and snapshot.refs is not None:
-            snapshot.refs[ref] = commit
-            snapshot.local.add(commit)
-            _write_published(store.root.resolve(), snapshot)
+        _record_published_write(store, snapshot, ref, commit)
         return ""
     return f"gave up on {ref} after {attempts} attempts: another writer kept moving it"
 
@@ -1503,10 +1516,7 @@ def drop(store: StateStore, ref: str) -> str:
     words = deleted.stderr + deleted.stdout
     if deleted.code != 0 and "remote ref does not exist" not in words:
         return f"delete refused: {_words(deleted)}"
-    snapshot = _snapshot(store)
-    if snapshot is not None and snapshot.refs is not None:
-        snapshot.refs.pop(ref, None)
-        _write_published(store.root.resolve(), snapshot)
+    _record_published_write(store, _snapshot(store), ref, None)
     return ""
 
 

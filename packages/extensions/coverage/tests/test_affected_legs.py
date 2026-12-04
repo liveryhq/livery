@@ -524,11 +524,11 @@ def _snapshots(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     return brought
 
 
-def test_a_proved_leg_brings_main_s_record_and_still_reads_the_proving_branch_s(
+def test_a_proved_leg_brings_the_proving_branch_s_record_and_main_s(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, python_steps: object
 ) -> None:
-    # Main's run names no head branch, so the leg brings main's record
-    # alone; the branch the verified row names is read all the same.
+    # Main's run names no head branch, so the leg brings the proving
+    # branch's record beside main's in one fetch and reads both.
     root, packages, ran = _proved(tmp_path, monkeypatch)
     every = {
         path: coverage_record.Unit(path, "k" * 64, "5", "a" * 40, ())
@@ -549,7 +549,13 @@ def test_a_proved_leg_brings_main_s_record_and_still_reads_the_proving_branch_s(
     brought = _snapshots(monkeypatch)
     assert coverage_leg.top_up(root, packages, marker) == marker
     assert ran == []
-    assert brought == [("proved/", git.NAMESPACE + "proved-parts/coverage/main/")]
+    assert brought == [
+        (
+            "proved/",
+            git.NAMESPACE + "proved-parts/coverage/feat-x/",
+            git.NAMESPACE + "proved-parts/coverage/main/",
+        )
+    ]
     assert reads == [("check-a", "feat/x"), ("check-a", "main")]
 
 

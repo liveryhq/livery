@@ -700,6 +700,18 @@ def test_a_published_snapshot_serves_the_children_and_carries_their_writes(
         with counting_spawns() as next_child, git.remote_snapshot(_store(work)):
             assert [row.name for row in ROWS.rows(_store(work)).rows] == ["b", "a"]
         assert next_child["git ls-remote"] == 0 and next_child["git fetch"] == 0
+        # A child that writes or drops outside remote_snapshot still keeps the
+        # published file current for the entries after it.
+        store_module._SNAPSHOTS.clear()
+        assert ROWS.put(_store(work), {"c": {"x": 3}}, message="three") == ""
+        with counting_spawns() as after_put, git.remote_snapshot(_store(work)):
+            assert [row.name for row in ROWS.rows(_store(work)).rows] == ["c", "b", "a"]
+        assert after_put["git ls-remote"] == 0 and after_put["git fetch"] == 0
+        store_module._SNAPSHOTS.clear()
+        assert git.drop(_store(work), ROWS.ref) == ""
+        with counting_spawns() as after_drop, git.remote_snapshot(_store(work)):
+            assert ROWS.rows(_store(work)).rows == ()
+        assert after_drop["git ls-remote"] == 0 and after_drop["git fetch"] == 0
         monkeypatch.delenv("WORKSHOP_SNAPSHOT")
     assert not Path(named).exists()
 
