@@ -627,3 +627,38 @@ def test_one_refusing_member_is_the_gate_s_verdict(
     monkeypatch.setattr(fake_steps, "run_typecheck", refuse)
     with pytest.raises(BaseException, match="typecheck says no"):
         _quality._run_check(full=True, fix=False, base="")
+
+
+def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_graphs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`caches.clear` cleans .workshop/.cache and stale root caches, keeping graphs."""
+    root = tmp_path / "ws"
+    for rel in (
+        "dist",
+        ".workshop/.cache/mypy",
+        ".workshop/graphs",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".docs-build",
+        ".cache",
+    ):
+        (root / rel).mkdir(parents=True)
+    graph = root / ".workshop" / "graphs" / "mypy.txt"
+    graph.write_text("mypy==2.4.1\n", encoding="utf-8")
+    monkeypatch.setattr(_quality, "workspace_root", lambda: root)
+
+    _quality.caches_clear()
+
+    for gone in (
+        "dist",
+        ".workshop/.cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".docs-build",
+        ".cache",
+    ):
+        assert not (root / gone).exists()
+    assert graph.is_file()

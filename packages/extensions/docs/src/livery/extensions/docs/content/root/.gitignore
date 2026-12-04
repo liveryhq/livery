@@ -1,7 +1,6 @@
 # The docs site's build and its generated pages.
 site/
 zensical.toml
-.docs-build/
 docs/packages/
 docs/releases/
 docs/tasks/

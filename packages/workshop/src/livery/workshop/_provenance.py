@@ -163,6 +163,8 @@ def _materialised(root: Path, relative: Path) -> Provenance | None:
     prog = footman.prog()
     parts = relative.parts
     if parts[0] == ".workshop":
+        if parts[1:2] == ("graphs",):
+            return None
         if parts[1:2] == ("fragments",):
             return Provenance(
                 "extension fragment",
@@ -393,12 +395,17 @@ def _rule_toolchain(
             "uv's lockfile",
             "`uv lock` (or the update wave); never by hand",
         )
-    if posix == "toolroom.lock":
+    if posix == "toolroom.lock" or posix.startswith(".workshop/graphs/"):
         prog = footman.prog()
+        what = (
+            "toolroom's lockfile"
+            if posix == "toolroom.lock"
+            else "resolved tool dependency graph"
+        )
         return Provenance(
             "toolchain",
-            "toolroom's lockfile",
-            f"`{prog} tools.lock` (or `toolroom.refresh`); never by hand",
+            what,
+            f"`{prog} toolroom.lock` (or `toolroom.refresh`); never by hand",
         )
     return None
 
@@ -557,6 +564,9 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
         relative = Path(path)
         parts = relative.parts
         if parts and parts[0] == ".workshop":
+            if parts[1:2] == ("graphs",):
+                result[path] = "toolchain"
+                continue
             result[path] = (
                 "extension fragment"
                 if parts[1:2] == ("fragments",)

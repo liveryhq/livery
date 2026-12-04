@@ -7,7 +7,8 @@ __pycache__/
 fm-profile*.json
 fm-gate.json
 .claude/worktrees/
-.workshop/
+.workshop/*
+!.workshop/graphs/
 typings/
 .repo.env.local
 # The python build copies a package's docs into its source for the
@@ -22,7 +23,6 @@ packages/**/htmlcov/
 # The docs site's build and its generated pages.
 site/
 zensical.toml
-.docs-build/
 docs/packages/
 docs/releases/
 docs/tasks/

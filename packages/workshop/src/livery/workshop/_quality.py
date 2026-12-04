@@ -1468,15 +1468,26 @@ caches = group("caches", help="The workspace's derived caches")
 
 @caches.task(name="clear")
 def caches_clear() -> None:
-    """Remove build artifacts and checker caches.
+    """Remove build artifacts, checker caches, and legacy root cache directories.
 
     A step's own cache directory, ``.workshop/.cache/<step>/``, goes
-    whole; the build artifacts are named.
+    whole; legacy root caches left by older checkouts (``.mypy_cache``,
+    ``.ruff_cache``, ``.pytest_cache``, ``.docs-build``, ``.cache``) are
+    cleaned alongside ``dist``. Never touches ``.workshop/`` whole so
+    tracked ``.workshop/graphs/`` stays intact.
     """
     import shutil
 
     root = workspace_root()
     if root is None:
         return
-    for name in ("dist", ".workshop/.cache"):
+    for name in (
+        "dist",
+        ".workshop/.cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".docs-build",
+        ".cache",
+    ):
         shutil.rmtree(root / name, ignore_errors=True)

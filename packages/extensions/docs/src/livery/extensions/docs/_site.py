@@ -1056,7 +1056,7 @@ def generate_release_pages(root: Path) -> list[str]:
 
 #: The build's own scratch, gitignored: one digest stamp per mounted
 #: package, so an unchanged section is not copied again.
-BUILD_DIR = ".docs-build"
+BUILD_DIR = ".workshop/.cache/docs"
 
 
 #: The coverage report tree a package's generated docs carry: coverage.py
@@ -1102,7 +1102,7 @@ def mount_package_docs(root: Path, *, full: bool = False) -> list[str]:
     """
     base = root / MOUNT
     stamps = root / BUILD_DIR
-    stamps.mkdir(exist_ok=True)
+    stamps.mkdir(parents=True, exist_ok=True)
     if full:
         shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True, exist_ok=True)
@@ -1631,7 +1631,14 @@ def docs_build(
     from livery.workshop import ci_run
 
     print(source_summary(root))
-    result = tools.zensical.opts(cwd=root, nofail=True).build(clean=True, strict=True)
+    try:
+        result = tools.zensical.opts(cwd=root, nofail=True).build(
+            clean=True, strict=True
+        )
+    finally:
+        # Zensical hardcodes `.cache/` beside zensical.toml and leaves it
+        # behind even on `--clean` builds; keep the workspace root clean.
+        shutil.rmtree(root / ".cache", ignore_errors=True)
     if result.code != 0:
         fail(f"zensical build exited {result.code}:\n{result.stdout}{result.stderr}")
     in_ci = ci_run() is not None
@@ -1755,7 +1762,10 @@ def docs_serve(
         tools.zensical.opts(cwd=config.parent).serve(config_file=str(config))
         return
     generate_release_pages(root)
-    tools.zensical.opts(cwd=root).serve()
+    try:
+        tools.zensical.opts(cwd=root).serve()
+    finally:
+        shutil.rmtree(root / ".cache", ignore_errors=True)
 
 
 #: The development section: one page per prose section, from the
