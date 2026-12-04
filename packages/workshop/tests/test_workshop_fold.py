@@ -366,7 +366,7 @@ ATTEMPTS = (
     rf"{WINDOWS}: its shards come from different attempts of the run"
     rf" \({WIN1} attempt 1,"
     rf" {WIN2} attempt 2\); a rerun of some jobs partitions afresh, so rerun the"
-    r" whole run \(\S+ ci.rerun\)"
+    r" whole run \(\S+ ci.rerun --no-failed-only\)"
 )
 
 

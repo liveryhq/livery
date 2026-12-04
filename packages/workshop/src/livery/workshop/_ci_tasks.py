@@ -30,7 +30,6 @@ one write of its row.
 
 from __future__ import annotations
 
-import re
 import time
 from pathlib import Path
 from typing import Annotated
@@ -195,38 +194,6 @@ def _confirm_rerun(
     return after
 
 
-#: A shard suffix in a job display name or leg label (``1of4``, ``2of3``).
-_SHARD_SUFFIX = re.compile(r"(?:,\s*|-)(\d+)of(\d+)\b")
-#: The platform part of a check job display name: ``check (<os>, <version>...)``.
-_CHECK_LEG = re.compile(r"^check \((?P<os>[^,]+),\s*(?P<version>[^,)]+)")
-
-
-def _sharded_failure(red: list[str], sharded: list[str]) -> bool:
-    """Whether any failed job in *red* belongs to a sharded check leg.
-
-    A rerun of one shard keeps the passing shards' per-run refs from the
-    earlier attempt while the rerun shard partitions afresh, which makes
-    ``ci.fold`` refuse. When every failed job is unsharded (for example
-    ``docs`` or an unsharded OS leg), rerunning only the failed jobs
-    leaves the passing shards untouched.
-    """
-    sharded_set = set(sharded)
-    for name in red:
-        suffix = _SHARD_SUFFIX.search(name)
-        if suffix is not None and int(suffix.group(2)) > 1:
-            return True
-        if not sharded_set:
-            continue
-        if name == "check":
-            return True
-        match = _CHECK_LEG.match(name)
-        if match is not None:
-            leg = f"check-{match['os'].strip()}-{match['version'].strip()}"
-            if leg in sharded_set:
-                return True
-    return False
-
-
 def rerun_flow(
     repo: Repository,
     root: Path,
@@ -243,14 +210,15 @@ def rerun_flow(
     earlier commit (a merged release squash, a path-filtered job) keeps
     its verdict until it re-runs, so scoping to the head sha alone
     would miss it. With *failed_only* the failed jobs alone rerun,
-    except when a failed job belongs to a sharded check leg
-    ([livery.workshop._points.sharded_legs][]): a rerun of one shard
-    partitions afresh and the gate job's fold would read one platform
-    from two attempts, so the whole run reruns and one line says why.
-    Each rerun is read back: a forge that quietly ignores the request
-    is named, never reported as re-running. Off main, a run on a commit
-    main already contains is main's verdict (a scheduled nightly, a
-    merge-point run): it is named and left for a re-run from main.
+    including failed shards of a sharded check leg: passing shards keep
+    their refs and rerun shards align their scope with passing siblings
+    under the checkout's own durations bound. Only when the verdict job
+    failed alone (after collect already consumed the legs' rows) does
+    the whole run rerun. Each rerun is read back: a forge that quietly
+    ignores the request is named, never reported as re-running. Off
+    main, a run on a commit main already contains is main's verdict (a
+    scheduled nightly, a merge-point run): it is named and left for a
+    re-run from main.
     """
     if pr is not None:
         sha = pr.head_sha
@@ -278,7 +246,7 @@ def rerun_flow(
         for run in newest.values()
         if run.status == "completed" and run.conclusion != "success"
     ]
-    from livery.workshop._points import BUILTIN, sharded_legs, workflow_of
+    from livery.workshop._points import BUILTIN, workflow_of
 
     release_workflow = workflow_of("release")
     mains = [
@@ -314,7 +282,6 @@ def rerun_flow(
             print(f"  nothing failed on {scope_label} as of {sha[:10]}")
         return
     verdict_jobs = {entry.job for entry in BUILTIN if entry.task == "ci.verdict"}
-    sharded = sharded_legs(root) if failed_only else []
     for run in failed:
         workflow = (run.workflow or "").rsplit("/", 1)[-1]
         # A release wave is the train's: its recovery re-dispatches
@@ -330,8 +297,6 @@ def rerun_flow(
         if failed_only:
             # The verdict job judges the legs' rows, which the first
             # attempt's collect dropped; re-run alone it can only fail.
-            # Likewise, rerunning a single shard of a sharded leg
-            # partitions afresh against passing shards' refs.
             red = [
                 job.name
                 for job in repo.checks.jobs(run.id)
@@ -342,13 +307,6 @@ def rerun_flow(
                 print(
                     f"  {workflow} (run {run.id}): only the verdict job failed,"
                     " and it judges the legs' rows; the whole run is asked to run again"
-                )
-            elif _sharded_failure(red, sharded):
-                whole = True
-                print(
-                    f"  {workflow} (run {run.id}): rerun every job, since a"
-                    " failed check leg runs as shards and a rerun of one shard"
-                    " partitions afresh"
                 )
         repo.checks.rerun(run.id, failed_only=not whole)
         after = _confirm_rerun(repo, run, interval=settle_interval)
@@ -368,11 +326,9 @@ def ci_rerun(
 ) -> None:
     """Re-run the head commit's (or a numbered PR's) failed runs.
 
-    The failed jobs alone by default; the whole run under
-    ``--no-failed-only``, when only the verdict job failed, or when a
-    failed job belongs to a sharded check leg, since a rerun of one
-    shard partitions the items afresh and the gate job's fold refuses
-    shards of two attempts.
+    The failed jobs alone by default (including failed shards of a
+    sharded check leg); the whole run under ``--no-failed-only`` or
+    when only the verdict job failed.
     """
     repo, root = _resolved()
     target = _target_pr(repo, root, pr)

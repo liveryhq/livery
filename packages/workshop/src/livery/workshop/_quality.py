@@ -343,6 +343,113 @@ def _proved_decision(
         return None
 
 
+def _sibling_scope(root: Path, run: RunContext) -> Any:
+    """Read a passing sibling shard's scope from *run*'s per-run refs, if any."""
+    from collections.abc import Mapping
+
+    from livery import git
+    from livery.workshop import _scope
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._metrics import ROW_FILE, RUNS
+    from livery.workshop._shard import ONE, platform_leg, shard_of
+
+    if not run.run_id or not run.leg or run.attempt in ("", "1"):
+        return None
+    own_platform = platform_leg(run.leg)
+    own_slug = git.slug(run.leg)
+    platform_slug = git.slug(own_platform)
+    store = state_store(root)
+    try:
+        with git.remote_snapshot(store, fetch=(f"{RUNS.prefix}{run.run_id}/",)):
+            keys = RUNS.listed(store, run.run_id)
+            if not keys:
+                return None
+            for key in sorted(keys):
+                if key[-1] in (own_slug, platform_slug):
+                    continue
+                if platform_leg(key[-1]) != platform_slug:
+                    continue
+                found, why = RUNS.at(*key).row(store, ROW_FILE)
+                if why or found is None:
+                    continue
+                shard_data = found.data.get("shard")
+                if isinstance(shard_data, Mapping) and "shards" in shard_data:
+                    continue
+                scope_data = found.data.get("scope")
+                if not isinstance(scope_data, Mapping):
+                    continue
+                leg_label = str(scope_data.get("leg") or "")
+                if leg_label:
+                    if platform_leg(leg_label) != own_platform:
+                        continue
+                    try:
+                        if shard_of(leg_label) == ONE:
+                            continue
+                    except ValueError:
+                        continue
+                scope_name = str(scope_data.get("scope") or "")
+                if scope_name not in _scope.KNOWN:
+                    continue
+                raw_pkgs = scope_data.get("packages") or []
+                pkgs = (
+                    tuple(str(p) for p in raw_pkgs)
+                    if isinstance(raw_pkgs, list)
+                    else ()
+                )
+                return _scope.LegScope(
+                    scope=scope_name,
+                    packages=pkgs,
+                    leg=run.leg,
+                    base_tree=str(scope_data.get("base_tree") or ""),
+                    branch=str(scope_data.get("branch") or ""),
+                )
+    except Exception:
+        return None
+    return None
+
+
+def _align_with_sibling(
+    ctx_all: PhaseContext,
+    proved_units: frozenset[str],
+    running_units: Sequence[tuple[_steps.StepRecord, str, str]],
+    sibling: Any,
+    *,
+    proving_branch: str,
+) -> tuple[frozenset[str], bool, str, tuple[str, ...], str]:
+    """Align test-phase units with *sibling*'s scope so shards partition one set."""
+    from livery.workshop import _proved, _scope
+
+    candidates = _candidate_units(ctx_all)
+    test_units = [
+        (rec, tgt) for rec, tgt in candidates if rec.phase == "test" and tgt != "."
+    ]
+    non_test_running = [
+        (rec, tgt) for rec, tgt, _ in running_units if rec.phase != "test"
+    ]
+    skip_units = set(proved_units)
+    branch = sibling.branch or proving_branch
+
+    if sibling.scope == _scope.FULL:
+        for rec, tgt in test_units:
+            skip_units.discard(_proved.unit_id(rec.name, tgt))
+        return frozenset(skip_units), False, _scope.FULL, (), branch
+
+    if sibling.scope == _scope.AFFECTED:
+        wanted = set(sibling.packages)
+        for rec, tgt in test_units:
+            uid = _proved.unit_id(rec.name, tgt)
+            if tgt in wanted:
+                skip_units.discard(uid)
+            else:
+                skip_units.add(uid)
+        return frozenset(skip_units), False, _scope.AFFECTED, sibling.packages, branch
+
+    for rec, tgt in test_units:
+        skip_units.add(_proved.unit_id(rec.name, tgt))
+    skip_gate = sibling.scope == _scope.VERIFIED and not non_test_running
+    return frozenset(skip_units), skip_gate, sibling.scope, (), branch
+
+
 def _refuse_both(fix: bool, safe_fix: bool) -> None:
     if fix and safe_fix:
         fail(
@@ -748,37 +855,81 @@ def _run_check(
     elif dispatched:
         print("  dispatched: the whole gate, the proved record set aside")
     if not (nightly or dispatched) and root_for_ci is not None and run is not None:
+        sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
         decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
-        if decided is not None:
-            ctx_all, decision, plat = decided
+        if decided is not None or sibling is not None:
             proving_branch = ""
-            if _proved.leg_base(run) == _proved.MAIN and decision.copied:
-                proving_branch = next(
-                    (
-                        obs.branch
-                        for obs in decision.copied
-                        if obs.branch and obs.branch != _proved.MAIN
-                    ),
-                    "",
-                )
-                copy_why = _proved.copy_branch_rows_to_main(
-                    root_for_ci,
-                    observations=decision.copied,
-                    leg=_proved.leg_key(run),
-                    matched_branches=decision.matched_branches,
-                    platform=plat,
-                    exact_image=shard == ONE,
-                )
-                if copy_why:
-                    print(f"  proved: copy to main failed ({copy_why})")
-                else:
-                    print(
-                        f"  proved: copied {len(decision.copied)} unit(s) from"
-                        f" branch record onto {_proved.FAMILY.name}/{_proved.MAIN}/"
-                        f"{_proved.leg_key(run)}"
+            if decided is not None:
+                ctx_all, decision, plat = decided
+                if _proved.leg_base(run) == _proved.MAIN and decision.copied:
+                    proving_branch = next(
+                        (
+                            obs.branch
+                            for obs in decision.copied
+                            if obs.branch and obs.branch != _proved.MAIN
+                        ),
+                        "",
                     )
-            total_units = len(decision.proved) + len(decision.running)
-            if not decision.running:
+                    copy_why = _proved.copy_branch_rows_to_main(
+                        root_for_ci,
+                        observations=decision.copied,
+                        leg=_proved.leg_key(run),
+                        matched_branches=decision.matched_branches,
+                        platform=plat,
+                        exact_image=shard == ONE,
+                    )
+                    if copy_why:
+                        print(f"  proved: copy to main failed ({copy_why})")
+                    else:
+                        print(
+                            f"  proved: copied {len(decision.copied)} unit(s) from"
+                            f" branch record onto {_proved.FAMILY.name}/{_proved.MAIN}/"
+                            f"{_proved.leg_key(run)}"
+                        )
+                proved_units = decision.proved
+                running_units = decision.running
+            else:
+                ctx_all = _context(point=point, shard=shard)
+                proved_units = frozenset()
+                running_units = tuple(
+                    (rec, tgt, "no row") for rec, tgt in _candidate_units(ctx_all)
+                )
+            if sibling is not None:
+                print(
+                    f"  proved: rerun attempt {run.attempt} aligns test suites"
+                    f" with passing sibling ({sibling.scope})"
+                )
+                skip_units, skip_gate, marker_scope, marker_pkgs, marker_branch = (
+                    _align_with_sibling(
+                        ctx_all,
+                        proved_units,
+                        running_units,
+                        sibling,
+                        proving_branch=proving_branch,
+                    )
+                )
+                if skip_gate:
+                    say_skipped(
+                        "proved: passing sibling proved the gate; skipping the gate"
+                    )
+                    _scope.write_marker(
+                        root_for_ci,
+                        _scope.VERIFIED,
+                        leg=run.leg,
+                        branch=marker_branch,
+                    )
+                    return
+                _scope.write_marker(
+                    root_for_ci,
+                    marker_scope,
+                    marker_pkgs,
+                    leg=run.leg,
+                    branch=marker_branch,
+                )
+                walk(ctx_all, skip_units=skip_units, record_proved=True)
+                return
+            total_units = len(proved_units) + len(running_units)
+            if not running_units:
                 say_skipped(
                     f"proved: all {total_units} unit(s) proved green; skipping the gate"
                 )
@@ -790,13 +941,13 @@ def _run_check(
                 )
                 return
             print(
-                f"  proved: {len(decision.proved)}/{total_units} unit(s) proved"
-                f" green; running {len(decision.running)} unit(s)"
+                f"  proved: {len(proved_units)}/{total_units} unit(s) proved"
+                f" green; running {len(running_units)} unit(s)"
             )
-            for rec, tgt, why_run in decision.running[:10]:
+            for rec, tgt, why_run in running_units[:10]:
                 print(f"    {rec.name}@{tgt}: {why_run}")
-            if len(decision.running) > 10:
-                print(f"    ... and {len(decision.running) - 10} more")
+            if len(running_units) > 10:
+                print(f"    ... and {len(running_units) - 10} more")
             all_test_pkgs = {
                 tgt
                 for rec, tgt in _candidate_units(ctx_all)
@@ -804,7 +955,7 @@ def _run_check(
             }
             running_test_pkgs = {
                 tgt
-                for rec, tgt, _ in decision.running
+                for rec, tgt, _ in running_units
                 if rec.phase == "test" and tgt != "."
             }
             if not running_test_pkgs:
@@ -829,7 +980,7 @@ def _run_check(
                     leg=run.leg,
                     branch=proving_branch,
                 )
-            walk(ctx_all, skip_units=decision.proved, record_proved=True)
+            walk(ctx_all, skip_units=proved_units, record_proved=True)
             return
     if run is None and root_for_ci is not None:
         if full:
