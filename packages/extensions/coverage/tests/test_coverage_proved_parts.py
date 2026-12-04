@@ -889,3 +889,125 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
     ]
     # Keep ItemSelection imported use checked cleanly.
     assert ItemSelection(selected=(), skipped=(), reasons={}).fingerprints == {}
+
+
+def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On main push with affected scope, top_up checks marker.branch's record too."""
+    from livery.workshop import TEST_ITEMS, ItemSelection, answer, read_ran_items
+    from livery.workshop._proved import clear_ran_items
+    from livery.workshop._scope import AFFECTED
+
+    base, item_one, item_two = _selection_on_base(work)
+    packages = (base,)
+    fp_one = "3" * 64
+    fp_two = "4" * 64
+    branch = "feat/proving-pr"
+    pr_run = _ci_context.RunContext(
+        "gitea",
+        "7200",
+        "pull_request",
+        "refs/pull/12/merge",
+        head_ref=branch,
+        leg=UBUNTU,
+    )
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", pr_run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+
+    # Seed both item coverage parts ONLY on the PR branch's record, NOT on main.
+    unit_one = stored_unit(
+        item_one,
+        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
+        closure=fp_one,
+        run="7200",
+    )
+    unit_two = stored_unit(
+        item_two,
+        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
+        closure=fp_two,
+        run="7200",
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            pr_run,
+            leg=UBUNTU,
+            base=branch,
+            fresh={item_one: unit_one, item_two: unit_two},
+        )
+        == ""
+    )
+
+    orig_answer = answer
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda target, query: (
+            {"test.pytest": lambda _p: (item_one, item_two)}
+            if query == TEST_ITEMS
+            else orig_answer(target, query)
+        ),
+    )
+
+    # Simulate main push: run.head_ref is "", marker.scope is "affected", and
+    # marker.branch names the PR branch whose proved rows satisfied packages/base.
+    main_run = _ci_context.RunContext(
+        "gitea", "7201", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
+
+    seen_bases: list[tuple[str, ...]] = []
+
+    def _fake_shadow(
+        root: Path,
+        items: Any,
+        *,
+        step: str,
+        run: Any = None,
+        bases: Any = None,
+        **kw: Any,
+    ) -> tuple[ItemSelection, str]:
+        seen_bases.append(tuple(bases or ()))
+        return (
+            ItemSelection(
+                selected=(),
+                skipped=(item_one, item_two),
+                reasons={item_one: "proved", item_two: "proved"},
+                fingerprints={item_one: fp_one, item_two: fp_two},
+            ),
+            "",
+        )
+
+    monkeypatch.setattr("livery.workshop.shadow_select_items", _fake_shadow)
+
+    seen_fetches: list[tuple[str, ...]] = []
+    real_snapshot = git.remote_snapshot
+
+    def _spy_snapshot(store: Any, *, fetch: Any = (), **kw: Any) -> Any:
+        seen_fetches.append(tuple(fetch))
+        return real_snapshot(store, fetch=fetch, **kw)
+
+    monkeypatch.setattr("livery.git.remote_snapshot", _spy_snapshot)
+
+    calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: calls.append((a, kw)),
+    )
+
+    clear_ran_items(work)
+    marker = LegScope(AFFECTED, (), UBUNTU, branch=branch)
+    result = coverage_leg.top_up(work, packages, marker)
+    assert result == marker
+    assert calls == []
+    assert seen_bases == [(branch, "main")]
+    assert any(
+        any(f"proved-parts/coverage/{git.slug(branch)}/" in p for p in fetch)
+        for fetch in seen_fetches
+    )
+    assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}

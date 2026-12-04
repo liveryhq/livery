@@ -1565,8 +1565,8 @@ def copy_branch_rows_to_main(
 
     target_store = state_store(root) if store is None else store
     all_obs = list(observations)
-    if matched_branches:
-        with git.remote_snapshot(target_store):
+    with git.remote_snapshot(target_store):
+        if matched_branches:
             for base_key in matched_branches:
                 series = FAMILY.series(base_key, leg)
                 found = series.rows(target_store)
@@ -1617,7 +1617,7 @@ def copy_branch_rows_to_main(
                                 read_set=read_set,
                             )
                         )
-    return write_observations(root, all_obs, base=MAIN, leg=leg, store=target_store)
+        return write_observations(root, all_obs, base=MAIN, leg=leg, store=target_store)
 
 
 def evaluate_shadow(

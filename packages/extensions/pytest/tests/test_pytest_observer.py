@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -1081,3 +1082,33 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
     assert row["items-ratio"] == 0.5
     assert row["seconds-total"] > 0
     assert row["reasons"] == {"data/a.txt": 1}
+
+
+def test_run_items_ignores_tempdir_cleanup_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-item scratch cleanup ignores errors left by root-owned Docker outputs."""
+    import tempfile
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_ok.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+
+    seen_flags: list[bool] = []
+    real_tempdir = tempfile.TemporaryDirectory
+
+    def _recording_tempdir(*args: Any, **kwargs: Any) -> Any:
+        seen_flags.append(bool(kwargs.get("ignore_cleanup_errors", False)))
+        return real_tempdir(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _recording_tempdir)
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_ok.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert [o.verdict for o in outcomes] == ["green"]
+    assert seen_flags == [True]

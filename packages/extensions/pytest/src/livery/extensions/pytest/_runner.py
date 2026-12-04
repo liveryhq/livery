@@ -741,7 +741,9 @@ def run_items(
     speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
-    with tempfile.TemporaryDirectory(prefix="livery-items-") as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="livery-items-", ignore_cleanup_errors=True
+    ) as tmp:
         tmp_root = Path(tmp)
         if workers == 1:
             for idx, item, rep, seed in jobs:
