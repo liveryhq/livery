@@ -120,6 +120,7 @@ def show_flow(
     run: str = "",
     item: str = "",
     differences: bool = False,
+    flaky: bool = False,
     limit: int = 0,
     as_json: bool = False,
 ) -> list[str]:
@@ -151,8 +152,14 @@ def show_flow(
         fail("--item applies only to the proved family")
     if differences and name != "proved":
         fail("--differences applies only to the proved family")
-    if differences and (key or row or run or item):
-        fail("cannot combine --differences with --key, --row, --run, or --item")
+    if flaky and name != "proved":
+        fail("--flaky applies only to the proved family")
+    if differences and (key or row or run or item or flaky):
+        fail(
+            "cannot combine --differences with --key, --row, --run, --item, or --flaky"
+        )
+    if flaky and (key or row or run or item):
+        fail("cannot combine --flaky with --key, --row, --run, or --item")
     if item and (key or row or run):
         fail("cannot combine --item with --key, --row, or --run")
     if differences:
@@ -160,6 +167,9 @@ def show_flow(
 
         with git.remote_snapshot(state_store(root), fetch=(SHADOW_DIFFS.name,)):
             return _show_proved_differences(root, limit=limit, as_json=as_json)
+    if flaky:
+        with git.remote_snapshot(state_store(root), fetch=(name,)):
+            return _show_proved_flaky(root, limit=limit, as_json=as_json)
     if item:
         with git.remote_snapshot(state_store(root), fetch=(name,)):
             return _show_proved_item(root, item, limit=limit, as_json=as_json)
@@ -186,6 +196,41 @@ def show_flow(
             limit=limit,
             as_json=as_json,
         )
+
+
+def _show_proved_flaky(root: Path, *, limit: int, as_json: bool) -> list[str]:
+    """Format flagged flaky unit entries across proved refs."""
+    from livery.workshop._proved import GREEN, RED, flaky_units
+
+    matched, why = flaky_units(root)
+    if why:
+        fail(why)
+    selected = matched[:limit] if limit else matched
+    if as_json:
+        payload = [
+            {
+                "base": base,
+                "leg": leg,
+                "platform": unit_row.platform.to_dict(),
+                "step": unit_row.step,
+                "target": unit_row.target,
+                "unit": unit_row.unit,
+                **entry.to_dict(),
+            }
+            for base, leg, unit_row, entry in selected
+        ]
+        return [_json.dumps(payload, indent=1, sort_keys=True)]
+    if not selected:
+        return ["  proved: no flaky units recorded"]
+    lines = [f"  proved (flaky): {len(selected)} record(s)"]
+    for base, leg, unit_row, entry in selected:
+        greens = entry.counts.get(GREEN, 0)
+        reds = entry.counts.get(RED, 0)
+        lines.append(
+            f"  {unit_row.unit}  [{base}/{leg}]  [flaky]  green={greens} red={reds}"
+            f"  fp={entry.fingerprint[:12]}  {entry.when or '(unstamped)'}"
+        )
+    return lines
 
 
 def _show_proved_item(
@@ -454,6 +499,9 @@ def store_show(
     differences: Annotated[
         bool, doc("list shadow comparison differences for the proved family")
     ] = False,
+    flaky: Annotated[
+        bool, doc("list units flagged flaky (both green and red on one fingerprint)")
+    ] = False,
     limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
     json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
 ) -> None:
@@ -465,7 +513,8 @@ def store_show(
     names it), ``--run`` lists every row written by one run in the
     ``proved`` family, ``--item`` lists what one test item read in the
     ``proved`` family, ``--differences`` lists shadow comparison
-    disagreements recorded for the ``proved`` family, ``--limit`` caps
+    disagreements recorded for the ``proved`` family, ``--flaky`` lists
+    units flagged flaky in the ``proved`` family, ``--limit`` caps
     how many newest rows print, and ``--json`` prints every selected
     row as JSON. A family (``store.ls`` shows its key parts) is shown
     one key at a time, and without ``--key`` lists the keys it holds.
@@ -478,6 +527,7 @@ def store_show(
         run=run,
         item=item,
         differences=differences,
+        flaky=flaky,
         limit=limit,
         as_json=json,
     ):
