@@ -255,9 +255,18 @@ def test_an_ssh_publish_refuses_a_failed_step_and_ships_once_the_host_is_ready(
     monkeypatch.setenv("DOCS_ROOT", "/srv/docs")
     monkeypatch.setattr("livery.workshop.forge_repository", lambda at: "acme/home")
     destination, target = "deploy@docs.acme.example", "/srv/docs/acme/home"
-    answers = {destination: 255}
+    staging, old = f"{target}.staging", f"{target}.old"
+    ssh_codes: list[int] = [255]
     prepared: list[tuple[str, ...]] = []
-    monkeypatch.setattr(tools, "ssh", SimpleNamespace(opts=_tool(answers, prepared)))
+
+    def ssh_opts(**_options: object) -> Callable[..., SimpleNamespace]:
+        def invoke(*args: str) -> SimpleNamespace:
+            prepared.append(args)
+            return SimpleNamespace(code=ssh_codes.pop(0) if ssh_codes else 0)
+
+        return invoke
+
+    monkeypatch.setattr(tools, "ssh", SimpleNamespace(opts=ssh_opts))
     shipped: list[str] = []
     code = {"ship": 0}
 
@@ -272,16 +281,35 @@ def test_an_ssh_publish_refuses_a_failed_step_and_ships_once_the_host_is_ready(
     ):
         _site._publish_ssh(root)
     assert shipped == []
-    answers[destination] = 0
+    ssh_codes[:] = [0]
     code["ship"] = 2
     with pytest.raises(_FAILURES, match="shipping the site exited 2"):
         _site._publish_ssh(root)
+    # Swap failure refuses after staging without reporting a deploy.
+    ssh_codes[:] = [0, 3]
     code["ship"] = 0
+    with pytest.raises(_FAILURES, match=rf"activating {destination}:{target} exited 3"):
+        _site._publish_ssh(root)
+    # Full publish stages, preserves existing tools/objects, and swaps atomically.
+    prepared.clear()
+    shipped.clear()
+    ssh_codes[:] = [0, 0]
     _site._publish_ssh(root)
-    assert prepared[-1] == (destination, f"rm -rf {target} && mkdir -p {target}")
+    assert prepared[0] == (destination, f"rm -rf {staging} && mkdir -p {staging}")
     command = shipped[-1]
     assert command.startswith("bash -o pipefail -c ")
-    assert f'tar -cf - -C site . | ssh {destination} "tar -xf - -C {target}"' in command
+    assert (
+        f'tar -cf - -C site . | ssh {destination} "tar -xf - -C {staging}"' in command
+    )
+    assert prepared[1] == (
+        destination,
+        f"if [ -d {target}/tools/objects ] && [ -d {staging}/tools/objects ]; then"
+        f" cp -rn {target}/tools/objects/. {staging}/tools/objects/; fi"
+        f" && rm -rf {old}"
+        f" && ( [ ! -e {target} ] || mv {target} {old} )"
+        f" && mv {staging} {target}"
+        f" && rm -rf {old}",
+    )
 
 
 # Then what each verb does.

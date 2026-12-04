@@ -1409,9 +1409,11 @@ def _publish_ssh(root: Path) -> None:
     from livery.workshop import forge_repository
 
     target = f"{docs_root}/{forge_repository(root)}"
+    staging = f"{target}.staging"
+    old = f"{target}.old"
     destination = f"{user}@{host}"
     prepare = tools.ssh.opts(cwd=root, nofail=True, recorded=False)(
-        destination, f"rm -rf {target} && mkdir -p {target}"
+        destination, f"rm -rf {staging} && mkdir -p {staging}"
     )
     if prepare.code != 0:
         fail(f"preparing {destination}:{target} exited {prepare.code}")
@@ -1423,7 +1425,7 @@ def _publish_ssh(root: Path) -> None:
     # the deploy runner's /bin/sh has no pipefail.
     shipped = footman.run(
         "bash -o pipefail -c "
-        f"'tar -cf - -C site . | ssh {destination} \"tar -xf - -C {target}\"'",
+        f"'tar -cf - -C site . | ssh {destination} \"tar -xf - -C {staging}\"'",
         shell=True,
         cwd=root,
         nofail=True,
@@ -1431,6 +1433,20 @@ def _publish_ssh(root: Path) -> None:
     )
     if shipped != 0:
         fail(f"shipping the site exited {int(shipped)}")
+    # Preserve existing content-addressed tool index objects before swapping
+    # staging into place so readers holding the prior pointer.json never hit
+    # missing objects, and no reader ever sees a pointer ahead of its objects.
+    swap = tools.ssh.opts(cwd=root, nofail=True, recorded=False)(
+        destination,
+        f"if [ -d {target}/tools/objects ] && [ -d {staging}/tools/objects ]; then"
+        f" cp -rn {target}/tools/objects/. {staging}/tools/objects/; fi"
+        f" && rm -rf {old}"
+        f" && ( [ ! -e {target} ] || mv {target} {old} )"
+        f" && mv {staging} {target}"
+        f" && rm -rf {old}",
+    )
+    if swap.code != 0:
+        fail(f"activating {destination}:{target} exited {swap.code}")
     print(f"  deployed to {destination}:{target}")
 
 

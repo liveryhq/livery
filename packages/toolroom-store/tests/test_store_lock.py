@@ -1359,3 +1359,135 @@ def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
     with pytest.raises(MissingObject):
         _catalogue._read_object(store, blob, retry_http=True, skips=skips)
     assert calls_404 == 1 and pauses == []
+
+
+def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unchanged HTTP pointer whose object returns 404 retries with bounded backoff."""
+    from livery.strongroom import MissingObject
+    from livery.toolroom.store import Home, _catalogue, _fetch
+
+    pauses: list[float] = []
+    monkeypatch.setattr(_fetch, "sleep", pauses.append)
+    assert not _catalogue._not_found_skip([])
+    assert not _catalogue._not_found_skip(["skipped http https://x: HTTP 503"])
+    assert _catalogue._not_found_skip(["skipped http https://x: HTTP 404"])
+
+    # Build a tiny index tree in a local store and serve it behind a mocked HTTP source.
+    from livery.strongroom import Entry, Tree
+
+    source_store = Home(tmp_path / "remote").open_store()
+    tool_blob = source_store.land(
+        json.dumps(
+            {
+                "name": "ruff",
+                "description": "linter",
+                "kind": "pypi",
+                "hosts": ["linux-x64"],
+            }
+        ).encode()
+    ).digest
+    versions_blob = source_store.land(json.dumps(["1.0.0"]).encode()).digest
+    obs_blob = source_store.land(
+        json.dumps(
+            {"date": "2026-12-03", "platforms": ["Linux"], "help": "ruff"}
+        ).encode()
+    ).digest
+    surf_blob = source_store.land(json.dumps({"": {"help": "ruff"}}).encode()).digest
+    hosts_tree = source_store.put(Tree(()).encode())
+    ver_tree = source_store.put(
+        Tree(
+            (
+                Entry("hosts", "tree", hosts_tree, 0),
+                Entry("observation", "blob", obs_blob, 0),
+                Entry("surface", "blob", surf_blob, 0),
+            )
+        ).encode()
+    )
+    tool_tree = source_store.put(
+        Tree(
+            (
+                Entry("1.0.0", "tree", ver_tree, 0),
+                Entry("tool", "blob", tool_blob, 0),
+                Entry("versions", "blob", versions_blob, 0),
+            )
+        ).encode()
+    )
+    tools_entries: dict[str, dict[str, Any]] = {"ruff": {"tree": str(tool_tree)}}
+    pointer: dict[str, Any] = {"schema": 1, "tools": tools_entries}
+
+    local_store = Home(tmp_path / "local").open_store()
+    skips: list[str] = []
+    attempts = 0
+
+    def propagating_fetch(digest: Digest) -> Path:
+        nonlocal attempts
+        if digest == surf_blob and attempts == 0:
+            attempts += 1
+            skips.append("skipped http https://index.test: HTTP 404")
+            raise MissingObject(str(digest))
+        return source_store.object_path(digest)
+
+    monkeypatch.setattr(local_store, "fetch", propagating_fetch)
+    monkeypatch.setattr(_catalogue, "_read_pointer", lambda src: pointer)
+
+    lazy = _catalogue._LazyTools(
+        local_store,
+        dict(tools_entries),
+        "https://index.test",
+        retry_http=True,
+        skips=skips,
+    )
+    cat = Catalogue(lazy, {}, local_store)
+    stub = cat.stub("ruff", "1.0.0")
+    assert "class Ruff" in stub
+    assert attempts == 1 and pauses == [_fetch.BACKOFF]
+
+    # When the object never propagates, retries stop cleanly after TRIES - 1 pauses.
+    pauses.clear()
+    skips_always: list[str] = []
+    local_store2 = Home(tmp_path / "local2").open_store()
+
+    def always_404(digest: Digest) -> Path:
+        skips_always.append("skipped http https://index.test: HTTP 404")
+        raise MissingObject(str(digest))
+
+    monkeypatch.setattr(local_store2, "fetch", always_404)
+    lazy2 = _catalogue._LazyTools(
+        local_store2,
+        dict(tools_entries),
+        "https://index.test",
+        retry_http=True,
+        skips=skips_always,
+    )
+    cat2 = Catalogue(lazy2, {}, local_store2)
+    with pytest.raises(CatalogueError, match="cannot be read"):
+        cat2.listed("ruff")
+    assert pauses == [_fetch.BACKOFF * i for i in range(1, _fetch.TRIES)]
+
+    # `_LazyHosts` also retries when a version's hosts tree returns HTTP 404 once.
+    pauses.clear()
+    skips_hosts: list[str] = []
+    local_store3 = Home(tmp_path / "local3").open_store()
+    host_attempts = 0
+
+    def propagating_hosts(digest: Digest) -> Path:
+        nonlocal host_attempts
+        if digest == hosts_tree and host_attempts == 0:
+            host_attempts += 1
+            skips_hosts.append("skipped http https://index.test: HTTP 404")
+            raise MissingObject(str(digest))
+        return source_store.object_path(digest)
+
+    monkeypatch.setattr(local_store3, "fetch", propagating_hosts)
+    lazy3 = _catalogue._LazyTools(
+        local_store3,
+        dict(tools_entries),
+        "https://index.test",
+        retry_http=True,
+        skips=skips_hosts,
+    )
+    cat3 = Catalogue(lazy3, {}, local_store3)
+    assert dict(cat3.listed("ruff").hosts["1.0.0"]) == {}
+    assert host_attempts == 1 and pauses == [_fetch.BACKOFF]
