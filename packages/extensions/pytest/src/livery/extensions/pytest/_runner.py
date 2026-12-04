@@ -501,7 +501,17 @@ def _run_one_item(
         profile_dir.mkdir(parents=True, exist_ok=True)
         env[PROFILE_DIR_VARIABLE] = str(profile_dir)
 
-    cmd = [python_exe, "-m", "pytest", *base_args, "-n", "0", item]
+    basetemp = item_scratch / "basetemp"
+    cmd = [
+        python_exe,
+        "-m",
+        "pytest",
+        *base_args,
+        "-n",
+        "0",
+        f"--basetemp={basetemp}",
+        item,
+    ]
     if on_start is not None:
         on_start(item)
     started = time.monotonic()
