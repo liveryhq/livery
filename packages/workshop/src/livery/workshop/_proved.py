@@ -227,9 +227,19 @@ def read_set_blob_name(digest: str) -> str:
 def _is_ignored_dir_entry(name: str) -> bool:
     """Whether directory entry *name* is an ephemeral VCS, cache, or profile file."""
     return (
-        name in (".git", ".workshop", ".venv", "__pycache__", ".pytest_cache")
+        name
+        in (
+            ".git",
+            ".workshop",
+            ".venv",
+            "__pycache__",
+            ".DS_Store",
+            "fm-gate.json",
+            "htmlcov",
+        )
+        or name.endswith("_cache")
         or name.startswith(".coverage")
-        or name.startswith("fm-profile-")
+        or name.startswith("fm-profile")
     )
 
 

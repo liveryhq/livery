@@ -40,10 +40,29 @@ PTH_CONTENT = (
     '__import__("livery.extensions.pytest._observer", fromlist=["start"]).start()\n'
 )
 
-#: Repository-internal directories ignored by the observer (never inputs).
+#: Repository-internal directories and ephemeral files ignored by the observer.
 _IGNORED_DIRS: frozenset[str] = frozenset(
-    {".git", ".workshop", ".venv", "__pycache__", ".pytest_cache"}
+    {
+        ".git",
+        ".workshop",
+        ".venv",
+        "__pycache__",
+        ".DS_Store",
+        "fm-gate.json",
+        "htmlcov",
+    }
 )
+
+
+def _is_ignored_entry(name: str) -> bool:
+    """Whether path component *name* is an ephemeral VCS, cache, or profile entry."""
+    return (
+        name in _IGNORED_DIRS
+        or name.endswith("_cache")
+        or name.startswith(".coverage")
+        or name.startswith("fm-profile")
+    )
+
 
 #: Config filenames that pytest's own upward discovery probes before tests run.
 _PYTEST_CONFIG_NAMES: frozenset[str] = frozenset(
@@ -100,12 +119,7 @@ def _looks_windows(text: str) -> bool:
 
 def _is_ignored_relative(relative: str) -> bool:
     """Whether *relative* (POSIX) lives under an ignored cache, profile, or VCS path."""
-    parts = relative.split("/")
-    return (
-        any(part in _IGNORED_DIRS for part in parts)
-        or parts[0].startswith(".coverage")
-        or parts[0].startswith("fm-profile-")
-    )
+    return any(_is_ignored_entry(part) for part in relative.split("/"))
 
 
 def _resolve_with_junctions(path: Path) -> Path:
@@ -632,11 +646,7 @@ def _dir_digest(root: Path, relative: str) -> str:
     if not target.is_dir():
         return "missing"
     names = sorted(
-        entry.name
-        for entry in target.iterdir()
-        if entry.name not in _IGNORED_DIRS
-        and not entry.name.startswith(".coverage")
-        and not entry.name.startswith("fm-profile-")
+        entry.name for entry in target.iterdir() if not _is_ignored_entry(entry.name)
     )
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 

@@ -51,6 +51,9 @@ coverage = [
 # metered suite counts it uncovered, and the floor allows for it.
 floor = 90
 
+[tests]
+selection = "on"
+
 # Who reviews this package; the codeowners file renders from
 # these declarations.
 [owners]
