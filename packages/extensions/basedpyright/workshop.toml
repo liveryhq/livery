@@ -50,3 +50,5 @@ path = "packages/extensions/python"
 kind = "test"
 floor = "0.1.0"
 
+[tests]
+selection = "on"

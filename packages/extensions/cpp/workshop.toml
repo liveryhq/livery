@@ -30,3 +30,6 @@ name = "workshop.extensions.cpp"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

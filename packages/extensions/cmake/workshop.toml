@@ -60,3 +60,6 @@ name = "workshop.extensions.cmake"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

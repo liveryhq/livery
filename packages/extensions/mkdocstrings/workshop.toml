@@ -43,3 +43,6 @@ name = "workshop.extensions.mkdocstrings"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

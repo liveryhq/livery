@@ -324,13 +324,18 @@ def _proved_decision(
             pre_fix()
             ctx_all = _context(point=point, shard=shard)
             candidates = _candidate_units(ctx_all)
+        # On a sharded leg, every shard must agree on which units are proved so
+        # every shard partitions the same test set and writes one scope for
+        # ci.fold. Hosted runner pools routinely serve adjacent ImageVersion
+        # builds side-by-side during rollouts, so sharded decisions match OS
+        # family and Python minor (matching ci.legs) instead of per-VM image.
         decision = _proved.decide_units(
             ctx_all,
             candidate_units=candidates,
             primary_rows=primary,
             branch_rows=branch_rows,
             platform=plat,
-            exact_image=run is not None,
+            exact_image=run is not None and shard == ONE,
         )
         return ctx_all, decision, plat
     except Exception as error:
@@ -762,6 +767,7 @@ def _run_check(
                     leg=_proved.leg_key(run),
                     matched_branches=decision.matched_branches,
                     platform=plat,
+                    exact_image=shard == ONE,
                 )
                 if copy_why:
                     print(f"  proved: copy to main failed ({copy_why})")

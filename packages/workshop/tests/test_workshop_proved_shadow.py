@@ -881,3 +881,115 @@ def test_shadow_select_items_desk_offline_and_empty_measures(
     assert sel.selected == ("tests/test_missing.py",)
     assert sel.reasons["tests/test_a.py"] == "proved"
     assert sel.reasons["tests/test_missing.py"] == "no row"
+
+
+def test_sharded_ci_leg_ignores_per_vm_image_version_while_unsharded_stays_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sharded legs agree across runner ImageVersions; unsharded stays exact."""
+    from livery.workshop import _quality
+    from livery.workshop._shard import ONE, Shard
+
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    (clone / "a.py").write_text("A = 1\n", encoding="utf-8")
+    rs = _proved.ItemReadSet(
+        files={"a.py": _proved._file_digest(clone, "a.py")},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=False,
+    )
+    image_new = _platform("macos-latest", "macos26:20261130.0538.1", "3.14.10")
+    image_old = _platform("macos-latest", "macos26:20261123.0526.1", "3.14.10")
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="tests/test_a.py",
+                    verdict="green",
+                    fingerprint=rs.fingerprint(),
+                    platform=image_new,
+                    read_set=rs,
+                )
+            ],
+            base="main",
+            leg="check-macos-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    sharded_run = RunContext(
+        "github",
+        "5001",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_ref="feat/mixed-image",
+        leg="check-macos-latest-3.14-1of3",
+    )
+    unsharded_run = RunContext(
+        "github",
+        "5001",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_ref="feat/mixed-image",
+        leg="check-macos-latest-3.14",
+    )
+
+    # Sharded leg matches across adjacent ImageVersions so all shards agree.
+    sharded_sel, why_s = _proved.shadow_select_items(
+        clone,
+        ["tests/test_a.py"],
+        step="test.pytest",
+        run=sharded_run,
+        platform=image_old,
+        store=store,
+    )
+    assert why_s == ""
+    assert sharded_sel.skipped == ("tests/test_a.py",)
+    assert sharded_sel.selected == ()
+
+    # Unsharded CI leg continues to require exact runner image parity.
+    unsharded_sel, why_u = _proved.shadow_select_items(
+        clone,
+        ["tests/test_a.py"],
+        step="test.pytest",
+        run=unsharded_run,
+        platform=image_old,
+        store=store,
+    )
+    assert why_u == ""
+    assert unsharded_sel.skipped == ()
+    assert unsharded_sel.selected == ("tests/test_a.py",)
+
+    # _proved_decision mirrors the same rule for unit-level decisions.
+    seen_exact: list[bool] = []
+    monkeypatch.setattr(_quality, "_context", lambda **kw: object())
+    monkeypatch.setattr(_quality, "_candidate_units", lambda ctx: [(object(), "p")])
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": image_old)
+    monkeypatch.setattr(
+        _proved,
+        "lookup_proved_rows_for_decision",
+        lambda root, **kw: ({"u": ()}, {}, ""),
+    )
+
+    def _fake_decide(ctx, **kw):
+        seen_exact.append(bool(kw["exact_image"]))
+        return _proved.UnitDecision(proved=frozenset(), running=())
+
+    monkeypatch.setattr(_proved, "decide_units", _fake_decide)
+    assert (
+        _quality._proved_decision(
+            clone, run=sharded_run, point="gate", shard=Shard(1, 3)
+        )
+        is not None
+    )
+    assert (
+        _quality._proved_decision(clone, run=unsharded_run, point="gate", shard=ONE)
+        is not None
+    )
+    assert seen_exact == [False, True]

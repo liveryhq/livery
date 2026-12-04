@@ -69,3 +69,6 @@ name = "workshop.extensions.nanobind"
 # these declarations.
 [owners]
 users = ["willemkokke"]
+
+[tests]
+selection = "on"

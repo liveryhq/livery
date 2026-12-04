@@ -49,3 +49,6 @@ floor = "0.0.1"
 path = "packages/extensions/cpp"
 kind = "test"
 floor = "0.0.1"
+
+[tests]
+selection = "on"

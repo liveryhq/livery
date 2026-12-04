@@ -56,3 +56,6 @@ runners = [
     "windows-latest",
     "windows-11-arm",
 ]
+
+[tests]
+selection = "on"
