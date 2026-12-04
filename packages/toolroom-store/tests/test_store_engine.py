@@ -1816,7 +1816,7 @@ def test_supply_many_runs_concurrently_orders_runtimes_and_isolates_failures(
             prefix = Path(
                 next(a for a in argv if a.startswith("--prefix=")).split("=", 1)[1]
             )
-            bin_dir = prefix if sys.platform == "win32" else prefix / "bin"
+            bin_dir = prefix if prefix.name == "bin" else prefix / "bin"
             bin_dir.mkdir(parents=True, exist_ok=True)
             (bin_dir / "lint").write_text("#!/bin/sh\n", encoding="utf-8")
             if sys.platform == "win32":
