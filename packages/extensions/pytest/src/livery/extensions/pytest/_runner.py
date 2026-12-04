@@ -40,6 +40,7 @@ from livery.workshop import (
     ItemReadSet,
     ItemSelection,
     Package,
+    RunContext,
     checkout_time,
     ci_run,
     discover_packages,
@@ -54,6 +55,12 @@ if TYPE_CHECKING:
 
 #: Pytest exit code when no tests were collected for the file at this trigger.
 EXIT_NO_TESTS = 5
+
+#: Number of concurrent repeats for a newly added or changed test item (C5).
+CHANGED_ITEM_REPEATS = 5
+
+#: Distinct deterministic PYTHONHASHSEED values for item repeats.
+_REPEAT_SEEDS: tuple[str, ...] = ("1001", "2017", "3037", "4057", "5077")
 
 #: Footman profile drop-directory environment variable.
 PROFILE_DIR_VARIABLE = "FM_PROFILE_DIR"
@@ -75,6 +82,8 @@ class ItemOutcome:
         stderr: Captured standard error.
         read_set: Recorded `ItemReadSet`, or ``None`` when no tests collected.
         duration: Wall-clock duration in seconds for this item's process.
+        repeats: How many repeat processes ran for this item.
+        repeat_verdicts: Verdict of each repeat process in execution order.
     """
 
     item: str
@@ -85,6 +94,104 @@ class ItemOutcome:
     stderr: str
     read_set: ItemReadSet | None
     duration: float
+    repeats: int = 1
+    repeat_verdicts: tuple[str, ...] = ()
+
+    @property
+    def flaky(self) -> bool:
+        """Whether repeats produced both green and red verdicts for this item."""
+        return "green" in self.repeat_verdicts and "red" in self.repeat_verdicts
+
+
+def _hash_seed(repeat_index: int) -> str:
+    """Deterministic non-zero ``PYTHONHASHSEED`` for *repeat_index*."""
+    if repeat_index < len(_REPEAT_SEEDS):
+        return _REPEAT_SEEDS[repeat_index]
+    return str(1001 + repeat_index * 1009)
+
+
+def _changed_test_items(
+    root: Path, items: Sequence[str], run: RunContext | None
+) -> frozenset[str]:
+    """Test items in *items* added or edited on a pull request branch."""
+    if run is None or run.event != "pull_request" or not run.base_ref:
+        return frozenset()
+    completed = subprocess.run(
+        ["git", "diff", "--name-only", f"origin/{run.base_ref}...HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        return frozenset()
+    changed = {
+        line.strip().replace("\\", "/").lstrip("./")
+        for line in completed.stdout.splitlines()
+        if line.strip()
+    }
+    normalized = {item.replace("\\", "/").lstrip("./") for item in items}
+    return frozenset(normalized & changed)
+
+
+def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
+    """Merge read-sets from repeats of the same item on the same tree."""
+    files: dict[str, str] = {}
+    absent: set[str] = set()
+    dirs: dict[str, str] = {}
+    dists: dict[str, str] = {}
+    tools: set[str] = set()
+    unrecorded = False
+    for rs in read_sets:
+        files.update(rs.files)
+        absent.update(rs.absent)
+        dirs.update(rs.dirs)
+        dists.update(rs.dists)
+        tools.update(rs.native_tools)
+        unrecorded = unrecorded or rs.unrecorded
+    return ItemReadSet(
+        files=files,
+        absent=tuple(sorted(absent - set(files))),
+        dirs=dirs,
+        dists=dists,
+        native_tools=tuple(sorted(tools)),
+        unrecorded=unrecorded,
+    )
+
+
+def _aggregate_repeats(runs: Sequence[ItemOutcome]) -> ItemOutcome:
+    """Collapse repeat outcomes for one item into one `ItemOutcome`."""
+    if len(runs) == 1:
+        only = runs[0]
+        return ItemOutcome(
+            item=only.item,
+            code=only.code,
+            collected=only.collected,
+            verdict=only.verdict,
+            stdout=only.stdout,
+            stderr=only.stderr,
+            read_set=only.read_set,
+            duration=only.duration,
+            repeats=1,
+            repeat_verdicts=(only.verdict,),
+        )
+    collected = any(r.collected for r in runs)
+    verdicts = tuple(r.verdict for r in runs)
+    failed = next((r for r in runs if r.verdict == "red"), None)
+    chosen = failed if failed is not None else runs[0]
+    verdict = "red" if failed is not None else ("green" if collected else "skipped")
+    return ItemOutcome(
+        item=chosen.item,
+        code=chosen.code,
+        collected=collected,
+        verdict=verdict,
+        stdout=chosen.stdout,
+        stderr=chosen.stderr,
+        read_set=chosen.read_set,
+        duration=runs[0].duration,
+        repeats=len(runs),
+        repeat_verdicts=verdicts,
+    )
 
 
 def order_items(
@@ -371,6 +478,7 @@ def _run_one_item(
     on_start: Callable[[str], None] | None,
     profile_dir: Path | None = None,
     package: Package | None = None,
+    hash_seed: str | None = None,
 ) -> tuple[ItemOutcome, Path]:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -387,11 +495,23 @@ def _run_one_item(
     env[OBSERVER_VARIABLE] = str(config_file)
     env[GUARD_VARIABLE] = "1"
     env[SPEED_FILE_VARIABLE] = str(speed_file)
+    if hash_seed is not None:
+        env["PYTHONHASHSEED"] = hash_seed
     if profile_dir is not None:
         profile_dir.mkdir(parents=True, exist_ok=True)
         env[PROFILE_DIR_VARIABLE] = str(profile_dir)
 
-    cmd = [python_exe, "-m", "pytest", *base_args, "-n", "0", item]
+    basetemp = item_scratch / "basetemp"
+    cmd = [
+        python_exe,
+        "-m",
+        "pytest",
+        *base_args,
+        "-n",
+        "0",
+        f"--basetemp={basetemp}",
+        item,
+    ]
     if on_start is not None:
         on_start(item)
     started = time.monotonic()
@@ -454,12 +574,16 @@ def run_items(
     store: git.StateStore | None = None,
     python_exe: str = "",
     on_start: Callable[[str], None] | None = None,
+    repeat_items: frozenset[str] = frozenset(),
+    repeat_count: int = CHANGED_ITEM_REPEATS,
 ) -> tuple[ItemOutcome, ...]:
     """Run every test file in *items* in its own observed pytest process.
 
-    Starts unmeasured files first, then longest files first. Records
-    collected items' verdicts and read-sets when *record* is true; an
-    item that collected no tests (exit code 5) writes no row.
+    Starts unmeasured files first, then longest files first. Items in
+    *repeat_items* run *repeat_count* times concurrently with distinct
+    ``PYTHONHASHSEED`` values so flaky tests are caught immediately.
+    Records collected items' verdicts and read-sets when *record* is
+    true; an item that collected no tests (exit code 5) writes no row.
     """
     ordered = order_items(items, durations or {})
     if not ordered:
@@ -484,10 +608,23 @@ def run_items(
         cleaned_args = (GUARD_FLAG, *cleaned_args)
     base_env = dict(os.environ if env is None else env)
     exe = python_exe or sys.executable
+
+    norm_repeats = frozenset(
+        item.replace("\\", "/").lstrip("./") for item in repeat_items
+    )
+    jobs: list[tuple[int, str, int, str | None]] = []
+    for idx, item in enumerate(ordered):
+        count = repeat_count if (item in norm_repeats and repeat_count > 1) else 1
+        if count == 1:
+            jobs.append((idx, item, 0, None))
+        else:
+            for rep in range(count):
+                jobs.append((idx, item, rep, _hash_seed(rep)))
+
     workers = (
         max(1, max_workers)
         if max_workers is not None
-        else max(1, min(len(ordered), os.cpu_count() or 4))
+        else max(1, min(len(jobs), os.cpu_count() or 4))
     )
 
     packages: tuple[Package, ...] = ()
@@ -497,15 +634,15 @@ def run_items(
         except (ValueError, OSError):
             packages = ()
 
-    outcomes_by_index: dict[int, ItemOutcome] = {}
+    runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
     with tempfile.TemporaryDirectory(prefix="livery-items-") as tmp:
         tmp_root = Path(tmp)
         if workers == 1:
-            for idx, item in enumerate(ordered):
-                item_scratch = tmp_root / f"item-{idx}"
+            for idx, item, rep, seed in jobs:
+                item_scratch = tmp_root / f"item-{idx}-r{rep}"
                 item_profile = (item_scratch / "profile") if outer_profile else None
                 outcome, speed_file = _run_one_item(
                     root,
@@ -517,9 +654,11 @@ def run_items(
                     on_start=on_start,
                     profile_dir=item_profile,
                     package=_package_for_item(item, packages),
+                    hash_seed=seed,
                 )
-                outcomes_by_index[idx] = outcome
-                speed_files.append(speed_file)
+                runs_by_index.setdefault(idx, []).append((rep, outcome))
+                if rep == 0:
+                    speed_files.append(speed_file)
                 if item_profile is not None:
                     profile_fragments.append((0, item_profile))
         else:
@@ -528,11 +667,11 @@ def run_items(
                 slots.put(slot)
 
             def _run_slotted(
-                idx: int, item: str
-            ) -> tuple[int, ItemOutcome, Path, Path | None]:
+                idx: int, item: str, rep: int, seed: str | None
+            ) -> tuple[int, int, ItemOutcome, Path, Path | None]:
                 slot = slots.get()
                 try:
-                    item_scratch = tmp_root / f"item-{idx}"
+                    item_scratch = tmp_root / f"item-{idx}-r{rep}"
                     item_profile = (item_scratch / "profile") if outer_profile else None
                     outcome, speed_file = _run_one_item(
                         root,
@@ -544,20 +683,22 @@ def run_items(
                         on_start=on_start,
                         profile_dir=item_profile,
                         package=_package_for_item(item, packages),
+                        hash_seed=seed,
                     )
-                    return slot, outcome, speed_file, item_profile
+                    return slot, rep, outcome, speed_file, item_profile
                 finally:
                     slots.put(slot)
 
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [
-                    (idx, pool.submit(_run_slotted, idx, item))
-                    for idx, item in enumerate(ordered)
+                    (idx, pool.submit(_run_slotted, idx, item, rep, seed))
+                    for idx, item, rep, seed in jobs
                 ]
                 for idx, future in futures:
-                    slot, outcome, speed_file, item_profile = future.result()
-                    outcomes_by_index[idx] = outcome
-                    speed_files.append(speed_file)
+                    slot, rep, outcome, speed_file, item_profile = future.result()
+                    runs_by_index.setdefault(idx, []).append((rep, outcome))
+                    if rep == 0:
+                        speed_files.append(speed_file)
                     if item_profile is not None:
                         profile_fragments.append((slot, item_profile))
         if sums_file is not None:
@@ -565,13 +706,27 @@ def run_items(
         if outer_profile and profile_fragments:
             _merge_profile_fragments(profile_fragments, Path(outer_profile))
 
-    outcomes = tuple(outcomes_by_index[i] for i in range(len(ordered)))
+    per_item_runs = [
+        [out for _, out in sorted(runs_by_index[i], key=lambda pair: pair[0])]
+        for i in range(len(ordered))
+    ]
+    outcomes = tuple(_aggregate_repeats(runs) for runs in per_item_runs)
     if record:
-        to_record = [
-            (o.item, o.verdict, o.read_set)
-            for o in outcomes
-            if o.collected and o.read_set is not None
-        ]
+        to_record: list[tuple[str, str, ItemReadSet]] = []
+        for runs in per_item_runs:
+            collected_runs = [o for o in runs if o.collected and o.read_set is not None]
+            if not collected_runs:
+                continue
+            shared_rs = (
+                _union_read_sets(
+                    [o.read_set for o in collected_runs if o.read_set is not None]
+                )
+                if len(collected_runs) > 1
+                else collected_runs[0].read_set
+            )
+            assert shared_rs is not None
+            for o in collected_runs:
+                to_record.append((o.item, o.verdict, shared_rs))
         if to_record:
             why = record_item_observations(
                 root, step, to_record, local=local, store=store
@@ -644,6 +799,12 @@ def ci_item_runner(
             root, run.leg, before=checkout_time(root)
         )
         durations = dict(loaded)
+    changed_items = _changed_test_items(root, items, run)
+    if changed_items:
+        print(
+            f"  proved (repeats): repeating {len(changed_items)} changed item(s)"
+            f" {CHANGED_ITEM_REPEATS}x with distinct PYTHONHASHSEED"
+        )
     outcomes = run_items(
         root,
         items,
@@ -654,13 +815,27 @@ def ci_item_runner(
         record=run is not None,
         shadow=run is not None,
         sums_file=sums_file,
+        repeat_items=changed_items,
     )
     failures: list[str] = []
     for outcome in outcomes:
         if outcome.verdict == "red":
+            if outcome.flaky:
+                passed = sum(1 for v in outcome.repeat_verdicts if v == "green")
+                failed = sum(1 for v in outcome.repeat_verdicts if v == "red")
+                print(
+                    f"  flaky: {outcome.item} passed {passed}/{outcome.repeats}"
+                    f" repeats, failed {failed}/{outcome.repeats}"
+                )
             if outcome.stdout:
                 print(outcome.stdout, end="")
             if outcome.stderr:
                 print(outcome.stderr, end="")
-            failures.append(f"{outcome.item} (exit {outcome.code})")
+            if outcome.flaky:
+                passed = sum(1 for v in outcome.repeat_verdicts if v == "green")
+                failures.append(
+                    f"{outcome.item} (flaky: {passed}/{outcome.repeats} green)"
+                )
+            else:
+                failures.append(f"{outcome.item} (exit {outcome.code})")
     return failures

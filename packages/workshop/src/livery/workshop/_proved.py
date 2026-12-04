@@ -723,11 +723,13 @@ def _rows_from_observations(
     observations: Sequence[Observation], *, keep: int = KEEP_READ_SETS
 ) -> dict[str, dict[str, Any]]:
     """Group *observations* by unit filename into row payloads."""
-    stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+    base_time = datetime.now(UTC)
     grouped: dict[str, UnitRow] = {}
-    for obs in observations:
+    for idx, obs in enumerate(observations):
         fname = row_name(obs.step, obs.target)
-        when = obs.when or stamp
+        when = obs.when or (base_time + timedelta(microseconds=idx)).isoformat(
+            timespec="microseconds"
+        )
         counts = {v: (1 if v == obs.verdict else 0) for v in VERDICTS}
         entry = ReadSetEntry(
             fingerprint=obs.fingerprint,
@@ -926,6 +928,40 @@ def read_unit_rows(
     if found.failed:
         return (), found.reason
     return tuple(UnitRow.from_dict(row.data) for row in found.rows), ""
+
+
+def flaky_units(
+    root: Path,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[tuple[tuple[str, str, UnitRow, ReadSetEntry], ...], str]:
+    """Every flagged flaky entry (green and red under one fingerprint) across refs."""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    matched: list[tuple[str, str, UnitRow, ReadSetEntry]] = []
+
+    def _scan(base: str, leg: str, series: git.Series) -> str:
+        found = series.rows(target_store)
+        if found.failed:
+            return found.reason
+        for raw in found.rows:
+            unit_row = UnitRow.from_dict(raw.data)
+            for entry in unit_row.entries:
+                if entry.flaky:
+                    matched.append((base, leg, unit_row, entry))
+        return ""
+
+    keys = FAMILY.listed(target_store)
+    if keys is None:
+        return (), "proved: keys could not be listed"
+    for base, leg in keys:
+        why = _scan(base, leg, FAMILY.at(base, leg))
+        if why:
+            return (), why
+    _scan("local", "local", LOCAL)
+    matched.sort(key=lambda item: (item[3].when, item[0], item[1]), reverse=True)
+    return tuple(matched), ""
 
 
 def rows_for_run(
@@ -1624,17 +1660,44 @@ def is_item_proved(
     d_cache = {} if dir_cache is None else dir_cache
     first_reason = ""
     saw_green = False
+    matched_green = False
+    matched_red = False
     for _fp, group in ordered_fps:
         counts = {
             v: sum(entry.counts.get(v, 0) for entry, _ in group) for v in VERDICTS
         }
+        read_set = next((rs for _, rs in group if rs is not None), None)
+        if counts[GREEN] > 0:
+            saw_green = True
+        if counts[GREEN] > 0 and counts[RED] > 0:
+            first_reason = first_reason or "flaky"
+            if (
+                read_set is not None
+                and _item_read_set_matches_cached(
+                    read_set,
+                    root,
+                    file_cache=f_cache,
+                    dir_cache=d_cache,
+                    installed_dists=installed_dists,
+                )[0]
+            ):
+                matched_red = True
+            continue
+        if counts[RED] > 0:
+            if (
+                read_set is not None
+                and _item_read_set_matches_cached(
+                    read_set,
+                    root,
+                    file_cache=f_cache,
+                    dir_cache=d_cache,
+                    installed_dists=installed_dists,
+                )[0]
+            ):
+                matched_red = True
+            continue
         if counts[GREEN] == 0:
             continue
-        saw_green = True
-        if counts[RED] > 0:
-            first_reason = first_reason or "flaky"
-            continue
-        read_set = next((rs for _, rs in group if rs is not None), None)
         if read_set is None:
             first_reason = first_reason or "no read-set"
             continue
@@ -1646,9 +1709,14 @@ def is_item_proved(
             installed_dists=installed_dists,
         )
         if ok:
-            return True, "proved"
-        first_reason = first_reason or mismatch
+            matched_green = True
+        else:
+            first_reason = first_reason or mismatch
 
+    if matched_green and matched_red:
+        return False, "flaky"
+    if matched_green:
+        return True, "proved"
     if not saw_green:
         latest = max((entry for entry, _ in matched_entries), key=lambda e: e.when)
         return False, f"verdict is {latest.verdict}"
