@@ -343,7 +343,12 @@ def test_a_launcher_stands_in_where_a_link_is_refused(
     monkeypatch.setattr(_engine, "symlink", refuse)
     (made,) = store.link([ensured], tmp_path / "bin")
     if sys.platform == "win32":
-        assert made.with_suffix(".cmd").read_text().startswith("@echo off")
+        from livery.toolroom.store import read_trampoline
+
+        assert made.suffix == ".exe"
+        parsed = read_trampoline(made)
+        assert parsed is not None
+        assert Path(parsed[0]).parent == ensured.tool_dir / "bin"
     else:
         assert not made.is_symlink()
         assert made.read_text().startswith("#!/bin/sh\nexec ")

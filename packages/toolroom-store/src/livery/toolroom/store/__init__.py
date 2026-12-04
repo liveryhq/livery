@@ -122,6 +122,9 @@ if TYPE_CHECKING:
     from livery.toolroom.store._table import TABLE as TABLE
     from livery.toolroom.store._table import TableError as TableError
     from livery.toolroom.store._table import read_table as read_table
+    from livery.toolroom.store._trampoline import is_script_target as is_script_target
+    from livery.toolroom.store._trampoline import read_trampoline as read_trampoline
+    from livery.toolroom.store._trampoline import write_trampoline as write_trampoline
 
 __all__ = [
     "ARCHES",
@@ -204,10 +207,12 @@ __all__ = [
     "host_key",
     "index_source",
     "is_records",
+    "is_script_target",
     "npm_cli",
     "observations",
     "read_pointer",
     "read_table",
+    "read_trampoline",
     "records_in",
     "render",
     "render_observation",
@@ -221,6 +226,7 @@ __all__ = [
     "unpack",
     "validate",
     "version_key",
+    "write_trampoline",
 ]
 
 __version__ = "0.5.1"
@@ -311,6 +317,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "read_table": ("livery.toolroom.store._table", "read_table"),
     "index_source": ("livery.toolroom.store._catalogue", "index_source"),
     "is_records": ("livery.toolroom.store._catalogue", "is_records"),
+    "is_script_target": ("livery.toolroom.store._trampoline", "is_script_target"),
+    "read_trampoline": ("livery.toolroom.store._trampoline", "read_trampoline"),
     "records_in": ("livery.toolroom.store._record", "records_in"),
     "render": ("livery.toolroom.store._stub", "render"),
     "render_observation": ("livery.toolroom.store._stub", "render_observation"),
@@ -324,6 +332,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "unpack": ("livery.toolroom.store._fetch", "unpack"),
     "validate": ("livery.toolroom.store._record", "validate"),
     "version_key": ("livery.toolroom.store._record", "version_key"),
+    "write_trampoline": ("livery.toolroom.store._trampoline", "write_trampoline"),
 }
 
 
