@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from livery import git
 from livery.footman import fail
-from livery.workshop import _metrics, _shard, _verified
+from livery.workshop import _metrics, _proved, _scope, _shard
 from livery.workshop._ci_context import state_store
 from livery.workshop._speed import forge_shard_row
 
@@ -283,28 +283,29 @@ def durations_row(root: Path, run_id: int | str, leg: str) -> DurationsRow:
     return DurationsRow(series.ref, name, items)
 
 
-def verified_by(root: Path, run_id: int | str) -> _verified.Verified:
-    """The verified row *run_id* stamped; fails naming the series when none did."""
-    rows, why = _verified.proved(root)
+def proved_by(
+    root: Path, run_id: int | str
+) -> tuple[tuple[str, str, _proved.UnitRow, _proved.ReadSetEntry], ...]:
+    """The proved unit rows written by *run_id*; fails naming the store when none."""
+    rows, why = _proved.rows_for_run(root, str(run_id))
     if why:
-        fail(f"run {run_id}: {_verified.SERIES.ref} could not be read: {why}")
-    for entry in rows.values():
-        if entry.run == str(run_id):
-            return entry
-    fail(
-        f"run {run_id}: no row on {_verified.SERIES.ref} names it; the gate job's"
-        " stamp did not record the tree as proved"
-    )
+        fail(f"run {run_id}: {_proved.FAMILY.prefix}* could not be read: {why}")
+    if not rows:
+        fail(
+            f"run {run_id}: no row under {_proved.FAMILY.prefix}* names it;"
+            " the check leg did not write proved rows"
+        )
+    return rows
 
 
-def verified_tree(root: Path, tree: str) -> _verified.Verified:
-    """The verified row of *tree*; fails naming the series when the record lacks it."""
-    entry, why = _verified.record(root, tree)
-    if why:
-        fail(f"tree {tree[:12]}: {_verified.SERIES.ref} could not be read: {why}")
-    if entry is None:
-        fail(f"tree {tree[:12]}: no row on {_verified.SERIES.ref}; nothing proved it")
-    return entry
+def proved_branch(root: Path) -> str:
+    """The pull request branch whose proved rows cover *root*'s tree; fails if none."""
+    found = _scope.verified_branch(root)
+    if found.reason:
+        fail(f"proved branch could not be read: {found.reason}")
+    if not found.branch:
+        fail(f"no pull request branch under {_proved.FAMILY.prefix}* proves this tree")
+    return found.branch
 
 
 @dataclass(frozen=True)

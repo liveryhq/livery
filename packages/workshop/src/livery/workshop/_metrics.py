@@ -409,7 +409,7 @@ def put_leg(
     else:
         from dataclasses import asdict
 
-        from livery.workshop._verified import leg_scope
+        from livery.workshop._scope import leg_scope
 
         # The scope the gate ran, from the marker it left beside the
         # trace: the stamp after the verdict reads it back per leg.

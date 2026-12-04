@@ -222,7 +222,7 @@ def test_the_store_is_swept_in_the_checkouts_local_scope(
         "root": checkout,
     }
     lines = _sweep.sweep(dry_run=False, **facts)
-    for name in ("gate-record", "diagnostics"):
+    for name in ("proved-local", "diagnostics"):
         assert (
             f"state store: refs/workshop-local/{name}: 0 row(s), within its bounds"
             in lines

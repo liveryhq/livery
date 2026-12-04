@@ -289,6 +289,10 @@ if TYPE_CHECKING:
     from livery.workshop._registries import registry as registry
     from livery.workshop._release_notes import ReleaseNotes as ReleaseNotes
     from livery.workshop._release_notes import release_notes as release_notes
+    from livery.workshop._scope import LegScope as LegScope
+    from livery.workshop._scope import VerifiedBranch as VerifiedBranch
+    from livery.workshop._scope import leg_scope as leg_scope
+    from livery.workshop._scope import verified_branch as verified_branch
     from livery.workshop._shard import DURATIONS as DURATIONS
     from livery.workshop._shard import Shard as Shard
     from livery.workshop._shard import ShardMarker as ShardMarker
@@ -324,10 +328,6 @@ if TYPE_CHECKING:
     from livery.workshop._tools import store_home as store_home
     from livery.workshop._tools import tool_receipts as tool_receipts
     from livery.workshop._tools import undeployed as undeployed
-    from livery.workshop._verified import LegScope as LegScope
-    from livery.workshop._verified import VerifiedBranch as VerifiedBranch
-    from livery.workshop._verified import leg_scope as leg_scope
-    from livery.workshop._verified import verified_branch as verified_branch
 
 __version__ = "0.12.0"
 
@@ -492,8 +492,8 @@ _EXPORTS: dict[str, str] = {
     "RUNS": "livery.workshop._metrics",
     "WORKSPACE_TESTS": "livery.workshop._packages",
     "Category": "livery.workshop._categories",
-    "LegScope": "livery.workshop._verified",
-    "VerifiedBranch": "livery.workshop._verified",
+    "LegScope": "livery.workshop._scope",
+    "VerifiedBranch": "livery.workshop._scope",
     "category_of": "livery.workshop._categories",
     "EVERY_RUNNER_LABEL": "livery.workshop._points",
     "check_legs": "livery.workshop._points",
@@ -524,11 +524,11 @@ _EXPORTS: dict[str, str] = {
     "holds_runtime_language": "livery.workshop._packages",
     "leave_leg_file": "livery.workshop._metrics",
     "leave_section": "livery.workshop._metrics",
-    "leg_scope": "livery.workshop._verified",
+    "leg_scope": "livery.workshop._scope",
     "pull_request_legs": "livery.workshop._points",
     "state_store": "livery.workshop._ci_context",
     "tested": "livery.workshop._steps",
-    "verified_branch": "livery.workshop._verified",
+    "verified_branch": "livery.workshop._scope",
     "Query": "livery.workshop._queries",
     "RequirementWriter": "livery.workshop._queries",
     "answer": "livery.workshop._queries",

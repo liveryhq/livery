@@ -466,44 +466,25 @@ def _normalised(name: str) -> str:
 
 
 def _base_tree_verified(root: Path, base: str) -> bool:
-    """Whether the verified record already vouches for *base*'s tip tree.
-
-    A gate that proved this exact tree green in full, on the pull
-    request whose squash became the tip, lets the release start at
-    once instead of waiting for the tip's own push run. Anything the
-    record cannot decide says why, answers False, and the wait proceeds.
-    """
-    from livery.workshop import _verified
+    """Whether the proved record already vouches for *base*'s tip on every check leg."""
+    from livery.workshop import _proved
 
     try:
         git.fetch(root)
-        sha = git.remote_head(root, base)
-        tree = _verified.tree_id(root, sha) if sha else ""
+        proved, why = _proved.base_proved(root, base)
     except Exception as error:
         print(
-            f"  {base}: its tip cannot be read for the verified record: {error};"
+            f"  {base}: its tip cannot be read for the proved record: {error};"
             " waiting for the tip's own run"
         )
         return False
-    if not tree:
-        print(f"  {base}: no tree at origin's tip to verify; waiting for its run")
+    if why:
+        print(f"  {base}: {why}; waiting for the tip's own run")
         return False
-    found, why = _verified.record(root, tree)
-    if found is None:
-        if why:
-            print(f"  {base}: tree {tree[:12]}: {why}; waiting for the tip's own run")
-        return False
-    if found.scope != _verified.FULL:
-        print(
-            f"  {base}: tree {tree[:12]} was proved at scope {found.scope}, not"
-            " full; waiting for the tip's own run"
-        )
-        return False
-    print(
-        f"  {base} verified: tree {tree[:12]} proved green by run {found.run};"
-        " the release starts now"
-    )
-    return True
+    if proved:
+        print(f"  {base} verified: proved green on every leg; the release starts now")
+        return True
+    return False
 
 
 def require_verified_base(

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from livery import git
-from livery.workshop import _ci_context, _metrics, _store_tasks, _verified
+from livery.workshop import _ci_context, _metrics, _store_tasks
 from livery.workshop._ci_context import state_store
 from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
@@ -104,7 +104,6 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/differences",
         "proved/escapes",
         "speed/marks",
-        "verified",
     )
     for item in declared(work):
         if isinstance(item, git.Keyed) or item.local or item.namespace:
@@ -121,12 +120,18 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/differences",
         "proved/escapes",
         "speed/marks",
-        "verified",
     )
 
 
 def test_ls_names_every_series_with_its_scope_window_and_count(work: Path) -> None:
-    assert _verified.stamp(work, _RUN, tree="a" * 40, sha="b" * 40, legs=("c",)) == ""
+    assert (
+        _metrics.SERIES.put(
+            state_store(work),
+            {"00000000000000000007.json": {"run": "7", "jobs": {}}},
+            message="seed metrics",
+        )
+        == ""
+    )
     # A workspace that lists no extension keeping a series lists the base's.
     listed = _store_tasks.ls_flow(work)
     assert not [line for line in listed if line.startswith("  coverage")]
@@ -135,33 +140,45 @@ def test_ls_names_every_series_with_its_scope_window_and_count(work: Path) -> No
     skip_unless_installed("coverage")
     (work / "workshop.toml").write_text('[workspace]\nextensions = ["coverage"]\n')
     listed = _store_tasks.ls_flow(work)
-    assert "  metrics: remote, mirrored by sync, window 1000; 0 row(s)" in listed
+    assert "  metrics: remote, mirrored by sync, window 1000; 1 row(s)" in listed
     assert "  durations/<leg>: remote, fetched on read, window 30; 0 key(s)" in listed
-    assert "  verified: remote, mirrored by sync, window 600; 1 row(s)" in listed
     assert (
         "  coverage/<base>/<leg>: remote, fetched on read, no window; 0 key(s)"
         in listed
     )
     assert "  coverage/marks: remote, mirrored by sync, window 400; 0 row(s)" in listed
-    assert "  gate-record: local, window 200; 0 row(s)" in listed
     assert "  diagnostics: local, window 20; 0 row(s)" in listed
 
 
 def test_show_prints_rows_newest_first_compactly_or_as_json(work: Path) -> None:
-    assert _verified.stamp(work, _RUN, tree="a" * 40, sha="b" * 40, legs=("c",)) == ""
-    junk = {"junk": "{not json"}
-    assert git.put(state_store(work), _verified.SERIES.ref, junk, message="junk") == ""
-    lines = _store_tasks.show_flow(work, "verified")
-    assert lines[0] == f"  {_verified.SERIES.ref}: 1 row(s)"
-    assert lines[1].startswith(f"  {'a' * 40}  2026")
-    assert lines[2] == (
-        f"    forge: gitea, legs: [1 items], run: 7, scope: full, sha: {'b' * 40},"
-        f" tree: {'a' * 40}"
+    assert (
+        _metrics.SERIES.put(
+            state_store(work),
+            {
+                "00000000000000000007.json": {
+                    "forge": "gitea",
+                    "run": "7",
+                    "sha": "b" * 40,
+                }
+            },
+            message="seed metrics",
+        )
+        == ""
     )
+    junk = {"junk": "{not json"}
+    assert git.put(state_store(work), _metrics.SERIES.ref, junk, message="junk") == ""
+    lines = _store_tasks.show_flow(work, "metrics")
+    assert lines[0] == f"  {_metrics.SERIES.ref}: 1 row(s)"
+    assert lines[1].startswith("  00000000000000000007.json  2026")
+    assert lines[2] == f"    forge: gitea, run: 7, sha: {'b' * 40}"
     assert lines[3] == "  junk: does not parse; skipped"
-    (text,) = _store_tasks.show_flow(work, "verified", as_json=True)
+    (text,) = _store_tasks.show_flow(work, "metrics", as_json=True)
     (row,) = json.loads(text)
-    assert row["name"] == "a" * 40 and row["schema"] == 1 and row["legs"] == ["c"]
+    assert (
+        row["name"] == "00000000000000000007.json"
+        and row["schema"] == 1
+        and row["run"] == "7"
+    )
     half = {"row.json": json.dumps({"schema": _metrics.SCHEMA, "job": "check"})}
     assert (
         git.put(state_store(work), _metrics.run_ref(_RUN, "check-a"), half, message="h")

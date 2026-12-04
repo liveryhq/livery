@@ -748,10 +748,8 @@ def _written_before(when: str, bound: datetime) -> bool:
     """Whether a row stamped *when* was already live before UTC *bound*.
 
     A row counts when its stamp is strictly before *bound*; an absent or
-    unparseable stamp never counts. Mirrors
-    ``livery.workshop._verified.written_before`` so every shard of a
-    check leg reads the coverage record under the same checkout-time
-    bound as ``verified`` and ``durations``.
+    unparseable stamp never counts, so every shard of a check leg reads
+    the coverage record under the same checkout-time bound as ``durations``.
     """
     try:
         moment = datetime.fromisoformat(when) if when else None

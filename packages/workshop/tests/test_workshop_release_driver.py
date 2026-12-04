@@ -1024,31 +1024,24 @@ def test_the_driver_builds_the_whole_set_before_any_leg(
 def test_a_verified_tip_tree_lets_the_release_start_without_waiting(
     workspace: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop import _verified
-
     fake, root = workspace
     sha = git.remote_head(root, "main")
-    # The push CI is red, which alone would refuse; the record vouches.
+    # The push CI is red, which alone would refuse; the proved record vouches.
     fake.push(OWNER, NAME, "main", outcome="failure", sha=sha)
     fake.settle(OWNER, NAME, sha)
     repo = fake.repository(OWNER, NAME)
-    tree = _verified.tree_id(root, sha)
     asked: list[str] = []
 
-    def _record(root: Path, wanted: str) -> tuple[_verified.Verified | None, str]:
-        asked.append(wanted)
-        return _verified.Verified(wanted, "77", sha, _verified.FULL, ("check",)), ""
+    def _proved(root: Path, base: str) -> tuple[bool, str]:
+        asked.append(base)
+        return True, ""
 
-    monkeypatch.setattr("livery.workshop._verified.record", _record)
+    monkeypatch.setattr("livery.workshop._proved.base_proved", _proved)
     require_verified_base(repo, root, "main")  # returns at once
-    assert asked == [tree]
-    # A narrowed entry does not vouch: the red push CI decides again.
+    assert asked == ["main"]
+    # When not proved: the red push CI decides again.
     monkeypatch.setattr(
-        "livery.workshop._verified.record",
-        lambda root, wanted: (
-            _verified.Verified(wanted, "78", sha, _verified.AFFECTED, ("check",)),
-            "",
-        ),
+        "livery.workshop._proved.base_proved", lambda root, base: (False, "")
     )
     with pytest.raises(_FAILURES):
         require_verified_base(repo, root, "main")

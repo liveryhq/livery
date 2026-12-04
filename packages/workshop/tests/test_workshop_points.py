@@ -606,9 +606,7 @@ def test_a_red_union_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
     # the verdict and the stamp, while still collecting a red metrics row.
     tasks = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
     union = tasks.index("coverage.union")
-    assert {"ci.metrics.collect", "ci.verdict", "ci.verified.stamp"} <= set(
-        tasks[union + 1 :]
-    )
+    assert {"ci.metrics.collect", "ci.verdict"} <= set(tasks[union + 1 :])
     assert seen == [*tasks[: union + 1], _points.COLLECT]
 
 
@@ -639,7 +637,7 @@ def test_a_red_judge_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
     # the verdict and the stamp, while still collecting a red metrics row.
     at = tasks.index("acme.judge")
     assert tasks[at + 1] == _points.COLLECT
-    assert {"ci.verdict", "ci.verified.stamp"} <= set(tasks[at + 1 :])
+    assert {"ci.verdict"} <= set(tasks[at + 1 :])
     assert seen == [*tasks[: at + 1], _points.COLLECT]
 
 
@@ -654,7 +652,7 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
     from livery.workshop._ci_tasks import leg_flow
     from livery.workshop._extensions import declaration, register_jobs
     from livery.workshop._metrics import ROW_FILE, RUNS
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
     from workshop_docs_declared import jobs_restored
 
     root = seeds("pushed", pushed) / "work"
@@ -941,7 +939,6 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
             "ci.verdict",
             "--needs=check,docs",
         ],
-        ["hse", "--profile=fm-profile-ci-verified-stamp.json", "ci.verified.stamp"],
         [
             "hse",
             "--profile=fm-profile-workflow-release-check-fresh.json",
@@ -1314,7 +1311,7 @@ def test_the_merge_points_gate_job_ends_with_the_janitor_and_the_gates_does_not(
     order = [
         merge.index(task)
         for task in (
-            "ci.verified.stamp",
+            "ci.verdict",
             "workflow.release.check-fresh",
             "workflow.release.dispatch",
             "janitor",
@@ -1322,12 +1319,12 @@ def test_the_merge_points_gate_job_ends_with_the_janitor_and_the_gates_does_not(
     ]
     assert order == sorted(order)
     gate = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
-    # The freshness check after the stamp, so the merge it allows
+    # The freshness check after the verdict, so the merge it allows
     # follows it as closely as the forge can; the drop of the legs'
     # refs last of all, after a green verdict.
     assert "janitor" not in gate
     assert gate[-2:] == ["workflow.release.check-fresh", "ci.metrics.drop"]
-    assert gate.index("ci.verified.stamp") < gate.index("workflow.release.check-fresh")
+    assert gate.index("ci.verdict") < gate.index("workflow.release.check-fresh")
 
 
 def test_the_check_legs_are_one_per_runner_and_gate_python(tmp_path: Path) -> None:
@@ -1516,7 +1513,6 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
         "ci.metrics.collect",
         "speed.judge",
         "--needs=check,docs",
-        "ci.verified.stamp",
         "workflow.release.check-fresh",
         "--job=gate",
     ]
@@ -1642,7 +1638,7 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
     from livery.workshop._ci_context import LEG_VARIABLE, state_store
     from livery.workshop._ci_tasks import leg_flow
     from livery.workshop._metrics import ROW_FILE, RUNS
-    from livery.workshop._verified import FULL, write_marker
+    from livery.workshop._scope import FULL, write_marker
 
     root = seeds("pushed", pushed) / "work"
     (root / "workshop.toml").write_text(
