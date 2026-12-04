@@ -97,12 +97,18 @@ def test_many_missing_files_are_counted_and_three_named(
 
 
 def test_a_url_is_an_index_wherever_it_is_named(tmp_path: Path) -> None:
-    from livery.toolroom.store import CatalogueError, index_source, is_records
+    from livery.toolroom.store import (
+        DEFAULT_INDEX,
+        CatalogueError,
+        index_source,
+        is_records,
+    )
 
     assert is_records("https://tools.example/index/") is False
     assert index_source({"index": "https://tools.example/"}, tmp_path) == (
         "https://tools.example/"
     )
     assert index_source({"index": "records"}, tmp_path) == str(tmp_path / "records")
+    assert index_source({}, tmp_path) == DEFAULT_INDEX
     with pytest.raises(CatalogueError, match="names no source"):
-        index_source({}, tmp_path)
+        index_source({"index": ""}, tmp_path)

@@ -172,3 +172,31 @@ def test_a_given_receipt_skips_reading_the_tags(tmp_path: Path) -> None:
     )
     (package,) = (p for p in discover_packages(root) if p.directory.name == "member")
     assert derive_version(root, package, released="0.3.1") == "0.3.2"
+
+
+def test_release_exclude_omits_paths_from_version_derivation(tmp_path: Path) -> None:
+    root = _repository(tmp_path, "", [("0.5.0", "feat: initial", "", "member")])
+    member_dir = root / "packages" / "member"
+    contract = member_dir / "workshop.toml"
+    contract.write_text(
+        contract.read_text(encoding="utf-8") + '\n[release]\nexclude = ["records"]\n',
+        encoding="utf-8",
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "chore: configure release exclude")
+    _git(root, "tag", "packages/member/v0.5.1")
+
+    # A commit touching only excluded records/ does not bump the package version.
+    records = member_dir / "records"
+    records.mkdir()
+    (records / "ruff.jsonl").write_text("{}\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "feat: refresh ruff record")
+    (package,) = (p for p in discover_packages(root) if p.directory.name == "member")
+    assert derive_version(root, package) == "0.5.1"
+
+    # A commit touching code outside records/ still earns its bump.
+    (member_dir / "code.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "fix: patch code")
+    assert derive_version(root, package) == "0.5.2"

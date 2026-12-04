@@ -27,6 +27,8 @@ from __future__ import annotations
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.toolroom.store._catalogue import BUILD_FILE as BUILD_FILE
+    from livery.toolroom.store._catalogue import DEFAULT_INDEX as DEFAULT_INDEX
+    from livery.toolroom.store._catalogue import LOCAL_RECORDS as LOCAL_RECORDS
     from livery.toolroom.store._catalogue import POINTER as POINTER
     from livery.toolroom.store._catalogue import Catalogue as Catalogue
     from livery.toolroom.store._catalogue import CatalogueError as CatalogueError
@@ -126,6 +128,7 @@ __all__ = [
     "ARCHIVE_SUFFIXES",
     "BUILD_FILE",
     "CONFIG_FILES",
+    "DEFAULT_INDEX",
     "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
     "FORMATS",
@@ -134,6 +137,7 @@ __all__ = [
     "KINDS",
     "LAYOUT_KEYS",
     "LINKS",
+    "LOCAL_RECORDS",
     "LOCK_FILE",
     "MODES",
     "OPTION_KEYS",
@@ -231,6 +235,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "CONFIG_FILES": ("livery.toolroom.store._table", "CONFIG_FILES"),
     "Catalogue": ("livery.toolroom.store._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.store._catalogue", "CatalogueError"),
+    "DEFAULT_INDEX": ("livery.toolroom.store._catalogue", "DEFAULT_INDEX"),
     "DEFAULT_WORKERS": ("livery.toolroom.store._engine", "DEFAULT_WORKERS"),
     "DOWNLOAD_KINDS": ("livery.toolroom.store._record", "DOWNLOAD_KINDS"),
     "Delta": ("livery.toolroom.store._engine", "Delta"),
@@ -248,6 +253,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "KINDS": ("livery.toolroom.store._record", "KINDS"),
     "LAYOUT_KEYS": ("livery.toolroom.store._record", "LAYOUT_KEYS"),
     "LINKS": ("livery.toolroom.store._engine", "LINKS"),
+    "LOCAL_RECORDS": ("livery.toolroom.store._catalogue", "LOCAL_RECORDS"),
     "LOCK_FILE": ("livery.toolroom.store._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom.store._record", "Layout"),
     "Listed": ("livery.toolroom.store._catalogue", "Listed"),

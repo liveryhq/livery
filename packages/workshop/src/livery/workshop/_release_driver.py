@@ -36,10 +36,19 @@ from livery.workshop._verdict import (
     Transient,
     follow,
 )
-from livery.workshop._versions import derive_version
+from livery.workshop._versions import derive_version, release_pathspecs
 from livery.workshop._workflow_engine import Submission, run_workflow
 from livery.workshop._workflow_state import WorkflowKind
 from livery.workshop._workflow_tasks import workflow
+
+
+def _moved_paths(root: Path, span: str, pathspecs: tuple[str, ...]) -> tuple[str, ...]:
+    """Commit subjects in *span* touching *pathspecs*, honoring ``:(exclude)``."""
+    if not any(spec.startswith(":(exclude)") for spec in pathspecs):
+        return git.log_paths(root, span, pathspecs)
+    out = git.run(root, "log", "--format=%s", span, "--", *pathspecs)
+    return tuple(line for line in out.splitlines() if line)
+
 
 #: The base gate's patience and cadence.
 BASE_TIMEOUT = 30 * 60
@@ -707,8 +716,10 @@ class ReleaseDriver:
         kept: set[str] = set()
         for plan in plans:
             try:
-                moved = git.log_paths(
-                    self._root, f"{previous_mined}..{mined_at}", (plan.package.path,)
+                moved = _moved_paths(
+                    self._root,
+                    f"{previous_mined}..{mined_at}",
+                    release_pathspecs(plan.package),
                 )
             except git.GitError:
                 continue  # an unreadable span proves nothing: run the legs
@@ -1686,8 +1697,18 @@ def workflow_release_check_fresh(
         print(f"  {MANIFEST} records no mining point: nothing to check")
         return
     git.fetch(root)
+    by_member = {pkg.member: pkg for pkg in discover_packages(root)}
+    pathspecs = tuple(
+        spec
+        for directory, _ in pairs
+        for spec in (
+            release_pathspecs(by_member[directory])
+            if directory in by_member
+            else (f"packages/{directory}",)
+        )
+    )
     paths = tuple(f"packages/{directory}" for directory, _ in pairs)
-    moved = git.log_paths(root, f"{mined}..origin/{base}", paths)
+    moved = _moved_paths(root, f"{mined}..origin/{base}", pathspecs)
     if moved:
         listed = "\n".join(f"    {subject}" for subject in moved)
         members = " ".join(directory for directory, _ in pairs)

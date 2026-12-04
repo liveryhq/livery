@@ -396,7 +396,8 @@ def supported_hosts(root: Path) -> tuple[str, ...]:
 def index_source(root: Path) -> str:
     """Where the catalogue is read from, as `[toolroom] index` names it.
 
-    A URL is read as the published index; a path, relative to the root,
+    Defaults to the published tool index when `[toolroom] index` is
+    omitted. A URL is read as an index; a path, relative to the root,
     is a directory holding an index or the records that build one.
     """
     from livery.toolroom.store import CatalogueError
@@ -408,9 +409,35 @@ def index_source(root: Path) -> str:
         fail(str(error))
 
 
+def _index_label(root: Path) -> str:
+    """Portable label of *root*'s primary catalogue for lock and collision messages."""
+    from livery.toolroom.store import DEFAULT_INDEX
+
+    table = tools_table(root / "workshop.toml")
+    if "index" not in table:
+        return DEFAULT_INDEX
+    declared = table["index"]
+    return declared if isinstance(declared, str) and declared else DEFAULT_INDEX
+
+
+def _local_records(root: Path, primary: str) -> Path | None:
+    """Local ``records/`` overlay when it holds records distinct from *primary*."""
+    from livery.toolroom.store import LOCAL_RECORDS, is_records
+
+    candidate = root / LOCAL_RECORDS
+    if not is_records(str(candidate)):
+        return None
+    if "://" not in primary and candidate.resolve() == Path(primary).resolve():
+        return None
+    return candidate
+
+
 def has_index(root: Path) -> bool:
-    """Whether the root contract names a catalogue source at all."""
-    declared = tools_table(root / "workshop.toml").get("index")
+    """Whether *root* has a valid catalogue source (explicit or the default index)."""
+    table = tools_table(root / "workshop.toml")
+    if "index" not in table:
+        return True
+    declared = table["index"]
     return isinstance(declared, str) and bool(declared)
 
 
@@ -507,13 +534,41 @@ def store_cannot_supply(root: Path) -> str:
 
 
 def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
-    """The catalogue the repository resolves against, from `[toolroom] index`.
+    """The catalogue the repository resolves against.
 
-    A directory of records is read as the authoring site reads it; an
-    index, by URL or directory, through the machine's store, which
-    keeps what it fetched so a second read is offline.
+    Reads `[toolroom] index` (or the published index by default). When
+    *root* also carries a local `records/` directory holding records
+    distinct from the primary source, those records are layered over the
+    primary catalogue; any colliding tool name refuses naming both.
     """
-    return _read_catalogue(index_source(root), offline=offline)
+    from livery.toolroom.store import LOCAL_RECORDS, Catalogue, CatalogueError
+
+    primary = index_source(root)
+    label = _index_label(root)
+    base = _read_catalogue(primary, offline=offline)
+    local = _local_records(root, primary)
+    overlay = (
+        _read_catalogue(str(local), offline=offline) if local is not None else None
+    )
+    key = (id(base), label, id(overlay) if overlay is not None else 0)
+    cached = _LAYERED_CATALOGUES.get(key)
+    if cached is not None:
+        return cached
+    tagged = base.with_source(label)
+    if overlay is None:
+        _LAYERED_CATALOGUES[key] = tagged
+        return tagged
+    try:
+        layered = Catalogue.layer(
+            tagged,
+            overlay.with_source(LOCAL_RECORDS),
+            base_source=label,
+            overlay_source=LOCAL_RECORDS,
+        )
+    except CatalogueError as error:
+        fail(str(error))
+    _LAYERED_CATALOGUES[key] = layered
+    return layered
 
 
 #: The catalogues this process read, by source, mode and the source's
@@ -522,6 +577,7 @@ def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
 #: the stubs written); an index by URL answers each read over the
 #: network, and a records directory loads every record each time.
 _CATALOGUES: dict[tuple[Any, ...], Catalogue] = {}
+_LAYERED_CATALOGUES: dict[tuple[Any, ...], Catalogue] = {}
 
 
 def _source_stamp(source: str) -> tuple[Any, ...] | None:
@@ -555,6 +611,7 @@ def _source_stamp(source: str) -> tuple[Any, ...] | None:
 def forget_catalogues() -> None:
     """Drop every catalogue this process read, so the next read is fresh."""
     _CATALOGUES.clear()
+    _LAYERED_CATALOGUES.clear()
 
 
 def _read_catalogue(source: str, *, offline: bool) -> Catalogue:
@@ -1671,6 +1728,7 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     from livery.toolroom.store import CatalogueError
 
     source = index_source(root)
+    local = _local_records(root, source)
     lock = current_lock(root)
     locked = dict(lock.tools) if lock is not None else {}
     shutil.rmtree(
@@ -1682,12 +1740,14 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     if locked:
         try:
             seen = source_mark(source)
+            if local is not None:
+                seen = f"{seen}+{source_mark(str(local))}"
         except CatalogueError as error:
             fail(str(error))
         standing = _stubs_standing(root, seen, sorted(locked))
         if standing is not None:
             return standing
-    listing = _read_catalogue(source, offline=offline) if locked else None
+    listing = catalogue(root, offline=offline) if locked else None
     written: list[str] = []
     kept: list[str] = []
     skipped: dict[str, str] = {}

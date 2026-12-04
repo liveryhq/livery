@@ -45,6 +45,24 @@ def baseline(package: Package) -> str:
     return str(declared) or "0.0.0"
 
 
+def release_exclude(package: Package) -> tuple[str, ...]:
+    """Package-relative paths *package*'s ``[release] exclude`` omits from releases."""
+    contract = load_contract(package.directory / "workshop.toml")
+    release = contract.get("release") or {}
+    raw = release.get("exclude", []) if isinstance(release, dict) else []
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(path).strip("/") for path in raw if str(path).strip("/"))
+
+
+def release_pathspecs(package: Package) -> tuple[str, ...]:
+    """Git pathspecs covering *package*'s releasable files, honoring ``exclude``."""
+    return (
+        package.path,
+        *(f":(exclude){package.path}/{sub}" for sub in release_exclude(package)),
+    )
+
+
 def bump(version: str, messages: list[tuple[str, str]]) -> str:
     """*version* bumped by the (subject, body) pairs *messages*, or unchanged.
 
@@ -88,7 +106,7 @@ def derive_version(root: Path, package: Package, *, released: str = "") -> str:
         f"--format=%s{_FIELD}%b{_RECORD}",
         f"{tag}..HEAD",
         "--",
-        package.path,
+        *release_pathspecs(package),
     )
     messages: list[tuple[str, str]] = []
     for record in log.split(_RECORD):

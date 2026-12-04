@@ -87,10 +87,11 @@ owner = "liveryhq"
 
 [toolroom]
 # The catalogue the lock and the stubs resolve against. This
-# repository is the authoring site, so it reads its own records; a
-# consumer names the published index's URL. The lock covers every
-# host `[workspace] hosts` supports, every host key while it is absent.
-index = "records"
+# repository is the authoring site, so it reads its own records under
+# the publisher package; a consumer defaults to the published index.
+# The lock covers every host `[workspace] hosts` supports, every host
+# key while it is absent.
+index = "packages/toolroom-bench/records"
 # The Windows ARM runner is one line in `[ci] runners`,
 # `runners = [..., "windows-11-arm"]`, then `fm sync`.
 # Measured against x64 on one commit: the type checkers finish in half

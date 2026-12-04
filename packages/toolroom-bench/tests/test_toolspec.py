@@ -193,7 +193,7 @@ def test_a_tools_own_switches_come_from_its_record_and_reads_inherit_them(
     from livery.toolroom.bench import _drivers
     from livery.toolroom.store import Record
 
-    record = Record.load(Path(__file__).resolve().parents[3] / "records" / "gh.jsonl")
+    record = Record.load(Path(__file__).resolve().parents[1] / "records" / "gh.jsonl")
     assert record.layout.env == {"GH_NO_UPDATE_NOTIFIER": "1"}
 
     spawned: list[dict[str, str]] = []

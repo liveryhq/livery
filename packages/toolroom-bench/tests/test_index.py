@@ -328,7 +328,7 @@ def test_the_checked_in_records_build_and_the_bench_declares_the_generator():
     records = pathlib.Path(tools._records_dir())
     if not records.is_dir():
         pytest.skip("the checked-in records are a checkout fact")
-    contract = records.parent / "packages" / "toolroom-bench" / "workshop.toml"
+    contract = records.parent / "workshop.toml"
     declared = tomllib.loads(contract.read_text(encoding="utf-8"))["docs"]
     # The index lands under the root's docs/tools/, which the generator
     # declares, so the site's build removes it once nothing lists it.

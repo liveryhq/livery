@@ -706,7 +706,7 @@ def _chain(
         )
         assert "already exists" in (again.stdout + again.stderr)
     child_fm = child / ".venv" / "bin" / "fm"
-    _name_the_tool_index(child, ROOT / "records")
+    _name_the_tool_index(child, ROOT / "packages" / "toolroom-bench" / "records")
     # The lock is the newborn's first: the sync materialises what a
     # lock names, and a workspace that has never locked has nothing
     # to materialise (livery#765).

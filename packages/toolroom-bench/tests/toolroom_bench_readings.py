@@ -16,7 +16,7 @@ import pytest
 from livery.toolroom.bench import _surfaces, _tasks
 from livery.toolroom.store import Option, Record, ToolSpec, Verb, spec_from
 
-RECORDS = pathlib.Path(__file__).resolve().parents[3] / "records"
+RECORDS = pathlib.Path(__file__).resolve().parents[1] / "records"
 """The repository's records, found from this file: the suite's own position."""
 
 

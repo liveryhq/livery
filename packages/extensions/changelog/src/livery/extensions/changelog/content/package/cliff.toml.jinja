@@ -28,7 +28,8 @@ initial_tag = "packages/{{ package_dir }}/v{{ release_baseline or '0.0.0' }}"
 # release moves nothing here.
 tag_pattern = "^packages/{{ package_dir }}/v?(.+)$"
 include_paths = ["packages/{{ package_dir }}/**"]
-conventional_commits = true
+{% if release_exclude %}exclude_paths = [{% for path in release_exclude %}"packages/{{ package_dir }}/{{ path }}/**"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}conventional_commits = true
 # An unparsed subject is kept rather than dropped. Main is
 # squash-only and every title is validated, so one that appears
 # predates the rule, and a reader still needs to see it.

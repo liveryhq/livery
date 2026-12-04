@@ -334,7 +334,7 @@ def test_a_shell_missing_a_tool_with_no_lock_is_told_to_lock_before_syncing(
     said = capsys.readouterr().out
     assert "are not locked" in said
     assert said.index("toolroom.lock") < said.index("sync` supplies")
-    assert "[toolroom]" in said and "index =" in said
+    assert "index =" not in said
 
 
 def test_an_index_is_read_once_per_process_until_its_pointer_moves(
@@ -406,3 +406,38 @@ def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
         _tools.write_stubs(root)
     assert not (_tools.stubs_dir(root) / "ruff.pyi").exists()
     assert not (root / _tools.STUBS_RECEIPT).exists()
+
+
+def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace's local records/ layers over its index and refuses collisions."""
+    from livery.footman import Failed
+    from livery.toolroom.store import Record
+
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff", "acme"]\n',
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    Record("acme", kind="pypi", deltas=_read("2.0.0")).save(root / "records")
+
+    _tools.write_lock(root)
+    lock = _tools.current_lock(root)
+    assert lock is not None
+    assert lock.tools["ruff"].source == "index"
+    assert lock.tools["acme"].source == "records"
+
+    stubbed = _tools.write_stubs(root)
+    assert set(stubbed.written) >= {"ruff", "acme"}
+    assert "class Acme" in (_tools.stubs_dir(root) / "acme.pyi").read_text("utf-8")
+
+    # A collision between the index and local records/ refuses naming both sources.
+    Record("ruff", kind="pypi", deltas=_read("9.0.0")).save(root / "records")
+    _tools.forget_catalogues()
+    with pytest.raises(
+        Failed,
+        match=r"tool catalogue collision for ruff: present in both index and records",
+    ):
+        _tools.catalogue(root)

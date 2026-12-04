@@ -24,7 +24,7 @@ from livery.toolroom.store import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-RECORDS = ROOT / "records"
+RECORDS = ROOT / "packages" / "toolroom-bench" / "records"
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
 
 

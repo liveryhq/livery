@@ -250,6 +250,18 @@ def _release_baseline(directory: Path) -> str:
     return str((data.get("release") or {}).get("baseline", ""))
 
 
+def _release_exclude(directory: Path) -> tuple[str, ...]:
+    """The [release] exclude paths a package's contract declares, or empty."""
+    contract = directory / "workshop.toml"
+    if not contract.is_file():
+        return ()
+    data = load_contract(contract)
+    raw = (data.get("release") or {}).get("exclude", [])
+    if not isinstance(raw, list):
+        return ()
+    return tuple(str(path).strip("/") for path in raw if str(path).strip("/"))
+
+
 def apply_project(root: Path) -> list[str]:
     """Write the composed and generated files over *root*; the files that changed.
 

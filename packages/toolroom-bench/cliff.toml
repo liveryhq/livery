@@ -24,6 +24,7 @@ initial_tag = "packages/toolroom-bench/v0.0.0"
 # release moves nothing here.
 tag_pattern = "^packages/toolroom-bench/v?(.+)$"
 include_paths = ["packages/toolroom-bench/**"]
+exclude_paths = ["packages/toolroom-bench/records/**"]
 conventional_commits = true
 # An unparsed subject is kept rather than dropped. Main is
 # squash-only and every title is validated, so one that appears
