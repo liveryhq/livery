@@ -16,7 +16,8 @@
         "file": "basedpyright.json",
         "digest": "sha256:585ec4c362d35bdd3a6be5ee002d899a1b378c6d0148e06262cbc82f3b1935bd",
         "by": "node 24.21.0"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "clang_format": {
       "version": "23.1.5",
@@ -32,7 +33,8 @@
         "linux-x64",
         "linux-arm",
         "windows-x64"
-      ]
+      ],
+      "source": "packages/toolroom-bench/records"
     },
     "clang_tidy": {
       "version": "23.1.6",
@@ -48,7 +50,8 @@
         "linux-x64",
         "linux-arm",
         "windows-x64"
-      ]
+      ],
+      "source": "packages/toolroom-bench/records"
     },
     "cmake": {
       "version": "4.5.1",
@@ -59,7 +62,8 @@
         "macos-x64": "sha256:257edab18003d04a74e71c9f61ab842e9bd02d4a59f3f1b8b2006ae8ab0261f1",
         "windows-arm": "sha256:eb93b879beae33769b2e66be65b3d8c96e8fdfdc083b33e0a295c12c396977f9",
         "windows-x64": "sha256:e8e6c83900ebb2f95b56d0f266c783caa231c90d791aea77a0c8516c6d8f9c09"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "cmake_conan": {
       "version": "0.19.0",
@@ -70,7 +74,8 @@
         "macos-x64": "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201",
         "windows-arm": "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201",
         "windows-x64": "sha256:a808e1974671638919c06f1875269116187a74dc870e314aaa6eb661c5230201"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "conan": {
       "version": "2.35.0",
@@ -81,7 +86,8 @@
         "macos-x64": "sha256:f60baf6d90121f28e985d6a8f66ddca01d0cd4fb3039576160ae00548cbc775b",
         "windows-arm": "sha256:9b36df96fe2d984e79488094fcf7eb7f89313d180d0fa1a5899e9e68a8937a69",
         "windows-x64": "sha256:a53b4bf9460138e53ad2f11b0de5c4daa9d5c28e0ecc5f33c3755bf87ea17cc6"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "coverage": {
       "version": "7.18.0",
@@ -90,12 +96,14 @@
         "file": "coverage.txt",
         "digest": "sha256:82166aad6da0ccdfb090f62ffcba69a613d150665f1fb927d0ee2953712bb878",
         "by": "uv 0.12.5"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "docker": {
       "version": "29.10.1",
       "hosts": {},
-      "optional": true
+      "optional": true,
+      "source": "packages/toolroom-bench/records"
     },
     "dotnet": {
       "version": "10.0.401",
@@ -106,7 +114,8 @@
       "on": [
         "windows-x64",
         "windows-arm"
-      ]
+      ],
+      "source": "packages/toolroom-bench/records"
     },
     "dotnet_coverage": {
       "version": "18.11.2",
@@ -114,11 +123,13 @@
       "on": [
         "windows-x64",
         "windows-arm"
-      ]
+      ],
+      "source": "packages/toolroom-bench/records"
     },
     "git": {
       "version": "2.56.1",
-      "hosts": {}
+      "hosts": {},
+      "source": "packages/toolroom-bench/records"
     },
     "git_cliff": {
       "version": "2.14.2",
@@ -129,7 +140,8 @@
         "macos-x64": "sha256:31106252d32a9735c297acbaa27b656c41251333f12c6796adf0a594aafef64c",
         "windows-arm": "sha256:6831133023789d465225a807df9790d0a0d79d2b2d943f01d9cdfa50f75d0e1a",
         "windows-x64": "sha256:37946bff76aaa19803b6470f8c4b59c394534c2ba51e1421079cf1a470e19361"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "mypy": {
       "version": "2.4.1",
@@ -138,7 +150,8 @@
         "file": "mypy.txt",
         "digest": "sha256:4d94c5e3411f6216b456faf5908f961acf4c3991a26a682aecaf3cb0d57d8c71",
         "by": "uv 0.12.5"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "node": {
       "version": "24.21.0",
@@ -149,7 +162,8 @@
         "macos-x64": "sha256:598b3611d024c5e3f84621d340536d25f9d0f0eb7fa1b8138c00b627b9b5d9cf",
         "windows-arm": "sha256:c59a5bd6850cc6a3bb3b66242ad6959729304a149bb8794bfaf4b7273acb95aa",
         "windows-x64": "sha256:80a206543522eefbaa2829ce66c622e3ee4bed9087578480040e3edfc14457e2"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "pyrefly": {
       "version": "1.5.2",
@@ -160,7 +174,8 @@
         "macos-x64": "sha256:fb81b066d22866bec386e72a82b7c4e93332050e968f8ddba054f767d5794f04",
         "windows-arm": "sha256:477a9ea33fb2c11d8a4810daf381296c66c9b4b3cfafe67e69398e25597a525a",
         "windows-x64": "sha256:ba49a10951cb13ac9b485c5a9f8a372b8613bc4a46a3bf349650eca1cf0c5e73"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "pytest": {
       "version": "9.2.0",
@@ -169,7 +184,8 @@
         "file": "pytest.txt",
         "digest": "sha256:2df59e936167b1520a9d6ae020bcff47445bf42920918a698d96a77b2647854f",
         "by": "uv 0.12.5"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "ruff": {
       "version": "0.17.6",
@@ -180,7 +196,8 @@
         "macos-x64": "sha256:b97a2729ff7b56bb3845269c80c94769e2e28a8dd062b121044e6e32d3dc4b87",
         "windows-arm": "sha256:bf58444c7943675b6f472551793fad45b968c56e7b7704f95ecf1e68fe856ed4",
         "windows-x64": "sha256:ccd07c602634ab47e842d1fbcba079667404f246850ddb8a253d5606cd8dc483"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "ty": {
       "version": "1.0.0",
@@ -191,7 +208,8 @@
         "macos-x64": "sha256:bc273d45c6db87c063f99acfaeb49705fc17d35f756ec7a0200ee850ba2a60aa",
         "windows-arm": "sha256:75f750e8a2ab74cd18db2b3549b7375fe3a091ee4ac984c4446aa8968a68784a",
         "windows-x64": "sha256:00ee17cb3ab926f0b6e8d078206b6413b0112f0ed262e70696e8e4ae43238bc5"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "uv": {
       "version": "0.13.12",
@@ -202,7 +220,8 @@
         "macos-x64": "sha256:29b331a9b63a94ba54a5ecc735e02551e92c95040641e192030ba7abe7405822",
         "windows-arm": "sha256:b1f722aa9f1b66aeedc4e8a78e0a1ad6839687c33adcc32fc3df151210e0e138",
         "windows-x64": "sha256:c1cbed5bac4850922f051b49d76bf4eb85f6584d18d9931755e998b2cd77f0f6"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     },
     "zensical": {
       "version": "0.1.5",
@@ -211,7 +230,8 @@
         "file": "zensical.txt",
         "digest": "sha256:39a8658fc3319bc1a55bb9b113262625510f92a0fd75737cb08c50e28188d6c3",
         "by": "uv 0.12.5"
-      }
+      },
+      "source": "packages/toolroom-bench/records"
     }
   }
 }

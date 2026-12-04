@@ -29,6 +29,12 @@ floor = "0.5.1"
 # and served by the site's deploy as static files.
 generators = [{ verb = "toolroom.index.build", outputs = ["docs/tools/"] }]
 
+[release]
+# The checked-in tool records live here beside the publisher that
+# authors them, excluded from the wheel and from release bumps so a
+# records-only commit does not cut a new bench release.
+exclude = ["records"]
+
 [coverage]
 # The coverage high-water mark the gate enforces, just under what the
 # CI union measures; raise it as the suite grows, lower it only

@@ -94,10 +94,8 @@ def _drive_locally(root: Path) -> None:
     assert _END_TABLES in text
     pyproject.write_text(text.replace(_END_TABLES, _LOCAL_SOURCES + _END_TABLES, 1))
     contract = root / "workshop.toml"
-    contract.write_text(
-        contract.read_text()
-        + f'\n[toolroom]\nindex = "{(ROOT / "records").as_posix()}"\n'
-    )
+    records = (ROOT / "packages" / "toolroom-bench" / "records").as_posix()
+    contract.write_text(contract.read_text() + f'\n[toolroom]\nindex = "{records}"\n')
 
 
 def _stranger(destination: Path) -> Path:

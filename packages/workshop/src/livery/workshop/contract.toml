@@ -445,6 +445,10 @@ doc = "how the release train releases the package"
 types = ["str"]
 doc = "the version the package's line continues from, for a package released elsewhere before; 0.0.0 when absent"
 
+[contract.package.release.exclude]
+types = ["strs"]
+doc = "package-relative paths excluded from release version derivation, freshness checks, and changelog generation"
+
 [contract.package.release.prove]
 types = ["strs"]
 values = ["floor", "latest", "head"]

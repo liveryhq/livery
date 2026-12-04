@@ -1491,3 +1491,100 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     cat3 = Catalogue(lazy3, {}, local_store3)
     assert dict(cat3.listed("ruff").hosts["1.0.0"]) == {}
     assert host_attempts == 1 and pauses == [_fetch.BACKOFF]
+
+
+def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_collisions(
+    tmp_path: Path,
+) -> None:
+    """Layering local records over an index merges disjoint tools and refuses collisions."""
+    base_dir = tmp_path / "base"
+    local_dir = tmp_path / "records"
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(RecordDelta(1, "1.0.0", "2026-01-01", {}, surface=_surface()),),
+    ).save(base_dir)
+    Record(
+        "acme",
+        kind="download",
+        hosts=("linux-x64",),
+        layout=Layout(entry_points=("bin/acme",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "2.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://acme.test/acme.tgz", SHA)},
+                surface=_surface(),
+            ),
+        ),
+    ).save(local_dir)
+
+    base = Catalogue.of_records(base_dir, source="https://index.test/tools")
+    local = Catalogue.of_records(local_dir, source="records")
+    layered = Catalogue.layer(base, local)
+
+    assert len(layered.tools) == 2
+    assert set(layered.tools) == {"ruff", "acme"}
+    assert layered.listed("ruff").name == "ruff"
+    assert layered.listed("acme").name == "acme"
+    assert layered.deployment("acme", "2.0.0", "linux-x64").url.endswith("acme.tgz")
+    assert "class Ruff" in layered.stub("ruff", "1.0.0")
+    assert "class Acme" in layered.stub("acme", "2.0.0")
+    assert layered.source_of("ruff") == "https://index.test/tools"
+    assert layered.source_of("acme") == "records"
+    assert layered.source_of("missing") == ""
+
+    lock = resolve_lock(
+        layered,
+        [Requirement("ruff"), Requirement("acme")],
+        hosts=("linux-x64",),
+    )
+    assert lock.tools["ruff"].source == "https://index.test/tools"
+    assert lock.tools["acme"].source == "records"
+    lock_file = tmp_path / "toolroom.lock"
+    lock.save(lock_file)
+    reloaded = Lock.load(lock_file)
+    assert reloaded == lock
+    assert reloaded.tools["ruff"].source == "https://index.test/tools"
+    assert reloaded.tools["acme"].source == "records"
+
+    # A non-string source in a lock file refuses clearly.
+    bad = json.loads(lock_file.read_text(encoding="utf-8"))
+    bad["tools"]["ruff"]["source"] = 42
+    lock_file.write_text(json.dumps(bad), encoding="utf-8")
+    with pytest.raises(LockError, match="`source` is 42, not a string"):
+        Lock.load(lock_file)
+
+    # Explicit source overrides on Catalogue.layer and collision refusal naming both.
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(RecordDelta(1, "9.0.0", "2026-01-01", {}, surface=_surface()),),
+    ).save(local_dir)
+    colliding = Catalogue.of_records(local_dir)
+    with pytest.raises(
+        CatalogueError,
+        match=r"tool catalogue collision for ruff: present in both"
+        r" https://index\.test/tools and records",
+    ):
+        Catalogue.layer(
+            base,
+            colliding,
+            base_source="https://index.test/tools",
+            overlay_source="records",
+        )
+    # Disjoint layering with explicit base_source and overlay_source overrides.
+    Record(
+        "solo",
+        kind="pypi",
+        deltas=(RecordDelta(1, "1.0.0", "2026-01-01", {}, surface=_surface()),),
+    ).save(tmp_path / "solo")
+    overridden = Catalogue.layer(
+        Catalogue.of_records(base_dir),
+        Catalogue.of_records(tmp_path / "solo"),
+        base_source="custom-base",
+        overlay_source="custom-overlay",
+    )
+    assert overridden.source_of("ruff") == "custom-base"
+    assert overridden.source_of("solo") == "custom-overlay"

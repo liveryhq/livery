@@ -300,7 +300,11 @@ def _packaged(
                     )
                 )
     from livery.workshop._identity import package_facts
-    from livery.workshop._templates import _release_baseline, package_injections
+    from livery.workshop._templates import (
+        _release_baseline,
+        _release_exclude,
+        package_injections,
+    )
 
     # Every package takes the base and every extension the workspace
     # lists, so each one's `content/package/` files (the changelog
@@ -315,6 +319,7 @@ def _packaged(
             **package_facts(root, package.directory),
             **injected,
             "release_baseline": _release_baseline(package.directory),
+            "release_exclude": _release_exclude(package.directory),
         }
         for package in packages
     }

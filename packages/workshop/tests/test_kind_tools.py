@@ -275,7 +275,11 @@ def test_a_contract_off_the_shape_refuses_naming_the_key(
     )
     with pytest.raises(Failed, match=r"\[toolroom\] has no key 'hosts'"):
         _tools.supported_hosts(root)
+    from livery.toolroom.store import DEFAULT_INDEX
+
     (root / "workshop.toml").write_text("[workspace]\n")
+    assert _tools.index_source(root) == DEFAULT_INDEX
+    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = ""\n')
     with pytest.raises(Failed, match=r"\[toolroom\] index names no source"):
         _tools.index_source(root)
     (root / "workshop.toml").write_text(
@@ -514,7 +518,11 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0"]' in contract
     lock = json.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
-    assert lock["tools"]["git-cliff"] == {"version": "2.1.0", "hosts": {}}
+    assert lock["tools"]["git-cliff"] == {
+        "version": "2.1.0",
+        "hosts": {},
+        "source": "records",
+    }
 
     # Declared again: the contract stands, and says so.
     _tool_tasks.tools_add("git-cliff>=2.0")
@@ -1162,6 +1170,9 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
         data = Tree.of(entries).encode()
         pointer[record.name] = {"tree": str(store.put(data)), "record": "x"}
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
+    import shutil
+
+    shutil.rmtree(root / "records", ignore_errors=True)
     (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = "index"\n')
     monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
     assert _tools.write_lock(root) == _tools.write_lock(root)
@@ -1183,14 +1194,20 @@ def test_a_workspace_with_no_lock_is_told_what_to_declare_and_run(
     root.mkdir()
     (root / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
     told = _tools.store_cannot_supply(root)
-    # What is missing, in the tools' own names.
+    # What is missing, in the tools' own names; the published index is the
+    # default so no index line is needed.
     assert "are not locked" in told
     for name in ("uv", "pytest"):
         assert name in told
-    # The declaration, then the two verbs, in the order a reader runs them.
-    assert "[toolroom]" in told and "index =" in told
+    assert "index =" not in told
     assert told.index("toolroom.lock") < told.index("sync")
-    # A contract that already names a catalogue is told only what is left.
+    # An explicit empty index still tells the reader to fix it.
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["python"]\n\n[toolroom]\nindex = ""\n'
+    )
+    broken = _tools.store_cannot_supply(root)
+    assert "[toolroom]" in broken and "index =" in broken
+    # A contract that names a catalogue is told only what is left.
     (root / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nindex = "https://example.test/index"\n'
     )

@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -59,6 +59,12 @@ POINTER_SCHEMA = 1
 
 BUILD_FILE = "build.json"
 """The build's record beside the pointer: what it fingerprinted, so a gate can ask."""
+
+DEFAULT_INDEX = "https://livery.willem.net/tools"
+"""Published tool index used by default when ``[toolroom] index`` is absent."""
+
+LOCAL_RECORDS = "records"
+"""The repository-local records directory layered over the index when present."""
 
 
 class CatalogueError(ValueError):
@@ -108,6 +114,57 @@ class Catalogue:
     )
     _store: ObjectStore | None = field(default=None, repr=False, compare=False)
     _records: dict[str, Record] = field(default_factory=dict, repr=False, compare=False)
+    _source: str = field(default="", repr=False, compare=False)
+    _delegates: Mapping[str, Catalogue] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+
+    def source_of(self, name: str) -> str:
+        """The portable catalogue source *name* came from, or empty when unnamed."""
+        owner = self._delegates.get(name)
+        if owner is not None:
+            return owner.source_of(name)
+        return self._source if name in self.tools else ""
+
+    def with_source(self, source: str) -> Catalogue:
+        """This catalogue tagged with portable source label *source*."""
+        return replace(self, _source=source)
+
+    @classmethod
+    def layer(
+        cls,
+        base: Catalogue,
+        overlay: Catalogue,
+        *,
+        base_source: str = "",
+        overlay_source: str = "",
+    ) -> Catalogue:
+        """Layer *overlay* (local records) over *base* (the published index).
+
+        A tool present in both catalogues refuses naming the colliding
+        tools and both sources, so a local record cannot silently shadow
+        a public tool and cause two checkouts to lock differently.
+        """
+        overlap = sorted(set(base.tools) & set(overlay.tools))
+        if overlap:
+            left = base_source or base._source or "the base catalogue"
+            right = overlay_source or overlay._source or "the local records"
+            names = ", ".join(overlap)
+            raise CatalogueError(
+                f"tool catalogue collision for {names}: present in both"
+                f" {left} and {right}"
+            )
+        base_cat = replace(base, _source=base_source) if base_source else base
+        overlay_cat = (
+            replace(overlay, _source=overlay_source) if overlay_source else overlay
+        )
+        delegates: dict[str, Catalogue] = {
+            **dict.fromkeys(base_cat.tools, base_cat),
+            **dict.fromkeys(overlay_cat.tools, overlay_cat),
+        }
+        return cls(
+            _LayeredTools(base_cat.tools, overlay_cat.tools), _delegates=delegates
+        )
 
     def listed(self, name: str) -> Listed:
         """The listing of *name*.
@@ -132,6 +189,9 @@ class Catalogue:
             CatalogueError: when the version has no such host, or the
                 blob cannot be read.
         """
+        owner = self._delegates.get(name)
+        if owner is not None:
+            return owner.deployment(name, version, host)
         listed = self.listed(name)
         digest = listed.hosts.get(version, {}).get(host)
         if digest is None:
@@ -178,6 +238,9 @@ class Catalogue:
             CatalogueError: when the version was never read, or its
                 blobs cannot be read.
         """
+        owner = self._delegates.get(name)
+        if owner is not None:
+            return owner.stub(name, version)
         self.listed(name)
         record = self._records.get(name)
         if record is not None:
@@ -207,7 +270,7 @@ class Catalogue:
         return cls.of_index(source, home=home, offline=offline)
 
     @classmethod
-    def of_records(cls, directory: Path) -> Catalogue:
+    def of_records(cls, directory: Path, *, source: str = "") -> Catalogue:
         """The catalogue of the records under *directory*, the authoring site's.
 
         Raises:
@@ -237,10 +300,12 @@ class Catalogue:
                 min_version=record.min_version,
                 runtime=record.runtime,
             )
-        return cls(tools, deployments, None, records)
+        return cls(tools, deployments, None, records, _source=source)
 
     @classmethod
-    def of_index(cls, source: str, *, home: Home, offline: bool = False) -> Catalogue:
+    def of_index(
+        cls, source: str, *, home: Home, offline: bool = False, label: str = ""
+    ) -> Catalogue:
         """The catalogue of the index at *source*, a directory or an HTTP base URL.
 
         The pointer is read from the source; a tool's tree is fetched
@@ -258,6 +323,7 @@ class Catalogue:
         tier = _source_of(source)
         skips: list[str] = []
         store = home.open_store(sources=(tier,), offline=offline, progress=skips.append)
+        portable = label or (source if "://" in source else "")
         return cls(
             _LazyTools(
                 store,
@@ -268,7 +334,30 @@ class Catalogue:
             ),
             {},
             store,
+            _source=portable,
         )
+
+
+class _LayeredTools(Mapping[str, Listed]):
+    """Read-only union of two disjoint tool mappings, preserving lazy lookup."""
+
+    def __init__(
+        self, base: Mapping[str, Listed], overlay: Mapping[str, Listed]
+    ) -> None:
+        self._base = base
+        self._overlay = overlay
+
+    def __getitem__(self, name: str) -> Listed:
+        if name in self._overlay:
+            return self._overlay[name]
+        return self._base[name]
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._base
+        yield from self._overlay
+
+    def __len__(self) -> int:
+        return len(self._base) + len(self._overlay)
 
 
 class _LazyTools(Mapping[str, Listed]):
@@ -525,18 +614,22 @@ def is_records(source: str) -> bool:
 def index_source(table: Mapping[str, object], root: Path) -> str:
     """Where a workspace reads its catalogue, as its ``[toolroom] index`` names it.
 
-    A URL is the published index; a path, relative to *root*, is a
-    directory holding an index or the records that build one.
+    Defaults to `DEFAULT_INDEX` (the published tool index) when
+    ``[toolroom] index`` is omitted. A URL is read as an index; a path,
+    relative to *root*, is a directory holding an index or the records
+    that build one.
 
     Raises:
-        CatalogueError: when the table names no source.
+        CatalogueError: when ``index`` is present but not a non-empty string.
     """
-    declared = table.get("index")
+    if "index" not in table:
+        return DEFAULT_INDEX
+    declared = table["index"]
     if not isinstance(declared, str) or not declared:
         raise CatalogueError(
             "workshop.toml: [toolroom] index names no source; set it to the"
-            " published index's URL, or to a directory holding an index or the"
-            " records"
+            " published index's URL, a directory holding an index or records,"
+            " or omit it to use the published index"
         )
     if "://" in declared:
         return declared

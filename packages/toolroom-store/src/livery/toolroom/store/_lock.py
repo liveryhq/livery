@@ -198,6 +198,9 @@ class Locked:
             checkout and CI agree on which tools may vary.
         optional: Whether every site that requires the tool marks it
             optional, so a host it is not locked on lacks it by design.
+        source: Portable label of the catalogue that supplied the tool
+            (such as the published index URL or ``records`` for a
+            repository-local record); empty when unnamed.
     """
 
     version: str
@@ -206,6 +209,7 @@ class Locked:
     on: tuple[str, ...] = ()
     allow_host: bool = False
     optional: bool = False
+    source: str = ""
 
     def applies(self, host: str) -> bool:
         """Whether the tool is locked for *host*."""
@@ -225,6 +229,8 @@ class Locked:
             out["allow-host"] = True
         if self.optional:
             out["optional"] = True
+        if self.source:
+            out["source"] = self.source
         return out
 
 
@@ -322,8 +328,17 @@ class Lock:
                 raise LockError(
                     f"{path}: {name}: `optional` is {optional!r}, not true or false"
                 )
+            source = entry.get("source", "")
+            if not isinstance(source, str):
+                raise LockError(f"{path}: {name}: `source` is {source!r}, not a string")
             locked[str(name)] = Locked(
-                entry["version"], digests, graph, tuple(scope), allowed, optional
+                entry["version"],
+                digests,
+                graph,
+                tuple(scope),
+                allowed,
+                optional,
+                source,
             )
         return cls(tuple(hosts), locked)
 
@@ -428,6 +443,7 @@ def resolve_lock(
             _locked(listed, version, on, scope),
             allow_host=name in allowed,
             optional=not required,
+            source=catalogue.source_of(name),
         )
     return Lock(locked_hosts, tools, tuple(notes))
 

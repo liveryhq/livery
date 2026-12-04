@@ -63,11 +63,11 @@ from livery.toolroom.tools import version_tuple as _version_tuple
 
 tasks: Group = Group("toolroom", help="Keep the tool records honest")
 
-# The records live at the repository root, `records/<tool>/`, the
-# authoring site the store reads. The bench writes them from a checkout
-# and never from an installed copy, so the directory is resolved per
-# call from the run's project root; a test points it elsewhere by
-# setting `_RECORDS`.
+# The records live under the publisher package (`packages/toolroom-bench/records/`),
+# or in a consumer workspace's own `records/`. The bench writes them from
+# a checkout and never from an installed copy, so the directory is
+# resolved per call from the run's project root; a test points it
+# elsewhere by setting `_RECORDS`.
 _RECORDS: Path | None = None
 
 
@@ -75,9 +75,12 @@ def _records_dir() -> Path:
     if _RECORDS is not None:
         return _RECORDS
     root = project_root()
-    return (
-        root if root is not None else Path(__file__).resolve().parents[6]
-    ) / "records"
+    if root is not None:
+        owned = root / "packages" / "toolroom-bench" / "records"
+        if owned.is_dir():
+            return owned
+        return root / "records"
+    return Path(__file__).resolve().parents[4] / "records"
 
 
 class _Ambiguous(Exception):
@@ -2962,11 +2965,13 @@ def index_build(
     Declared as a docs generator, so the site's build writes the index
     under `docs/tools` and the site's deploy serves it at `tools/`.
     """
-    target = (
-        Path(into).expanduser().resolve()
-        if into
-        else _records_dir().parent / "docs" / "tools"
-    )
+    if into:
+        target = Path(into).expanduser().resolve()
+    elif _RECORDS is not None:
+        target = _RECORDS.parent / "docs" / "tools"
+    else:
+        workspace = project_root() or Path(__file__).resolve().parents[6]
+        target = workspace / "docs" / "tools"
     built = _index.build(_records_dir(), target, from_genesis=from_genesis)
     for name in built.rebuilt:
         print(f"built {name} {built.tools[name]}")
