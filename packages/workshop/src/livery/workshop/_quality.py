@@ -649,8 +649,6 @@ def run_phase_over(
     Inside CI the leg's label names the shard the run is, as `check`
     reads it without the flag.
     """
-    import os
-
     from livery.workshop import _proved
 
     names = tuple(
@@ -660,18 +658,11 @@ def run_phase_over(
     )
     if not names:
         return
-    previous = os.environ.get(_proved.NO_SELECT_VARIABLE)
-    os.environ[_proved.NO_SELECT_VARIABLE] = "1"
-    try:
+    with _proved.without_item_selection():
         walk(
             _context(subset=packages, shard=_current_shard(), tests=tests),
             only=frozenset(names),
         )
-    finally:
-        if previous is None:
-            os.environ.pop(_proved.NO_SELECT_VARIABLE, None)
-        else:
-            os.environ[_proved.NO_SELECT_VARIABLE] = previous
 
 
 def fix_files(paths: tuple[str, ...], *, safe: bool = True) -> None:

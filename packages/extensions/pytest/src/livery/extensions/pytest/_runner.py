@@ -37,7 +37,6 @@ from livery.extensions.pytest._observer import (
     ensure_pth,
 )
 from livery.workshop import (
-    NO_SELECT_VARIABLE,
     POINT_VARIABLE,
     SPEED_FILE_VARIABLE,
     ItemReadSet,
@@ -49,6 +48,7 @@ from livery.workshop import (
     ci_run,
     detect_item_escapes,
     discover_packages,
+    item_selection_disabled,
     read_durations,
     record_escapes,
     record_item_observations,
@@ -956,9 +956,7 @@ def ci_item_runner(
         env.get(POINT_VARIABLE, os.environ.get(POINT_VARIABLE, "")) == "nightly"
         or "--workshop-point=nightly" in pytest_args
     )
-    no_select = bool(
-        env.get(NO_SELECT_VARIABLE, os.environ.get(NO_SELECT_VARIABLE, ""))
-    )
+    no_select = item_selection_disabled(env)
     changed_items = _changed_test_items(root, items, run)
     if changed_items:
         print(

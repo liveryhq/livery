@@ -261,6 +261,9 @@ if TYPE_CHECKING:
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
+        item_selection_disabled as item_selection_disabled,
+    )
+    from livery.workshop._proved import (
         proved_parts_prefixes as proved_parts_prefixes,
     )
     from livery.workshop._proved import proved_parts_series as proved_parts_series
@@ -422,6 +425,7 @@ __all__ = [
     "holds_runtime_language",
     "is_example",
     "item_read_set_matches",
+    "item_selection_disabled",
     "leave_leg_file",
     "leave_section",
     "leave_shard",
@@ -537,6 +541,7 @@ _EXPORTS: dict[str, str] = {
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
     "item_read_set_matches": "livery.workshop._proved",
+    "item_selection_disabled": "livery.workshop._proved",
     "proved_parts_prefixes": "livery.workshop._proved",
     "proved_parts_series": "livery.workshop._proved",
     "proved_unit_key": "livery.workshop._proved",

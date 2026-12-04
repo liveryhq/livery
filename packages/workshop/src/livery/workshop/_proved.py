@@ -22,12 +22,14 @@ instead of clobbering one another.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import platform as _platform
 import sys
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1710,6 +1712,31 @@ RAN_ITEMS_FILE = ".workshop/ran-items.json"
 #: Environment variable that disables live per-item selection for a forced
 #: measurement pass (for example a coverage top-up over missing parts).
 NO_SELECT_VARIABLE = "WORKSHOP_PROVED_NO_SELECT"
+
+_NO_SELECT_LOCK = threading.Lock()
+_NO_SELECT_DEPTH = 0
+
+
+@contextlib.contextmanager
+def without_item_selection() -> Generator[None]:
+    """Temporarily disable live per-item selection in this process."""
+    global _NO_SELECT_DEPTH
+    with _NO_SELECT_LOCK:
+        _NO_SELECT_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _NO_SELECT_LOCK:
+            _NO_SELECT_DEPTH -= 1
+
+
+def item_selection_disabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether live per-item selection is disabled by context or environment."""
+    with _NO_SELECT_LOCK:
+        if _NO_SELECT_DEPTH > 0:
+            return True
+    source = os.environ if env is None else env
+    return bool(source.get(NO_SELECT_VARIABLE, os.environ.get(NO_SELECT_VARIABLE, "")))
 
 
 @dataclass(frozen=True)
