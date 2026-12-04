@@ -284,6 +284,17 @@ def test_a_platform_whose_shard_is_red_or_narrowed_is_not_read_for_that_row() ->
     assert (reading.seen, reading.rows) == (1, 1)
 
 
+def test_item_narrowed_full_leg_is_excluded_from_balance_readings() -> None:
+    narrowed = _job(scope="full", packages={"workshop": 100_000.0})
+    narrowed["scope"]["narrowed"] = True
+    rows = [
+        _row(100, {"check (ubuntu-latest, 3.14)": _job(scope="full")}),
+        _row(101, {"check (ubuntu-latest, 3.14)": narrowed}),
+    ]
+    (reading,) = _balance.readings(rows)
+    assert (reading.seen, reading.rows) == (1, 1)
+
+
 # --- the prediction -----------------------------------------------------------
 
 

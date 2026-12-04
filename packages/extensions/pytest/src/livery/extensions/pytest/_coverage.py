@@ -55,6 +55,11 @@ FORMAT = 3
 DATA_FILE = ".coverage"
 CONFIG_FILE = ".coveragerc"
 
+#: Workspace-relative directory holding per-item coverage.py parallel data
+#: files so each test item reduces its own arcs (including import-time and
+#: child-process arcs) in isolation from every other test item.
+ITEM_COVERAGE_ROOT = ".workshop/coverage/items"
+
 #: The variable that arms the meter in every python the tests start.
 METER = "COVERAGE_PROCESS_START"
 
@@ -63,6 +68,26 @@ WAIVED = "waived"
 
 #: The unit of the data a run left: the whole of it.
 LEFT_UNIT = "."
+
+
+def item_coverage_dir(root: Path, item: str) -> Path:
+    """The isolated directory holding coverage.py parallel data files for *item*."""
+    return root / ITEM_COVERAGE_ROOT / re.sub(r"[^A-Za-z0-9_-]", "-", item)
+
+
+def _load_coverage_data(paths: Sequence[Path]) -> CoverageData:
+    """Combine parallel coverage.py data *paths* into one in-memory `CoverageData`."""
+    from coverage import CoverageData
+
+    combined = CoverageData(no_disk=True)
+    for path in paths:
+        piece = CoverageData(basename=str(path))
+        try:
+            piece.read()
+            combined.update(piece)
+        finally:
+            piece.close(force=True)
+    return combined
 
 
 def measurers(root: Path) -> dict[str, Arcs]:
@@ -100,30 +125,47 @@ class Arcs:
         """
         from coverage import CoverageData
 
-        found = sorted(root.glob(f"{DATA_FILE}.*"))
-        if not found:
+        flat = sorted(root.glob(f"{DATA_FILE}.*"))
+        items_root = root / ITEM_COVERAGE_ROOT
+        item_all = (
+            sorted(items_root.glob(f"*/{DATA_FILE}.*")) if items_root.is_dir() else []
+        )
+        if not flat and not item_all:
             raise ValueError(
                 f"the leg left no coverage.py data ({DATA_FILE}.*) at {root}:"
                 f" inside CI the test runner arms {METER} in pytest's environment,"
                 " so the tests and every process they start are metered; a leg"
                 " that ran its suites and left no data ran no metered pytest"
             )
-        combined = CoverageData(no_disk=True)
         reducer = _Reducer(root)
         parts: list[dict[str, Any]] = []
+        shared: CoverageData | None = None
+        shared_named = False
         try:
-            for path in found:
-                piece = CoverageData(basename=str(path))
-                try:
-                    piece.read()
-                    combined.update(piece)
-                finally:
-                    piece.close(force=True)
-            named = bool(set(combined.measured_contexts()) - {""})
             for index, unit in enumerate(units):
-                name, files, reached = _unit_arcs(
-                    combined, root, unit, index, contexts=named
+                raw_name = unit.get("unit")
+                per_item = (
+                    sorted(item_coverage_dir(root, raw_name).glob(f"{DATA_FILE}.*"))
+                    if isinstance(raw_name, str) and raw_name and items_root.is_dir()
+                    else []
                 )
+                if per_item:
+                    source = _load_coverage_data(per_item)
+                    try:
+                        named = bool(set(source.measured_contexts()) - {""})
+                        name, files, reached = _unit_arcs(
+                            source, root, unit, index, contexts=named
+                        )
+                    finally:
+                        source.close(force=True)
+                else:
+                    if shared is None:
+                        shared = _load_coverage_data((*flat, *item_all))
+                        shared_named = bool(set(shared.measured_contexts()) - {""})
+                    named = shared_named
+                    name, files, reached = _unit_arcs(
+                        shared, root, unit, index, contexts=named
+                    )
                 data = CoverageData(no_disk=True)
                 try:
                     data.add_arcs(files)
@@ -138,7 +180,8 @@ class Arcs:
                 finally:
                     data.close(force=True)
         finally:
-            combined.close(force=True)
+            if shared is not None:
+                shared.close(force=True)
         return parts
 
     def left(self, root: Path) -> list[dict[str, Any]]:

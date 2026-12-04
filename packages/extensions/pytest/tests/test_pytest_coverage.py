@@ -631,3 +631,58 @@ def _posix(name: str) -> str:
 def _keyed_posix(files: dict[str, Any]) -> dict[str, Any]:
     """A JSON report's files keyed by their names with forward slashes."""
     return {_posix(name): held for name, held in files.items()}
+
+
+def test_leg_isolates_per_item_coverage_directories(tmp_path: Path) -> None:
+    """Per-item data dirs isolate each item's arcs (including empty-context arcs)."""
+    from coverage import CoverageData
+
+    pkg = tmp_path / "packages" / "demo"
+    (pkg / "src" / "demo").mkdir(parents=True)
+    source = pkg / "src" / "demo" / "mod.py"
+    source.write_text(
+        "def pick(flag: bool) -> int:\n    if flag:\n        return 1\n    return 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".coveragerc").write_text(
+        "[run]\nbranch = true\nrelative_files = true\n", encoding="utf-8"
+    )
+    item_a = "packages/demo/tests/test_a.py"
+    item_b = "packages/demo/tests/test_b.py"
+    for item, arcs in (
+        (item_a, [(-1, 1), (1, 2), (2, 3), (3, -1)]),
+        (item_b, [(-1, 1), (1, 2), (2, 4), (4, -1)]),
+    ):
+        cov_dir = _coverage.item_coverage_dir(tmp_path, item)
+        cov_dir.mkdir(parents=True, exist_ok=True)
+        data = CoverageData(basename=str(cov_dir / ".coverage.1"))
+        # Record under the empty context ("") to prove cross-item empty-context
+        # isolation: a shared combined CoverageData would leak A's arcs into B.
+        data.set_context("")
+        data.add_arcs({str(source): arcs})
+        data.write()
+        data.close(force=True)
+
+    parts = _coverage.Arcs().leg(
+        tmp_path,
+        [
+            {"unit": item_a, "tests": f"{item_a}::", "within": ["packages/demo/"]},
+            {"unit": item_b, "tests": f"{item_b}::", "within": ["packages/demo/"]},
+        ],
+    )
+    by_unit = {p["unit"]: p["files"]["packages/demo/src/demo/mod.py"] for p in parts}
+    assert by_unit[item_a]["hits"] == "1-3"
+    assert by_unit[item_b]["hits"] == "1-2,4"
+
+    # A package-level unit (with no dedicated item dir) still combines all item dirs.
+    (pkg_part,) = _coverage.Arcs().leg(
+        tmp_path,
+        [
+            {
+                "unit": "packages/demo",
+                "tests": "packages/demo/tests/",
+                "within": ["packages/demo/"],
+            }
+        ],
+    )
+    assert pkg_part["files"]["packages/demo/src/demo/mod.py"]["hits"] == "1-4"

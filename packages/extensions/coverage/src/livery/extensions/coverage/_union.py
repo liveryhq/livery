@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from livery import git
-from livery.extensions.coverage._leg import MEASURED, suites_that_ran, units_of
+from livery.extensions.coverage._leg import (
+    MEASURED,
+    expand_units,
+    suites_that_ran,
+    units_of,
+)
 from livery.footman import fail
 
 if TYPE_CHECKING:
@@ -148,8 +153,10 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             " ([ci] pull-request-runners); every suite carried from the records"
         )
         legs.append(Leg(label, label, ABSENT, (), {}))
-    units = units_of(root, packages)
-    keys = unit_keys(root, packages, units)
+    units = expand_units(root, units_of(root, packages))
+    pkg_units = [cu.owner for cu in units if not cu.item]
+    keys = unit_keys(root, packages, pkg_units) if pkg_units else {}
+    valid_paths = {cu.path for cu in units}
     bases, target = _record_bases(root, run)
     # Every unit the union merges, with where its parts came from.
     merged: list[tuple[Unit, str]] = []
@@ -182,8 +189,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             pass
         elif leg.scope in ("full", "affected", MEASURED):
             ran_scope = LegScope(leg.scope, leg.packages)
-            expected = suites_that_ran(ran_scope, root, packages)
-            missing = [unit.path for unit in expected if unit.path not in leg.units]
+            expected = expand_units(root, suites_that_ran(ran_scope, root, packages))
+            missing = [
+                unit.path
+                for unit in expected
+                if unit.path not in leg.units
+                and not (unit.item and unit.path in leg.item_keys)
+            ]
             if missing:
                 fail(
                     f"leg {leg.label} ran {leg.scope!r} and its ref lacks"
@@ -204,13 +216,20 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         pending = [unit for unit in units if unit.path not in leg.units]
         held: dict[str, Record] = {}
         carried: dict[str, tuple[str, Unit]] = {}
+        legacy_carried: set[str] = set()
         for suite in pending:
-            key = keys[suite.path]
+            key = leg.item_keys.get(suite.path, "") if suite.item else keys[suite.path]
+            if suite.item and not key and leg.scope != ABSENT:
+                fail(
+                    f"leg {leg.label}: no proved item key for {suite.path}; a leg"
+                    " skips a test item only when its proved row and coverage"
+                    " part exist at that key"
+                )
             states: list[str] = []
             kept = ""
             for base in bases:
                 record = _read_record(root, held, base, leg.label)
-                row = record.at(suite.path, key)
+                row = record.at(suite.path, key) if key else None
                 current = record.units.get(suite.path)
                 if row is not None:
                     carried[suite.path] = (base, row)
@@ -236,6 +255,33 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 )
             else:
                 if leg.scope == ABSENT:
+                    if suite.item and suite.owner.path not in legacy_carried:
+                        legacy_hit = next(
+                            (
+                                (base, held[base].units[suite.owner.path])
+                                for base in bases
+                                if suite.owner.path in held[base].units
+                            ),
+                            None,
+                        )
+                        if legacy_hit is not None:
+                            legacy_base, legacy_row = legacy_hit
+                            legacy_carried.add(suite.owner.path)
+                            merged.append(
+                                (
+                                    legacy_row,
+                                    f"{legacy_base}'s record on {leg.label},"
+                                    f" {suite.owner.path}",
+                                )
+                            )
+                            reused += 1
+                            print(
+                                f"  coverage: {suite.owner.path} on {leg.label}:"
+                                f" reused legacy package row from run"
+                                f" {legacy_row.run} ({len(legacy_row.files)} files),"
+                                f" {legacy_base}'s record"
+                            )
+                            continue
                     # The leg did not run and no record of any base has
                     # ever measured this suite on its platform: a package
                     # born on this branch. Nothing stands in, the legs that
@@ -317,7 +363,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     # appends every test the run's rows of the unit name on any leg.
     named = run_contexts([rows for *_, rows in puts])
     for label, fresh, carried, own, like, rows in puts:
-        stale = own.stale(keys)
+        stale = own.stale(valid_paths)
         # A stale row a new row replaces by name (a row of an older
         # shape, say) is replaced, not removed: only the rest go.
         removed = [name for name in stale if name not in {row_name(p) for p in rows}]

@@ -1683,11 +1683,101 @@ class ItemSelection:
         skipped: Repository-relative test items proved by existing rows.
         reasons: Per-item explanation (``"proved"`` for skipped items, or the
             first mismatch / refusal reason for selected items).
+        fingerprints: Matched proved row fingerprint for each skipped item.
     """
 
     selected: tuple[str, ...]
     skipped: tuple[str, ...]
     reasons: Mapping[str, str]
+    fingerprints: Mapping[str, str] = field(default_factory=dict)
+
+
+#: Workspace-relative record of which test items actually ran or were skipped
+#: via per-item selection during this check leg, cleared at the start of every
+#: gate run and read by extensions and metrics after the gate finishes.
+RAN_ITEMS_FILE = ".workshop/ran-items.json"
+
+#: Environment variable that disables live per-item selection for a forced
+#: measurement pass (for example a coverage top-up over missing parts).
+NO_SELECT_VARIABLE = "WORKSHOP_PROVED_NO_SELECT"
+
+
+@dataclass(frozen=True)
+class RanItems:
+    """What per-item test execution ran and skipped during one check leg.
+
+    Attributes:
+        ran: Executed test item path to its recorded read-set fingerprint
+            (empty string when the item collected no tests).
+        skipped: Live-skipped (or carried) test item path to its matched
+            proved read-set fingerprint.
+        narrowed: Whether live per-item selection skipped at least one test
+            item during the gate run.
+    """
+
+    ran: Mapping[str, str] = field(default_factory=dict)
+    skipped: Mapping[str, str] = field(default_factory=dict)
+    narrowed: bool = False
+
+
+def clear_ran_items(root: Path) -> None:
+    """Remove any prior check leg's per-item execution record under *root*."""
+    (root / RAN_ITEMS_FILE).unlink(missing_ok=True)
+
+
+def read_ran_items(root: Path) -> RanItems:
+    """Read the per-item execution record under *root*; empty when absent."""
+    path = root / RAN_ITEMS_FILE
+    if not path.is_file():
+        return RanItems()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return RanItems()
+    if not isinstance(raw, Mapping):
+        return RanItems()
+    raw_ran = raw.get("ran")
+    raw_skipped = raw.get("skipped")
+    ran = (
+        {str(k): str(v) for k, v in raw_ran.items()}
+        if isinstance(raw_ran, Mapping)
+        else {}
+    )
+    skipped = (
+        {str(k): str(v) for k, v in raw_skipped.items()}
+        if isinstance(raw_skipped, Mapping)
+        else {}
+    )
+    return RanItems(ran=ran, skipped=skipped, narrowed=bool(raw.get("narrowed", False)))
+
+
+def record_ran_items(
+    root: Path,
+    *,
+    ran: Mapping[str, str] | None = None,
+    skipped: Mapping[str, str] | None = None,
+    narrowed: bool = False,
+) -> None:
+    """Merge *ran*, *skipped*, and *narrowed* into *root*'s ran-items file.
+
+    Items that execute supersede any earlier skipped entry for the same item
+    (for example when a top-up pass runs an item that the gate skipped).
+    """
+    existing = read_ran_items(root)
+    merged_ran = {**existing.ran, **(dict(ran) if ran else {})}
+    merged_skipped = {
+        k: v
+        for k, v in {**existing.skipped, **(dict(skipped) if skipped else {})}.items()
+        if k not in merged_ran
+    }
+    payload = {
+        "ran": dict(sorted(merged_ran.items())),
+        "skipped": dict(sorted(merged_skipped.items())),
+        "narrowed": existing.narrowed or narrowed,
+    }
+    target = root / RAN_ITEMS_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
 
 
 def lookup_proved_item_rows(
@@ -1697,6 +1787,7 @@ def lookup_proved_item_rows(
     run: RunContext | None,
     platform: Platform,
     store: git.StateStore | None = None,
+    bases: Sequence[str] | None = None,
 ) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
     """Load candidate proved rows and decoded read-set blobs for *target_units*.
 
@@ -1750,12 +1841,18 @@ def lookup_proved_item_rows(
         return ""
 
     if run is not None:
-        base = leg_base(run)
         leg = leg_key(run)
         targets: list[tuple[str, str]] = []
-        if base != MAIN:
-            targets.append((base, leg))
-        targets.append((MAIN, leg))
+        if bases is not None:
+            for base_name in bases:
+                slug_base = MAIN if base_name == MAIN else git.slug(base_name)
+                if (slug_base, leg) not in targets:
+                    targets.append((slug_base, leg))
+        else:
+            base = leg_base(run)
+            if base != MAIN:
+                targets.append((base, leg))
+            targets.append((MAIN, leg))
         prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
         with git.remote_snapshot(target_store, fetch=prefixes):
             for b, lg in targets:
@@ -1775,7 +1872,7 @@ def lookup_proved_item_rows(
     return grouped, ""
 
 
-def is_item_proved(
+def _check_item_proved(
     candidates: Sequence[tuple[UnitRow, Mapping[str, ItemReadSet]]],
     root: Path,
     platform: Platform,
@@ -1785,16 +1882,10 @@ def is_item_proved(
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
-) -> tuple[bool, str]:
-    """Whether *candidates* prove a test item on *root* and *platform*.
-
-    Refuses absence, platform mismatch, flaky fingerprints (both green and
-    red observed across refs), missing or unrecorded read-sets, non-green
-    verdicts, and any changed file, created absent path, modified listed
-    directory, or moved third-party distribution.
-    """
+) -> tuple[bool, str, str]:
+    """Check *candidates* for a test item; returns ``(proved, reason, fingerprint)``."""
     if not candidates:
-        return False, "no row"
+        return False, "no row", ""
     matched_entries: list[tuple[ReadSetEntry, ItemReadSet | None]] = []
     for row, read_sets in candidates:
         for entry in row.entries:
@@ -1802,7 +1893,7 @@ def is_item_proved(
                 rs = read_sets.get(entry.read_set) if entry.read_set else None
                 matched_entries.append((entry, rs))
     if not matched_entries:
-        return False, "platform differs"
+        return False, "platform differs", ""
 
     by_fp: dict[str, list[tuple[ReadSetEntry, ItemReadSet | None]]] = {}
     for entry, rs in matched_entries:
@@ -1817,9 +1908,9 @@ def is_item_proved(
     d_cache = {} if dir_cache is None else dir_cache
     first_reason = ""
     saw_green = False
-    matched_green = False
+    matched_green_fp = ""
     matched_red = False
-    for _fp, group in ordered_fps:
+    for fp, group in ordered_fps:
         counts = {
             v: sum(entry.counts.get(v, 0) for entry, _ in group) for v in VERDICTS
         }
@@ -1869,18 +1960,50 @@ def is_item_proved(
             check_missing_dists=check_missing_dists,
         )
         if ok:
-            matched_green = True
+            if not matched_green_fp:
+                matched_green_fp = fp
         else:
             first_reason = first_reason or mismatch
 
-    if matched_green and matched_red:
-        return False, "flaky"
-    if matched_green:
-        return True, "proved"
+    if matched_green_fp and matched_red:
+        return False, "flaky", ""
+    if matched_green_fp:
+        return True, "proved", matched_green_fp
     if not saw_green:
         latest = max((entry for entry, _ in matched_entries), key=lambda e: e.when)
-        return False, f"verdict is {latest.verdict}"
-    return False, first_reason or "changed"
+        return False, f"verdict is {latest.verdict}", ""
+    return False, first_reason or "changed", ""
+
+
+def is_item_proved(
+    candidates: Sequence[tuple[UnitRow, Mapping[str, ItemReadSet]]],
+    root: Path,
+    platform: Platform,
+    *,
+    exact_image: bool,
+    file_cache: dict[str, str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+    check_missing_dists: bool = True,
+) -> tuple[bool, str]:
+    """Whether *candidates* prove a test item on *root* and *platform*.
+
+    Refuses absence, platform mismatch, flaky fingerprints (both green and
+    red observed across refs), missing or unrecorded read-sets, non-green
+    verdicts, and any changed file, created absent path, modified listed
+    directory, or moved third-party distribution.
+    """
+    proved, reason, _fp = _check_item_proved(
+        candidates,
+        root,
+        platform,
+        exact_image=exact_image,
+        file_cache=file_cache,
+        dir_cache=dir_cache,
+        installed_dists=installed_dists,
+        check_missing_dists=check_missing_dists,
+    )
+    return proved, reason
 
 
 def shadow_select_items(
@@ -1893,6 +2016,7 @@ def shadow_select_items(
     exact_image: bool | None = None,
     platform: Platform | None = None,
     check_missing_dists: bool = True,
+    bases: Sequence[str] | None = None,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -1920,6 +2044,7 @@ def shadow_select_items(
         run=active_run,
         platform=plat,
         store=store,
+        bases=bases,
     )
     if why:
         return (
@@ -1936,8 +2061,9 @@ def shadow_select_items(
     selected: list[str] = []
     skipped: list[str] = []
     reasons: dict[str, str] = {}
+    fingerprints: dict[str, str] = {}
     for item in normalized:
-        proved, reason = is_item_proved(
+        proved, reason, fp = _check_item_proved(
             rows_by_unit.get(unit_id(step, item), ()),
             root,
             plat,
@@ -1950,6 +2076,7 @@ def shadow_select_items(
         reasons[item] = reason
         if proved:
             skipped.append(item)
+            fingerprints[item] = fp
         else:
             selected.append(item)
     return (
@@ -1957,6 +2084,7 @@ def shadow_select_items(
             selected=tuple(selected),
             skipped=tuple(skipped),
             reasons=reasons,
+            fingerprints=fingerprints,
         ),
         "",
     )

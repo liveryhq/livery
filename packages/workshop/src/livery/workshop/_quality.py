@@ -630,7 +630,12 @@ def run_steps(
     walk(context, only=only, inputs=VERB_INPUTS)
 
 
-def run_phase_over(phase: str, packages: tuple[Package, ...]) -> None:
+def run_phase_over(
+    phase: str,
+    packages: tuple[Package, ...],
+    *,
+    tests: Mapping[str, tuple[str, ...]] | None = None,
+) -> None:
     """Run the steps of *phase* over *packages* whole; nothing recorded as proved.
 
     The gate's walk ([livery.workshop._quality.walk][]) narrowed to the
@@ -638,10 +643,16 @@ def run_phase_over(phase: str, packages: tuple[Package, ...]) -> None:
     after, over the named packages alone, with the gate's inputs. A
     package no step of the phase judges is skipped by the walk, and a
     phase with no step runs nothing. An extension runs a phase this
-    way over packages the gate did not run it on. Inside CI the leg's
-    label names the shard the run is, as `check` reads it without the
-    flag.
+    way over packages the gate did not run it on. When *tests* names
+    specific test items per package, only those items run and live
+    per-item selection is bypassed so every requested item executes.
+    Inside CI the leg's label names the shard the run is, as `check`
+    reads it without the flag.
     """
+    import os
+
+    from livery.workshop import _proved
+
     names = tuple(
         record.name
         for record in _steps.steps_by_name().values()
@@ -649,7 +660,18 @@ def run_phase_over(phase: str, packages: tuple[Package, ...]) -> None:
     )
     if not names:
         return
-    walk(_context(subset=packages, shard=_current_shard()), only=frozenset(names))
+    previous = os.environ.get(_proved.NO_SELECT_VARIABLE)
+    os.environ[_proved.NO_SELECT_VARIABLE] = "1"
+    try:
+        walk(
+            _context(subset=packages, shard=_current_shard(), tests=tests),
+            only=frozenset(names),
+        )
+    finally:
+        if previous is None:
+            os.environ.pop(_proved.NO_SELECT_VARIABLE, None)
+        else:
+            os.environ[_proved.NO_SELECT_VARIABLE] = previous
 
 
 def fix_files(paths: tuple[str, ...], *, safe: bool = True) -> None:
@@ -686,6 +708,8 @@ def _run_check(
 
     del base
     root_for_ci = workspace_root()
+    if root_for_ci is not None:
+        _proved.clear_ran_items(root_for_ci)
     run = run_context()
     if root_for_ci is not None and run is not None:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)

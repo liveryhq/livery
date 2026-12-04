@@ -20,7 +20,7 @@ from __future__ import annotations
 import gzip
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -37,7 +37,7 @@ from livery.footman import fail
 from livery.workshop import WORKSPACE_TESTS
 
 if TYPE_CHECKING:
-    from livery.extensions.coverage._record import Unit
+    from livery.extensions.coverage._record import Record, Unit
     from livery.workshop import LegScope, Package, RunContext
 
 
@@ -45,6 +45,46 @@ if TYPE_CHECKING:
 #: judged nothing, and the leg then ran the named suites for their
 #: parts alone: no record held them at their current closure.
 MEASURED = "measured"
+
+
+@dataclass(frozen=True)
+class CoverageUnit:
+    """One coverage record unit: either a package suite or a single test item."""
+
+    path: str
+    owner: Package
+    item: bool = False
+    step: str = ""
+
+
+def expand_units(root: Path, units: Sequence[Package]) -> tuple[CoverageUnit, ...]:
+    """Expand ``selection = "on"`` suites into per-item units; keep others whole."""
+    from livery.extensions.coverage._parts import native
+    from livery.workshop import TEST_ITEMS, answer
+
+    needs_items = any(
+        unit.test_selection == "on" and not native(unit) for unit in units
+    )
+    listers = answer(root, TEST_ITEMS) if needs_items else {}
+    out: list[CoverageUnit] = []
+    for unit in units:
+        if unit.test_selection == "on" and not native(unit) and listers:
+            expanded: list[CoverageUnit] = []
+            seen: set[str] = set()
+            for step_name, lister in sorted(listers.items()):
+                for item in lister(unit):
+                    if item not in seen:
+                        seen.add(item)
+                        expanded.append(
+                            CoverageUnit(
+                                path=item, owner=unit, item=True, step=step_name
+                            )
+                        )
+            if expanded:
+                out.extend(expanded)
+                continue
+        out.append(CoverageUnit(path=unit.path, owner=unit))
+    return tuple(out)
 
 
 def suites_of(packages: tuple[Package, ...]) -> tuple[Package, ...]:
@@ -105,6 +145,37 @@ def suites_that_ran(
     return on_this_shard(root, ran + own_tests(root))
 
 
+def on_this_shard_units(
+    root: Path, units: tuple[CoverageUnit, ...]
+) -> tuple[CoverageUnit, ...]:
+    """*units* less those that did not run on this shard; all on one shard of one."""
+    from livery.workshop import read_shard
+
+    record, why = read_shard(root)
+    if why:
+        fail(
+            f"coverage: {why}; a sharded leg's parts are judged by the test files"
+            " its shard ran, and this leg's record does not read"
+        )
+    if record is None or record.shard.count == 1:
+        return units
+    partitioned = set(record.suites)
+    item_set = set(record.items)
+    return tuple(
+        unit
+        for unit in units
+        if (
+            (
+                unit.path in item_set
+                if unit.item
+                else any(_of_unit(unit.owner, name) for name in record.items)
+            )
+            if unit.owner.path in partitioned
+            else record.shard.first
+        )
+    )
+
+
 def on_this_shard(root: Path, units: tuple[Package, ...]) -> tuple[Package, ...]:
     """*units* less those that did not run on this shard; all on one shard of one.
 
@@ -123,26 +194,8 @@ def on_this_shard(root: Path, units: tuple[Package, ...]) -> tuple[Package, ...]
         Failed: When the record does not read, naming why: a sharded
             leg's parts are judged by the files its shard ran.
     """
-    from livery.workshop import read_shard
-
-    record, why = read_shard(root)
-    if why:
-        fail(
-            f"coverage: {why}; a sharded leg's parts are judged by the test files"
-            " its shard ran, and this leg's record does not read"
-        )
-    if record is None or record.shard.count == 1:
-        return units
-    partitioned = set(record.suites)
-    return tuple(
-        unit
-        for unit in units
-        if (
-            any(_of_unit(unit, name) for name in record.items)
-            if unit.path in partitioned
-            else record.shard.first
-        )
-    )
+    kept = on_this_shard_units(root, tuple(CoverageUnit(u.path, u) for u in units))
+    return tuple(unit.owner for unit in kept)
 
 
 def _of_unit(unit: Package, name: str) -> bool:
@@ -168,6 +221,18 @@ def request(packages: tuple[Package, ...], unit: Package) -> dict[str, Any]:
         "tests": f"{unit.path}/tests/",
         "within": [f"{member.path}/" for member in closure(packages, unit)],
     }
+
+
+def request_for(packages: tuple[Package, ...], unit: CoverageUnit) -> dict[str, Any]:
+    """What a reduction is asked for *unit* (package suite or single test item)."""
+    if not unit.item:
+        return request(packages, unit.owner)
+    from livery.extensions.coverage._record import closure
+
+    req: dict[str, Any] = {"unit": unit.path, "tests": f"{unit.path}::"}
+    if unit.owner.path != WORKSPACE_TESTS:
+        req["within"] = [f"{member.path}/" for member in closure(packages, unit.owner)]
+    return req
 
 
 def sizes(unit: Unit) -> tuple[int, int, int, int, int, int]:
@@ -251,7 +316,13 @@ def shown_size(count: int) -> str:
     return f"{kilobytes} KB"
 
 
-def _leave_leg(root: Path, marker: LegScope, units: dict[str, Unit]) -> None:
+def _leave_leg(
+    root: Path,
+    marker: LegScope,
+    units: dict[str, Unit],
+    *,
+    item_keys: Mapping[str, str] | None = None,
+) -> None:
     """Leave the leg's scope and *units* for its one write; red when it cannot.
 
     Outside CI nothing is left and the line says so. Inside CI a leg
@@ -274,6 +345,7 @@ def _leave_leg(root: Path, marker: LegScope, units: dict[str, Unit]) -> None:
             " is stored"
         )
         return
+    extra: dict[str, Any] = {"item_keys": item_keys} if item_keys else {}
     why = leave_run(
         root,
         run,
@@ -281,6 +353,7 @@ def _leave_leg(root: Path, marker: LegScope, units: dict[str, Unit]) -> None:
         scope=marker.scope,
         packages=marker.packages,
         units=units,
+        **extra,
     )
     if why:
         fail(
@@ -326,7 +399,7 @@ def _left_parts(root: Path) -> list[Part]:
 
 
 def _reduced_parts(
-    root: Path, packages: tuple[Package, ...], units: Sequence[Package]
+    root: Path, packages: tuple[Package, ...], units: Sequence[CoverageUnit]
 ) -> list[Part]:
     """The parts the listed reductions make of the leg's data, for *units*.
 
@@ -340,7 +413,7 @@ def _reduced_parts(
 
     if not units:
         return []
-    asked = [request(packages, unit) for unit in units]
+    asked = [request_for(packages, unit) for unit in units]
     found: list[Part] = []
     for name, reduction in sorted(answer(root, MEASURERS).items()):
         source = f"the {name} reduction of this leg's data"
@@ -418,16 +491,47 @@ def gather_leg(
     was measured. Only a CI run leaves the parts.
     """
     from livery.extensions.coverage._parts import native
-    from livery.extensions.coverage._record import Unit, unit_keys
-    from livery.workshop import ci_run, leg_scope
+    from livery.extensions.coverage._record import Unit, closure_id, unit_keys
+    from livery.workshop import ci_run, leg_scope, read_ran_items
 
     marker = leg_scope(root) if marker is None else marker
     scope = marker.scope
-    ran = suites_that_ran(marker, root, packages)
+    ran_state = read_ran_items(root)
+    item_keys: dict[str, str] = dict(ran_state.skipped)
+    if scope == "full":
+        base_suites = suites_of(packages) + own_tests(root)
+    elif scope in ("affected", MEASURED):
+        named = set(marker.packages)
+        base_suites = tuple(
+            p for p in suites_of(packages) if p.path in named
+        ) + own_tests(root)
+    else:
+        base_suites = ()
+    expanded = (
+        on_this_shard_units(root, expand_units(root, base_suites))
+        if base_suites
+        else ()
+    )
     run = ci_run()
-    if not ran:
+    if not expanded:
         print(f"  coverage: the gate ran {scope!r}; no suite ran, nothing to gather")
-        _leave_leg(root, marker, {})
+        _leave_leg(root, marker, {}, item_keys=item_keys)
+        return
+    ran = tuple(
+        unit
+        for unit in expanded
+        if not (
+            unit.item
+            and unit.path in ran_state.skipped
+            and unit.path not in ran_state.ran
+        )
+    )
+    if not ran:
+        print(
+            f"  coverage: the gate ran {scope!r}; every item was proved, nothing to"
+            " gather"
+        )
+        _leave_leg(root, marker, {}, item_keys=item_keys)
         return
     if not packages:
         # The workspace's own tests ran, unmetered, and reached no
@@ -439,7 +543,7 @@ def gather_leg(
         )
         empty: dict[str, Unit] = {}
         if run is not None:
-            empty_keys = unit_keys(root, (), ran)
+            empty_keys = unit_keys(root, (), [u.owner for u in ran])
             for unit in ran:
                 empty[unit.path] = Unit(
                     unit.path,
@@ -451,7 +555,9 @@ def gather_leg(
         return
     by_unit: dict[str, list[Part]] = {}
     left = _left_parts(root)
-    reduced = _reduced_parts(root, packages, [unit for unit in ran if not native(unit)])
+    reduced = _reduced_parts(
+        root, packages, [unit for unit in ran if not native(unit.owner)]
+    )
     for part in (*left, *reduced):
         by_unit.setdefault(part.unit, []).append(part)
     if not any(by_unit.get(unit.path) for unit in ran):
@@ -463,7 +569,10 @@ def gather_leg(
             " nothing to union."
         )
     measured: dict[str, Unit] = {}
-    keys = unit_keys(root, packages, ran) if run is not None else {}
+    pkg_units = [unit.owner for unit in ran if not unit.item]
+    keys = (
+        unit_keys(root, packages, pkg_units) if (run is not None and pkg_units) else {}
+    )
     for unit in ran:
         parts = by_unit.get(unit.path)
         if not parts:
@@ -472,7 +581,7 @@ def gather_leg(
                 " to store for it"
             )
             continue
-        held = [_within(part, packages, unit) for part in parts]
+        held = [_within(part, packages, unit.owner) for part in parts]
         if run is None:
             found = _stored_unit(held, unit.path, "", "", "")
             print(
@@ -480,12 +589,105 @@ def gather_leg(
                 f" {shown_sizes(found)}); outside CI nothing is stored"
             )
             continue
-        key = keys[unit.path]
+        if unit.item:
+            key = ran_state.ran.get(unit.path) or closure_id(root, packages, unit.owner)
+            item_keys[unit.path] = key
+        else:
+            key = keys[unit.path]
         measured[unit.path] = _stored_unit(
             held, unit.path, key, run.run_id, git.head_sha(root)
         )
     if run is not None:
-        _leave_leg(root, marker, measured)
+        _leave_leg(root, marker, measured, item_keys=item_keys)
+
+
+def _load_records(
+    root: Path, run: RunContext, bases: tuple[str, ...]
+) -> dict[str, Record]:
+    """Load *bases*'s coverage records on *run*'s leg, bounded on sharded legs."""
+    from livery.extensions.coverage._record import recorded
+    from livery.workshop import checkout_time
+
+    bound = None
+    if run.shard.count > 1:
+        try:
+            bound = checkout_time(root)
+        except git.GitError:
+            bound = None
+    return {
+        base: (
+            recorded(root, leg=run.leg, base=base, before=bound)
+            if bound is not None
+            else recorded(root, leg=run.leg, base=base)
+        )
+        for base in bases
+    }
+
+
+def _missing_states(
+    held: Mapping[str, Record], bases: tuple[str, ...], path: str, key: str
+) -> list[str] | None:
+    """None when a record in *bases* holds *path* at *key*; else each base's state."""
+    states: list[str] = []
+    for base in bases:
+        record = held[base]
+        if record.failed:
+            states.append(f"{base}'s record could not be read ({record.reason})")
+            continue
+        row = record.units.get(path)
+        if row is not None and row.closure == key:
+            return None
+        states.append(
+            f"{base}'s record holds it at closure {row.closure[:12]}, not {key[:12]}"
+            if row is not None
+            else f"{base}'s record holds no measurement of it"
+        )
+    return states
+
+
+def _unrecorded_items(
+    root: Path,
+    run: RunContext,
+    items: Sequence[CoverageUnit],
+    *,
+    bases: tuple[str, ...],
+    known_keys: Mapping[str, str],
+    held: Mapping[str, Record],
+) -> tuple[list[CoverageUnit], dict[str, str]]:
+    """Of item *items*, return ``(missing, carried_keys)`` against *held* records."""
+    from livery.workshop import shadow_select_items
+
+    resolved: dict[str, str] = dict(known_keys)
+    to_query: dict[str, list[str]] = {}
+    for unit in items:
+        if unit.path not in resolved:
+            to_query.setdefault(unit.step, []).append(unit.path)
+    for step_name, paths in sorted(to_query.items()):
+        selection, _why = shadow_select_items(
+            root, paths, step=step_name, run=run, bases=bases
+        )
+        resolved.update(selection.fingerprints)
+    missing: list[CoverageUnit] = []
+    carried: dict[str, str] = {}
+    for unit in items:
+        key = resolved.get(unit.path, "")
+        if not key:
+            print(
+                f"  coverage store: {unit.path} runs, nothing to reuse"
+                " (item is not proved)"
+            )
+            missing.append(unit)
+            continue
+        states = _missing_states(held, bases, unit.path, key)
+        if states is None:
+            carried[unit.path] = key
+        else:
+            print(
+                f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
+                f" {', '.join(states)})"
+            )
+            missing.append(unit)
+    return missing, carried
 
 
 def unrecorded(
@@ -505,8 +707,8 @@ def unrecorded(
     runs the suite fresh and says why, so the union never lacks a
     suite and the records need no backfill.
     """
-    from livery.extensions.coverage._record import closure_id, recorded
-    from livery.workshop import checkout_time, proved_unit_keys
+    from livery.extensions.coverage._record import closure_id
+    from livery.workshop import proved_unit_keys
 
     if not units:
         return ()
@@ -517,20 +719,7 @@ def unrecorded(
                 " has no label)"
             )
         return units
-    bound = None
-    if run.shard.count > 1:
-        try:
-            bound = checkout_time(root)
-        except git.GitError:
-            bound = None
-    held = {
-        base: (
-            recorded(root, leg=run.leg, base=base, before=bound)
-            if bound is not None
-            else recorded(root, leg=run.leg, base=base)
-        )
-        for base in bases
-    }
+    held = _load_records(root, run, bases)
     proved_keys = proved_unit_keys(root, packages, [unit.path for unit in units])
     out: list[Package] = []
     for unit in units:
@@ -543,22 +732,8 @@ def unrecorded(
             )
             out.append(unit)
             continue
-        states: list[str] = []
-        for base in bases:
-            record = held[base]
-            if record.failed:
-                states.append(f"{base}'s record could not be read ({record.reason})")
-                continue
-            row = record.units.get(unit.path)
-            if row is not None and row.closure == key:
-                break
-            states.append(
-                f"{base}'s record holds it at closure {row.closure[:12]}, not"
-                f" {key[:12]}"
-                if row is not None
-                else f"{base}'s record holds no measurement of it"
-            )
-        else:
+        states = _missing_states(held, bases, unit.path, key)
+        if states is not None:
             print(
                 f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
                 f" {', '.join(states)})"
@@ -598,69 +773,134 @@ def with_unstored_suites(
 
 
 def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegScope:
-    """Run the suites no record can supply on this leg; the scope the leg measured.
+    """Run the suites or items no record can supply on this leg; the measured scope.
 
-    Inside CI alone, after the gate: a full gate ran every suite, and a
-    machine's run has no record to read. A narrowed gate
+    Inside CI alone, after the gate: a full gate ran every package suite
+    (checking any live-skipped test items for missing coverage parts),
+    and a machine's run has no record to read. A narrowed gate
     (``affected``) ran the suites its marker names, and every other
-    suite is asked of the branch's record and main's
-    (`with_unstored_suites`); a gate
-    that judged nothing (``nothing``) asks the same of every suite; a
-    gate that skipped a proved tree (``verified``) asks it of every
-    unit a listed test step runs, the workspace's own tests among
-    them, the record of the branch the verified row names first. The
-    units no record holds at their current closure run through the
-    test phase's steps ([livery.workshop.run_phase_over][]), measured,
-    and the scope names them: a narrowed leg's packages gain them, and
-    a skipped leg's scope becomes ``measured``, naming them. A leg with
-    nothing to run keeps its scope.
+    suite (plus any live-skipped item of a ran suite) is asked of the
+    branch's record and main's; a gate that judged nothing (``nothing``)
+    asks the same of every suite; a gate that skipped a proved tree
+    (``verified``) asks it of every unit a listed test step runs, the
+    workspace's own tests among them, the record of the branch the
+    verified row names first. Missing units run through the test phase's
+    steps ([livery.workshop.run_phase_over][]), measured, and the scope
+    names them. A leg with nothing to run keeps its scope.
     """
-    from livery.workshop import ci_run, state_store
+    from livery.workshop import ci_run, read_ran_items, record_ran_items, state_store
 
     run = ci_run()
     scope = marker.scope
-    if run is None or scope not in ("affected", "nothing", "verified"):
+    if run is None or scope not in ("full", "affected", "nothing", "verified"):
         return marker
     from livery.extensions.coverage._record import record_bases, record_prefixes
     from livery.git import remote_snapshot
     from livery.workshop import tested
 
+    ran_state = read_ran_items(root)
     named = set(marker.packages)
-    # The verified row and the records this leg reads, the head
-    # branch's and main's: one listing and one fetch. A verified leg
-    # reads the record of the branch the verified row names, known
-    # only once that row is read; when that is another branch, its
-    # first read brings the record, every leg of it, in one more fetch
-    # (`remote_snapshot` brings a ref's whole key group), so it is not
-    # missing from the prefixes here.
+    if scope == "full":
+        if not ran_state.skipped:
+            return marker
+        expanded = expand_units(root, units_of(root, packages))
+        item_candidates = tuple(
+            unit
+            for unit in expanded
+            if unit.item
+            and unit.path in ran_state.skipped
+            and unit.path not in ran_state.ran
+        )
+        if not item_candidates:
+            return marker
+        pkg_candidates: tuple[Package, ...] = ()
+        bases = record_bases(run.head_ref)
+    elif scope == "verified":
+        expanded = expand_units(root, tested(units_of(root, packages)))
+        pkg_candidates = tuple(unit.owner for unit in expanded if not unit.item)
+        item_candidates = tuple(unit for unit in expanded if unit.item)
+        bases = record_bases(_proving_branch(root))
+    else:
+        expanded = expand_units(root, units_of(root, packages))
+        pkg_candidates = tuple(
+            unit.owner
+            for unit in expanded
+            if not unit.item
+            and unit.owner.path not in named
+            and unit.owner.path != WORKSPACE_TESTS
+        )
+        item_candidates = tuple(
+            unit
+            for unit in expanded
+            if unit.item
+            and (
+                unit.owner.path not in named
+                or (unit.path in ran_state.skipped and unit.path not in ran_state.ran)
+            )
+        )
+        bases = record_bases(run.head_ref)
+
+    missing_pkgs: tuple[Package, ...] = ()
+    missing_items: list[CoverageUnit] = []
     with remote_snapshot(
         state_store(root), fetch=("proved/", *record_prefixes(run.head_ref))
     ):
-        if scope == "verified":
-            units = unrecorded(
-                root,
-                run,
-                packages,
-                tested(units_of(root, packages)),
-                bases=record_bases(_proving_branch(root)),
-            )
-            widened = units
-        else:
-            subset = tuple(package for package in packages if package.path in named)
-            subset += tuple(unit for unit in own_tests(root) if unit.path in named)
-            widened = with_unstored_suites(root, run, packages, subset)
-            units = tuple(package for package in widened if package.path not in named)
-    if not units:
+        missing_pkgs = unrecorded(root, run, packages, pkg_candidates, bases=bases)
+        if item_candidates:
+            if not run.leg:
+                for unit in item_candidates:
+                    print(
+                        f"  coverage store: {unit.path} runs, nothing to reuse"
+                        " (this leg has no label)"
+                    )
+                missing_items = list(item_candidates)
+            else:
+                held = _load_records(root, run, bases)
+                missing_items, carried_keys = _unrecorded_items(
+                    root,
+                    run,
+                    item_candidates,
+                    bases=bases,
+                    known_keys=ran_state.skipped,
+                    held=held,
+                )
+                if carried_keys:
+                    record_ran_items(root, skipped=carried_keys)
+    if not missing_pkgs and not missing_items:
         return marker
     from livery.workshop import run_phase_over
 
-    names = ", ".join(unit.path for unit in units)
+    tests_by_pkg: dict[str, list[str]] = {}
+    for unit in missing_items:
+        tests_by_pkg.setdefault(unit.owner.path, []).append(unit.path)
+    missing_paths = {pkg.path for pkg in missing_pkgs} | set(tests_by_pkg)
+    target_pkgs = tuple(pkg for pkg in packages if pkg.path in missing_paths) + tuple(
+        unit for unit in own_tests(root) if unit.path in missing_paths
+    )
+    names = ", ".join(
+        [*(pkg.path for pkg in missing_pkgs), *(unit.path for unit in missing_items)]
+    )
     proved = "; the gate is proved" if scope == "verified" else ""
     print(f"  measuring: {names} run for their lines alone{proved}")
-    run_phase_over("test", units)
+    if tests_by_pkg:
+        run_phase_over(
+            "test",
+            target_pkgs,
+            tests={path: tuple(items) for path, items in tests_by_pkg.items()},
+        )
+    else:
+        run_phase_over("test", target_pkgs)
+    if scope == "full":
+        return marker
     if scope == "affected":
-        return replace(marker, packages=tuple(package.path for package in widened))
-    return replace(marker, scope=MEASURED, packages=tuple(unit.path for unit in units))
+        kept_paths = named | missing_paths
+        ordered = tuple(pkg.path for pkg in packages if pkg.path in kept_paths) + tuple(
+            unit.path for unit in own_tests(root) if unit.path in kept_paths
+        )
+        return replace(marker, packages=ordered)
+    return replace(
+        marker, scope=MEASURED, packages=tuple(pkg.path for pkg in target_pkgs)
+    )
 
 
 def _proving_branch(root: Path) -> str:

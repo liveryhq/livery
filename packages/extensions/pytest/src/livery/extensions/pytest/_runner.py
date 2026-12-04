@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from livery.extensions.pytest._coverage import DATA_FILE, METER, item_coverage_dir
 from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
 from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
 from livery.extensions.pytest._observer import (
@@ -36,6 +37,7 @@ from livery.extensions.pytest._observer import (
     ensure_pth,
 )
 from livery.workshop import (
+    NO_SELECT_VARIABLE,
     POINT_VARIABLE,
     SPEED_FILE_VARIABLE,
     ItemReadSet,
@@ -50,6 +52,7 @@ from livery.workshop import (
     read_durations,
     record_escapes,
     record_item_observations,
+    record_ran_items,
     record_selection_measure,
     shadow_select_items,
 )
@@ -489,6 +492,7 @@ def _run_one_item(
     profile_dir: Path | None = None,
     package: Package | None = None,
     hash_seed: str | None = None,
+    coverage_file: Path | None = None,
 ) -> tuple[ItemOutcome, Path]:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -510,6 +514,8 @@ def _run_one_item(
     if profile_dir is not None:
         profile_dir.mkdir(parents=True, exist_ok=True)
         env[PROFILE_DIR_VARIABLE] = str(profile_dir)
+    if coverage_file is not None:
+        env["COVERAGE_FILE"] = str(coverage_file)
 
     basetemp = item_scratch / "basetemp"
     cmd = [
@@ -667,15 +673,23 @@ def run_items(
             )
 
     to_run: tuple[str, ...] = ordered
+    skipped_live: tuple[str, ...] = ()
+    skipped_fps: dict[str, str] = {}
     if select and not audit and selection is not None:
         escaped_pkgs, _esc_why = active_escaped_packages(root, store=store)
-        to_run, _skipped_live = _filter_selected_items(
+        to_run, skipped_live = _filter_selected_items(
             ordered,
             packages=packages,
             selection=selection,
             escaped_pkgs=escaped_pkgs,
         )
+        skipped_fps = {
+            item: selection.fingerprints[item]
+            for item in skipped_live
+            if item in selection.fingerprints
+        }
         if not to_run:
+            record_ran_items(root, skipped=skipped_fps, narrowed=bool(skipped_live))
             if shadow and (active_run := ci_run()) is not None:
                 measure_why = record_selection_measure(
                     root,
@@ -695,6 +709,15 @@ def run_items(
         cleaned_args = (GUARD_FLAG, *cleaned_args)
     base_env = dict(os.environ if env is None else env)
     exe = python_exe or sys.executable
+
+    item_cov_files: dict[str, Path] = {}
+    if base_env.get(METER):
+        for item in to_run:
+            cov_dir = item_coverage_dir(root, item)
+            cov_dir.mkdir(parents=True, exist_ok=True)
+            for stale in cov_dir.glob(f"{DATA_FILE}*"):
+                stale.unlink(missing_ok=True)
+            item_cov_files[item] = cov_dir / DATA_FILE
 
     norm_repeats = frozenset(
         item.replace("\\", "/").lstrip("./") for item in repeat_items
@@ -735,6 +758,7 @@ def run_items(
                     profile_dir=item_profile,
                     package=_package_for_item(item, packages),
                     hash_seed=seed,
+                    coverage_file=item_cov_files.get(item),
                 )
                 runs_by_index.setdefault(idx, []).append((rep, outcome))
                 if rep == 0:
@@ -764,6 +788,7 @@ def run_items(
                         profile_dir=item_profile,
                         package=_package_for_item(item, packages),
                         hash_seed=seed,
+                        coverage_file=item_cov_files.get(item),
                     )
                     return slot, rep, outcome, speed_file, item_profile
                 finally:
@@ -832,32 +857,39 @@ def run_items(
                 else o
                 for o in outcomes
             )
-    if record:
-        to_record: list[tuple[str, str, ItemReadSet]] = []
-        for runs in per_item_runs:
-            collected_runs = [o for o in runs if o.collected and o.read_set is not None]
-            if not collected_runs:
-                continue
-            shared_rs = (
-                _union_read_sets(
-                    [o.read_set for o in collected_runs if o.read_set is not None]
-                )
-                if len(collected_runs) > 1
-                else collected_runs[0].read_set
+    ran_fps: dict[str, str] = {}
+    to_record: list[tuple[str, str, ItemReadSet]] = []
+    for runs in per_item_runs:
+        collected_runs = [o for o in runs if o.collected and o.read_set is not None]
+        if not collected_runs:
+            ran_fps[runs[0].item] = ""
+            continue
+        shared_rs = (
+            _union_read_sets(
+                [o.read_set for o in collected_runs if o.read_set is not None]
             )
-            assert shared_rs is not None
+            if len(collected_runs) > 1
+            else collected_runs[0].read_set
+        )
+        assert shared_rs is not None
+        ran_fps[runs[0].item] = shared_rs.fingerprint()
+        if record:
             for o in collected_runs:
                 to_record.append((o.item, o.verdict, shared_rs))
-        if to_record:
-            why = record_item_observations(
-                root, step, to_record, local=local, store=store
-            )
-            if why:
-                print(f"  proved (items): {why}")
-            else:
-                unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
-                suffix = f" ({unrec} unrecorded)" if unrec else ""
-                print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
+    if to_record:
+        why = record_item_observations(root, step, to_record, local=local, store=store)
+        if why:
+            print(f"  proved (items): {why}")
+        else:
+            unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
+            suffix = f" ({unrec} unrecorded)" if unrec else ""
+            print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
+    record_ran_items(
+        root,
+        ran=ran_fps,
+        skipped=skipped_fps,
+        narrowed=bool(skipped_live),
+    )
     if shadow and selection is not None and (active_run := ci_run()) is not None:
         item_durations = {o.item: o.duration for o in outcomes}
         measure_why = record_selection_measure(
@@ -924,6 +956,9 @@ def ci_item_runner(
         env.get(POINT_VARIABLE, os.environ.get(POINT_VARIABLE, "")) == "nightly"
         or "--workshop-point=nightly" in pytest_args
     )
+    no_select = bool(
+        env.get(NO_SELECT_VARIABLE, os.environ.get(NO_SELECT_VARIABLE, ""))
+    )
     changed_items = _changed_test_items(root, items, run)
     if changed_items:
         print(
@@ -940,7 +975,7 @@ def ci_item_runner(
         record=True,
         local=run is None,
         shadow=run is not None,
-        select=not is_nightly,
+        select=not is_nightly and not no_select,
         audit=is_nightly,
         sums_file=sums_file,
         repeat_items=changed_items,

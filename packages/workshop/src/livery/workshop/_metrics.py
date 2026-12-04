@@ -409,12 +409,16 @@ def put_leg(
     else:
         from dataclasses import asdict
 
+        from livery.workshop._proved import read_ran_items
         from livery.workshop._scope import leg_scope
 
         # The scope the gate ran, from the marker it left beside the
         # trace: the stamp after the verdict reads it back per leg.
         scope = leg_scope(trace.parent if trace.is_absolute() else root)
-        row["scope"] = {**asdict(scope), "packages": list(scope.packages)}
+        scope_row: dict[str, Any] = {**asdict(scope), "packages": list(scope.packages)}
+        if read_ran_items(root).narrowed:
+            scope_row["narrowed"] = True
+        row["scope"] = scope_row
         # What the shard partitioned, for the gate job's proof that the
         # platform's shards are one leg's work.
         marker, why = read_shard(root)
