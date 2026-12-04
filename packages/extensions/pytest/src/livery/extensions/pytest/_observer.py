@@ -57,6 +57,7 @@ _HOST_IS_NT = os.name == "nt"
 _LOCAL = threading.local()
 _ACTIVE = False
 _DIST_CACHE: dict[str, tuple[tuple[str, str], ...]] | None = None
+_DIST_GRAPH: dict[str, tuple[str, tuple[str, ...]]] | None = None
 
 
 def ensure_pth(site_packages: Path | None = None) -> Path:
@@ -564,6 +565,66 @@ def _dist_versions_by_top() -> dict[str, tuple[tuple[str, str], ...]]:
     return resolved
 
 
+def _parse_requirement_name(requirement: str) -> str:
+    """Normalized distribution name from a ``Requires-Dist`` string, or ``""``."""
+    head, sep, marker = requirement.partition(";")
+    if sep and ("extra ==" in marker or "extra==" in marker):
+        return ""
+    name = head.strip().split("[", 1)[0]
+    for stop in (" ", "\t", "<", ">", "=", "!", "~", "@", ","):
+        name = name.split(stop, 1)[0]
+    return name.lower().replace("_", "-")
+
+
+def _dist_dependency_graph() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Cached map ``norm_dist -> (version, (direct_dep_norms...))``."""
+    global _DIST_GRAPH
+    if _DIST_GRAPH is not None:
+        return _DIST_GRAPH
+    import importlib.metadata
+
+    graph: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for dist in importlib.metadata.distributions():
+        name = dist.name
+        if not name:
+            continue
+        norm = name.lower().replace("_", "-")
+        reqs = tuple(
+            sorted(
+                {
+                    dep
+                    for raw in (dist.requires or ())
+                    if (dep := _parse_requirement_name(raw)) and dep != norm
+                }
+            )
+        )
+        graph[norm] = (dist.version, reqs)
+    _DIST_GRAPH = graph
+    return graph
+
+
+def _expand_dist_closure(
+    initial: dict[str, str],
+    graph: dict[str, tuple[str, tuple[str, ...]]],
+) -> dict[str, str]:
+    """Return *initial* plus every installed transitive dependency in *graph*."""
+    resolved = dict(initial)
+    frontier = list(initial)
+    while frontier:
+        current = frontier.pop()
+        entry = graph.get(current)
+        if entry is None:
+            continue
+        for dep in entry[1]:
+            if dep in resolved:
+                continue
+            dep_entry = graph.get(dep)
+            if dep_entry is not None:
+                resolved[dep] = dep_entry[0]
+                frontier.append(dep)
+    return resolved
+
+
 def _dir_digest(root: Path, relative: str) -> str:
     import hashlib
 
@@ -623,6 +684,8 @@ def collect_raw_reads(out_dir: Path, root: Path, item: str) -> RawReads:
         for top in sorted(all_tops):
             for norm, ver in by_top.get(top, ()):
                 all_dists.setdefault(norm, ver)
+        if all_dists:
+            all_dists = _expand_dist_closure(all_dists, _dist_dependency_graph())
     # Every spawned Python child must register in out_dir (counting by distinct
     # alive PIDs rather than direct PPID so Windows venv launcher shims do not
     # break the parent-child link).
