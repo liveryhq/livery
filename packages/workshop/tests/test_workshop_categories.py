@@ -362,10 +362,20 @@ def test_a_extensions_channel_rule_answers_at_its_rank(
 
 
 def test_the_builtin_ladder_answers_as_before(tmp_path: Path) -> None:
-    from livery.workshop._provenance import classify
+    from livery.workshop._provenance import classify, classify_channels
 
     nothing: frozenset[str] = frozenset()
     assert classify(tmp_path, Path("uv.lock"), emitted=nothing).channel == "toolchain"
+    assert (
+        classify(tmp_path, Path(".workshop/graphs/mypy.txt"), emitted=nothing).channel
+        == "toolchain"
+    )
+    assert classify_channels(
+        tmp_path, (".workshop/graphs/mypy.txt", ".workshop/state/stubs.json")
+    ) == {
+        ".workshop/graphs/mypy.txt": "toolchain",
+        ".workshop/state/stubs.json": "checkout state",
+    }
     assert (
         classify(tmp_path, Path("packages/x/workshop.toml"), emitted=nothing).channel
         == "contract"

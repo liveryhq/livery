@@ -41,8 +41,8 @@ LOCK_FILE = "toolroom.lock"
 LOCK_SCHEMA = 1
 """The lock's shape. Bumped when a reader must know."""
 
-GRAPHS = "toolroom.graphs"
-"""The directory beside the lock holding one resolved graph per delegated tool."""
+GRAPHS = ".workshop/graphs"
+"""The tracked directory holding one resolved graph per delegated tool."""
 
 
 class LockError(ValueError):

@@ -367,8 +367,13 @@ def test_the_workspace_build_writes_the_site_its_pages_and_the_agent_files(
         "livery.workshop.ci_run", lambda: SimpleNamespace(event="pull_request")
     )
     zensical.stdout = "Build finished in 0.10s\n"
+    (root / ".cache").mkdir()
+    (root / ".cache" / "stale").write_text("x")
     _site.docs_build()
     assert zensical.calls == [("build", root, {"clean": True, "strict": True})]
+    assert not (root / ".cache").exists()
+    assert not (root / ".docs-build").exists()
+    assert (root / _site.BUILD_DIR / "core.digest").is_file()
     # The development section and the release view are written before it.
     assert (root / "docs" / "development" / "voice.md").is_file()
     assert "No release tags" in (root / _site.RELEASES / "index.md").read_text()

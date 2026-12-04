@@ -500,7 +500,8 @@ def test_every_rendered_project_mounts_the_profiler(tmp_path: Path) -> None:
     from livery.workshop._traces import INTO_DEFAULT
 
     root = INTO_DEFAULT.split("/", 1)[0]
-    assert f"{root}/" in ignored.splitlines()
+    lines = ignored.splitlines()
+    assert f"{root}/*" in lines or f"{root}/" in lines
 
 
 def test_the_rendered_notes_merge_by_union(tmp_path: Path) -> None:

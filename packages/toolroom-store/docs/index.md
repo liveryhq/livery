@@ -131,7 +131,7 @@ host it is locked on; an entry locked on fewer hosts than the lock's
 names them in `on`, a scope no locked host matches locks nothing, and
 an entry stands while it still satisfies and resolves, moving only
 when asked. The graphs of the delegated tools, one resolved graph per
-tool, sit beside it in `toolroom.graphs/`.
+tool, sit beside it in `.workshop/graphs/`.
 
 ## The `[toolroom]` table
 

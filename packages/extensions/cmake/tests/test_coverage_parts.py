@@ -637,5 +637,5 @@ def test_a_native_package_s_part_lands_where_every_workspace_ignores_it(
             f"[workspace]\nextensions = {listed}\n"
         )
         (ignored,) = [o for o in outputs(workspace) if o.path == ".gitignore"]
-        assert ".workshop/" in ignored.body.decode().splitlines()
+        assert ".workshop/*" in ignored.body.decode().splitlines()
         assert not [owner for owner in ignored.owners if owner.startswith("cmake:")]
