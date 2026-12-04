@@ -1,0 +1,571 @@
+"""Proved-record gate decisions (Phase B4): refusals first, then desk & CI flows."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from livery import git
+from livery.workshop import _proved, _quality, _steps, _verified
+from livery.workshop._ci_context import RunContext
+from livery.workshop._packages import discover_packages
+from livery.workshop._phases import PhaseContext
+from livery.workshop._steps import PACKAGE, WORKSPACE, StepRecord
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_ENV,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """Bare origin + clone with three packages: base, consumer(->base), alone."""
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-q", "-b", "main")
+    clone = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    (clone / "workshop.toml").write_text('[workspace]\nextensions = ["python"]\n')
+    (clone / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+
+    for name, deps in (
+        ("base", ()),
+        ("consumer", ("packages/base",)),
+        ("alone", ()),
+    ):
+        pkg = clone / "packages" / name
+        (pkg / "src" / name).mkdir(parents=True)
+        (pkg / "tests").mkdir(parents=True)
+        (pkg / "src" / name / "mod.py").write_text(f"{name} = 1\n")
+        (pkg / "tests" / f"test_{name}.py").write_text("def test_ok(): assert True\n")
+        (pkg / "pyproject.toml").write_text(f'[project]\nname = "acme-{name}"\n')
+        dep_lines = "".join(
+            f'\n[[depends]]\npath = "{dep}"\nkind = "runtime"\nfloor = "0.1.0"\n'
+            for dep in deps
+        )
+        (pkg / "workshop.toml").write_text(
+            f'extensions = ["python"]\nname = "acme-{name}"\n{dep_lines}'
+        )
+
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "seed workspace")
+    _git(clone, "push", "-q", "-u", "origin", "main")
+    return bare, clone
+
+
+def _ci_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _desk_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=False,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _plat(
+    os_name: str = "ubuntu-latest",
+    image: str = "ubuntu24:20261203.1",
+    py: str = "3.14.6",
+) -> _proved.Platform:
+    return _proved.Platform(os=os_name, image=image, python=py)
+
+
+# --- Refusals and soundness invariants first ---------------------------------
+
+
+def test_upstream_dependency_source_change_invalidates_consumer_fingerprint_only(
+    tmp_path: Path,
+) -> None:
+    """Upstream dep source invalidates consumer; dep tests & prose do not."""
+    _, clone = _make_workspace(tmp_path)
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    step = StepRecord("fake", "test", lambda c: None, scope=PACKAGE)
+
+    def _fps() -> dict[str, str]:
+        cache = _proved.FingerprintContext.for_root(clone, packages)
+        return {
+            p.path: _proved.step_fingerprint(step, ctx, p.path, cache=cache)
+            for p in packages
+        }
+
+    before = _fps()
+
+    # 1. Editing prose under notes/ changes no package fingerprint.
+    (clone / "notes").mkdir()
+    (clone / "notes" / "plan.md").write_text("# plan\n")
+    assert _fps() == before
+
+    # 2. Editing upstream base's test file changes base alone, not consumer/alone.
+    (clone / "packages" / "base" / "tests" / "test_base.py").write_text(
+        "def test_ok(): assert 1 == 1\n"
+    )
+    after_dep_test = _fps()
+    assert after_dep_test["packages/base"] != before["packages/base"]
+    assert after_dep_test["packages/consumer"] == before["packages/consumer"]
+    assert after_dep_test["packages/alone"] == before["packages/alone"]
+
+    # 3. Editing upstream base's source changes base AND consumer, not alone.
+    (clone / "packages" / "base" / "src" / "base" / "mod.py").write_text("base = 2\n")
+    after_dep_src = _fps()
+    assert after_dep_src["packages/base"] != after_dep_test["packages/base"]
+    assert after_dep_src["packages/consumer"] != after_dep_test["packages/consumer"]
+    assert after_dep_src["packages/alone"] == after_dep_test["packages/alone"]
+
+    # 4. Editing root pyproject.toml invalidates all packages.
+    (clone / "pyproject.toml").write_text('[project]\nname = "demo-v2"\n')
+    after_root = _fps()
+    for p in packages:
+        assert after_root[p.path] != after_dep_src[p.path]
+
+
+def test_main_refuses_branch_row_when_main_is_red_or_platform_differs(
+    tmp_path: Path,
+) -> None:
+    """Flaky cross-ref (red on main + green on branch) and wrong image refuse."""
+    _, clone = _make_workspace(tmp_path)
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    step = StepRecord("fake", "lint", lambda c: None, scope=PACKAGE)
+    fp = _proved.step_fingerprint(step, ctx, "packages/base")
+    plat = _plat()
+    other_image = _plat(image="ubuntu24:20261202.1")
+
+    main_red = _proved.UnitRow(
+        unit="lint.fake@packages/base",
+        step="lint.fake",
+        target="packages/base",
+        platform=plat,
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=fp,
+                verdict=_proved.RED,
+                counts={"green": 0, "red": 1, "skipped": 0, "unfinished": 0},
+                run="1001",
+                when="2026-12-03T10:00:00+00:00",
+                platform=plat,
+            ),
+        ),
+    )
+    branch_green = _proved.UnitRow(
+        unit="lint.fake@packages/base",
+        step="lint.fake",
+        target="packages/base",
+        platform=plat,
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=fp,
+                verdict=_proved.GREEN,
+                counts={"green": 1, "red": 0, "skipped": 0, "unfinished": 0},
+                run="1002",
+                branch="feat/x",
+                when="2026-12-03T11:00:00+00:00",
+                platform=plat,
+            ),
+        ),
+    )
+    decision_flaky = _proved.decide_units(
+        ctx,
+        candidate_units=[(step, "packages/base")],
+        primary_rows={"lint.fake@packages/base": [main_red]},
+        branch_rows={"lint.fake@packages/base": [("feat-x", branch_green)]},
+        platform=plat,
+        exact_image=True,
+    )
+    assert decision_flaky.proved == frozenset()
+    assert decision_flaky.copied == ()
+    assert decision_flaky.running == ((step, "packages/base", "flaky"),)
+
+    branch_other_image = _proved.UnitRow(
+        unit="lint.fake@packages/base",
+        step="lint.fake",
+        target="packages/base",
+        platform=other_image,
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=fp,
+                verdict=_proved.GREEN,
+                counts={"green": 1, "red": 0, "skipped": 0, "unfinished": 0},
+                run="1003",
+                branch="feat/y",
+                when="2026-12-03T11:00:00+00:00",
+                platform=other_image,
+            ),
+        ),
+    )
+    decision_img = _proved.decide_units(
+        ctx,
+        candidate_units=[(step, "packages/base")],
+        primary_rows={},
+        branch_rows={"lint.fake@packages/base": [("feat-y", branch_other_image)]},
+        platform=plat,
+        exact_image=True,
+    )
+    assert decision_img.proved == frozenset()
+    assert decision_img.copied == ()
+    assert decision_img.running == ((step, "packages/base", "platform differs"),)
+
+
+# --- Acceptance: desk flow, narrowing, revert, and CI main copy --------------
+
+
+def _install_fake_steps(
+    monkeypatch: pytest.MonkeyPatch,
+    executed: list[tuple[str, str]],
+) -> tuple[StepRecord, StepRecord, StepRecord]:
+    """Register fake lint (package), test (workspace-ext), and workspace steps."""
+
+    def _run_lint(ctx: PhaseContext) -> None:
+        assert ctx.package is not None
+        executed.append(("lint.fake", ctx.package.path))
+
+    def _run_test(ctx: PhaseContext) -> None:
+        for pkg in ctx.judged:
+            executed.append(("test.fake", pkg.path))
+
+    def _run_ws(ctx: PhaseContext) -> None:
+        executed.append(("drift.fake", "."))
+
+    s_lint = StepRecord("fake", "lint", _run_lint, scope=PACKAGE)
+    s_test = StepRecord(
+        "fake",
+        "test",
+        _run_test,
+        scope=WORKSPACE,
+        extensions=("python",),
+    )
+    s_ws = StepRecord("fake", "drift", _run_ws, scope=WORKSPACE)
+    fake_registry = {
+        s_lint.name: s_lint,
+        s_test.name: s_test,
+        s_ws.name: s_ws,
+    }
+    monkeypatch.setattr(_steps, "_STEPS", fake_registry)
+    monkeypatch.setattr(_steps, "judges", lambda ctx: tuple(fake_registry))
+    monkeypatch.setattr(_steps, "rewriters", lambda ctx: ())
+    monkeypatch.setattr(_steps, "narrowings", lambda: ())
+    monkeypatch.setattr(_steps, "with_files", lambda names, ctx: names)
+    monkeypatch.setattr(
+        _steps,
+        "judges_unit",
+        lambda record, package: True,
+    )
+    monkeypatch.setattr(
+        _steps,
+        "judges_package",
+        lambda record, ctx, package: True,
+    )
+    monkeypatch.setattr(
+        _steps,
+        "reads_files",
+        lambda record, ctx, paths: True,
+    )
+    return s_lint, s_test, s_ws
+
+
+def test_desk_check_narrows_and_revert_prints_nothing_to_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Desk gate writes proved-local, skips unchanged, narrows edits, skips revert."""
+    _, clone = _make_workspace(tmp_path)
+    store = _desk_store(clone)
+    executed: list[tuple[str, str]] = []
+    _install_fake_steps(monkeypatch, executed)
+    monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: clone)
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+    monkeypatch.delenv("CI", raising=False)
+
+    # 1. Cold desk run: executes every unit and writes proved-local.
+    _quality.check()
+    out1 = capsys.readouterr().out
+    assert "proved: wrote" in out1 and "proved-local" in out1
+    assert {tgt for step, tgt in executed if step == "test.fake"} == {
+        "packages/alone",
+        "packages/base",
+        "packages/consumer",
+    }
+
+    # 2. Second run on unchanged tree: skips everything with "nothing to run".
+    executed.clear()
+    _quality.check()
+    out2 = capsys.readouterr().out
+    assert executed == []
+    assert "nothing to run" in out2
+
+    # 3. Commit an edit in packages/alone: only alone (plus workspace step) runs.
+    (clone / "packages" / "alone" / "src" / "alone" / "mod.py").write_text(
+        "alone = 2\n"
+    )
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "feat: update alone")
+    executed.clear()
+    _quality.check()
+    out3 = capsys.readouterr().out
+    assert ("lint.fake", "packages/alone") in executed
+    assert ("test.fake", "packages/alone") in executed
+    assert ("lint.fake", "packages/base") not in executed
+    assert ("test.fake", "packages/base") not in executed
+    assert ("test.fake", "packages/consumer") not in executed
+    assert "proved: wrote" in out3
+
+    # 4. Revert the last commit: hits prior fingerprint in KEEP_READ_SETS -> nothing!
+    _git(clone, "revert", "--no-edit", "HEAD")
+    executed.clear()
+    _quality.check()
+    out4 = capsys.readouterr().out
+    assert executed == []
+    assert "nothing to run" in out4
+
+    # 5. --full overrides the proved record and runs every unit.
+    executed.clear()
+    _quality.check(full=True)
+    assert {tgt for step, tgt in executed if step == "test.fake"} == {
+        "packages/alone",
+        "packages/base",
+        "packages/consumer",
+    }
+
+
+def test_ci_main_push_copies_branch_rows_and_item_blobs_and_skips_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Main push copies green branch unit rows + item read-sets and skips the gate."""
+    _, clone = _make_workspace(tmp_path)
+    store = _ci_store(clone)
+    executed: list[tuple[str, str]] = []
+    s_lint, s_test, s_ws = _install_fake_steps(monkeypatch, executed)
+    plat = _plat()
+    leg_label = "check-ubuntu-latest-3.14"
+    leg_slug = "check-ubuntu-latest-3-14"
+
+    monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+
+    # Seed lingering branch ref proved/feat-copy/<leg> with all unit rows + 1 item row.
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    fp_cache = _proved.FingerprintContext.for_root(clone, packages)
+    branch_obs: list[_proved.Observation] = []
+    for pkg in packages:
+        for rec in (s_lint, s_test):
+            branch_obs.append(
+                _proved.Observation(
+                    step=rec.name,
+                    target=pkg.path,
+                    verdict=_proved.GREEN,
+                    fingerprint=_proved.step_fingerprint(
+                        rec, ctx, pkg.path, cache=fp_cache
+                    ),
+                    platform=plat,
+                    run="8801",
+                    sha="a" * 40,
+                    branch="feat/copy",
+                    attempt="1",
+                    trigger="gate",
+                    when="2026-12-03T12:00:00.000000+00:00",
+                )
+            )
+    branch_obs.append(
+        _proved.Observation(
+            step=s_ws.name,
+            target=".",
+            verdict=_proved.GREEN,
+            fingerprint=_proved.step_fingerprint(s_ws, ctx, ".", cache=fp_cache),
+            platform=plat,
+            run="8801",
+            sha="a" * 40,
+            branch="feat/copy",
+            attempt="1",
+            trigger="gate",
+            when="2026-12-03T12:00:00.000000+00:00",
+        )
+    )
+    item_rs = _proved.ItemReadSet(
+        files={"packages/base/src/base/mod.py": "1" * 64},
+        absent=(),
+    )
+    branch_obs.append(
+        _proved.Observation(
+            step="test.fake",
+            target="packages/base/tests/test_base.py",
+            verdict=_proved.GREEN,
+            fingerprint=item_rs.fingerprint(),
+            platform=plat,
+            run="8801",
+            sha="a" * 40,
+            branch="feat/copy",
+            attempt="1",
+            trigger="gate",
+            when="2026-12-03T12:00:00.000000+00:00",
+            read_set=item_rs,
+        )
+    )
+    assert (
+        _proved.write_observations(
+            clone, branch_obs, base="feat-copy", leg=leg_slug, store=store
+        )
+        == ""
+    )
+
+    # Main push on the same tree copies the branch rows and skips the entire gate.
+    main_run = RunContext(
+        "github",
+        "8802",
+        "push",
+        "refs/heads/main",
+        head_sha="b" * 40,
+        leg=leg_label,
+        attempt="1",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
+    _quality.check()
+    out = capsys.readouterr().out
+    assert executed == []
+    assert "copied 7 unit(s) from branch record onto proved/main/" in out
+    assert "skipping the gate" in out
+    assert _verified.leg_scope(clone).scope == _verified.VERIFIED
+
+    # Verify proved/main/<leg> now has the copied unit rows AND item read-set blob.
+    main_rows, why = _proved.read_unit_rows(
+        clone, base="main", leg=leg_slug, store=store
+    )
+    assert why == ""
+    by_unit = {r.unit: r for r in main_rows}
+    assert "lint.fake@packages/base" in by_unit
+    assert "test.fake@packages/base/tests/test_base.py" in by_unit
+    assert by_unit["lint.fake@packages/base"].entries[0].counts["green"] == 1
+
+    # Copying the exact same observation again is idempotent (no double-count).
+    assert (
+        _proved.copy_branch_rows_to_main(
+            clone,
+            observations=branch_obs[:1],
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    main_rows_after, _ = _proved.read_unit_rows(
+        clone, base="main", leg=leg_slug, store=store
+    )
+    by_unit_after = {r.unit: r for r in main_rows_after}
+    assert by_unit_after["lint.fake@packages/base"].entries[0].counts["green"] == 1
+
+
+def test_ci_partial_proved_skip_sets_affected_marker_for_running_tests_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Partial CI skip narrows steps and marks only running test packages affected."""
+    _, clone = _make_workspace(tmp_path)
+    store = _ci_store(clone)
+    executed: list[tuple[str, str]] = []
+    s_lint, s_test, s_ws = _install_fake_steps(monkeypatch, executed)
+    plat = _plat()
+    leg_label = "check-ubuntu-latest-3.14"
+    leg_slug = "check-ubuntu-latest-3-14"
+
+    monkeypatch.setattr("livery.workshop._quality.workspace_root", lambda: clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+    monkeypatch.setattr(_proved, "current_platform", lambda leg="": plat)
+
+    # Seed main with all units green before editing packages/alone.
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    fp_cache = _proved.FingerprintContext.for_root(clone, packages)
+    seed_obs = [
+        _proved.Observation(
+            step=rec.name,
+            target=pkg.path,
+            verdict=_proved.GREEN,
+            fingerprint=_proved.step_fingerprint(rec, ctx, pkg.path, cache=fp_cache),
+            platform=plat,
+            run="9001",
+            sha="a" * 40,
+            branch="main",
+            attempt="1",
+            trigger="gate",
+        )
+        for pkg in packages
+        for rec in (s_lint, s_test)
+    ]
+    seed_obs.append(
+        _proved.Observation(
+            step=s_ws.name,
+            target=".",
+            verdict=_proved.GREEN,
+            fingerprint=_proved.step_fingerprint(s_ws, ctx, ".", cache=fp_cache),
+            platform=plat,
+            run="9001",
+            sha="a" * 40,
+            branch="main",
+            attempt="1",
+            trigger="gate",
+        )
+    )
+    assert (
+        _proved.write_observations(
+            clone, seed_obs, base="main", leg=leg_slug, store=store
+        )
+        == ""
+    )
+
+    # Edit packages/alone on a PR branch.
+    (clone / "packages" / "alone" / "src" / "alone" / "mod.py").write_text(
+        "alone = 99\n"
+    )
+    pr_run = RunContext(
+        "github",
+        "9002",
+        "pull_request",
+        "refs/pull/42/merge",
+        head_sha="c" * 40,
+        head_ref="feat/alone",
+        base_ref="main",
+        leg=leg_label,
+        attempt="1",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
+    _quality.check()
+
+    # Only packages/alone (and workspace step) ran; base & consumer were skipped.
+    assert ("lint.fake", "packages/alone") in executed
+    assert ("test.fake", "packages/alone") in executed
+    assert ("test.fake", "packages/base") not in executed
+    assert ("test.fake", "packages/consumer") not in executed
+
+    # Coverage leg marker lists ONLY packages/alone (never proved packages!).
+    scope = _verified.leg_scope(clone)
+    assert scope.scope == _verified.AFFECTED
+    assert scope.packages == ("packages/alone",)
