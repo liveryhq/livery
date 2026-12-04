@@ -91,12 +91,27 @@ def test_the_lock_pin_reaches_script_and_workflows(tmp_path: Path) -> None:
     from livery.workshop._entry import locked_uv_version
 
     root = _contract_root(tmp_path, "github")
+    # Without toolroom.lock, uv.lock serves as the fallback pin.
     assert locked_uv_version(root) == "0.12.7"
+    tool_lock = (
+        '{"schema": 1, "hosts": ["linux-x64"],'
+        ' "tools": {"uv": {"version": "0.13.12"}}}\n'
+    )
+    # With toolroom.lock naming uv, it is the single source of truth over uv.lock.
+    (root / "toolroom.lock").write_text(tool_lock)
+    assert locked_uv_version(root) == "0.13.12"
     files = generate(root)
-    assert "https://astral.sh/uv/0.12.7/install.sh" in files["setup.sh"]
-    assert 'version: "0.12.7"' in files[".github/workflows/ci.yml"]
-    gitlab = generate(_contract_root(tmp_path, "gitlab"))[".gitlab-ci.yml"]
-    assert "ghcr.io/astral-sh/uv:0.12.7-python" in gitlab
+    assert "https://astral.sh/uv/0.13.12/install.sh" in files["setup.sh"]
+    assert 'version: "0.13.12"' in files[".github/workflows/ci.yml"]
+    gitlab_root = _contract_root(tmp_path, "gitlab")
+    (gitlab_root / "toolroom.lock").write_text(tool_lock)
+    gitlab = generate(gitlab_root)[".gitlab-ci.yml"]
+    assert "ghcr.io/astral-sh/uv:0.13.12-python" in gitlab
+    # Unreadable or uv-less toolroom.lock falls back cleanly without raising.
+    (root / "toolroom.lock").write_text("{not valid json")
+    assert locked_uv_version(root) == "0.12.7"
+    (root / "toolroom.lock").write_text('{"schema": 1, "tools": {}}\n')
+    assert locked_uv_version(root) == "0.12.7"
 
 
 # --- the rendered workflows -------------------------------------------------
@@ -261,25 +276,34 @@ def test_a_failed_uv_install_names_the_network(tmp_path: Path) -> None:
     sys.platform == "win32",
     reason="the stubbed curl and sh are the POSIX entry's install path",
 )
-def test_a_uv_at_another_version_is_left_alone_and_the_pin_installed_once(
+def test_a_system_uv_bootstraps_and_an_absent_uv_installs_the_pin_once(
     tmp_path: Path,
 ) -> None:
-    # The runner's PATH holds some uv; the job's syncs, this script's
-    # and fm's, must run the lock's pin and share one cache. The
-    # pinned uv lands under the runner's data directory, once.
+    # Any system uv on PATH is used to bootstrap without hitting astral.sh;
+    # the entered environment's emission puts the tool store's pinned uv on PATH.
     root, bin_dir, env = _script_home(tmp_path)
-    other = tmp_path / "other-calls"
+    system_calls = tmp_path / "system-calls"
     _stub(
         bin_dir / "uv",
         f'#!/bin/sh\ncase "$1" in --version) echo "uv 0.11.0"; exit 0;; esac\n'
-        f'echo "$@" >> "{other}"\nexit 0\n',
+        f'echo "$@" >> "{system_calls}"\nmkdir -p "{root}/.venv"\nexit 0\n',
     )
-    data = tmp_path / "data"
-    env["FOOTMAN_DATA_DIR"] = str(data)
     curls = tmp_path / "curls"
     _stub(bin_dir / "curl", f'#!/bin/sh\necho "$@" >> "{curls}"\nexit 0\n')
+    done = subprocess.run(
+        [str(BASH), "setup.sh"], cwd=root, env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    assert not curls.exists()
+    syncs = [line for line in system_calls.read_text().splitlines() if "sync" in line]
+    assert len(syncs) >= 2
+
+    # Without any uv on PATH, the pinned uv lands under the runner's data
+    # directory once and serves every later cold run.
+    (bin_dir / "uv").unlink()
+    data = tmp_path / "data"
+    env["FOOTMAN_DATA_DIR"] = str(data)
     pinned_calls = tmp_path / "pinned-calls"
-    # The installer, stubbed: it writes a uv at the pin where it is told.
     _stub(
         bin_dir / "sh",
         f'#!{BASH}\nmkdir -p "$UV_UNMANAGED_INSTALL"\n'
@@ -293,11 +317,11 @@ def test_a_uv_at_another_version_is_left_alone_and_the_pin_installed_once(
         )
         assert done.returncode == 0, done.stderr
     assert (data / "uv" / "0.12.7" / "uv").is_file()
-    # Installed once, every sync through the pinned uv, none through the other.
     assert len(curls.read_text().splitlines()) == 1
-    assert not other.exists()
-    syncs = [line for line in pinned_calls.read_text().splitlines() if "sync" in line]
-    assert len(syncs) >= 2
+    pinned_syncs = [
+        line for line in pinned_calls.read_text().splitlines() if "sync" in line
+    ]
+    assert len(pinned_syncs) >= 2
 
 
 @pytest.mark.skipif(BASH is None, reason="no bash on this machine")
@@ -842,7 +866,7 @@ def test_the_entry_holds_each_declared_variable_rendered_from_its_declaration(
     # environment has none, and the environment's value wins otherwise;
     # the value naming a directory of its own is not set off a CI job.
     shown = 'echo "$ACME_MODE|${ACME_HOME-unset}"'
-    prelude = script.split("# uv at the lock's pin")[0]
+    prelude = script.split("# Any uv on PATH bootstraps")[0]
     (tmp_path / "prelude.sh").write_text(prelude + shown + "\n")
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("ACME_")

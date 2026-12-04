@@ -895,10 +895,10 @@ def env_set(
 def _uv_drift(root: Path) -> str:
     """A DRIFT line when the running uv is not the lock's pin; else "".
 
-    uv rides the dev group, so the lock pins it exactly; the venv
-    tools follow the lock by construction, but uv itself is resolved
-    from the machine and can drift. A workspace without a lock has
-    no pin to judge against and answers "".
+    ``toolroom.lock`` pins uv for the entered project environment, so
+    every command inside the project runs the pinned version even when
+    another system uv bootstrapped the checkout. A workspace without a
+    pin answers "".
     """
     from livery.workshop._entry import locked_uv_version
 

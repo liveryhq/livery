@@ -840,7 +840,6 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
-    { name = "uv" },
 ]
 docs = [
     { name = "mkdocstrings-python" },
@@ -883,7 +882,6 @@ dev = [
     { name = "pytest", specifier = ">=9.0" },
     { name = "pytest-cov", specifier = ">=5" },
     { name = "pytest-xdist", specifier = ">=3.6" },
-    { name = "uv" },
 ]
 docs = [
     { name = "mkdocstrings-python", specifier = ">=1.11" },

@@ -65,29 +65,25 @@ if [ "${1:-}" = github ]; then
 elif [ "${1:-}" = gitlab ]; then
     :
 fi
-# uv at the lock's pin, the version the venv carries: every sync in
-# this job, this script's and fm's own, runs the same uv and
-# fills one cache. A uv on PATH at the pin serves; any other version
-# is left where it is, and the pinned one is installed once, under
-# the runner's data directory, and put ahead of it. Without a lock
-# there is no pin, and any uv serves.
-_pin="0.12.7"
-_uv_at_pin() {
-    command -v uv >/dev/null 2>&1 || return 1
-    [ -z "$_pin" ] || [ "$(uv --version 2>/dev/null | cut -d' ' -f2)" = "$_pin" ]
-}
-if ! _uv_at_pin; then
+# Any uv on PATH bootstraps the venv and the first sync; when none is
+# present, install the lock's pin once under the runner's data
+# directory. Once `fm sync --locked` and the emission below run,
+# PATH leads with the tool store's pinned uv, so the project always
+# runs the pinned version.
+_pin="0.13.12"
+if ! command -v uv >/dev/null 2>&1; then
     _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/${_pin:-any}"
     if [ ! -x "$_uv_dir/uv" ]; then
-        curl -LsSf https://astral.sh/uv/0.12.7/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2
+        curl -LsSf https://astral.sh/uv/0.13.12/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2
     fi
     PATH="$_uv_dir:$PATH"
     export PATH
     # Name the install that failed here. Left to fall through, uv's
     # absence surfaces below as "uv sync failed", which sends the
     # reader after the venv instead of after the network.
-    if ! _uv_at_pin; then
-        echo "setup: could not install uv $_pin: check network access to astral.sh" >&2
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "setup: could not install uv${_pin:+ $_pin}:" \
+            "check network access to astral.sh" >&2
         return 1 2>/dev/null || exit 1
     fi
 fi
