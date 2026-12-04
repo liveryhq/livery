@@ -17,6 +17,7 @@ progress callback. Reach for [livery.toolroom.store.Store][].
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import fnmatch
 import json
@@ -26,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -78,6 +80,9 @@ DEPLOYMENT = "deployment"
 
 LINKS = ".links.json"
 """The manifest a bin directory keeps of the links the engine made there."""
+
+DEFAULT_WORKERS = 6
+"""Default maximum number of concurrent tool supplies or mirror downloads."""
 
 _BUILD = ".build-"
 _ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2")
@@ -164,6 +169,49 @@ class Ensured:
 
 
 @dataclass(frozen=True)
+class SupplyRequest:
+    """One tool to supply in a concurrent `Store.supply_many` batch.
+
+    Attributes:
+        name: The tool.
+        kind: The record's kind.
+        version: The version to supply.
+        deployment: The resolved deployment for a download kind, or `None`.
+        package: The installer's package name when it differs from *name*.
+        min_version: The floor a `system-check` tool is held to.
+        runtime: The runtime tool name an `npm` tool needs (`node` or `bun`).
+        runtime_exe: A pre-resolved runtime executable, or `None` to take
+            the executable of the runtime supplied in the same batch.
+        graph: The locked dependency graph for a delegated kind, or `None`.
+    """
+
+    name: str
+    kind: str
+    version: str
+    deployment: Deployment | None = None
+    package: str = ""
+    min_version: str = ""
+    runtime: str = ""
+    runtime_exe: Path | None = None
+    graph: Path | None = None
+
+
+@dataclass(frozen=True)
+class SupplyResult:
+    """What `Store.supply_many` produced for one `SupplyRequest`.
+
+    Attributes:
+        name: The tool.
+        ensured: The supplied tool, or `None` when the supply failed.
+        error: The refusal reason when *ensured* is `None`; empty otherwise.
+    """
+
+    name: str
+    ensured: Ensured | None
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class Delta:
     """What a set of installs adds to an environment.
 
@@ -211,10 +259,33 @@ download: Callable[[str], bytes] = _download
 without a network."""
 
 
+_OUTPUT_LOCK = threading.Lock()
+
+
+def _run_subprocess(argv: list[str], env: dict[str, str], cwd: Path) -> int:
+    """Run an installer subprocess, flushing captured output atomically."""
+    completed = subprocess.run(
+        argv,
+        env={**os.environ, **env},
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.stdout or completed.stderr:
+        with _OUTPUT_LOCK:
+            if completed.stdout:
+                sys.stdout.write(completed.stdout)
+                sys.stdout.flush()
+            if completed.stderr:
+                sys.stderr.write(completed.stderr)
+                sys.stderr.flush()
+    return completed.returncode
+
+
 def _run_installer_in(argv: list[str], env: dict[str, str], where: Path) -> int:
     """Run an installer in *where*, for one that reads the directory it is in."""
-    completed = subprocess.run(argv, env={**os.environ, **env}, cwd=where, check=False)
-    return completed.returncode
+    return _run_subprocess(argv, env, where)
 
 
 run_installer_in: Callable[[list[str], dict[str, str], Path], int] = _run_installer_in
@@ -224,10 +295,7 @@ install without node."""
 
 def _run_installer(argv: list[str], env: dict[str, str]) -> int:
     """Run a delegated kind's installer with *env* over the process's; its exit code."""
-    completed = subprocess.run(
-        argv, env={**os.environ, **env}, cwd=Path.cwd(), check=False
-    )
-    return completed.returncode
+    return _run_subprocess(argv, env, Path.cwd())
 
 
 run_installer: Callable[[list[str], dict[str, str]], int] = _run_installer
@@ -515,7 +583,16 @@ class Store:
         if self.host not in HOSTS:
             raise StoreError(f"host {self.host!r} is not one of {', '.join(HOSTS)}")
         self.offline: bool = offline
-        self._progress = progress
+        if progress is silent:
+            self._progress: Progress = silent
+        else:
+            progress_lock = threading.Lock()
+
+            def _locked_progress(event: Event) -> None:
+                with progress_lock:
+                    progress(event)
+
+            self._progress = _locked_progress
         self._objects: ObjectStore = home.open_store(sources=sources, offline=offline)
 
     @property
@@ -645,6 +722,95 @@ class Store:
                 runtime_exe=runtime_exe,
                 graph=graph,
             )
+
+    def supply_many(
+        self,
+        requests: Iterable[SupplyRequest],
+        *,
+        max_workers: int = DEFAULT_WORKERS,
+    ) -> tuple[SupplyResult, ...]:
+        """Supply every request in *requests* concurrently, bounded by *max_workers*.
+
+        A tool whose kind installs through a runtime (`npm` on `node` or
+        `bun`, `dotnet` on `dotnet`) waits until that runtime finishes
+        when the runtime is in the same batch and no *runtime_exe* was
+        handed over; every other tool starts right away. One failure
+        records its reason in its `SupplyResult` and lets the remaining
+        supplies finish. Outcomes return in *requests*' order.
+
+        Raises:
+            ValueError: when *max_workers* is below 1.
+        """
+        if max_workers < 1:
+            raise ValueError(f"max_workers must be at least 1, got {max_workers}")
+        items = tuple(requests)
+        if not items:
+            return ()
+        in_batch = {req.name for req in items}
+        ready: list[int] = []
+        dependents: dict[str, list[int]] = {}
+        for idx, req in enumerate(items):
+            dep = ""
+            if req.runtime_exe is None:
+                if req.kind == "npm":
+                    dep = req.runtime or "node"
+                elif req.kind == "dotnet":
+                    dep = "dotnet"
+            if dep and dep in in_batch and dep != req.name:
+                dependents.setdefault(dep, []).append(idx)
+            else:
+                ready.append(idx)
+
+        results: list[SupplyResult | None] = [None] * len(items)
+        runtime_exes: dict[str, Path] = {}
+
+        def _run(
+            idx: int, req: SupplyRequest, resolved_exe: Path | None
+        ) -> tuple[int, SupplyResult]:
+            try:
+                ensured = self.supply(
+                    req.name,
+                    req.kind,
+                    req.version,
+                    req.deployment,
+                    package=req.package,
+                    min_version=req.min_version,
+                    runtime=req.runtime,
+                    runtime_exe=resolved_exe,
+                    graph=req.graph,
+                )
+            except StoreError as error:
+                return idx, SupplyResult(req.name, None, str(error))
+            return idx, SupplyResult(req.name, ensured)
+
+        workers = min(max_workers, len(items))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            in_flight: set[concurrent.futures.Future[tuple[int, SupplyResult]]] = {
+                pool.submit(_run, idx, items[idx], items[idx].runtime_exe)
+                for idx in ready
+            }
+            while in_flight:
+                done, in_flight = concurrent.futures.wait(
+                    in_flight, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                for future in done:
+                    idx, outcome = future.result()
+                    results[idx] = outcome
+                    name = items[idx].name
+                    if (
+                        outcome.ensured is not None
+                        and outcome.ensured.deployment.entry_points
+                    ):
+                        runtime_exes[name] = (
+                            outcome.ensured.tool_dir
+                            / outcome.ensured.deployment.entry_points[0]
+                        )
+                    for dep_idx in dependents.pop(name, ()):
+                        dep_req = items[dep_idx]
+                        in_flight.add(
+                            pool.submit(_run, dep_idx, dep_req, runtime_exes.get(name))
+                        )
+        return tuple(item for item in results if item is not None)
 
     def _supply(
         self,
@@ -1376,20 +1542,29 @@ class Store:
     # --- the mirror ----------------------------------------------------------
 
     def fetch(
-        self, records: Iterable[Record], *, hosts: Iterable[str] = HOSTS, into: Path
+        self,
+        records: Iterable[Record],
+        *,
+        hosts: Iterable[str] = HOSTS,
+        into: Path,
+        max_workers: int = DEFAULT_WORKERS,
     ) -> tuple[Fetched, ...]:
         """Land every version's artifact for *hosts* into a store at *into*.
 
         The folder is a mirror by construction: a source of this
         engine's layout. Bytes come from this store's sources and, unless
-        offline, the origin; a mismatch refuses naming the tool.
+        offline, the origin; up to *max_workers* artifacts land in
+        parallel, and a mismatch refuses naming the tool.
 
         Raises:
+            ValueError: when *max_workers* is below 1.
             StoreError: for a miss while offline, or a mismatch.
         """
+        if max_workers < 1:
+            raise ValueError(f"max_workers must be at least 1, got {max_workers}")
         wanted = tuple(hosts)
         mirror = Home(into).open_store()
-        landed: list[Fetched] = []
+        entries: list[tuple[str, str, str, str, Digest]] = []
         for record in records:
             if record.kind not in DOWNLOAD_KINDS:
                 continue
@@ -1397,19 +1572,65 @@ class Store:
                 for host, artifact in delta.artifacts.items():
                     if host not in wanted:
                         continue
-                    digest = Digest("sha256", artifact.sha256)
-                    if mirror.state(digest) == "present":
-                        landed.append(
-                            Fetched(record.name, delta.version, host, digest, False)
+                    entries.append(
+                        (
+                            record.name,
+                            delta.version,
+                            host,
+                            artifact.url,
+                            Digest("sha256", artifact.sha256),
                         )
-                        continue
-                    path = self._land(record.name, delta.version, artifact.url, digest)
-                    with path.open("rb") as handle:
-                        mirror.land(handle, expected=digest)
-                    landed.append(
-                        Fetched(record.name, delta.version, host, digest, True)
                     )
-        return tuple(landed)
+        results: list[Fetched | None] = [None] * len(entries)
+        unique_missing: dict[Digest, tuple[int, str, str, str]] = {}
+        duplicate_missing: list[tuple[int, str, str, str, Digest]] = []
+        for idx, (name, version, host, url, digest) in enumerate(entries):
+            if mirror.state(digest) == "present":
+                results[idx] = Fetched(name, version, host, digest, False)
+            elif digest not in unique_missing:
+                unique_missing[digest] = (idx, name, version, url)
+            else:
+                duplicate_missing.append((idx, name, version, host, digest))
+
+        def _fetch_one(
+            idx: int, name: str, version: str, host: str, url: str, digest: Digest
+        ) -> tuple[int, Fetched]:
+            path = self._land(name, version, url, digest)
+            with path.open("rb") as handle:
+                mirror.land(handle, expected=digest)
+            return idx, Fetched(name, version, host, digest, True)
+
+        if unique_missing:
+            workers = min(max_workers, len(unique_missing))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(
+                        _fetch_one,
+                        idx,
+                        name,
+                        version,
+                        entries[idx][2],
+                        url,
+                        digest,
+                    )
+                    for digest, (idx, name, version, url) in unique_missing.items()
+                ]
+                first_error: BaseException | None = None
+                for future in concurrent.futures.as_completed(futures):
+                    try:
+                        idx, fetched = future.result()
+                    except BaseException as error:
+                        if first_error is None:
+                            first_error = error
+                            for other in futures:
+                                other.cancel()
+                    else:
+                        results[idx] = fetched
+                if first_error is not None:
+                    raise first_error
+        for idx, name, version, host, digest in duplicate_missing:
+            results[idx] = Fetched(name, version, host, digest, False)
+        return tuple(item for item in results if item is not None)
 
 
 # --- helpers -----------------------------------------------------------------

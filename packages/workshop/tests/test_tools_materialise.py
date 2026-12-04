@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from livery.footman import Failed
+from livery.strongroom import Digest, digest_of
 from livery.strongroom import Store as ObjectStore
-from livery.strongroom import digest_of
 from livery.toolroom.store import (
     Artifact,
     Layout,
@@ -853,3 +853,56 @@ def test_the_tools_step_skips_the_supply_when_every_receipt_matches(
     )
     sync_tools(tmp_path, frozen=True, offline=True)
     assert capsys.readouterr().out == "  tools: up to date\n"
+
+
+def test_materialise_supplies_independent_tools_concurrently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`materialise` runs independent downloads in parallel and links once."""
+    import threading
+
+    root = _workspace(tmp_path, monkeypatch)
+    coffee_zip = _zip({"bin/coffee": b"#!/bin/sh\necho coffee\n"})
+    coffee_digest = digest_of(coffee_zip)
+    Record(
+        "coffee",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("bin/coffee",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "",
+                {
+                    host: Artifact(
+                        f"https://origin.test/coffee/{host}.zip", coffee_digest.encoded
+                    )
+                    for host in THREE
+                },
+            ),
+        ),
+    ).save(root / "records")
+    # Remove the local mirror so both tea and coffee download from origin.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["tea", "coffee"]\n'
+    )
+    _tools.write_lock(root)
+
+    tea_record = Record.load(root / "records" / "tea.jsonl")
+    tea_bytes = (
+        ObjectStore.open(root / "mirror")
+        .path(Digest("sha256", tea_record.deltas[0].artifacts[THREE[0]].sha256))
+        .read_bytes()
+    )
+    barrier = threading.Barrier(2, timeout=5)
+
+    def downloading(url: str) -> bytes:
+        barrier.wait()
+        return coffee_zip if "/coffee/" in url else tea_bytes
+
+    monkeypatch.setattr(_engine, "download", downloading)
+    done = _tools.materialise(root)
+    assert [m.receipt.tool for m in done if m.receipt is not None] == ["coffee", "tea"]
+    assert all(m.installed for m in done)
+    assert set(tool_receipts(root)) == {"tea", "coffee"}

@@ -1746,3 +1746,256 @@ def test_windows_pypi_graph_copies_exe_console_scripts(
     monkeypatch.setattr(_engine, "read_version", lambda argv: '["ruff.exe"]')
     direct = store_of(home).ensure(_uv_tool("ruff", "1.0.0"), "1.0.0", graph=graph)
     assert direct.deployment.entry_points == ("bin/ruff.exe",)
+
+
+def test_supply_many_runs_concurrently_orders_runtimes_and_isolates_failures(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Store.supply_many` bounds concurrency, orders runtimes, and keeps going on error."""
+    from livery.toolroom.store import SupplyRequest
+
+    alpha_zip = make_zip({"bin/alpha": b"#!/bin/sh\n"})
+    beta_zip = make_zip({"bin/beta": b"#!/bin/sh\n"})
+    node_zip = make_zip(
+        {
+            "bin/node": b"#!/bin/sh\n",
+            "lib/node_modules/npm/bin/npm-cli.js": b"// npm\n",
+        }
+    )
+    dotnet_zip = make_zip({"dotnet": b"#!/bin/sh\n"})
+
+    alpha_rec = _record("alpha", {HOST: alpha_zip}, entry_points=("bin/alpha",))
+    beta_rec = _record("beta", {HOST: beta_zip}, entry_points=("bin/beta",))
+    node_rec = _record(
+        "node", {HOST: node_zip}, version="22.0.0", entry_points=("bin/node",)
+    )
+    dotnet_rec = _record(
+        "dotnet",
+        {HOST: dotnet_zip},
+        version="9.0.0",
+        paths=(".",),
+        entry_points=("dotnet",),
+    )
+
+    alpha_dep = resolve(alpha_rec, "1.0.0", HOST)
+    beta_dep = resolve(beta_rec, "1.0.0", HOST)
+    node_dep = resolve(node_rec, "22.0.0", HOST)
+    dotnet_dep = resolve(dotnet_rec, "9.0.0", HOST)
+
+    payloads = {
+        alpha_dep.url: alpha_zip,
+        beta_dep.url: beta_zip,
+        node_dep.url: node_zip,
+        dotnet_dep.url: dotnet_zip,
+    }
+    barrier = threading.Barrier(2, timeout=5)
+    lock = threading.Lock()
+    in_flight = 0
+    peak = 0
+
+    def downloading(url: str) -> bytes:
+        nonlocal in_flight, peak
+        with lock:
+            in_flight += 1
+            peak = max(peak, in_flight)
+        try:
+            if url in (alpha_dep.url, beta_dep.url):
+                barrier.wait()
+            return payloads[url]
+        finally:
+            with lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(_engine, "download", downloading)
+
+    seen_runtime: dict[str, str] = {}
+
+    def installing(argv: list[str], env: dict[str, str]) -> int:
+        if "--global" in argv:
+            seen_runtime["lint"] = argv[0]
+            prefix = Path(
+                next(a for a in argv if a.startswith("--prefix=")).split("=", 1)[1]
+            )
+            bin_dir = prefix if sys.platform == "win32" else prefix / "bin"
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            (bin_dir / "lint").write_text("#!/bin/sh\n", encoding="utf-8")
+            if sys.platform == "win32":
+                (bin_dir / "lint.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        elif "tool" in argv and "install" in argv:
+            seen_runtime["toolx"] = argv[0]
+            tool_path = Path(argv[argv.index("--tool-path") + 1])
+            tool_path.mkdir(parents=True, exist_ok=True)
+            (tool_path / "toolx").write_text("#!/bin/sh\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_engine, "run_installer", installing)
+
+    # Progress callback must never be entered concurrently.
+    active_progress = 0
+    overlap = False
+    events: list[Event] = []
+
+    def progress(event: Event) -> None:
+        nonlocal active_progress, overlap
+        if active_progress:
+            overlap = True
+        active_progress += 1
+        time.sleep(0.002)
+        events.append(event)
+        active_progress -= 1
+
+    store = Store(home, host=HOST, progress=progress)
+
+    with pytest.raises(ValueError, match="max_workers"):
+        store.supply_many((), max_workers=0)
+    assert store.supply_many(()) == ()
+
+    # Deliberately place dependents ahead of their runtimes, plus one failing tool.
+    requests = (
+        SupplyRequest("lint", "npm", "1.0.0"),
+        SupplyRequest("toolx", "dotnet", "1.0.0"),
+        SupplyRequest("broken", "download", "1.0.0", None),
+        SupplyRequest("alpha", "download", "1.0.0", alpha_dep),
+        SupplyRequest("beta", "download", "1.0.0", beta_dep),
+        SupplyRequest("node", "download", "22.0.0", node_dep),
+        SupplyRequest("dotnet", "download", "9.0.0", dotnet_dep),
+    )
+    outcomes = store.supply_many(requests, max_workers=2)
+    assert [o.name for o in outcomes] == [r.name for r in requests]
+    assert peak == 2
+    assert not overlap
+    assert events
+
+    by_name = {o.name: o for o in outcomes}
+    assert by_name["alpha"].ensured is not None and by_name["alpha"].ensured.installed
+    assert by_name["beta"].ensured is not None and by_name["beta"].ensured.installed
+    assert by_name["node"].ensured is not None
+    assert by_name["dotnet"].ensured is not None
+    assert by_name["lint"].ensured is not None
+    assert by_name["toolx"].ensured is not None
+    assert seen_runtime["lint"] == str(
+        by_name["node"].ensured.tool_dir / "bin" / "node"
+    )
+    assert seen_runtime["toolx"] == str(by_name["dotnet"].ensured.tool_dir / "dotnet")
+    assert by_name["broken"].ensured is None
+    assert "broken" in by_name["broken"].error
+
+    # A failing runtime still unblocks its dependent with a clear StoreError.
+    failed_runtime = store.supply_many(
+        (
+            SupplyRequest("cspell", "npm", "9.0.0", runtime="bun"),
+            SupplyRequest("bun", "download", "1.3.0", None),
+        )
+    )
+    assert failed_runtime[0].ensured is None and "bun" in failed_runtime[0].error
+    assert failed_runtime[1].ensured is None and "bun" in failed_runtime[1].error
+
+    # A request handed a pre-resolved runtime_exe runs immediately without waiting.
+    pre_resolved = store.supply_many(
+        (
+            SupplyRequest(
+                "lint",
+                "npm",
+                "1.0.0",
+                runtime_exe=by_name["node"].ensured.tool_dir / "bin" / "node",
+            ),
+        )
+    )
+    assert pre_resolved[0].ensured is not None
+
+
+def test_fetch_lands_artifacts_concurrently_and_deduplicates_digests(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Store.fetch` downloads distinct digests in parallel and deduplicates shared ones."""
+    one_bytes = make_zip({"bin/one": b"one"})
+    two_bytes = make_zip({"bin/two": b"two"})
+
+    # Record `one` shares one digest across HOST and OTHER; `two` has a distinct digest.
+    rec_one = _record(
+        "one", {HOST: one_bytes, OTHER: one_bytes}, entry_points=("bin/one",)
+    )
+    rec_two = _record("two", {HOST: two_bytes}, entry_points=("bin/two",))
+
+    barrier = threading.Barrier(2, timeout=5)
+    downloads: list[str] = []
+    lock = threading.Lock()
+
+    def downloading(url: str) -> bytes:
+        with lock:
+            downloads.append(url)
+        barrier.wait()
+        return one_bytes if "/one/" in url else two_bytes
+
+    monkeypatch.setattr(_engine, "download", downloading)
+    store = store_of(home)
+
+    with pytest.raises(ValueError, match="max_workers"):
+        store.fetch([rec_one], into=tmp_path / "bad", max_workers=0)
+
+    mirror = tmp_path / "mirror"
+    fetched = store.fetch(
+        [rec_one, rec_two], hosts=(HOST, OTHER), into=mirror, max_workers=2
+    )
+    assert [(f.name, f.host, f.landed) for f in fetched] == [
+        ("one", HOST, True),
+        ("one", OTHER, False),
+        ("two", HOST, True),
+    ]
+    assert len(downloads) == 2
+
+    # Failing downloads propagate StoreError cleanly even when multiple fail at once.
+    bad_one = _record(
+        "bad1", {HOST: make_zip({"bin/bad1": b"bad1"})}, entry_points=("bin/bad1",)
+    )
+    bad_two = _record(
+        "bad2", {HOST: make_zip({"bin/bad2": b"bad2"})}, entry_points=("bin/bad2",)
+    )
+    fail_barrier = threading.Barrier(2, timeout=5)
+
+    def failing_download(url: str) -> bytes:
+        fail_barrier.wait()
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(_engine, "download", failing_download)
+    with pytest.raises(StoreError, match=r"bad[12]@1\.0\.0"):
+        store.fetch(
+            [bad_one, bad_two],
+            hosts=(HOST,),
+            into=tmp_path / "mirror-fail",
+            max_workers=2,
+        )
+
+
+def test_run_subprocess_flushes_stdout_and_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Installer subprocesses buffer output and flush stdout/stderr atomically."""
+    code = _engine._run_installer(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write('out\\n'); sys.stderr.write('err\\n')",
+        ],
+        {},
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out == "out\n"
+    assert captured.err == "err\n"
+
+    code = _engine._run_installer(
+        [sys.executable, "-c", "import sys; sys.stdout.write('only-out\\n')"], {}
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out == "only-out\n"
+    assert captured.err == ""
+
+    code = _engine._run_installer(
+        [sys.executable, "-c", "import sys; sys.stderr.write('only-err\\n')"], {}
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "only-err\n"

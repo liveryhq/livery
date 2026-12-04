@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from livery.toolroom.store._catalogue import index_source as index_source
     from livery.toolroom.store._catalogue import is_records as is_records
     from livery.toolroom.store._catalogue import read_pointer as read_pointer
+    from livery.toolroom.store._engine import DEFAULT_WORKERS as DEFAULT_WORKERS
     from livery.toolroom.store._engine import LINKS as LINKS
     from livery.toolroom.store._engine import DamagedView as DamagedView
     from livery.toolroom.store._engine import Delta as Delta
@@ -44,6 +45,8 @@ if TYPE_CHECKING:
     from livery.toolroom.store._engine import Progress as Progress
     from livery.toolroom.store._engine import Store as Store
     from livery.toolroom.store._engine import StoreError as StoreError
+    from livery.toolroom.store._engine import SupplyRequest as SupplyRequest
+    from livery.toolroom.store._engine import SupplyResult as SupplyResult
     from livery.toolroom.store._engine import bun_global_project as bun_global_project
     from livery.toolroom.store._engine import npm_cli as npm_cli
     from livery.toolroom.store._engine import silent as silent
@@ -123,6 +126,7 @@ __all__ = [
     "ARCHIVE_SUFFIXES",
     "BUILD_FILE",
     "CONFIG_FILES",
+    "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
     "FORMATS",
     "GRAPHS",
@@ -175,6 +179,8 @@ __all__ = [
     "SpecError",
     "Store",
     "StoreError",
+    "SupplyRequest",
+    "SupplyResult",
     "Surface",
     "TableError",
     "ToolSpec",
@@ -225,6 +231,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "CONFIG_FILES": ("livery.toolroom.store._table", "CONFIG_FILES"),
     "Catalogue": ("livery.toolroom.store._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.store._catalogue", "CatalogueError"),
+    "DEFAULT_WORKERS": ("livery.toolroom.store._engine", "DEFAULT_WORKERS"),
     "DOWNLOAD_KINDS": ("livery.toolroom.store._record", "DOWNLOAD_KINDS"),
     "Delta": ("livery.toolroom.store._engine", "Delta"),
     "Deployment": ("livery.toolroom.store._record", "Deployment"),
@@ -269,6 +276,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SURFACE_PLATFORMS": ("livery.toolroom.store._record", "SURFACE_PLATFORMS"),
     "Store": ("livery.toolroom.store._engine", "Store"),
     "StoreError": ("livery.toolroom.store._engine", "StoreError"),
+    "SupplyRequest": ("livery.toolroom.store._engine", "SupplyRequest"),
+    "SupplyResult": ("livery.toolroom.store._engine", "SupplyResult"),
     "Surface": ("livery.toolroom.store._record", "Surface"),
     "TABLE": ("livery.toolroom.store._table", "TABLE"),
     "TableError": ("livery.toolroom.store._table", "TableError"),
