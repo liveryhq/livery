@@ -439,3 +439,453 @@ def test_prose_edit_keeps_proved_row_key_and_avoids_remeasurement(
     )
     assert proved_unit_keys(work, packages, ["packages/base"]) == before_keys
     assert coverage_leg.unrecorded(work, run, packages, (base,), bases=("main",)) == ()
+
+
+def _selection_on_base(work: Path) -> tuple[Package, str, str]:
+    """Configure packages/base with test_selection='on' and two test files."""
+    item_one = "packages/base/tests/test_one.py"
+    item_two = "packages/base/tests/test_two.py"
+    (work / item_one).write_text("def test_one():\n    pass\n", encoding="utf-8")
+    (work / item_two).write_text("def test_two():\n    pass\n", encoding="utf-8")
+    (work / "packages" / "base" / "tests" / "test_mod.py").unlink(missing_ok=True)
+    base = Package(
+        directory=work / "packages" / "base",
+        path="packages/base",
+        name="livery-base",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+    return base, item_one, item_two
+
+
+def test_per_item_coverage_parity_across_narrowed_selection_run(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Narrowed selection=on run carries proved item parts and matches full coverage."""
+    from livery.extensions.coverage import _parts as coverage_parts
+    from livery.workshop import (
+        TEST_ITEMS,
+        WORKSPACE_TESTS,
+        ItemSelection,
+        Shard,
+        answer,
+        leave_shard,
+        read_ran_items,
+        record_ran_items,
+    )
+    from livery.workshop._proved import clear_ran_items
+    from livery.workshop._scope import FULL
+
+    base, item_one, item_two = _selection_on_base(work)
+    packages = (base,)
+    fp_one = "1" * 64
+    fp_two = "2" * 64
+    run = _ci_context.RunContext("gitea", "7001", "push", "refs/heads/main", leg=UBUNTU)
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+
+    orig_answer = answer
+
+    class _FakeMeasurer:
+        def __init__(self, calls: list[list[dict[str, Any]]]) -> None:
+            self._calls = calls
+
+        def leg(self, root: Path, units: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            self._calls.append(list(units))
+            out: list[dict[str, Any]] = []
+            for req in units:
+                u = req["unit"]
+                lines = [1, 2, 3] if u == item_one else [1, 2, 4, 5, 6]
+                out.append(part(root, u, {"packages/base/src/base/mod.py": lines}))
+            return out
+
+    calls: list[list[dict[str, Any]]] = []
+
+    def _fake_answer(target: Any, query: Any) -> Any:
+        if query == TEST_ITEMS:
+            return {"test.pytest": lambda _p: (item_one, item_two)}
+        if query == coverage_parts.MEASURERS:
+            return {"arcs": _FakeMeasurer(calls)}
+        return orig_answer(target, query)
+
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+
+    # Verify expand_units deduplication, empty fallback, request_for, and sharding.
+    assert coverage_leg.request_for(
+        packages,
+        coverage_leg.CoverageUnit(
+            path="tests/test_root.py",
+            owner=Package(
+                directory=work / "tests",
+                path=WORKSPACE_TESTS,
+                name="tests",
+                depends=(),
+            ),
+            item=True,
+        ),
+    ) == {"unit": "tests/test_root.py", "tests": "tests/test_root.py::"}
+    from datetime import UTC, datetime
+
+    shard_path = leave_shard(
+        work,
+        shard=Shard(1, 2),
+        digest="d",
+        items=(item_one,),
+        rows=(),
+        before=datetime(2026, 1, 1, tzinfo=UTC),
+        suites=("packages/base",),
+    )
+    sharded = coverage_leg.on_this_shard_units(
+        work, coverage_leg.expand_units(work, (base,))
+    )
+    assert [u.path for u in sharded] == [item_one]
+    shard_path.unlink()
+
+    # 1. Full run executes both items and seeds per-item coverage parts on main.
+    clear_ran_items(work)
+    record_ran_items(work, ran={item_one: fp_one, item_two: fp_two})
+    captured_leaves: list[dict[str, Any]] = []
+    orig_leave = coverage_record.leave_run
+
+    def _spy_leave(root: Path, r: Any, **kw: Any) -> str:
+        captured_leaves.append(dict(kw))
+        return orig_leave(root, r, **kw)
+
+    monkeypatch.setattr(coverage_record, "leave_run", _spy_leave)
+    coverage_leg.gather_leg(work, packages, marker=LegScope(FULL, (), UBUNTU))
+    assert len(calls) == 1
+    assert [u["unit"] for u in calls[0]] == [item_one, item_two]
+    full_leaf = captured_leaves[-1]
+    assert set(full_leaf["units"]) == {item_one, item_two}
+    assert full_leaf["item_keys"] == {item_one: fp_one, item_two: fp_two}
+
+    gate_run = _ci_context.RunContext(
+        "gitea", "7001", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(
+        coverage_union, "expected_legs", lambda root, r: ([UBUNTU], [UBUNTU])
+    )
+    monkeypatch.setattr(coverage_union, "_moved_on", lambda root, r, b: ("", ""))
+    monkeypatch.setattr(
+        coverage_record,
+        "run_legs",
+        lambda root, r: (
+            [
+                coverage_record.Leg(
+                    git.slug(UBUNTU),
+                    UBUNTU,
+                    FULL,
+                    (),
+                    full_leaf["units"],
+                    item_keys=full_leaf["item_keys"],
+                )
+            ],
+            "",
+        ),
+    )
+    assert coverage_union.combine_union(work, packages) == packages
+    full_cov = coverage_floors.measured_coverage(work, packages)
+    assert full_cov == {"packages/base": 100.0}
+    stored_main = coverage_record.recorded(work, leg=UBUNTU)
+    assert set(stored_main.units) == {item_one, item_two}
+
+    # 2. Narrowed run: item_one was proved and live-skipped; only item_two ran!
+    run2 = _ci_context.RunContext(
+        "gitea", "7002", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run2)
+    clear_ran_items(work)
+    record_ran_items(
+        work, ran={item_two: fp_two}, skipped={item_one: fp_one}, narrowed=True
+    )
+    top_up_calls: list[Any] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: top_up_calls.append((a, kw)),
+    )
+    full_marker = LegScope(FULL, (), UBUNTU)
+    assert coverage_leg.top_up(work, packages, full_marker) == full_marker
+    assert top_up_calls == []
+
+    calls.clear()
+    coverage_leg.gather_leg(work, packages, marker=full_marker)
+    assert [u["unit"] for u in calls[0]] == [item_two]
+    narrowed_leaf = captured_leaves[-1]
+    assert set(narrowed_leaf["units"]) == {item_two}
+    assert narrowed_leaf["item_keys"] == {item_one: fp_one, item_two: fp_two}
+
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(
+        coverage_record,
+        "run_legs",
+        lambda root, r: (
+            [
+                coverage_record.Leg(
+                    git.slug(UBUNTU),
+                    UBUNTU,
+                    FULL,
+                    (),
+                    narrowed_leaf["units"],
+                    item_keys=narrowed_leaf["item_keys"],
+                )
+            ],
+            "",
+        ),
+    )
+    assert coverage_union.combine_union(work, packages) == packages
+    assert coverage_floors.measured_coverage(work, packages) == full_cov
+
+    # 3. Every item skipped: gather_leg leaves empty units + item_keys cleanly.
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run2)
+    clear_ran_items(work)
+    record_ran_items(work, skipped={item_one: fp_one, item_two: fp_two}, narrowed=True)
+    coverage_leg.gather_leg(work, packages, marker=full_marker)
+    all_skipped_leaf = captured_leaves[-1]
+    assert all_skipped_leaf["units"] == {}
+    assert all_skipped_leaf["item_keys"] == {item_one: fp_one, item_two: fp_two}
+
+    # 4. Verified scope top_up resolves carried keys via shadow_select_items.
+    clear_ran_items(work)
+    monkeypatch.setattr(
+        "livery.workshop.shadow_select_items",
+        lambda root, items, **kw: (
+            ItemSelection(
+                selected=(item_two,),
+                skipped=(item_one,),
+                reasons={item_one: "proved", item_two: "changed"},
+                fingerprints={item_one: fp_one},
+            ),
+            "",
+        ),
+    )
+    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
+    verified_marker = LegScope(VERIFIED, (), UBUNTU)
+    measured = coverage_leg.top_up(work, packages, verified_marker)
+    assert measured == LegScope(coverage_leg.MEASURED, ("packages/base",), UBUNTU)
+    assert read_ran_items(work).skipped == {item_one: fp_one}
+    assert top_up_calls == [
+        (("test", (base,)), {"tests": {"packages/base": (item_two,)}})
+    ]
+
+
+def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing item coverage part tops up only that item; fold and ABSENT work."""
+    from livery.footman import Failed
+    from livery.workshop import TEST_ITEMS, ItemSelection, answer, record_ran_items
+    from livery.workshop._proved import clear_ran_items
+    from livery.workshop._scope import AFFECTED, FULL
+
+    base, item_one, item_two = _selection_on_base(work)
+    packages = (base,)
+    fp_one = "1" * 64
+    fp_two = "2" * 64
+    run = _ci_context.RunContext("gitea", "7101", "push", "refs/heads/main", leg=UBUNTU)
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+
+    # Seed ONLY item_one on proved-parts/coverage/main/ubuntu (item_two has NO part).
+    unit_one = stored_unit(
+        item_one,
+        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
+        closure=fp_one,
+        run="7100",
+    )
+    assert (
+        coverage_record.put_record(work, run, leg=UBUNTU, fresh={item_one: unit_one})
+        == ""
+    )
+
+    orig_answer = answer
+
+    def _answer_two_listers(target: Any, query: Any) -> Any:
+        if query == TEST_ITEMS:
+            return {
+                "a.pytest": lambda _p: (item_one, item_two),
+                "b.pytest": lambda _p: (item_one,),
+            }
+        return orig_answer(target, query)
+
+    monkeypatch.setattr("livery.workshop.answer", _answer_two_listers)
+    # Deduplication across listers + fallback when lister returns empty.
+    expanded = coverage_leg.expand_units(work, (base,))
+    assert [u.path for u in expanded] == [item_one, item_two]
+
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+    calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: calls.append((a, kw)),
+    )
+
+    # 1. Full scope with both items live-skipped: only item_two lacks a coverage part.
+    clear_ran_items(work)
+    record_ran_items(work, skipped={item_one: fp_one, item_two: fp_two}, narrowed=True)
+    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
+        FULL, (), UBUNTU
+    )
+    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
+
+    # 2. Full scope where skipped items don't match any selection=on unit: no-op.
+    calls.clear()
+    clear_ran_items(work)
+    record_ran_items(work, skipped={"packages/other/tests/test_z.py": "9" * 64})
+    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
+        FULL, (), UBUNTU
+    )
+    assert calls == []
+
+    # 2b. Full scope where ONLY item_two (no part) was skipped -> carried_keys is empty.
+    calls.clear()
+    clear_ran_items(work)
+    record_ran_items(work, skipped={item_two: fp_two}, narrowed=True)
+    assert coverage_leg.top_up(work, packages, LegScope(FULL, (), UBUNTU)) == LegScope(
+        FULL, (), UBUNTU
+    )
+    assert calls == [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
+
+    # 3. Affected scope with unlabelled leg: tops up both items of unaffected base.
+    calls.clear()
+    unlabelled = _ci_context.RunContext(
+        "gitea", "7102", "push", "refs/heads/main", leg=""
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: unlabelled)
+    clear_ran_items(work)
+    widened = coverage_leg.top_up(work, packages, LegScope(AFFECTED, (), ""))
+    assert widened == LegScope(AFFECTED, ("packages/base",), "")
+    assert calls == [
+        (("test", (base,)), {"tests": {"packages/base": (item_one, item_two)}})
+    ]
+
+    # 4. fold_leg merges item-keys across shards and rejects conflicting keys.
+    s1 = {
+        "leg": f"{UBUNTU}-1of2",
+        "scope": FULL,
+        "packages": [],
+        "run": "7101",
+        "forge": "gitea",
+        "units": {},
+        "facts": {},
+        "item-keys": {item_one: fp_one},
+    }
+    s2 = {**s1, "leg": f"{UBUNTU}-2of2", "item-keys": {item_two: fp_two}}
+    folded = coverage_record.fold_leg([s1, s2])
+    assert folded["item-keys"] == {item_one: fp_one, item_two: fp_two}
+    # Also exercise fold_leg defensive handling of non-dict units/facts/parts.
+    assert (
+        coverage_record.fold_leg(
+            [
+                {**s1, "units": "none", "facts": "none"},
+                {**s2, "units": {"bad": "not-a-dict", "empty": {"closure": "c"}}},
+            ]
+        )["units"]["empty"]["parts"]
+        == []
+    )
+    with pytest.raises(ValueError, match="has item key"):
+        coverage_record.fold_leg([s1, {**s2, "item-keys": {item_one: "f" * 64}}])
+
+    # 5. combine_union fails on missing item key for a present leg.
+    gate_run = _ci_context.RunContext(
+        "gitea", "7101", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(
+        coverage_union, "expected_legs", lambda root, r: ([UBUNTU], [UBUNTU])
+    )
+    monkeypatch.setattr(coverage_union, "_moved_on", lambda root, r, b: ("", ""))
+    monkeypatch.setattr(
+        coverage_record,
+        "run_legs",
+        lambda root, r: (
+            [coverage_record.Leg(git.slug(UBUNTU), UBUNTU, VERIFIED, (), {})],
+            "",
+        ),
+    )
+    with pytest.raises((SystemExit, Failed), match="no proved item key"):
+        coverage_union.combine_union(work, packages)
+
+    # 6. ABSENT leg falls back once to a legacy owner-package row during transition,
+    #    and skips brand-new items cleanly when no legacy row exists either.
+    unit_two = stored_unit(
+        item_two,
+        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
+        closure=fp_two,
+        run="7101",
+    )
+    legacy_macos = stored_unit(
+        "packages/base",
+        [part(work, "packages/base", {"packages/base/src/base/mod.py": [1, 2, 3]})],
+        closure="a" * 64,
+        run="7099",
+    )
+    macos_run = _ci_context.RunContext(
+        "gitea", "7099", "push", "refs/heads/main", leg=MACOS
+    )
+    assert (
+        coverage_record.put_record(
+            work, macos_run, leg=MACOS, fresh={"packages/base": legacy_macos}
+        )
+        == ""
+    )
+    pr_gate = _ci_context.RunContext(
+        "gitea",
+        "7103",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_ref="feat/item-cov",
+        leg="gate",
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: pr_gate)
+    monkeypatch.setattr(
+        coverage_union,
+        "expected_legs",
+        lambda root, r: ([UBUNTU, MACOS, WINDOWS], [UBUNTU]),
+    )
+    monkeypatch.setattr(
+        coverage_record,
+        "run_legs",
+        lambda root, r: (
+            [
+                coverage_record.Leg(
+                    git.slug(UBUNTU),
+                    UBUNTU,
+                    FULL,
+                    (),
+                    {item_one: unit_one, item_two: unit_two},
+                    item_keys={item_one: fp_one, item_two: fp_two},
+                )
+            ],
+            "",
+        ),
+    )
+    assert coverage_union.combine_union(work, packages) == packages
+    assert coverage_floors.measured_coverage(work, packages) == {"packages/base": 100.0}
+
+    # Empty lister fallback keeps package unit whole.
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda target, query: (
+            {"test.pytest": lambda _p: ()}
+            if query == TEST_ITEMS
+            else orig_answer(target, query)
+        ),
+    )
+    assert [u.path for u in coverage_leg.expand_units(work, (base,))] == [
+        "packages/base"
+    ]
+    # Keep ItemSelection imported use checked cleanly.
+    assert ItemSelection(selected=(), skipped=(), reasons={}).fingerprints == {}

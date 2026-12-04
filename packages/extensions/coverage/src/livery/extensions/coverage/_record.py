@@ -221,6 +221,8 @@ class Leg:
         packages: The packages whose suites a narrowed leg ran.
         units: The suites the leg measured, by the unit's path.
         why: Why the ref carries no readable file, when it does not.
+        item_keys: Resolved proved item fingerprints for per-item units on
+            this leg, by item path.
     """
 
     key: str
@@ -229,6 +231,7 @@ class Leg:
     packages: tuple[str, ...]
     units: dict[str, Unit]
     why: str = ""
+    item_keys: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -540,6 +543,7 @@ def leave_run(
     scope: str,
     packages: tuple[str, ...],
     units: Mapping[str, Unit],
+    item_keys: Mapping[str, str] | None = None,
 ) -> str:
     """Leave *leg*'s scope and measured *units* for its one write; ``""`` or why not.
 
@@ -556,7 +560,7 @@ def leave_run(
 
     if not leg:
         return "refusing: the leg has no label, so its parts have no key"
-    row = {
+    row: dict[str, Any] = {
         "leg": leg,
         "scope": scope,
         "packages": list(packages),
@@ -565,6 +569,8 @@ def leave_run(
         "units": {path: unit_fields(unit) for path, unit in sorted(units.items())},
         "facts": units_facts(units.values()),
     }
+    if item_keys:
+        row["item-keys"] = dict(sorted(item_keys.items()))
     leave_leg_file(root, RUN_FILE, row)
     return ""
 
@@ -615,6 +621,7 @@ def fold_leg(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         )
     units: dict[str, dict[str, Any]] = {}
     facts: dict[str, Any] = {}
+    item_keys: dict[str, str] = {}
     for shard in shards:
         raw_units: Any = shard.get("units")
         if isinstance(raw_units, dict):
@@ -640,8 +647,19 @@ def fold_leg(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if isinstance(raw_facts, dict):
             for name, content in cast("dict[str, Any]", raw_facts).items():
                 facts.setdefault(name, content)
+        raw_item_keys: Any = shard.get("item-keys")
+        if isinstance(raw_item_keys, dict):
+            for path, fp in sorted(cast("dict[str, Any]", raw_item_keys).items()):
+                key = str(fp)
+                if path in item_keys and item_keys[path] != key:
+                    raise ValueError(
+                        f"{path} has item key {item_keys[path][:12]} on one shard and"
+                        f" {key[:12]} on another; a platform's shards measure one"
+                        " checkout"
+                    )
+                item_keys[path] = key
     first = shards[0]
-    return {
+    folded: dict[str, Any] = {
         "leg": next(iter(platforms)) if platforms else "",
         "scope": next(iter(scopes)) if scopes else "",
         "packages": list(next(iter(packages))) if packages else [],
@@ -650,6 +668,9 @@ def fold_leg(shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "units": units,
         "facts": facts,
     }
+    if item_keys:
+        folded["item-keys"] = item_keys
+    return folded
 
 
 def folders(
@@ -704,6 +725,12 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
                 unit, _why = _parse_unit(raw, path=str(path), facts=facts)
                 if unit is not None:
                     units[unit.path] = unit
+        raw_item_keys = found.data.get("item-keys")
+        item_keys = (
+            {str(k): str(v) for k, v in raw_item_keys.items()}
+            if isinstance(raw_item_keys, dict)
+            else {}
+        )
         legs.append(
             Leg(
                 key[-1],
@@ -711,6 +738,7 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
                 str(found.data.get("scope", "") or ""),
                 tuple(str(item) for item in found.data.get("packages", []) or []),
                 units,
+                item_keys=item_keys,
             )
         )
     return legs, ""

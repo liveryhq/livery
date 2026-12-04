@@ -248,10 +248,12 @@ if TYPE_CHECKING:
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
+    from livery.workshop._proved import NO_SELECT_VARIABLE as NO_SELECT_VARIABLE
     from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
     from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
+    from livery.workshop._proved import RanItems as RanItems
     from livery.workshop._proved import (
         active_escaped_packages as active_escaped_packages,
     )
@@ -266,10 +268,12 @@ if TYPE_CHECKING:
     from livery.workshop._proved import proved_unit_keys as proved_unit_keys
     from livery.workshop._proved import put_proved_part as put_proved_part
     from livery.workshop._proved import read_proved_part as read_proved_part
+    from livery.workshop._proved import read_ran_items as read_ran_items
     from livery.workshop._proved import record_escapes as record_escapes
     from livery.workshop._proved import (
         record_item_observations as record_item_observations,
     )
+    from livery.workshop._proved import record_ran_items as record_ran_items
     from livery.workshop._proved import (
         record_selection_measure as record_selection_measure,
     )
@@ -290,6 +294,7 @@ if TYPE_CHECKING:
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
     from livery.workshop._queries import REQUIREMENTS as REQUIREMENTS
+    from livery.workshop._queries import TEST_ITEMS as TEST_ITEMS
     from livery.workshop._queries import VERSION_FILES as VERSION_FILES
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
@@ -352,6 +357,7 @@ __all__ = [
     "JOB_BUILT_MEMBERS",
     "MODULE_ROOTS",
     "NONE",
+    "NO_SELECT_VARIABLE",
     "PACKAGE",
     "PACKAGES",
     "PATHS",
@@ -361,6 +367,7 @@ __all__ = [
     "REQUIREMENTS",
     "RUNS",
     "SPEED_FILE_VARIABLE",
+    "TEST_ITEMS",
     "VERSION_FILES",
     "WHOLE",
     "WORKSPACE_TESTS",
@@ -376,6 +383,7 @@ __all__ = [
     "PhaseContext",
     "Prose",
     "Query",
+    "RanItems",
     "ReferencedName",
     "RegistryTarget",
     "ReleaseNotes",
@@ -436,9 +444,11 @@ __all__ = [
     "read_contract",
     "read_durations",
     "read_proved_part",
+    "read_ran_items",
     "read_shard",
     "record_escapes",
     "record_item_observations",
+    "record_ran_items",
     "record_selection_measure",
     "registry",
     "release_notes",
@@ -483,6 +493,7 @@ _EXPORTS: dict[str, str] = {
     "MODULE_ROOTS": "livery.workshop._queries",
     "PUBLIC_MODULES": "livery.workshop._queries",
     "REQUIREMENTS": "livery.workshop._queries",
+    "TEST_ITEMS": "livery.workshop._queries",
     "VERSION_FILES": "livery.workshop._queries",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "ToolReceipt": "livery.workshop._tools",
@@ -516,10 +527,12 @@ _EXPORTS: dict[str, str] = {
     "check_shards": "livery.workshop._points",
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
+    "NO_SELECT_VARIABLE": "livery.workshop._proved",
     "PROVED_PARTS": "livery.workshop._proved",
     "Escape": "livery.workshop._proved",
     "ItemReadSet": "livery.workshop._proved",
     "ItemSelection": "livery.workshop._proved",
+    "RanItems": "livery.workshop._proved",
     "active_escaped_packages": "livery.workshop._proved",
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
@@ -530,8 +543,10 @@ _EXPORTS: dict[str, str] = {
     "proved_unit_keys": "livery.workshop._proved",
     "put_proved_part": "livery.workshop._proved",
     "read_proved_part": "livery.workshop._proved",
+    "read_ran_items": "livery.workshop._proved",
     "record_escapes": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
+    "record_ran_items": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",
     "shadow_select_items": "livery.workshop._proved",
     "Shard": "livery.workshop._shard",

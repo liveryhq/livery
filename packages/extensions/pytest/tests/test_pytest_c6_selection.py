@@ -396,3 +396,67 @@ def test_slice_item_listers_answers_ci_test_items(tmp_path: Path) -> None:
     (pkg_dir / "tests" / "test_one.py").write_text("def test_x(): pass\n")
     pkg = Package(path="packages/demo", directory=pkg_dir, name="demo", depends=())
     assert listers["test.pytest"](pkg) == ("packages/demo/tests/test_one.py",)
+
+
+def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_select(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Metered run_items isolates COVERAGE_FILE per item and logs ran items."""
+    from livery.extensions.pytest import _coverage
+    from livery.workshop import NO_SELECT_VARIABLE, read_ran_items
+
+    repo = _clone_workspace(tmp_path)
+    (repo / "packages" / "demo" / "tests").mkdir(parents=True)
+    (repo / "packages" / "demo" / "workshop.toml").write_text(
+        'name = "demo"\nextensions = ["python"]\n\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    item_a = "packages/demo/tests/test_a.py"
+    item_b = "packages/demo/tests/test_b.py"
+    (repo / item_a).write_text("def test_a():\n    assert 1 == 1\n", encoding="utf-8")
+    (repo / item_b).write_text("def test_b():\n    assert 2 == 2\n", encoding="utf-8")
+    (repo / ".coveragerc").write_text(
+        "[run]\nparallel = true\nbranch = true\nrelative_files = true\n",
+        encoding="utf-8",
+    )
+    stale_dir = _coverage.item_coverage_dir(repo, item_a)
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    stale = stale_dir / ".coverage.stale"
+    stale.write_text("old", encoding="utf-8")
+
+    env = dict(os.environ)
+    env[_coverage.METER] = str(repo / ".coveragerc")
+    outcomes = _runner.run_items(
+        repo,
+        [item_a, item_b],
+        env=env,
+        max_workers=1,
+        record=False,
+    )
+    assert [o.verdict for o in outcomes] == ["green", "green"]
+    assert not stale.exists()
+    ran = read_ran_items(repo)
+    assert set(ran.ran) == {item_a, item_b}
+    assert all(len(fp) == 64 for fp in ran.ran.values())
+    assert ran.narrowed is False
+
+    # Also exercise the unmetered path explicitly even when the outer test runner
+    # has COVERAGE_PROCESS_START set in os.environ.
+    unmetered_env = {k: v for k, v in os.environ.items() if k != _coverage.METER}
+    unmetered = _runner.run_items(
+        repo, [item_a], env=unmetered_env, max_workers=1, record=False
+    )
+    assert [o.verdict for o in unmetered] == ["green"]
+
+    # NO_SELECT_VARIABLE disables live selection inside ci_item_runner.
+    seen_select: list[bool] = []
+
+    def _fake_run_items(*args: object, **kwargs: object) -> tuple[object, ...]:
+        del args
+        seen_select.append(bool(kwargs["select"]))
+        return ()
+
+    monkeypatch.setattr(_runner, "run_items", _fake_run_items)
+    monkeypatch.setenv(NO_SELECT_VARIABLE, "1")
+    assert _runner.ci_item_runner(dirs=(item_a,), root=repo, env=dict(os.environ)) == []
+    assert seen_select == [False]

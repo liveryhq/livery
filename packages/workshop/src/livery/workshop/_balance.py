@@ -267,6 +267,7 @@ def _full_green(job: Mapping[str, Any]) -> bool:
         job.get("conclusion") == "success"
         and isinstance(scope, Mapping)
         and scope.get("scope") == "full"
+        and not scope.get("narrowed")
     )
 
 

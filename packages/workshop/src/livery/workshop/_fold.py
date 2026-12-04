@@ -670,6 +670,16 @@ def _folded_row(
             slowest.extend(item for item in slow if isinstance(item, dict))
     slowest.sort(key=_seconds)
     scope: Any = first.get("scope")
+    folded_scope: dict[str, Any] = {
+        **(scope if isinstance(scope, dict) else {}),
+        "leg": platform,
+    }
+    if any(
+        isinstance((shard_scope := (ref.row or {}).get("scope")), dict)
+        and shard_scope.get("narrowed")
+        for ref in shards
+    ):
+        folded_scope["narrowed"] = True
     folded = {
         key: value for key, value in first.items() if key not in ("schema", "when")
     }
@@ -679,7 +689,7 @@ def _folded_row(
             "packages": dict(sorted(packages.items())),
             "items": dict(sorted(per_item.items())),
             "slowest": slowest[:SLOWEST],
-            "scope": {**(scope if isinstance(scope, dict) else {}), "leg": platform},
+            "scope": folded_scope,
             "shard": {
                 "count": len(shards),
                 "digest": marker.digest if marker is not None else "",
