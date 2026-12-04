@@ -102,6 +102,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "measures",
         "metrics",
         "proved/differences",
+        "proved/escapes",
         "speed/marks",
         "verified",
     )
@@ -118,6 +119,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "measures",
         "metrics",
         "proved/differences",
+        "proved/escapes",
         "speed/marks",
         "verified",
     )

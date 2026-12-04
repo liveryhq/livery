@@ -87,6 +87,9 @@ class Package:
         test_reads: Extra paths or globs declared under ``[tests] reads``
             that tests read outside the Python observer hook (package-relative,
             or workspace-root-relative when prefixed with ``//``).
+        test_selection: Per-item test selection mode declared under
+            ``[tests] selection`` (``off``, ``shadow``, or ``on``; default
+            ``shadow``).
     """
 
     directory: Path
@@ -103,6 +106,7 @@ class Package:
     )
     extensions: tuple[str, ...] = ()
     test_reads: tuple[str, ...] = ()
+    test_selection: str = "shadow"
 
     @property
     def member(self) -> str:
@@ -376,6 +380,22 @@ def package_paths(packages: tuple[Package, ...]) -> tuple[str, ...]:
     return tuple(paths)
 
 
+#: Valid values for ``[tests] selection`` in a package contract.
+TEST_SELECTION_MODES: tuple[str, ...] = ("off", "shadow", "on")
+
+
+def _validate_test_selection(member: str, value: object) -> str:
+    """Validate ``[tests] selection`` for *member*; defaults to ``shadow``."""
+    if value is None:
+        return "shadow"
+    if not isinstance(value, str) or value not in TEST_SELECTION_MODES:
+        allowed = ", ".join(TEST_SELECTION_MODES)
+        raise ValueError(
+            f"{member}: [tests] selection {value!r} must be one of {allowed}"
+        )
+    return value
+
+
 def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
     """Validate and normalize ``[tests] reads`` patterns for *member*."""
     if entries is None:
@@ -469,6 +489,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         publish = bool(release.get("publish", True))
         tests_table = contract.get("tests") or {}
         test_reads = _validate_test_reads(member, tests_table.get("reads"))
+        test_selection = _validate_test_selection(member, tests_table.get("selection"))
         package = Package(
             directory=directory,
             path=f"{PACKAGES_DIR}/{member}",
@@ -479,6 +500,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             step_options=tuple(options),
             extensions=tuple(str(name) for name in contract.get("extensions", ())),
             test_reads=test_reads,
+            test_selection=test_selection,
         )
         if (
             holds_runtime_language(package)

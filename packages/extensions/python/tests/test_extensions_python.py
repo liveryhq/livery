@@ -1321,3 +1321,38 @@ def test_run_test_delegates_to_item_runner_in_ci_and_reports_failures(
     # Failing item run calls fail() naming the failed item(s).
     with pytest.raises(Failed, match="pytest failed in 1 item"):
         _backend.run_test(packages=(package,), root=tmp_path, measured=False)
+
+
+def test_run_test_delegates_to_item_runner_on_desk_when_selection_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a desk, packages with [tests] selection='on' route through item-runner."""
+    from livery.extensions.python import _backend
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    member = tmp_path / "packages" / "core"
+    (member / "tests").mkdir(parents=True)
+    package = Package(
+        directory=member,
+        path="packages/core",
+        name="livery-core",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+    seen: list[dict[str, object]] = []
+    results: list[list[str]] = [[], ["packages/core/tests/test_bad.py (exit 1)"]]
+
+    def _fake_item_runner(*args: str, **kwargs: object) -> list[str]:
+        seen.append({"args": args, **kwargs})
+        return results.pop(0)
+
+    monkeypatch.setattr(ci_context, "ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop.answer", lambda root, query: _fake_item_runner)
+
+    _backend.run_test(packages=(package,), root=tmp_path, measured=False)
+    assert len(seen) == 1
+
+    with pytest.raises(Failed, match="pytest failed in 1 item"):
+        _backend.run_test(packages=(package,), root=tmp_path, measured=False)

@@ -36,15 +36,19 @@ from livery.extensions.pytest._observer import (
     ensure_pth,
 )
 from livery.workshop import (
+    POINT_VARIABLE,
     SPEED_FILE_VARIABLE,
     ItemReadSet,
     ItemSelection,
     Package,
     RunContext,
+    active_escaped_packages,
     checkout_time,
     ci_run,
+    detect_item_escapes,
     discover_packages,
     read_durations,
+    record_escapes,
     record_item_observations,
     record_selection_measure,
     shadow_select_items,
@@ -84,6 +88,9 @@ class ItemOutcome:
         duration: Wall-clock duration in seconds for this item's process.
         repeats: How many repeat processes ran for this item.
         repeat_verdicts: Verdict of each repeat process in execution order.
+        escaped: ``True`` when this item was proved green by its row yet
+            failed on a scheduled audit run.
+        escape_changed: Files changed since the proving row when ``escaped``.
     """
 
     item: str
@@ -96,6 +103,8 @@ class ItemOutcome:
     duration: float
     repeats: int = 1
     repeat_verdicts: tuple[str, ...] = ()
+    escaped: bool = False
+    escape_changed: tuple[str, ...] = ()
 
     @property
     def flaky(self) -> bool:
@@ -558,6 +567,45 @@ def _run_one_item(
     )
 
 
+def _filter_selected_items(
+    ordered: Sequence[str],
+    *,
+    packages: Sequence[Package],
+    selection: ItemSelection,
+    escaped_pkgs: frozenset[str],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split *ordered* into ``(to_run, skipped_live)`` by ``[tests] selection``."""
+    skipped_set = set(selection.skipped)
+    to_run: list[str] = []
+    skipped_live: list[str] = []
+    announced_escaped: set[str] = set()
+    for item in ordered:
+        pkg = _package_for_item(item, packages)
+        if pkg is not None and pkg.test_selection == "on":
+            if pkg.path in escaped_pkgs:
+                if pkg.path not in announced_escaped:
+                    announced_escaped.add(pkg.path)
+                    print(
+                        f"  proved (selection): {pkg.path} running whole due to"
+                        " recorded escape"
+                    )
+                to_run.append(item)
+            elif item in skipped_set:
+                skipped_live.append(item)
+            else:
+                reason = selection.reasons.get(item, "changed")
+                print(f"  proved (select): {item} ({reason})")
+                to_run.append(item)
+        else:
+            to_run.append(item)
+    if skipped_live:
+        print(
+            f"  proved (selection): running {len(to_run)}/{len(ordered)} item(s),"
+            f" skipping {len(skipped_live)} proved item(s)"
+        )
+    return tuple(to_run), tuple(skipped_live)
+
+
 def run_items(
     root: Path,
     items: Sequence[str],
@@ -568,6 +616,8 @@ def run_items(
     max_workers: int | None = None,
     record: bool = False,
     shadow: bool = False,
+    select: bool = False,
+    audit: bool = False,
     local: bool = False,
     sums_file: Path | None = None,
     step: str = "test.pytest",
@@ -582,26 +632,62 @@ def run_items(
     Starts unmeasured files first, then longest files first. Items in
     *repeat_items* run *repeat_count* times concurrently with distinct
     ``PYTHONHASHSEED`` values so flaky tests are caught immediately.
-    Records collected items' verdicts and read-sets when *record* is
-    true; an item that collected no tests (exit code 5) writes no row.
+    When *select* is true (and *audit* is false), packages with
+    ``[tests] selection = "on"`` skip proved items unless an active escape
+    put the package back to whole runs. When *audit* is true (scheduled
+    runs), every item executes and any red item that its row had proved
+    green is recorded as an escape. Records collected items' verdicts and
+    read-sets when *record* is true; an item that collected no tests
+    (exit code 5) writes no row.
     """
     ordered = order_items(items, durations or {})
     if not ordered:
         return ()
+    packages: tuple[Package, ...] = ()
+    if (root / "packages").is_dir():
+        try:
+            packages = discover_packages(root)
+        except (ValueError, OSError):
+            packages = ()
+
     selection: ItemSelection | None = None
-    if shadow:
+    if shadow or select or audit:
         selection, shadow_why = shadow_select_items(
             root, ordered, step=step, store=store
         )
         if shadow_why:
             print(f"  proved (shadow items): {shadow_why}")
             selection = None
-        else:
+        elif shadow:
             print(
                 f"  proved (shadow items): would run"
                 f" {len(selection.selected)}/{len(ordered)} item(s),"
                 f" skipping {len(selection.skipped)}"
             )
+
+    to_run: tuple[str, ...] = ordered
+    if select and not audit and selection is not None:
+        escaped_pkgs, _esc_why = active_escaped_packages(root, store=store)
+        to_run, _skipped_live = _filter_selected_items(
+            ordered,
+            packages=packages,
+            selection=selection,
+            escaped_pkgs=escaped_pkgs,
+        )
+        if not to_run:
+            if shadow and (active_run := ci_run()) is not None:
+                measure_why = record_selection_measure(
+                    root,
+                    run=active_run,
+                    selection=selection,
+                    durations={},
+                    step=step,
+                    store=store,
+                )
+                if measure_why:
+                    print(f"  measures: {measure_why}")
+            return ()
+
     ensure_pth()
     cleaned_args = _strip_xdist_args(pytest_args)
     if GUARD_FLAG not in cleaned_args:
@@ -613,7 +699,7 @@ def run_items(
         item.replace("\\", "/").lstrip("./") for item in repeat_items
     )
     jobs: list[tuple[int, str, int, str | None]] = []
-    for idx, item in enumerate(ordered):
+    for idx, item in enumerate(to_run):
         count = repeat_count if (item in norm_repeats and repeat_count > 1) else 1
         if count == 1:
             jobs.append((idx, item, 0, None))
@@ -626,13 +712,6 @@ def run_items(
         if max_workers is not None
         else max(1, min(len(jobs), os.cpu_count() or 4))
     )
-
-    packages: tuple[Package, ...] = ()
-    if (root / "packages").is_dir():
-        try:
-            packages = discover_packages(root)
-        except (ValueError, OSError):
-            packages = ()
 
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     speed_files: list[Path] = []
@@ -708,9 +787,50 @@ def run_items(
 
     per_item_runs = [
         [out for _, out in sorted(runs_by_index[i], key=lambda pair: pair[0])]
-        for i in range(len(ordered))
+        for i in range(len(to_run))
     ]
     outcomes = tuple(_aggregate_repeats(runs) for runs in per_item_runs)
+    if audit and selection is not None:
+        red_items = [o.item for o in outcomes if o.verdict == "red"]
+        escapes = detect_item_escapes(
+            root,
+            step=step,
+            selection=selection,
+            red_items=red_items,
+            packages=packages,
+            store=store,
+        )
+        if escapes:
+            esc_by_item = {esc.item: esc for esc in escapes}
+            esc_why = record_escapes(root, escapes, local=local, store=store)
+            for esc in escapes:
+                changed = ", ".join(esc.changed_files) or "(unknown)"
+                print(
+                    f"  ESCAPE: {esc.unit} proved green but failed on scheduled"
+                    f" audit (changed: {changed}); putting {esc.package} back to"
+                    " whole runs"
+                )
+            if esc_why:
+                print(f"  proved (escapes): {esc_why}")
+            outcomes = tuple(
+                ItemOutcome(
+                    item=o.item,
+                    code=o.code,
+                    collected=o.collected,
+                    verdict=o.verdict,
+                    stdout=o.stdout,
+                    stderr=o.stderr,
+                    read_set=o.read_set,
+                    duration=o.duration,
+                    repeats=o.repeats,
+                    repeat_verdicts=o.repeat_verdicts,
+                    escaped=True,
+                    escape_changed=esc_by_item[o.item].changed_files,
+                )
+                if o.item in esc_by_item
+                else o
+                for o in outcomes
+            )
     if record:
         to_record: list[tuple[str, str, ItemReadSet]] = []
         for runs in per_item_runs:
@@ -737,7 +857,7 @@ def run_items(
                 unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
                 suffix = f" ({unrec} unrecorded)" if unrec else ""
                 print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
-    if selection is not None and (active_run := ci_run()) is not None:
+    if shadow and selection is not None and (active_run := ci_run()) is not None:
         item_durations = {o.item: o.duration for o in outcomes}
         measure_why = record_selection_measure(
             root,
@@ -799,6 +919,10 @@ def ci_item_runner(
             root, run.leg, before=checkout_time(root)
         )
         durations = dict(loaded)
+    is_nightly = (
+        env.get(POINT_VARIABLE, os.environ.get(POINT_VARIABLE, "")) == "nightly"
+        or "--workshop-point=nightly" in pytest_args
+    )
     changed_items = _changed_test_items(root, items, run)
     if changed_items:
         print(
@@ -812,8 +936,11 @@ def ci_item_runner(
         env=env,
         durations=durations,
         max_workers=1 if serial else None,
-        record=run is not None,
+        record=True,
+        local=run is None,
         shadow=run is not None,
+        select=not is_nightly,
+        audit=is_nightly,
         sums_file=sums_file,
         repeat_items=changed_items,
     )
@@ -831,7 +958,10 @@ def ci_item_runner(
                 print(outcome.stdout, end="")
             if outcome.stderr:
                 print(outcome.stderr, end="")
-            if outcome.flaky:
+            if outcome.escaped:
+                changed_desc = ", ".join(outcome.escape_changed) or "unknown"
+                failures.append(f"{outcome.item} (ESCAPE: changed {changed_desc})")
+            elif outcome.flaky:
                 passed = sum(1 for v in outcome.repeat_verdicts if v == "green")
                 failures.append(
                     f"{outcome.item} (flaky: {passed}/{outcome.repeats} green)"

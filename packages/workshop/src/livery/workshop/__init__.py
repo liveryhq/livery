@@ -248,10 +248,16 @@ if TYPE_CHECKING:
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
+    from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
+    from livery.workshop._proved import (
+        active_escaped_packages as active_escaped_packages,
+    )
+    from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
+    from livery.workshop._proved import record_escapes as record_escapes
     from livery.workshop._proved import (
         record_item_observations as record_item_observations,
     )
@@ -351,6 +357,7 @@ __all__ = [
     "Category",
     "Changes",
     "Edge",
+    "Escape",
     "ItemReadSet",
     "ItemSelection",
     "LegScope",
@@ -371,6 +378,7 @@ __all__ = [
     "ToolReceipt",
     "VerifiedBranch",
     "__version__",
+    "active_escaped_packages",
     "answer",
     "build_release",
     "category_of",
@@ -380,6 +388,7 @@ __all__ = [
     "ci_changes",
     "ci_run",
     "contributions_for",
+    "detect_item_escapes",
     "dir_listing_digest",
     "discover_packages",
     "discover_release",
@@ -412,6 +421,7 @@ __all__ = [
     "read_contract",
     "read_durations",
     "read_shard",
+    "record_escapes",
     "record_item_observations",
     "record_selection_measure",
     "registry",
@@ -490,10 +500,14 @@ _EXPORTS: dict[str, str] = {
     "check_shards": "livery.workshop._points",
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
+    "Escape": "livery.workshop._proved",
     "ItemReadSet": "livery.workshop._proved",
     "ItemSelection": "livery.workshop._proved",
+    "active_escaped_packages": "livery.workshop._proved",
+    "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
     "item_read_set_matches": "livery.workshop._proved",
+    "record_escapes": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",
     "shadow_select_items": "livery.workshop._proved",
