@@ -785,6 +785,16 @@ def test_per_item_missing_part_tops_up_only_that_item_and_handles_edge_cases(
     s2 = {**s1, "leg": f"{UBUNTU}-2of2", "item-keys": {item_two: fp_two}}
     folded = coverage_record.fold_leg([s1, s2])
     assert folded["item-keys"] == {item_one: fp_one, item_two: fp_two}
+    # Also exercise fold_leg defensive handling of non-dict units/facts/parts.
+    assert (
+        coverage_record.fold_leg(
+            [
+                {**s1, "units": "none", "facts": "none"},
+                {**s2, "units": {"bad": "not-a-dict", "empty": {"closure": "c"}}},
+            ]
+        )["units"]["empty"]["parts"]
+        == []
+    )
     with pytest.raises(ValueError, match="has item key"):
         coverage_record.fold_leg([s1, {**s2, "item-keys": {item_one: "f" * 64}}])
 

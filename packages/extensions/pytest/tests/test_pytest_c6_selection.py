@@ -440,6 +440,14 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
     assert all(len(fp) == 64 for fp in ran.ran.values())
     assert ran.narrowed is False
 
+    # Also exercise the unmetered path explicitly even when the outer test runner
+    # has COVERAGE_PROCESS_START set in os.environ.
+    unmetered_env = {k: v for k, v in os.environ.items() if k != _coverage.METER}
+    unmetered = _runner.run_items(
+        repo, [item_a], env=unmetered_env, max_workers=1, record=False
+    )
+    assert [o.verdict for o in unmetered] == ["green"]
+
     # NO_SELECT_VARIABLE disables live selection inside ci_item_runner.
     seen_select: list[bool] = []
 
