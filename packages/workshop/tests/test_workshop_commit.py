@@ -232,3 +232,29 @@ def test_a_refused_commit_object_is_a_plain_refusal_with_gits_words(
     assert "still staged" in message and "failed to fill whole buffer" in message
     # The staged change survives the refusal.
     assert "a.py" in _git(root, "diff", "--cached", "--name-only")
+
+
+def test_commit_preserves_cmd_metacharacters_in_subject_and_body(
+    seeds: Seeds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fm commit` records ^, %PATH%, &, and quotes unchanged, even via trampoline."""
+    import os
+    import shutil
+    import sys
+
+    root = _rig(seeds, monkeypatch)
+    if sys.platform == "win32":
+        from livery.toolroom.store import write_trampoline
+
+        real_git = shutil.which("git")
+        assert real_git is not None
+        shim_dir = tmp_path / "trampoline-bin"
+        write_trampoline(shim_dir / "git.exe", Path(real_git))
+        monkeypatch.setenv(
+            "PATH", os.pathsep.join([str(shim_dir), os.environ.get("PATH", "")])
+        )
+    (root / "packages" / "x" / "b.py").write_text("B = 2\n")
+    subject = 'keep ^ %PATH% & "quote"'
+    body = 'origin/x^{commit} & %PATH% "ok"'
+    commit("fix", subject, body=body, check=False)
+    assert _subject_and_body(root) == (f"fix(x): {subject}", body)

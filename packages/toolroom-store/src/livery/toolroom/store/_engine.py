@@ -60,6 +60,7 @@ from livery.toolroom.store._record import (
     host_key,
     resolve,
 )
+from livery.toolroom.store._trampoline import is_script_target, write_trampoline
 from livery.toolroom.tools import version_tuple
 
 
@@ -1514,10 +1515,10 @@ class Store:
                 if not candidate.is_file() or candidate.name in names:
                     continue
                 link = into / candidate.name
-                _make_link(candidate, link)
+                placed = _make_link(candidate, link)
                 names.add(candidate.name)
-                made.append(link)
-                self._progress(Event(item.name, item.version, "link", str(link)))
+                made.append(placed)
+                self._progress(Event(item.name, item.version, "link", str(placed)))
         manifest.write_text(json.dumps([p.name for p in made]) + "\n", encoding="utf-8")
         return tuple(made)
 
@@ -1760,21 +1761,33 @@ def _place_npm_bin(made: Path, bin_dir: Path, script: str) -> bool:
     return True
 
 
-def _make_link(target: Path, link: Path) -> None:
+def _make_link(target: Path, link: Path) -> Path:
     """A symlink to *target* at *link*, or a launcher where the platform refuses."""
     try:
         symlink(target, link)
+        return link
     except OSError:
-        _launcher(target, link)
+        return _launcher(target, link)
 
 
-def _launcher(target: Path, link: Path) -> None:
-    """A small script at *link* that runs *target* with the arguments it got."""
+def _launcher(target: Path, link: Path) -> Path:
+    """A launcher at *link* that runs *target* with the arguments it got.
+
+    On Windows, native executables get a PE32+ trampoline ``.exe`` so
+    arguments reach *target* via ``CreateProcessW`` without ``cmd.exe``
+    rewriting ``^``, ``%VAR%``, ``&``, or quotes; batch scripts (``.cmd``,
+    ``.bat``) keep a ``.cmd`` wrapper because ``CreateProcessW`` does not
+    execute batch scripts directly.
+    """
     if sys.platform == "win32":
-        script = link.with_suffix(".cmd")
-        script.write_text(
-            f'@echo off\n"{target}" %*\n', encoding="utf-8", newline="\r\n"
-        )
-        return
+        if is_script_target(target):
+            script = link.with_suffix(".cmd")
+            script.write_text(
+                f'@echo off\n"{target}" %*\n', encoding="utf-8", newline="\r\n"
+            )
+            return script
+        link.with_suffix(".cmd").unlink(missing_ok=True)
+        return write_trampoline(link.with_suffix(".exe"), target)
     link.write_text(f'#!/bin/sh\nexec "{target}" "$@"\n', encoding="utf-8")
     link.chmod(link.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return link

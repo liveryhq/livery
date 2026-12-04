@@ -350,9 +350,10 @@ def _place_interpreter(bindir: Path, target: Path) -> Path | None:
         pass
     if os.name != "nt":  # pragma: no cover - POSIX symlinks do not fail
         return None
-    shim = bindir / "python.cmd"
-    shim.write_text(f'@echo off\r\n"{target}" %*\r\n', encoding="utf-8")
-    return shim
+    from livery.toolroom.store import write_trampoline
+
+    (bindir / "python.cmd").unlink(missing_ok=True)
+    return write_trampoline(bindir / "python.exe", target)
 
 
 # --- nodejs tier, and the node tier that runs on it -------------------------
@@ -774,8 +775,9 @@ def place_binary(
     beside *into*, and the binary runs where it lies, so an app that
     loads its runtime from beside itself (a PyInstaller directory app,
     conan's release) finds it. What lands in *into* is a launcher that
-    runs the binary in its tree: a shell script, or a `.cmd` on Windows
-    where `shutil.which` finds it through `PATHEXT`. With *launcher*
+    runs the binary in its tree: a shell script on POSIX, or a PE32+ ``.exe``
+    trampoline on Windows so arguments bypass ``cmd.exe`` while ``shutil.which``
+    still finds it through ``PATHEXT``. With *launcher*
     off the binary itself is copied into *into*, for a place that must
     hold the real file (a docker plugin directory). A downloaded bare
     binary is placed as it is either way. The binary is the first file
@@ -829,9 +831,11 @@ def write_launcher(
 ) -> Path:
     """A launcher in *into* that runs *target* with *args* first; its path.
 
-    A shell script that `exec`s the target, so the process is the target
-    itself and finds what sits beside it; on Windows a `.cmd`, which
-    `cmd` resolves through `PATHEXT` and forwards `%*` to whole.
+    On POSIX, a shell script that ``exec``s the target so the process is the
+    target itself and finds what sits beside it. On Windows, native binaries
+    get a PE32+ ``.exe`` trampoline so arguments pass via ``CreateProcessW``
+    without ``cmd.exe`` rewriting ``^``, ``%VAR%``, ``&``, or quotes; batch
+    targets (``.cmd``/``.bat``) keep a ``.cmd`` wrapper.
     """
     import stat
 
@@ -840,9 +844,15 @@ def write_launcher(
     into.mkdir(parents=True, exist_ok=True)
     lead = "".join(f" {arg}" for arg in args)
     if windows:
-        shim = into / f"{name}.cmd"
-        shim.write_text(f'@echo off\r\n"{target}"{lead} %*\r\n', encoding="utf-8")
-        return shim
+        from livery.toolroom.store import is_script_target, write_trampoline
+
+        if is_script_target(target):
+            (into / f"{name}.exe").unlink(missing_ok=True)
+            shim = into / f"{name}.cmd"
+            shim.write_text(f'@echo off\r\n"{target}"{lead} %*\r\n', encoding="utf-8")
+            return shim
+        (into / f"{name}.cmd").unlink(missing_ok=True)
+        return write_trampoline(into / f"{name}.exe", target, args)
     shim = into / name
     shim.write_text(f'#!/bin/sh\nexec "{target}"{lead} "$@"\n', encoding="utf-8")
     shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

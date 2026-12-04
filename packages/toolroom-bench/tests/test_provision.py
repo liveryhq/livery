@@ -246,7 +246,7 @@ def test_nodejs_tier_unpacks_node_whole_and_links_it_into_bin(tmp_path, monkeypa
 
     assert npm_cli(node).is_file()
     link = _provision.bin_dir(tmp_path) / (
-        "node.cmd" if sys.platform == "win32" else "node"
+        "node.exe" if sys.platform == "win32" else "node"
     )
     assert link.exists()
     # The node tier now runs on it.
@@ -456,20 +456,54 @@ def test_place_binary_unpacks_whole_and_the_launcher_runs_the_tool_in_its_tree(
     assert sorted(p.name for p in (tmp_path / "trees").iterdir()) == ["app"]
 
 
-def test_place_binary_names_a_cmd_launcher_on_windows(tmp_path):
-    """Windows launchers are `.cmd` shims that forward `%*`.
+def test_place_binary_writes_exe_trampoline_on_windows(tmp_path):
+    """Windows launchers for binaries are PE32+ `.exe` trampolines.
 
-    `cmd` resolves a tool through PATHEXT, so the launcher is a `.cmd`
-    that forwards `%*`. The platform arrives as a parameter (the
-    `_bash_path` idiom): patching `os.name` takes down the xdist worker.
+    Native executables bypass `cmd.exe` so `^`, `%VAR%`, `&`, and quotes
+    reach the tool unchanged, while batch targets still get `.cmd` shims.
+    The platform arrives as a parameter (the `_bash_path` idiom): patching
+    `os.name` takes down the xdist worker.
     """
+    from livery.toolroom.store import read_trampoline
+
     archive = tmp_path / "eclint_Windows_x86_64.zip"
     _zip(archive, "eclint-0.6/eclint.exe", b"PE-ish")
     placed = _provision.place_binary(archive, "eclint", tmp_path / "bin", windows=True)
-    assert placed.name == "eclint.cmd"
-    text = placed.read_text()
-    assert "@echo off" in text and "eclint.exe" in text and "%*" in text
-    assert (tmp_path / "trees" / "eclint" / "eclint-0.6" / "eclint.exe").is_file()
+    assert placed.name == "eclint.exe"
+    target = tmp_path / "trees" / "eclint" / "eclint-0.6" / "eclint.exe"
+    assert target.is_file()
+    assert read_trampoline(placed) == (str(target), f'"{target}"')
+
+    # Batch targets (.cmd/.bat) keep a .cmd shim and remove any stale .exe.
+    batch = tmp_path / "tool.cmd"
+    batch.write_text("@echo off\r\n", encoding="utf-8")
+    stale_exe = tmp_path / "bin" / "wrapped.exe"
+    stale_exe.write_bytes(b"stale")
+    cmd_shim = _provision.write_launcher(
+        tmp_path / "bin", "wrapped", batch, "--flag", windows=True
+    )
+    assert cmd_shim.name == "wrapped.cmd"
+    assert not stale_exe.exists()
+    text = cmd_shim.read_text(encoding="utf-8")
+    assert "@echo off" in text and str(batch) in text and "--flag %*" in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="executes PE32+ binary on Windows")
+def test_write_launcher_on_windows_preserves_cmd_metacharacters(tmp_path):
+    """A provisioned Windows launcher delivers ^, %PATH%, &, and quotes unchanged."""
+    import json
+    import subprocess
+
+    script = tmp_path / "echo_argv.py"
+    script.write_text("import json, sys; print(json.dumps(sys.argv[1:]))\n")
+    launcher = _provision.write_launcher(
+        tmp_path / "bin", "echo-tool", Path(sys.executable), str(script), windows=True
+    )
+    assert launcher.suffix == ".exe"
+    tricky = ["origin/x^{commit}", 'a^b %PATH% & "quote"']
+    ran = subprocess.run([str(launcher), *tricky], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout) == tricky
 
 
 def test_place_binary_finds_the_file_not_a_directory_of_the_same_name(tmp_path):
@@ -493,7 +527,10 @@ def test_place_binary_finds_the_file_not_a_directory_of_the_same_name(tmp_path):
         zf.writestr("docker/", b"")
         zf.writestr("docker/docker.exe", b"the-real-binary")
     placed = _provision.place_binary(zipped, "docker", tmp_path / "bin2", windows=True)
-    assert "docker.exe" in placed.read_text()
+    from livery.toolroom.store import read_trampoline
+
+    parsed = read_trampoline(placed)
+    assert parsed is not None and "docker.exe" in parsed[0]
 
 
 def test_place_binary_copies_the_real_file_where_a_launcher_will_not_do(tmp_path):
@@ -542,10 +579,15 @@ def test_release_github_flow(tmp_path, monkeypatch, mac_arm):
     driver = Driver("gh", provision=Provision(kind="github", repo="cli/cli"))
     (out,) = _provision.provision((driver,), tmp_path)
     assert out.status == "ok"
-    want = "gh.cmd" if sys.platform == "win32" else "gh"
+    want = "gh.exe" if sys.platform == "win32" else "gh"
     launcher = _provision.bin_dir(tmp_path) / want
     binary = tmp_path / "trees" / "gh" / "gh" / "bin" / "gh"
-    assert str(binary) in launcher.read_text()
+    if sys.platform == "win32":
+        from livery.toolroom.store import read_trampoline
+
+        assert read_trampoline(launcher) == (str(binary), f'"{binary}"')
+    else:
+        assert str(binary) in launcher.read_text()
     assert binary.read_bytes() == b"gh!"
 
 
@@ -746,9 +788,11 @@ def test_the_interpreter_is_placed_however_the_platform_allows(tmp_path, monkeyp
 
     monkeypatch.setattr(Path, "symlink_to", refuse)
     monkeypatch.setattr(os, "name", "nt")
+    from livery.toolroom.store import read_trampoline
+
     placed = _provision._place_interpreter(tmp_path / "win", target)
-    assert placed is not None and placed.name == "python.cmd"
-    assert str(target) in placed.read_text(encoding="utf-8")
+    assert placed is not None and placed.name == "python.exe"
+    assert read_trampoline(placed) == (str(target), f'"{target}"')
 
 
 # --- the default prefix -------------------------------------------------------
@@ -876,5 +920,5 @@ def test_dotnet_tier_unpacks_the_sdk_whole_and_links_it_into_bin(tmp_path, monke
     dotnet = _provision.provisioned_dotnet(tmp_path)
     assert dotnet is not None and dotnet.parent.name == "10.0.401"
     assert (dotnet.parent / "sdk" / "10.0.401" / "dotnet.dll").is_file()
-    link = _provision.bin_dir(tmp_path) / ("dotnet.cmd" if windows else "dotnet")
+    link = _provision.bin_dir(tmp_path) / ("dotnet.exe" if windows else "dotnet")
     assert link.exists()
