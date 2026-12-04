@@ -261,7 +261,7 @@ def test_the_union_reads_inside_one_listing_and_leaves_the_rounded_figures(
     coverage_tasks.coverage_union()
     # One listing holds the run's refs and main's record, around the union:
     # main's run names no head branch.
-    assert fetched == [("run/7/", git.NAMESPACE + "coverage/main/")]
+    assert fetched == [("run/7/", git.NAMESPACE + "proved-parts/coverage/main/")]
     assert events == ["listed", "unioned", "closed"]
     assert enforced == [("packages/x",)]
     assert left == [(tmp_path, "coverage", {"packages/x": 87.65}, "%")]

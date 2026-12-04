@@ -75,8 +75,14 @@ from livery.workshop import (
     Package,
     RunContext,
     platform_leg,
+    proved_parts_prefixes,
+    proved_parts_series,
+    proved_unit_keys,
     state_store,
 )
+
+#: Extension key under which coverage keeps its parts in the proved-parts family.
+EXTENSION = "coverage"
 
 #: The rows' shape: 4 holds a unit's parts in the line format's stored
 #: form, a python suite's naming the tests that reached each line. A
@@ -84,12 +90,12 @@ from livery.workshop import (
 #: the rows held the tests is a miss and the unit is measured afresh.
 SCHEMA = 4
 
-#: The directory of a record's fixed facts, beside its rows: one file
-#: per facts' name, holding the facts as the line format's `facts_text`
-#: writes them, so the name is the file's own git blob id and one
-#: file's facts are one object however many rows, legs and writes name
-#: them.
-FACTS = "facts/"
+#: The directory of a record's fixed facts, beside its rows under the
+#: proved-parts blobs prefix: one file per facts' name, holding the facts
+#: as the line format's `facts_text` writes them, so the name is the file's
+#: own git blob id and one file's facts are one object however many rows,
+#: legs and writes name them.
+FACTS = "blobs/facts/"
 
 #: The record every leg reads last and main's run alone writes: the
 #: measurement of main's tree. A branch's record has the branch's
@@ -107,53 +113,9 @@ RUN_FILE = "coverage.json"
 ROOT_PINS = ("pyproject.toml", "uv.lock")
 
 
-def branches(root: Path) -> list[str] | None:
-    """The branches origin holds, by name; ``None`` if origin cannot be listed."""
-    heads = git.list_refs(state_store(root), "refs/heads/")
-    if heads is None:
-        return None
-    return sorted(name[len("refs/heads/") :] for name in heads)
-
-
-def current_keys(root: Path) -> set[tuple[str, ...]] | None:
-    """The keys the world produces: main and every branch on origin, per check leg.
-
-    The janitor drops a ref outside this set: a branch's record once
-    the branch is gone from origin, and a leg's once the matrix no
-    longer produces it. ``None`` when the contract or the remote
-    cannot be read, and then nothing is dropped.
-    """
-    from livery.workshop import check_legs
-
-    try:
-        legs = check_legs(root)
-    except (Exception, SystemExit):
-        return None
-    heads = branches(root)
-    if heads is None:
-        return None
-    bases = {MAIN, *(git.slug(branch) for branch in heads)}
-    return {(base, git.slug(leg)) for base in bases for leg in legs}
-
-
-#: The family: one series per base and check leg, ``coverage/main/<leg>``
-#: for main and ``coverage/<branch>/<leg>`` for a branch, one row per
-#: unit, replaced in place by every write, the rows a write replaced
-#: or removed kept beside them for a day (`KEPT_FOR`); a series of a
-#: branch gone from origin, or of a leg the matrix no longer produces,
-#: is the janitor's to drop. A gone branch's record lingers a day first:
-#: main's run for the squash that merged it carries every suite its
-#: legs skipped from that record, and the merge deletes the branch
-#: minutes before that run's union reads, while another main run's
-#: janitor may be sweeping in between.
-RECORD = git.Keyed(
-    "coverage",
-    ("base", "leg"),
-    schema=SCHEMA,
-    current=current_keys,
-    linger=timedelta(days=1),
-    blobs=FACTS,
-)
+def record_series(leg: str, base: str = MAIN) -> git.Series:
+    """The proved-parts series holding *base*'s coverage parts on *leg*."""
+    return proved_parts_series(EXTENSION, base, leg, schema=SCHEMA)
 
 
 def facts_file(name: str) -> str:
@@ -390,8 +352,8 @@ class Record:
 
 
 def record_ref(leg: str, base: str = MAIN) -> str:
-    """The ref holding *base*'s record on *leg*: main's, or a branch's."""
-    return RECORD.series(base, leg).ref
+    """The ref holding *base*'s coverage parts on *leg*: main's, or a branch's."""
+    return record_series(leg, base).ref
 
 
 def record_bases(branch: str) -> tuple[str, ...]:
@@ -405,25 +367,24 @@ def record_prefixes(branch: str) -> tuple[str, ...]:
     A check leg and the gate job hand them to
     [livery.git.remote_snapshot][] as the refs to bring when the block
     opens: one prefix per base `record_bases` names, spelled in full
-    as that base's refs are (``refs/workshop/coverage/<branch>/``), so
-    a run fetches the two records it reads and no other branch's. A
-    record outside them, the one of the branch a verified row names,
-    is brought on its first read, every leg of it, in one more fetch.
+    under ``proved-parts/coverage/<branch>/``, so a run fetches the two
+    records it reads and no other branch's, while a leg asking what is
+    proved fetches ``proved/`` alone and never fetches coverage parts.
     """
-    return tuple(f"{RECORD.prefix}{git.slug(base)}/" for base in record_bases(branch))
+    return proved_parts_prefixes(EXTENSION, record_bases(branch))
 
 
 def series(root: Path) -> tuple[git.Series | git.Keyed, ...]:
-    """Answer ``store.series``: the coverage record and the coverage marks.
+    """Answer ``store.series``: the coverage marks.
 
-    The janitor bounds them and ``fm store.ls`` lists them while the
-    workspace lists the coverage extension. The answer is the same in
-    every workspace, so *root* is not read.
+    Coverage parts live in the base's ``proved-parts`` family, swept by the
+    janitor under ``BASE``. The answer is the same in every workspace, so
+    *root* is not read.
     """
     from livery.extensions.coverage._marks import SERIES
 
     del root
-    return (RECORD, SERIES)
+    return (SERIES,)
 
 
 def row_name(path: str) -> str:
@@ -485,6 +446,17 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
         parts.append(f"{path}={ids[path]}")
     parts.extend(f"{pin}={ids[pin]}" for pin in ROOT_PINS if pin in ids)
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def unit_keys(
+    root: Path, packages: tuple[Package, ...], units: Sequence[Package]
+) -> dict[str, str]:
+    """The proved row key for each unit, falling back to `closure_id` without steps."""
+    proved = proved_unit_keys(root, packages, [unit.path for unit in units])
+    return {
+        unit.path: proved[unit.path] or closure_id(root, packages, unit)
+        for unit in units
+    }
 
 
 def in_closure(packages: tuple[Package, ...], package: Package, filename: str) -> bool:
@@ -793,7 +765,7 @@ def recorded(
         return Record({}, failed=True, reason="this leg has no label")
     if not base:
         return Record({}, failed=True, reason="no branch to read a record for")
-    series = RECORD.series(base, platform_leg(leg))
+    series = record_series(leg, base)
     store = state_store(root)
     found = series.rows(store, only=_current_row)
     if found.failed:
@@ -1092,7 +1064,7 @@ def put_record(
             # The row stands, or stays as a kept row: its facts stay.
             named.update(unit.named)
     removed += current.expired(moment)
-    series = RECORD.series(base, leg)
+    series = record_series(leg, base)
     store = state_store(root)
     staying = {kept.name for kept in current.kept} - set(removed) - set(rows)
     if staying:

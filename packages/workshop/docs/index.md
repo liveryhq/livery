@@ -1949,7 +1949,7 @@ present, and the refs dropped by the last job to finish.
 | `run/<id>/<leg>` | a job's half of its timing row, and the files its entries left, the suites the coverage extension measured with the scope it ran among them, until the run's last green job drops it | none | the leg |
 | `durations/<leg>` | one run on one platform leg: the seconds each item (a test file) took, every phase of every test in it summed over the leg's shards | 30 | the gate job's collect, after the fold |
 | `proved/<unit>/<platform>` | the unit-level proved record: fingerprint, recorded inputs, and provenance for one step unit on one platform | 200 | the gate job |
-| `coverage/<base>/<leg>` | the coverage extension's record on one leg, main's or a branch's: one row per suite, its parts in the line format as its last run judged them, at the closure each was measured at, replaced in place, a row it replaced or removed kept a day; each file's fixed facts once under `facts/`, beside the rows; a branch's goes with the branch | none | main's gate job at a merge; a branch's own pull request runs |
+| `proved-parts/<extension>/<base>/<leg>` | opaque per-extension unit parts kept beside proved rows on refs of their own so legs asking what is proved fetch no parts; the coverage extension stores each suite's parts and fixed facts under `proved-parts/coverage/<base>/<leg>` | none | the gate job |
 | `coverage/marks` | the coverage extension's mark of a package, and who set it | 400 | the gate job, `fm coverage.accept` |
 | `speed/marks` | a package's test time mark on one check leg and who set it | 400 | the gate job, `fm speed.accept` |
 | `proved-local` (local) | units this checkout's `fm check` proved green | 200, 7 days | a green local gate |

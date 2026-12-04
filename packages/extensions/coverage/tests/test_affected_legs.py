@@ -309,6 +309,10 @@ def test_a_workspace_tests_change_narrows_to_that_unit(
         lambda environ=None: _run("pull_request", "main"),
     )
     _mock_proved_decision(monkeypatch, root, (x, y, unit), ("tests",))
+    monkeypatch.setattr(
+        "livery.workshop._proved.proved_unit_keys",
+        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
+    )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     held = {
         path: coverage_record.Unit(path, "k" * 64, "5", "a" * 40, ())
@@ -366,6 +370,10 @@ def _proved(
     _mock_proved_decision(monkeypatch, root, (x, y), ())
     monkeypatch.setattr(
         _scope, "verified_branch", lambda root: _scope.VerifiedBranch("feat/x")
+    )
+    monkeypatch.setattr(
+        "livery.workshop._proved.proved_unit_keys",
+        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     return root, (x, y), _measured(monkeypatch)
@@ -541,7 +549,7 @@ def test_a_proved_leg_brings_main_s_record_and_still_reads_the_proving_branch_s(
     brought = _snapshots(monkeypatch)
     assert coverage_leg.top_up(root, packages, marker) == marker
     assert ran == []
-    assert brought == [("proved/", git.NAMESPACE + "coverage/main/")]
+    assert brought == [("proved/", git.NAMESPACE + "proved-parts/coverage/main/")]
     assert reads == [("check-a", "feat/x"), ("check-a", "main")]
 
 
@@ -579,7 +587,7 @@ def test_a_pull_request_leg_brings_its_branch_s_record_and_main_s_and_no_other(
     assert brought == [
         (
             "proved/",
-            git.NAMESPACE + "coverage/feat-x/",
-            git.NAMESPACE + "coverage/main/",
+            git.NAMESPACE + "proved-parts/coverage/feat-x/",
+            git.NAMESPACE + "proved-parts/coverage/main/",
         )
     ]
