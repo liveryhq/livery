@@ -98,10 +98,12 @@ def _looks_windows(text: str) -> bool:
 
 
 def _is_ignored_relative(relative: str) -> bool:
-    """Whether *relative* (POSIX) lives under an ignored cache or VCS directory."""
+    """Whether *relative* (POSIX) lives under an ignored cache, profile, or VCS path."""
     parts = relative.split("/")
-    return any(part in _IGNORED_DIRS for part in parts) or parts[0].startswith(
-        ".coverage"
+    return (
+        any(part in _IGNORED_DIRS for part in parts)
+        or parts[0].startswith(".coverage")
+        or parts[0].startswith("fm-profile-")
     )
 
 
@@ -569,7 +571,11 @@ def _dir_digest(root: Path, relative: str) -> str:
     if not target.is_dir():
         return "missing"
     names = sorted(
-        entry.name for entry in target.iterdir() if entry.name not in _IGNORED_DIRS
+        entry.name
+        for entry in target.iterdir()
+        if entry.name not in _IGNORED_DIRS
+        and not entry.name.startswith(".coverage")
+        and not entry.name.startswith("fm-profile-")
     )
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 

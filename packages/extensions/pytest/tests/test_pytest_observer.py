@@ -17,6 +17,7 @@ from livery.workshop import (
     ItemReadSet,
     _proved,
     _store_tasks,
+    dir_listing_digest,
     item_read_set_matches,
 )
 from livery.workshop._ci_context import RunContext
@@ -661,6 +662,11 @@ def test_observer_and_runner_internals_cover_edge_cases(
     assert raw.unrecorded is True
     assert "src/a.py" in raw.files
     assert _observer._dir_digest(repo, "nonexistent_dir") == "missing"
+    before_root = _observer._dir_digest(repo, ".")
+    (repo / ".coverage.host.123").write_text("x", encoding="utf-8")
+    (repo / "fm-profile-check.json").write_text("{}", encoding="utf-8")
+    assert _observer._dir_digest(repo, ".") == before_root
+    assert dir_listing_digest(repo, ".") == before_root
 
     # Windows venv launcher shim: child registers with intermediate launcher PPID.
     shim_dir = tmp_path / "shim_out"

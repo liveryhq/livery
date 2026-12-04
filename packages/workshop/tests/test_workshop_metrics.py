@@ -53,7 +53,13 @@ def work(seeds: Seeds) -> Path:
 def _in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     # A fake run, with the real runner's payload and refs scrubbed so
     # the suite reads the same under a runner as on a desk.
-    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+    for name in (
+        "GITHUB_EVENT_PATH",
+        "GITHUB_SHA",
+        "GITHUB_REF",
+        "GITHUB_JOB",
+        "GITHUB_RUN_ATTEMPT",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITEA_ACTIONS", "true")

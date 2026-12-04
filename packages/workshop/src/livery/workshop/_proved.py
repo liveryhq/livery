@@ -224,6 +224,15 @@ def read_set_blob_name(digest: str) -> str:
     return f"{READS_PREFIX}{digest}.json"
 
 
+def _is_ignored_dir_entry(name: str) -> bool:
+    """Whether directory entry *name* is an ephemeral VCS, cache, or profile file."""
+    return (
+        name in (".git", ".workshop", ".venv", "__pycache__", ".pytest_cache")
+        or name.startswith(".coverage")
+        or name.startswith("fm-profile-")
+    )
+
+
 def dir_listing_digest(root: Path, relative: str) -> str:
     """SHA-256 of sorted direct entry names under ``root / relative``."""
     target = root if relative in ("", ".") else root / relative
@@ -233,8 +242,7 @@ def dir_listing_digest(root: Path, relative: str) -> str:
         names = sorted(
             entry.name
             for entry in target.iterdir()
-            if entry.name
-            not in (".git", ".workshop", ".venv", "__pycache__", ".pytest_cache")
+            if not _is_ignored_dir_entry(entry.name)
         )
     except OSError:
         return "unreadable"
