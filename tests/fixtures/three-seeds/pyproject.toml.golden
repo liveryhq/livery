@@ -42,9 +42,6 @@ acme-native = { workspace = true }
 # above names it.
 docs = []
 dev = [
-    # uv itself, unconstrained so it tracks latest; the lockfile still
-    # resolves it to one exact version (footman's lockfile-churn lesson).
-    "uv",
     # Typed tool handles tasks.py runs through.
     "livery-footman>=0.52.2",
     "livery-toolroom>=0.6.2",

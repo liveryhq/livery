@@ -21,6 +21,7 @@ is deferred to the tool-store port.
 
 from __future__ import annotations
 
+import json
 import shlex
 import tomllib
 from pathlib import Path
@@ -33,13 +34,26 @@ if TYPE_CHECKING:
 
 
 def locked_uv_version(root: Path) -> str:
-    """The uv version the workspace lock pins, or "".
+    """The uv version the workspace pins, or "".
 
-    uv rides the dev group, so ``uv.lock`` pins it exactly. A
-    workspace without a lock, or whose lock does not carry uv, has no
-    pin to derive and answers "": the emitters then leave the
-    bootstrap unpinned rather than inventing a version.
+    ``toolroom.lock`` is the single source of truth for the pinned uv
+    version; ``uv.lock`` is consulted only as a fallback when no tool
+    lock names uv (for example a workspace before its first tool lock).
+    A workspace without either pin answers "": the emitters then leave
+    the bootstrap unpinned rather than inventing a version.
     """
+    tool_lock = root / "toolroom.lock"
+    if tool_lock.is_file():
+        try:
+            data = json.loads(tool_lock.read_text("utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            tools = data.get("tools")
+            if isinstance(tools, dict):
+                entry = tools.get("uv")
+                if isinstance(entry, dict) and entry.get("version"):
+                    return str(entry["version"])
     lock = root / "uv.lock"
     if not lock.is_file():
         return ""
@@ -127,18 +141,13 @@ __GITHUB_PLACE__    UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
     export UV_CACHE_DIR __DATA_DIR_VAR__
 elif [ "${1:-}" = gitlab ]; then
 __GITLAB_PLACE__fi
-__DECLARED__# uv at the lock's pin, the version the venv carries: every sync in
-# this job, this script's and __PROG__'s own, runs the same uv and
-# fills one cache. A uv on PATH at the pin serves; any other version
-# is left where it is, and the pinned one is installed once, under
-# the runner's data directory, and put ahead of it. Without a lock
-# there is no pin, and any uv serves.
+__DECLARED__# Any uv on PATH bootstraps the venv and the first sync; when none is
+# present, install the lock's pin once under the runner's data
+# directory. Once `__PROG__ sync --locked` and the emission below run,
+# PATH leads with the tool store's pinned uv, so the project always
+# runs the pinned version.
 _pin="__UV_PIN__"
-_uv_at_pin() {
-    command -v uv >/dev/null 2>&1 || return 1
-    [ -z "$_pin" ] || [ "$(uv --version 2>/dev/null | cut -d' ' -f2)" = "$_pin" ]
-}
-if ! _uv_at_pin; then
+if ! command -v uv >/dev/null 2>&1; then
     _uv_dir="${__DATA_DIR_VAR__:-$HOME/.local/share/footman}/uv/${_pin:-any}"
     if [ ! -x "$_uv_dir/uv" ]; then
         curl -LsSf __INSTALLER__ | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2
@@ -148,8 +157,9 @@ if ! _uv_at_pin; then
     # Name the install that failed here. Left to fall through, uv's
     # absence surfaces below as "uv sync failed", which sends the
     # reader after the venv instead of after the network.
-    if ! _uv_at_pin; then
-        echo "setup: could not install uv $_pin: check network access to astral.sh" >&2
+    if ! command -v uv >/dev/null 2>&1; then
+        echo "setup: could not install uv${_pin:+ $_pin}:" \\
+            "check network access to astral.sh" >&2
         return 1 2>/dev/null || exit 1
     fi
 fi

@@ -523,7 +523,9 @@ def render_tools(root: Path, audience: str | None) -> str:
     else:
         lines.append(
             f"The tool store holds these versions, pinned by `toolroom.lock` for"
-            f" {hosts}; `{prog} sync` installs them, never a hand install:"
+            f" {hosts}; `{prog} sync` installs them, never a hand install"
+            f" (only `uv` may come from the host to bootstrap before `{prog}`"
+            f" exists; the entered environment uses the pinned version):"
         )
     lines.append("")
     for name in sorted(lock.tools):
