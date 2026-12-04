@@ -1585,15 +1585,14 @@ def _red_leg(
     return repo, asked
 
 
-def test_rerun_runs_the_whole_run_when_a_check_leg_runs_as_shards(
+def test_rerun_keeps_failed_only_when_a_check_shard_fails(
     rig: tuple[FakeForge, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     pushes: ForgePushes,
 ) -> None:
-    # A rerun of the failed jobs alone keeps the passing shards' refs
-    # from the first attempt, and the rerun shard partitions afresh, so
-    # the fold refuses: the whole run runs again instead.
+    # A failed shard reruns on its own while passing shards keep their
+    # refs; the rerun shard aligns its scope with passing siblings.
     fake, root = rig
     pushes.outcome = "failure"
     _submit(fake, root, armed=False, follow_to_verdict=False)
@@ -1605,11 +1604,10 @@ def test_rerun_runs_the_whole_run_when_a_check_leg_runs_as_shards(
         'pull-request-shards = { "windows-latest" = 3, "ubuntu-latest" = 2 }',
     )
     rerun_flow(repo, root)
-    assert asked == [False]
-    assert (
-        "rerun every job, since a failed check leg runs as shards and a rerun of"
-        " one shard partitions afresh" in capsys.readouterr().out
-    )
+    assert asked == [True]
+    out = capsys.readouterr().out
+    assert "re-running ci.yml" in out
+    assert "rerun every job" not in out
 
 
 def test_rerun_keeps_failed_only_when_only_an_unsharded_leg_failed(
@@ -3503,7 +3501,6 @@ def test_status_and_ci_verbs_target_another_pr_by_number(
     pushes: ForgePushes,
 ) -> None:
     from livery.workshop._ci_tasks import (
-        _sharded_failure,
         _target_pr,
         logs_flow,
         runs_status_flow,
@@ -3568,16 +3565,6 @@ def test_status_and_ci_verbs_target_another_pr_by_number(
         )
     assert ended.value.code == EXIT_CLOSED
     assert f"PR #{closed.number} is closed" in capsys.readouterr().out
-
-    # _sharded_failure covers bare GitLab "check", platform match, and non-shard jobs.
-    assert _sharded_failure(["check"], ["check-windows-latest-3.14"])
-    assert _sharded_failure(
-        ["check (windows-latest, 3.14)"], ["check-windows-latest-3.14"]
-    )
-    assert not _sharded_failure(
-        ["check (macos-latest, 3.14)", "gate"], ["check-windows-latest-3.14"]
-    )
-    assert not _sharded_failure(["docs"], [])
 
 
 def test_job_watch_falls_back_to_annotations_and_failure_reason_when_log_missing(

@@ -713,7 +713,7 @@ def _refuse_attempts(platform: str, markers: Mapping[str, ShardMarker]) -> None:
     reason = (
         f"{platform}: its shards come from different attempts of the run ({shown});"
         " a rerun of some jobs partitions afresh, so rerun the whole run"
-        f" ({footman.prog()} ci.rerun)"
+        f" ({footman.prog()} ci.rerun --no-failed-only)"
     )
     print(f"  fold: {reason}")
     fail(reason)

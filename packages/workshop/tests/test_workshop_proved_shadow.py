@@ -1107,3 +1107,147 @@ def test_copy_branch_rows_to_main_updates_published_snapshot_for_next_child(
         assert sel.skipped == ("tests/test_a.py",)
         assert sel.selected == ()
         monkeypatch.delenv("WORKSHOP_SNAPSHOT")
+
+
+def test_rerun_shard_aligns_scope_with_passing_sibling_on_attempt_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On attempt > 1, a rerun shard inherits its passing sibling's test scope."""
+    from dataclasses import dataclass
+    from typing import Any
+
+    from livery.workshop import _metrics, _quality, _scope
+    from livery.workshop._shard import Shard
+
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+
+    run_id = "9001"
+    sib_leg = "check-macos-latest-3.14-1of2"
+    own_leg = "check-macos-latest-3.14-2of2"
+    # Passing sibling 1of2 from attempt 1 ran affected packages/a.
+    assert (
+        _metrics.RUNS.series(run_id, sib_leg).put(
+            store,
+            {
+                _metrics.ROW_FILE: {
+                    "job": "check (macos-latest, 3.14, 1of2)",
+                    "scope": {
+                        "scope": _scope.AFFECTED,
+                        "packages": ["packages/a"],
+                        "leg": sib_leg,
+                        "branch": "feat/proving",
+                    },
+                    "shard": {"shard": "1of2"},
+                }
+            },
+            message="seed passing sibling",
+        )
+        == ""
+    )
+
+    attempt1 = RunContext(
+        "github",
+        run_id,
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref="feat/proving",
+        leg=own_leg,
+        attempt="1",
+    )
+    attempt2 = RunContext(
+        "github",
+        run_id,
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref="feat/proving",
+        leg=own_leg,
+        attempt="2",
+    )
+    # Attempt 1 never inherits; attempt 2 reads the passing sibling's scope.
+    assert _quality._sibling_scope(clone, attempt1) is None
+    sibling = _quality._sibling_scope(clone, attempt2)
+    assert sibling is not None
+    assert sibling.scope == _scope.AFFECTED
+    assert sibling.packages == ("packages/a",)
+    assert sibling.branch == "feat/proving"
+
+    # Verify _align_with_sibling across affected, full, nothing, and verified.
+    @dataclass(frozen=True)
+    class _Rec:
+        name: str
+        phase: str
+
+    lint_rec = _Rec("lint.ruff", "lint")
+    test_rec = _Rec("test.pytest", "test")
+    candidates = [
+        (lint_rec, "packages/a"),
+        (test_rec, "packages/a"),
+        (test_rec, "packages/b"),
+    ]
+    monkeypatch.setattr(_quality, "_candidate_units", lambda ctx: candidates)
+    ctx_stub: Any = object()
+
+    # Affected sibling overrides a fresh decision that skipped a and ran b.
+    uid_lint = _proved.unit_id("lint.ruff", "packages/a")
+    uid_a = _proved.unit_id("test.pytest", "packages/a")
+    uid_b = _proved.unit_id("test.pytest", "packages/b")
+    skip_aff, skip_gate_aff, sc_aff, pkgs_aff, br_aff = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset({uid_a}),
+        [(test_rec, "packages/b", "changed")],  # type: ignore[list-item]
+        sibling,
+        proving_branch="",
+    )
+    assert skip_gate_aff is False
+    assert sc_aff == _scope.AFFECTED
+    assert pkgs_aff == ("packages/a",)
+    assert br_aff == "feat/proving"
+    assert uid_a not in skip_aff and uid_b in skip_aff
+
+    # Full sibling forces both test suites to run even if one became proved.
+    skip_full, skip_gate_full, sc_full, pkgs_full, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset({uid_a, uid_b}),
+        [],
+        _scope.LegScope(_scope.FULL, (), own_leg),
+        proving_branch="",
+    )
+    assert skip_gate_full is False and sc_full == _scope.FULL and pkgs_full == ()
+    assert uid_a not in skip_full and uid_b not in skip_full
+
+    # Verified sibling skips gate when no non-test unit needs to run,
+    # and runs unproved static checks while keeping all test suites skipped.
+    skip_v1, gate_v1, sc_v1, _, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset({uid_lint}),
+        [],
+        _scope.LegScope(_scope.VERIFIED, (), own_leg),
+        proving_branch="",
+    )
+    assert gate_v1 is True and sc_v1 == _scope.VERIFIED
+    assert uid_a in skip_v1 and uid_b in skip_v1
+
+    skip_v2, gate_v2, sc_v2, _, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset(),
+        [(lint_rec, "packages/a", "changed")],  # type: ignore[list-item]
+        _scope.LegScope(_scope.VERIFIED, (), own_leg),
+        proving_branch="",
+    )
+    assert gate_v2 is False and sc_v2 == _scope.VERIFIED
+    assert uid_lint not in skip_v2 and uid_a in skip_v2 and uid_b in skip_v2
+
+    # When no sibling ref exists on the platform (all shards failed), returns None.
+    other_platform = RunContext(
+        "github",
+        run_id,
+        "pull_request",
+        "refs/pull/42/merge",
+        head_ref="feat/proving",
+        leg="check-windows-latest-3.14-1of2",
+        attempt="2",
+    )
+    assert _quality._sibling_scope(clone, other_platform) is None
+    assert Shard(2, 2).count == 2
