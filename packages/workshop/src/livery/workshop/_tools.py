@@ -1411,6 +1411,7 @@ def materialise(
         CatalogueError,
         Store,
         StoreError,
+        SupplyRequest,
         version_key,
     )
 
@@ -1452,10 +1453,12 @@ def materialise(
                 f" for this host ({host}); the sites require it there alone"
             )
     floors = site_floors(root)
-    done: list[Materialised] = []
+    done_by_name: dict[str, Materialised] = {}
     linked: list[tuple[ToolReceipt, Ensured]] = []
     wanted = _runtimes_first(wanted, lock, listing)
     runtimes: dict[str, Path] = {}
+    requests: list[SupplyRequest] = []
+    pending_meta: dict[str, tuple[str, str, Deployment | None, str]] = {}
     for name in wanted:
         locked = lock.tools[name]
         listed = listing.listed(name)
@@ -1471,7 +1474,7 @@ def materialise(
             if fresh is not None:
                 if name in RUNTIMES:
                     runtimes[name] = Path(fresh.stamp["path"])
-                done.append(Materialised(fresh, False))
+                done_by_name[name] = Materialised(fresh, False)
                 continue
             asked = floors.get(name)
             host_floor = asked[0] if asked is not None else listed.min_version
@@ -1496,7 +1499,7 @@ def materialise(
                     answered=served.answered,
                     stamp=_stamp(found),
                 )
-                done.append(Materialised(receipt, False))
+                done_by_name[name] = Materialised(receipt, False)
                 continue
         deployment: Deployment | None = None
         if listed.kind in DOWNLOAD_KINDS:
@@ -1509,10 +1512,11 @@ def materialise(
                 reason = f"{name} {locked.version}: not locked for {host}: {error}"
                 if strict and not locked.optional:
                     fail(reason)
-                done.append(Materialised(None, False, reason))
+                done_by_name[name] = Materialised(None, False, reason)
                 continue
-        try:
-            ensured = store.supply(
+        pending_meta[name] = (floor, site, deployment, note)
+        requests.append(
+            SupplyRequest(
                 name,
                 listed.kind,
                 locked.version,
@@ -1523,8 +1527,20 @@ def materialise(
                 runtime_exe=runtimes.get(runtime_of(listed)),
                 graph=_graph_path(root, locked),
             )
-        except StoreError as error:
-            reason = str(error)
+        )
+    supplied = {result.name: result for result in store.supply_many(requests)}
+    done: list[Materialised] = []
+    for name in wanted:
+        already = done_by_name.get(name)
+        if already is not None:
+            done.append(already)
+            continue
+        locked = lock.tools[name]
+        listed = listing.listed(name)
+        floor, site, deployment, note = pending_meta[name]
+        outcome = supplied[name]
+        if outcome.ensured is None:
+            reason = outcome.error
             if site and "below the floor" in reason:
                 reason += f"; {site} requires {name}>={floor}"
             # An optional tool the host cannot supply is named, never
@@ -1533,8 +1549,7 @@ def materialise(
                 fail(reason)
             done.append(Materialised(None, False, reason))
             continue
-        if name in RUNTIMES and ensured.deployment.entry_points:
-            runtimes[name] = ensured.tool_dir / ensured.deployment.entry_points[0]
+        ensured = outcome.ensured
         mode = mode_of(
             root,
             name,

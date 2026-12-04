@@ -1006,7 +1006,7 @@ def test_a_native_member_requires_the_msvc_measurer_only_while_coverage_is_liste
 def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.store import StoreError
+    from livery.toolroom.store import Store, StoreError
     from workshop_hosts import HERE
 
     elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
@@ -1019,6 +1019,7 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
         """A store that supplies nothing and remembers what was asked."""
 
         host = HERE
+        supply_many = Store.supply_many
 
         def __init__(self, home: Path, **kwargs: object) -> None:
             pass
@@ -1049,7 +1050,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A host outside `[workspace] hosts` refuses in CI and strict; a desk is told."""
-    from livery.toolroom.store import StoreError
+    from livery.toolroom.store import Store, StoreError
     from workshop_hosts import HERE
 
     elsewhere = "linux-x64" if HERE != "linux-x64" else "macos-arm"
@@ -1065,6 +1066,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
 
     class _Store:
         host = HERE
+        supply_many = Store.supply_many
 
         def __init__(self, home: Path, **kwargs: object) -> None:
             pass
@@ -1498,6 +1500,11 @@ class _Probing:
 
     def __init__(self, home: Path, **kwargs: object) -> None:
         pass
+
+    def supply_many(self, requests: object, **kwargs: object) -> object:
+        from livery.toolroom.store._engine import Store
+
+        return Store.supply_many(self, requests, **kwargs)  # type: ignore[arg-type]
 
     def supply(
         self,
