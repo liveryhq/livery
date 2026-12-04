@@ -1555,6 +1555,7 @@ def copy_branch_rows_to_main(
     leg: str,
     matched_branches: Sequence[str] = (),
     platform: Platform | None = None,
+    exact_image: bool = True,
     store: git.StateStore | None = None,
 ) -> str:
     """Copy matched branch unit rows and item read-sets onto ``proved/main/<leg>``."""
@@ -1581,7 +1582,7 @@ def copy_branch_rows_to_main(
                             continue
                         entry_plat = _entry_platform(entry, row)
                         if platform is not None and not entry_plat.matches(
-                            platform, exact_image=True
+                            platform, exact_image=exact_image
                         ):
                             continue
                         if entry.read_set not in blob_cache:
@@ -2087,6 +2088,16 @@ def is_item_proved(
     return proved, reason
 
 
+def _is_sharded_leg(leg: str) -> bool:
+    """Whether *leg* carries a multi-shard suffix (``1of3``, ``2of4``, ...)."""
+    from livery.workshop._shard import ONE, shard_of
+
+    try:
+        return shard_of(leg) != ONE
+    except ValueError:
+        return False
+
+
 def shadow_select_items(
     root: Path,
     items: Sequence[str],
@@ -2117,7 +2128,11 @@ def shadow_select_items(
         if platform is not None
         else current_platform(active_run.leg if active_run is not None else "")
     )
-    strict = (active_run is not None) if exact_image is None else exact_image
+    strict = (
+        (active_run is not None and not _is_sharded_leg(active_run.leg))
+        if exact_image is None
+        else exact_image
+    )
     target_units = frozenset(unit_id(step, item) for item in normalized)
     rows_by_unit, why = lookup_proved_item_rows(
         root,
