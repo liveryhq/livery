@@ -128,6 +128,7 @@ def _changed_test_items(
     completed = subprocess.run(
         ["git", "diff", "--name-only", f"origin/{run.base_ref}...HEAD"],
         cwd=root,
+        env=dict(os.environ),
         capture_output=True,
         text=True,
         check=False,

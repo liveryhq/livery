@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -96,6 +97,21 @@ def test_hash_seed_and_changed_test_items_helpers(tmp_path: Path) -> None:
         repo, ["tests/test_new.py", "tests/test_old.py"], pr_run
     )
     assert found == frozenset({"tests/test_new.py"})
+
+    # Explicitly passes env=dict(os.environ) so footman's popen injector never errors.
+    real_run = subprocess.run
+    seen_envs: list[object] = []
+
+    def _spy(*args: Any, **kwargs: Any) -> Any:
+        seen_envs.append(kwargs.get("env"))
+        return real_run(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "run", _spy)
+        assert _runner._changed_test_items(
+            repo, ["tests/test_new.py"], pr_run
+        ) == frozenset({"tests/test_new.py"})
+    assert len(seen_envs) == 1 and isinstance(seen_envs[0], dict)
 
 
 def test_aggregate_repeats_handles_all_skipped_and_flaky() -> None:
