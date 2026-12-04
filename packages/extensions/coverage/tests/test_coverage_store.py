@@ -423,7 +423,7 @@ def test_only_mains_run_writes_mains_record_and_only_a_branchs_own_run_its_own(
     empty = coverage_record.recorded(work, leg=LEG, base="")
     assert empty.failed and empty.reason == "no branch to read a record for"
     assert coverage_record.record_ref(LEG, "feat/x") == (
-        git.NAMESPACE + "coverage/feat-x/" + git.slug(LEG)
+        git.NAMESPACE + "proved-parts/coverage/feat-x/" + git.slug(LEG)
     )
 
 
@@ -720,9 +720,9 @@ def test_a_legs_lines_ride_its_per_run_ref_and_go_with_it(work: Path) -> None:
 def test_the_record_is_replaced_in_place_fresh_over_carried_stale_removed(
     work: Path,
 ) -> None:
-    series = coverage_record.RECORD.series(coverage_record.MAIN, LEG)
+    series = coverage_record.record_series(LEG, coverage_record.MAIN)
     assert series.ref == coverage_record.record_ref(LEG)
-    assert series.ref == git.NAMESPACE + "coverage/main/" + git.slug(LEG)
+    assert series.ref == git.NAMESPACE + "proved-parts/coverage/main/" + git.slug(LEG)
     base = _unit("packages/base", run="1", lines={"packages/base/src/b.py": "1"})
     top = _unit("packages/top", closure="c" * 64, run="1")
     ghost = _unit("packages/ghost", run="1")
@@ -755,12 +755,12 @@ def test_the_record_prefixes_are_the_head_branch_s_and_main_s_and_no_other() -> 
     # A run reads two records, its head branch's and main's, so a check
     # leg and the gate job bring those two and no other branch's.
     assert coverage_record.record_prefixes("feat/x") == (
-        git.NAMESPACE + "coverage/feat-x/",
-        git.NAMESPACE + "coverage/main/",
+        git.NAMESPACE + "proved-parts/coverage/feat-x/",
+        git.NAMESPACE + "proved-parts/coverage/main/",
     )
     for branch in ("", "main"):
         assert coverage_record.record_prefixes(branch) == (
-            git.NAMESPACE + "coverage/main/",
+            git.NAMESPACE + "proved-parts/coverage/main/",
         )
     # Each prefix is what every ref of that base's record starts with.
     for base, prefix in zip(
@@ -994,7 +994,9 @@ def test_the_record_keeps_one_file_s_fixed_facts_once_and_drops_what_no_row_name
     assert held.units == {"packages/base": moved} and held.kept == ()
     assert _facts_files(work) == list(held.held_facts) != [kept_facts]
     # The janitor counts the rows alone.
-    lines = git.sweep(state_store(work), (coverage_record.RECORD,), remote=True)
+    from livery.workshop import PROVED_PARTS
+
+    lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True)
     assert f"  {coverage_record.record_ref(LEG)}: 1 row(s), within its bounds" in lines
 
 
@@ -1327,6 +1329,7 @@ def test_a_branch_s_first_write_numbers_the_tests_as_main_s_row(work: Path) -> N
 
 def _contract(work: Path, runners: str) -> None:
     (work / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n\n'
         f'[ci]\nrunners = [{runners}]\npython-versions = ["3.14"]\n'
     )
     for name in ("base", "top"):
@@ -1338,36 +1341,43 @@ def _contract(work: Path, runners: str) -> None:
 def test_the_current_keys_are_main_and_every_branch_with_every_check_leg_or_none(
     work: Path, tmp_path: Path
 ) -> None:
+    from livery.workshop import _proved
+
     # No contract at the root: the keys cannot be told, and the janitor
     # drops nothing.
-    assert coverage_record.current_keys(work) is None
+    assert _proved.current_parts_keys(work) is None
     _contract(work, '"ubuntu-latest", "macos-latest"')
-    assert coverage_record.current_keys(work) == {
-        ("main", "check-ubuntu-latest-3-14"),
-        ("main", "check-macos-latest-3-14"),
+    assert _proved.current_parts_keys(work) == {
+        ("coverage", "main", "check-ubuntu-latest-3-14"),
+        ("coverage", "main", "check-macos-latest-3-14"),
+        ("python", "main", "check-ubuntu-latest-3-14"),
+        ("python", "main", "check-macos-latest-3-14"),
     }
     # A branch on origin is a base while it lives, spelled ref-safe.
     _git(work, "push", "-q", "origin", "main:refs/heads/feat/x")
-    assert coverage_record.branches(work) == ["feat/x", "main"]
-    assert coverage_record.current_keys(work) == {
-        ("main", "check-ubuntu-latest-3-14"),
-        ("main", "check-macos-latest-3-14"),
-        ("feat-x", "check-ubuntu-latest-3-14"),
-        ("feat-x", "check-macos-latest-3-14"),
+    assert _proved.current_parts_keys(work) == {
+        ("coverage", "main", "check-ubuntu-latest-3-14"),
+        ("coverage", "main", "check-macos-latest-3-14"),
+        ("coverage", "feat-x", "check-ubuntu-latest-3-14"),
+        ("coverage", "feat-x", "check-macos-latest-3-14"),
+        ("python", "main", "check-ubuntu-latest-3-14"),
+        ("python", "main", "check-macos-latest-3-14"),
+        ("python", "feat-x", "check-ubuntu-latest-3-14"),
+        ("python", "feat-x", "check-macos-latest-3-14"),
     }
     # A remote that cannot be listed tells no keys, and nothing is dropped.
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-    assert coverage_record.branches(work) is None
-    assert coverage_record.current_keys(work) is None
+    assert _proved.current_parts_keys(work) is None
 
 
 def test_the_janitor_drops_a_closure_keyed_ref_and_keeps_the_record_and_the_marks(
     work: Path,
 ) -> None:
-    # A ref of the shape the family no longer produces, one leg and
-    # unit keyed by closure, is an orphan under the current keys; the
-    # marks series beside the family is not the family's at all.
-    old = git.NAMESPACE + "coverage/check-linux-3-14/livery-base"
+    from livery.workshop import PROVED_PARTS
+
+    # A ref of a key shape the proved-parts family no longer produces is an
+    # orphan under the current keys; the marks series beside it is untouched.
+    old = git.NAMESPACE + "proved-parts/coverage/check-linux-3-14/livery-base"
     marks = git.NAMESPACE + "coverage/marks"
     assert git.put(state_store(work), old, {"x": "{}"}, message="old") == ""
     assert git.put(state_store(work), marks, {"m": "{}"}, message="marks") == ""
@@ -1383,33 +1393,38 @@ def test_the_janitor_drops_a_closure_keyed_ref_and_keeps_the_record_and_the_mark
     branch_ref = coverage_record.record_ref(LEG, "feat/x")
     # An orphan lingers a day first: main's run for a merged squash reads
     # the merged branch's record after the merge deleted the branch.
-    lines = git.sweep(state_store(work), (coverage_record.RECORD,), remote=True)
+    lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True)
     assert any(
-        line.startswith(f"  {old}: no current base and leg produces it; kept ")
+        line.startswith(
+            f"  {old}: no current extension and base and leg produces it; kept "
+        )
         for line in lines
     )
     assert read_files(state_store(work), old) == {"x": "{}"}
     later = datetime.now(UTC) + timedelta(days=2)
-    lines = git.sweep(
-        state_store(work), (coverage_record.RECORD,), remote=True, now=later
+    lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True, now=later)
+    assert (
+        f"  {old}: no current extension and base and leg produces it; dropped" in lines
     )
-    assert f"  {old}: no current base and leg produces it; dropped" in lines
     assert f"  {coverage_record.record_ref(LEG)}: 1 row(s), within its bounds" in lines
     assert f"  {branch_ref}: 1 row(s), within its bounds" in lines
     assert read_files(state_store(work), old) is None
     assert read_files(state_store(work), marks) == {"m": "{}"}
     assert coverage_record.recorded(work, leg=LEG).units == fresh
     _git(work, "push", "-q", "origin", ":refs/heads/feat/x")
-    lines = git.sweep(state_store(work), (coverage_record.RECORD,), remote=True)
+    lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True)
     assert any(
-        line.startswith(f"  {branch_ref}: no current base and leg produces it; kept ")
+        line.startswith(
+            f"  {branch_ref}: no current extension and base and leg produces it; kept "
+        )
         for line in lines
     )
     assert read_files(state_store(work), branch_ref) is not None
-    lines = git.sweep(
-        state_store(work), (coverage_record.RECORD,), remote=True, now=later
+    lines = git.sweep(state_store(work), (PROVED_PARTS,), remote=True, now=later)
+    assert (
+        f"  {branch_ref}: no current extension and base and leg produces it; dropped"
+        in lines
     )
-    assert f"  {branch_ref}: no current base and leg produces it; dropped" in lines
     assert read_files(state_store(work), branch_ref) is None
     assert coverage_record.recorded(work, leg=LEG).units == fresh
 

@@ -418,7 +418,7 @@ def gather_leg(
     was measured. Only a CI run leaves the parts.
     """
     from livery.extensions.coverage._parts import native
-    from livery.extensions.coverage._record import Unit, closure_id
+    from livery.extensions.coverage._record import Unit, unit_keys
     from livery.workshop import ci_run, leg_scope
 
     marker = leg_scope(root) if marker is None else marker
@@ -439,10 +439,11 @@ def gather_leg(
         )
         empty: dict[str, Unit] = {}
         if run is not None:
+            empty_keys = unit_keys(root, (), ran)
             for unit in ran:
                 empty[unit.path] = Unit(
                     unit.path,
-                    closure_id(root, (), unit),
+                    empty_keys[unit.path],
                     run.run_id,
                     git.head_sha(root),
                 )
@@ -462,6 +463,7 @@ def gather_leg(
             " nothing to union."
         )
     measured: dict[str, Unit] = {}
+    keys = unit_keys(root, packages, ran) if run is not None else {}
     for unit in ran:
         parts = by_unit.get(unit.path)
         if not parts:
@@ -478,7 +480,7 @@ def gather_leg(
                 f" {shown_sizes(found)}); outside CI nothing is stored"
             )
             continue
-        key = closure_id(root, packages, unit)
+        key = keys[unit.path]
         measured[unit.path] = _stored_unit(
             held, unit.path, key, run.run_id, git.head_sha(root)
         )
@@ -504,7 +506,7 @@ def unrecorded(
     suite and the records need no backfill.
     """
     from livery.extensions.coverage._record import closure_id, recorded
-    from livery.workshop import checkout_time
+    from livery.workshop import checkout_time, proved_unit_keys
 
     if not units:
         return ()
@@ -529,10 +531,11 @@ def unrecorded(
         )
         for base in bases
     }
+    proved_keys = proved_unit_keys(root, packages, [unit.path for unit in units])
     out: list[Package] = []
     for unit in units:
         try:
-            key = closure_id(root, packages, unit)
+            key = proved_keys[unit.path] or closure_id(root, packages, unit)
         except git.GitError as error:
             print(
                 f"  coverage store: {unit.path} runs, nothing to reuse (its closure"

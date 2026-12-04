@@ -248,6 +248,7 @@ if TYPE_CHECKING:
     from livery.workshop._prose import HUMAN as HUMAN
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
+    from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
     from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
@@ -257,6 +258,14 @@ if TYPE_CHECKING:
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
+    from livery.workshop._proved import (
+        proved_parts_prefixes as proved_parts_prefixes,
+    )
+    from livery.workshop._proved import proved_parts_series as proved_parts_series
+    from livery.workshop._proved import proved_unit_key as proved_unit_key
+    from livery.workshop._proved import proved_unit_keys as proved_unit_keys
+    from livery.workshop._proved import put_proved_part as put_proved_part
+    from livery.workshop._proved import read_proved_part as read_proved_part
     from livery.workshop._proved import record_escapes as record_escapes
     from livery.workshop._proved import (
         record_item_observations as record_item_observations,
@@ -347,6 +356,7 @@ __all__ = [
     "PACKAGES",
     "PATHS",
     "POINT_VARIABLE",
+    "PROVED_PARTS",
     "PUBLIC_MODULES",
     "REQUIREMENTS",
     "RUNS",
@@ -415,11 +425,17 @@ __all__ = [
     "package_of",
     "partition",
     "platform_leg",
+    "proved_parts_prefixes",
+    "proved_parts_series",
+    "proved_unit_key",
+    "proved_unit_keys",
     "pull_request_legs",
     "pull_request_shards",
+    "put_proved_part",
     "python_matrix",
     "read_contract",
     "read_durations",
+    "read_proved_part",
     "read_shard",
     "record_escapes",
     "record_item_observations",
@@ -500,6 +516,7 @@ _EXPORTS: dict[str, str] = {
     "check_shards": "livery.workshop._points",
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
+    "PROVED_PARTS": "livery.workshop._proved",
     "Escape": "livery.workshop._proved",
     "ItemReadSet": "livery.workshop._proved",
     "ItemSelection": "livery.workshop._proved",
@@ -507,6 +524,12 @@ _EXPORTS: dict[str, str] = {
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
     "item_read_set_matches": "livery.workshop._proved",
+    "proved_parts_prefixes": "livery.workshop._proved",
+    "proved_parts_series": "livery.workshop._proved",
+    "proved_unit_key": "livery.workshop._proved",
+    "proved_unit_keys": "livery.workshop._proved",
+    "put_proved_part": "livery.workshop._proved",
+    "read_proved_part": "livery.workshop._proved",
     "record_escapes": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",

@@ -28,7 +28,7 @@ import os
 import platform as _platform
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -542,6 +542,141 @@ def current_keys(root: Path) -> set[tuple[str, ...]] | None:
         return None
     bases = {MAIN, *(git.slug(branch) for branch in heads)}
     return {(base, git.slug(leg)) for base in bases for leg in legs}
+
+
+#: Row schema version for the opaque per-extension proved parts family.
+PARTS_SCHEMA = 1
+
+#: Blob directory prefix on ``proved-parts`` refs for extension-owned shared blobs.
+PARTS_BLOBS_PREFIX = "blobs/"
+
+
+def current_parts_keys(root: Path) -> set[tuple[str, ...]] | None:
+    """Active ``(extension, base, leg)`` keys for the proved-parts family.
+
+    Combines every extension listed by the workspace with every active
+    ``(base, leg)`` from `current_keys`. Returns ``None`` when the contract
+    or remote cannot be read so the janitor drops nothing.
+    """
+    from livery.workshop._extensions import extension_names
+
+    base_legs = current_keys(root)
+    if base_legs is None:
+        return None
+    try:
+        exts = {git.slug(name) for name in extension_names(root)}
+    except (Exception, SystemExit):
+        return None
+    return {(ext, base, leg) for ext in exts for base, leg in base_legs}
+
+
+#: Opaque extension parts keyed by ``(extension, base, leg)``, kept on refs
+#: of their own (``refs/workshop/proved-parts/<extension>/<base>/<leg>``) so
+#: a leg asking what is proved fetches ``proved/`` alone and never fetches
+#: extension parts.
+PROVED_PARTS: git.Keyed = git.Keyed(
+    "proved-parts",
+    ("extension", "base", "leg"),
+    schema=PARTS_SCHEMA,
+    current=current_parts_keys,
+    linger=timedelta(days=1),
+    blobs=PARTS_BLOBS_PREFIX,
+)
+
+
+def proved_parts_series(
+    extension: str,
+    base: str,
+    leg: str,
+    *,
+    schema: int | None = None,
+) -> git.Series:
+    """Return the proved-parts series for *extension*, *base*, and *leg*.
+
+    The ref lives under ``proved-parts/<extension>/<base>/<platform-leg>``,
+    separate from ``proved/``. *schema* lets the owning extension stamp and
+    validate its own row schema without the base reading the part's format.
+    """
+    from livery.workshop._shard import platform_leg
+
+    series = PROVED_PARTS.series(extension, base, platform_leg(leg))
+    if schema is not None and schema != series.schema:
+        return replace(series, schema=schema)
+    return series
+
+
+def proved_parts_prefixes(extension: str, bases: Sequence[str]) -> tuple[str, ...]:
+    """Return ref prefixes to fetch *extension*'s proved parts for *bases*."""
+    ext = git.slug(extension)
+    return tuple(f"{PROVED_PARTS.prefix}{ext}/{git.slug(base)}/" for base in bases)
+
+
+def put_proved_part(
+    root: Path,
+    *,
+    extension: str,
+    base: str,
+    leg: str,
+    unit: str,
+    row_key: str,
+    payload: Mapping[str, Any],
+    message: str = "",
+) -> str:
+    """Store an opaque *payload* for *extension* under *unit* and *row_key*.
+
+    The proved record keeps the payload untouched and does not inspect its
+    schema or keys. Returns ``""`` on success or an error description.
+    """
+    from livery.workshop._ci_context import state_store
+
+    if not extension:
+        return "refusing: extension name is required"
+    if not base:
+        return "refusing: base branch is required"
+    if not leg:
+        return "refusing: leg label is required"
+    if not unit or not row_key:
+        return "refusing: unit and row key are required"
+    series = proved_parts_series(extension, base, leg)
+    file_name = f"{git.slug(unit)}.json"
+    row = {
+        "unit": unit,
+        "key": row_key,
+        "payload": dict(payload),
+    }
+    return series.put(
+        state_store(root),
+        {file_name: row},
+        message=message or f"proved-parts: {extension}/{base}/{leg} {unit}",
+    )
+
+
+def read_proved_part(
+    root: Path,
+    *,
+    extension: str,
+    base: str,
+    leg: str,
+    unit: str,
+    row_key: str,
+) -> dict[str, Any] | None:
+    """Read an opaque payload stored by `put_proved_part` for *unit* at *row_key*.
+
+    Returns ``None`` when no part exists, the ref cannot be read, or the
+    stored key does not match *row_key*.
+    """
+    from livery.workshop._ci_context import state_store
+
+    if not extension or not base or not leg or not unit or not row_key:
+        return None
+    series = proved_parts_series(extension, base, leg)
+    found, why = series.row(state_store(root), f"{git.slug(unit)}.json")
+    if why or found is None:
+        return None
+    if str(found.data.get("key", "")) != row_key:
+        return None
+    payload = found.data.get("payload")
+    return dict(payload) if isinstance(payload, dict) else None
 
 
 #: The remote keyed family: one ref per base branch and platform leg,
@@ -2244,16 +2379,26 @@ class FingerprintContext:
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
         """Build a context listing the workspace's git-held files once."""
+        from livery.workshop._scope import MARKER
+
         try:
-            listed = tuple(sorted(git.ls_files(root, others=True)))
+            raw_files = git.ls_files(root, others=True)
         except git.GitError:
-            listed = tuple(
-                sorted(
-                    p.relative_to(root).as_posix()
-                    for p in root.rglob("*")
-                    if p.is_file() and ".git" not in p.parts
-                )
+            raw_files = [
+                p.relative_to(root).as_posix()
+                for p in root.rglob("*")
+                if p.is_file() and ".git" not in p.parts
+            ]
+        listed = tuple(
+            path
+            for path in sorted(raw_files)
+            if path != MARKER
+            and not path.startswith("fm-profile")
+            and not (
+                path.startswith(".workshop/")
+                and not path.startswith(".workshop/graphs/")
             )
+        )
         return cls(root=root, packages=packages, files=listed)
 
     def tool_version(self, name: str) -> str:
@@ -2566,6 +2711,100 @@ def proving_branch(
                     best_when = entry.when
                     best_branch = entry.branch
     return best_branch, ""
+
+
+def proved_unit_key(
+    root: Path,
+    packages: Sequence[Package],
+    target: str,
+    *,
+    phase: str = "test",
+    cache: FingerprintContext | None = None,
+) -> str:
+    """Return the proved row key for *target*'s registered steps in *phase*.
+
+    When a single registered step in *phase* judges *target* (the common case),
+    returns its exact `step_fingerprint`. When multiple steps in *phase* judge
+    *target*, returns a SHA-256 digest over their sorted ``step=fingerprint``
+    pairs. Returns ``""`` when no step in *phase* applies to *target*.
+    """
+    return proved_unit_keys(root, packages, (target,), phase=phase, cache=cache).get(
+        target, ""
+    )
+
+
+def proved_unit_keys(
+    root: Path,
+    packages: Sequence[Package],
+    targets: Sequence[str],
+    *,
+    phase: str = "test",
+    cache: FingerprintContext | None = None,
+) -> dict[str, str]:
+    """Return a ``target -> proved row key`` mapping for *targets* in *phase*.
+
+    Computes one shared `FingerprintContext` across all *targets* so callers
+    measuring or unioning a whole workspace hash each file once.
+    """
+    from livery.workshop import _steps
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._phases import PhaseContext
+
+    if not targets:
+        return {}
+    phase_steps = sorted(
+        (rec for rec in _steps.steps_by_name().values() if rec.phase == phase),
+        key=lambda rec: rec.name,
+    )
+    if not phase_steps:
+        return dict.fromkeys(targets, "")
+    pkg_tuple = tuple(packages)
+    by_path = {pkg.path: pkg for pkg in pkg_tuple}
+    suite = workspace_suite(root)
+    applicable: dict[str, list[StepRecord]] = {}
+    for target in targets:
+        if target == WORKSPACE_TESTS:
+            matched = (
+                [
+                    rec
+                    for rec in phase_steps
+                    if rec.scope != _steps.PACKAGE and _steps.judges_unit(rec, suite)
+                ]
+                if suite is not None
+                else []
+            )
+        else:
+            pkg = by_path.get(target)
+            matched = (
+                [rec for rec in phase_steps if _steps.judges_unit(rec, pkg)]
+                if pkg is not None
+                else []
+            )
+        applicable[target] = matched
+    if not any(applicable.values()):
+        return dict.fromkeys(targets, "")
+    fp_cache = (
+        cache if cache is not None else FingerprintContext.for_root(root, pkg_tuple)
+    )
+    ctx = PhaseContext(root=root, packages=pkg_tuple)
+    result: dict[str, str] = {}
+    for target in targets:
+        recs = applicable[target]
+        if not recs:
+            result[target] = ""
+            continue
+        fps = [
+            (rec.name, step_fingerprint(rec, ctx, target, cache=fp_cache))
+            for rec in recs
+        ]
+        if len(fps) == 1:
+            result[target] = fps[0][1]
+        else:
+            digest = hashlib.sha256(
+                "\n".join(f"{name}={fp}" for name, fp in fps).encode("utf-8")
+            ).hexdigest()
+            result[target] = digest
+    return result
 
 
 def base_proved(

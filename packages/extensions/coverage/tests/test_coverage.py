@@ -747,6 +747,11 @@ def _capture_leaves(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
         return ""
 
     monkeypatch.setattr(coverage_record, "leave_run", _capture)
+    monkeypatch.setattr(
+        coverage_record,
+        "proved_unit_keys",
+        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
+    )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     monkeypatch.setattr(git, "head_sha", lambda root: "a" * 40)
     return put
@@ -1267,6 +1272,11 @@ def _union(
         coverage_record,
         "recorded",
         lambda root, *, leg, base="main": by_base.get(base, coverage_record.Record({})),
+    )
+    monkeypatch.setattr(
+        coverage_record,
+        "proved_unit_keys",
+        lambda root, ps, ts, **_kw: dict.fromkeys(ts, ""),
     )
     monkeypatch.setattr(coverage_record, "closure_id", lambda git, ps, p: "k" * 64)
     monkeypatch.setattr(coverage_union, "_moved_on", lambda git, run, branch: ("", ""))
@@ -2990,7 +3000,7 @@ def test_the_gate_job_brings_the_run_s_refs_and_the_two_records_it_reads(
     # Main's run names no head branch: its legs' refs and main's record.
     runs[0] = RunContext("gitea", "8", "push", "refs/heads/main")
     coverage_tasks.coverage_union()
-    assert brought == [("run/8/", git.NAMESPACE + "coverage/main/")]
+    assert brought == [("run/8/", git.NAMESPACE + "proved-parts/coverage/main/")]
     # A pull request's run: its legs' refs, its branch's record and main's.
     runs[0] = RunContext(
         "gitea", "9", "pull_request", "refs/pull/3/merge", head_ref="feat/x"
@@ -2998,6 +3008,6 @@ def test_the_gate_job_brings_the_run_s_refs_and_the_two_records_it_reads(
     coverage_tasks.coverage_union()
     assert brought[-1] == (
         "run/9/",
-        git.NAMESPACE + "coverage/feat-x/",
-        git.NAMESPACE + "coverage/main/",
+        git.NAMESPACE + "proved-parts/coverage/feat-x/",
+        git.NAMESPACE + "proved-parts/coverage/main/",
     )

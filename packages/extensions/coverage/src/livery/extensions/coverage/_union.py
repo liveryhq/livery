@@ -113,11 +113,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     from livery.extensions.coverage._record import (
         RUN_FILE,
         Leg,
-        closure_id,
         put_record,
         row_name,
         run_contexts,
         run_legs,
+        unit_keys,
     )
     from livery.workshop import LegScope, ci_run
 
@@ -149,7 +149,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
         legs.append(Leg(label, label, ABSENT, (), {}))
     units = units_of(root, packages)
-    keys = {unit.path: closure_id(root, packages, unit) for unit in units}
+    keys = unit_keys(root, packages, units)
     bases, target = _record_bases(root, run)
     # Every unit the union merges, with where its parts came from.
     merged: list[tuple[Unit, str]] = []
