@@ -466,6 +466,11 @@ doc = "per-item test recording and selection declarations for this package"
 types = ["strs"]
 doc = "package-relative (or // workspace-root-relative) file paths and globs read by tests outside the Python hook, such as files read through a native program"
 
+[contract.package.tests.selection]
+types = ["str"]
+values = ["off", "shadow", "on"]
+doc = "per-item test selection mode for this package: off, shadow (default, runs all items and records what would have skipped), or on (skips proved items outside scheduled audit runs)"
+
 # extension.toml beside an extension's package.
 
 [contract.extension.ci]

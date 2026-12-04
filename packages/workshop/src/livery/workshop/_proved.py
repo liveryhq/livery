@@ -578,6 +578,23 @@ MEASURES: git.Series = git.Series(
     schema=SCHEMA,
 )
 
+#: Escape audit series: rows written when a scheduled full run catches a test
+#: item that was proved green by its row but failed when executed.
+ESCAPES: git.Series = git.Series(
+    "proved/escapes",
+    window=400,
+    schema=SCHEMA,
+)
+
+#: Local escape audit series for desk / loop runs, never pushed.
+LOCAL_ESCAPES: git.Series = git.Series(
+    "proved-escapes-local",
+    window=200,
+    ci_only=False,
+    local=True,
+    schema=SCHEMA,
+)
+
 #: Bounded family prefix mirrored into checkouts by ``fm sync`` and ``fm start``
 #: so desks read main's proved rows offline in the same fetch round trip.
 MAIN_PREFIX = f"{FAMILY.name}/{MAIN}/"
@@ -1884,6 +1901,270 @@ def read_measures(
     if limit > 0:
         rows = rows[:limit]
     return tuple(rows), ""
+
+
+# --- Escape audit and automatic fallback to whole runs (Phase C6) ------------
+
+
+@dataclass(frozen=True)
+class Escape:
+    """One test item proved green by its row that failed during a scheduled audit.
+
+    Attributes:
+        unit: Canonical unit identifier (``<step>@<item>``).
+        item: Repository-relative test file path.
+        package: Owning package path (or ``"."`` for workspace tests).
+        changed_files: Repository-relative files changed since ``proved_sha``.
+        proved_sha: Commit SHA of the row that proved the item.
+        proved_run: Forge run id of the proving row.
+        audit_sha: Commit SHA of the audit run that caught the escape.
+        audit_run: Forge run id of the audit run.
+        leg: Platform leg label of the audit run.
+        contract_digest: SHA-256 of ``<package>/workshop.toml`` at audit time;
+            changing the contract (to declare ``[tests] reads``) clears the block.
+        item_digest: SHA-256 of *item* at audit time; fixing *item* clears the block.
+        when: ISO 8601 UTC timestamp of the audit run.
+        resolved: Whether this escape has been explicitly marked resolved.
+    """
+
+    unit: str
+    item: str
+    package: str
+    changed_files: tuple[str, ...]
+    proved_sha: str = ""
+    proved_run: str = ""
+    audit_sha: str = ""
+    audit_run: str = ""
+    leg: str = ""
+    contract_digest: str = ""
+    item_digest: str = ""
+    when: str = ""
+    resolved: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "audit-run": self.audit_run,
+            "audit-sha": self.audit_sha,
+            "changed-files": list(self.changed_files),
+            "contract-digest": self.contract_digest,
+            "item": self.item,
+            "item-digest": self.item_digest,
+            "leg": self.leg,
+            "package": self.package,
+            "proved-run": self.proved_run,
+            "proved-sha": self.proved_sha,
+            "resolved": self.resolved,
+            "unit": self.unit,
+            "when": self.when,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Escape:
+        """Deserialize from a stored escape row."""
+        raw_changed = data.get("changed-files")
+        changed = (
+            tuple(str(p) for p in raw_changed) if isinstance(raw_changed, list) else ()
+        )
+        return cls(
+            unit=str(data.get("unit", "")),
+            item=str(data.get("item", "")),
+            package=str(data.get("package", "")),
+            changed_files=changed,
+            proved_sha=str(data.get("proved-sha", "")),
+            proved_run=str(data.get("proved-run", "")),
+            audit_sha=str(data.get("audit-sha", "")),
+            audit_run=str(data.get("audit-run", "")),
+            leg=str(data.get("leg", "")),
+            contract_digest=str(data.get("contract-digest", "")),
+            item_digest=str(data.get("item-digest", "")),
+            when=str(data.get("when", "")),
+            resolved=bool(data.get("resolved", False)),
+        )
+
+
+def _changed_since_sha(root: Path, since_sha: str) -> tuple[str, ...]:
+    """Sorted repository-relative files changed between *since_sha* and ``HEAD``."""
+    if not since_sha:
+        return ()
+    completed = git.call(root, "diff", "--name-only", f"{since_sha}..HEAD")
+    if completed.code != 0:
+        return ()
+    return tuple(
+        sorted(
+            {
+                line.strip().replace("\\", "/").lstrip("./")
+                for line in completed.stdout.splitlines()
+                if line.strip()
+            }
+        )
+    )
+
+
+def _owner_package_path(item: str, packages: Sequence[Package]) -> str:
+    """Longest matching package path for *item*, or ``"."``."""
+    norm = item.replace("\\", "/").lstrip("./")
+    best = ""
+    for pkg in packages:
+        if norm.startswith(pkg.path + "/") and len(pkg.path) > len(best):
+            best = pkg.path
+    return best or "."
+
+
+def detect_item_escapes(
+    root: Path,
+    *,
+    step: str,
+    selection: ItemSelection,
+    red_items: Sequence[str],
+    packages: Sequence[Package] = (),
+    run: RunContext | None = None,
+    store: git.StateStore | None = None,
+) -> tuple[Escape, ...]:
+    """Return `Escape` rows for any *red_items* that *selection* marked proved."""
+    from livery.workshop._ci_context import run_context
+
+    skipped = set(selection.skipped)
+    escaped_items = [
+        item.replace("\\", "/").lstrip("./")
+        for item in red_items
+        if item.replace("\\", "/").lstrip("./") in skipped
+    ]
+    if not escaped_items:
+        return ()
+    active_run = run_context() if run is None else run
+    plat = current_platform(active_run.leg if active_run is not None else "")
+    target_units = frozenset(unit_id(step, item) for item in escaped_items)
+    rows_by_unit, _why = lookup_proved_item_rows(
+        root, target_units, run=active_run, platform=plat, store=store
+    )
+    audit_sha = active_run.head_sha if active_run is not None else ""
+    if not audit_sha:
+        try:
+            audit_sha = git.head_sha(root)
+        except git.GitError:
+            audit_sha = ""
+    audit_run = active_run.run_id if active_run is not None else ""
+    leg = active_run.leg if active_run is not None else "local"
+    now = datetime.now(UTC).isoformat(timespec="microseconds")
+
+    found: list[Escape] = []
+    for item in escaped_items:
+        u_id = unit_id(step, item)
+        proved_sha = ""
+        proved_run = ""
+        best_when = ""
+        for row, _rs in rows_by_unit.get(u_id, ()):
+            for entry in row.entries:
+                if entry.counts.get(GREEN, 0) > 0 and entry.when >= best_when:
+                    best_when = entry.when
+                    proved_sha = entry.sha
+                    proved_run = entry.run
+        changed = _changed_since_sha(root, proved_sha)
+        pkg_path = _owner_package_path(item, packages)
+        contract_digest = (
+            _file_digest(root, f"{pkg_path}/workshop.toml") if pkg_path != "." else ""
+        )
+        found.append(
+            Escape(
+                unit=u_id,
+                item=item,
+                package=pkg_path,
+                changed_files=changed,
+                proved_sha=proved_sha,
+                proved_run=proved_run,
+                audit_sha=audit_sha,
+                audit_run=audit_run,
+                leg=leg,
+                contract_digest=contract_digest,
+                item_digest=_file_digest(root, item),
+                when=now,
+            )
+        )
+    return tuple(found)
+
+
+def record_escapes(
+    root: Path,
+    escapes: Sequence[Escape],
+    *,
+    local: bool = False,
+    store: git.StateStore | None = None,
+) -> str:
+    """Write *escapes* to `ESCAPES` (CI) or `LOCAL_ESCAPES` (desk/local)."""
+    if not escapes:
+        return ""
+    from livery.workshop._ci_context import run_context, state_store
+
+    target_store = state_store(root) if store is None else store
+    series = LOCAL_ESCAPES if (local or run_context() is None) else ESCAPES
+    rows: dict[str, dict[str, Any]] = {}
+    for idx, esc in enumerate(escapes):
+        run_part = git.slug(esc.audit_run or esc.audit_sha[:12] or "local")
+        fname = (
+            f"{run_part}-{git.slug(esc.leg or 'local')}-{git.slug(esc.item)}-{idx}.json"
+        )
+        rows[fname] = esc.to_dict()
+    return series.put(
+        target_store,
+        rows,
+        message=f"proved escapes: {len(rows)} escape(s)",
+    )
+
+
+def read_escapes(
+    root: Path,
+    *,
+    limit: int = 0,
+    store: git.StateStore | None = None,
+) -> tuple[tuple[Escape, ...], str]:
+    """Read recorded escapes newest first from `ESCAPES` and `LOCAL_ESCAPES`."""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    collected: list[Escape] = []
+    remote_found = ESCAPES.rows(target_store)
+    if not remote_found.failed:
+        collected.extend(Escape.from_dict(r.data) for r in remote_found.rows)
+    local_found = LOCAL_ESCAPES.rows(target_store)
+    if not local_found.failed:
+        collected.extend(Escape.from_dict(r.data) for r in local_found.rows)
+    if remote_found.failed and local_found.failed:
+        return (), remote_found.reason
+    collected.sort(key=lambda e: e.when, reverse=True)
+    if limit > 0:
+        collected = collected[:limit]
+    return tuple(collected), ""
+
+
+def active_escaped_packages(
+    root: Path,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[frozenset[str], str]:
+    """Packages put back to whole runs due to an unaddressed recorded escape.
+
+    An escape stays active until the package's contract (``[tests] reads``)
+    or the escaped test item itself changes on disk, or the row is marked
+    resolved.
+    """
+    escapes, why = read_escapes(root, store=store)
+    if why:
+        return frozenset(), why
+    blocked: set[str] = set()
+    for esc in escapes:
+        if esc.resolved or esc.package in ("", "."):
+            continue
+        contract_still_same = (
+            not esc.contract_digest
+            or _file_digest(root, f"{esc.package}/workshop.toml") == esc.contract_digest
+        )
+        item_still_same = (
+            not esc.item_digest or _file_digest(root, esc.item) == esc.item_digest
+        )
+        if contract_still_same and item_still_same:
+            blocked.add(esc.package)
+    return frozenset(blocked), ""
 
 
 # --- Step fingerprinting ------------------------------------------------------

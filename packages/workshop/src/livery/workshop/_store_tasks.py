@@ -121,6 +121,7 @@ def show_flow(
     item: str = "",
     differences: bool = False,
     flaky: bool = False,
+    escapes: bool = False,
     limit: int = 0,
     as_json: bool = False,
 ) -> list[str]:
@@ -154,12 +155,17 @@ def show_flow(
         fail("--differences applies only to the proved family")
     if flaky and name != "proved":
         fail("--flaky applies only to the proved family")
-    if differences and (key or row or run or item or flaky):
+    if escapes and name != "proved":
+        fail("--escapes applies only to the proved family")
+    if differences and (key or row or run or item or flaky or escapes):
         fail(
-            "cannot combine --differences with --key, --row, --run, --item, or --flaky"
+            "cannot combine --differences with --key, --row, --run, --item,"
+            " --flaky, or --escapes"
         )
-    if flaky and (key or row or run or item):
-        fail("cannot combine --flaky with --key, --row, --run, or --item")
+    if flaky and (key or row or run or item or escapes):
+        fail("cannot combine --flaky with --key, --row, --run, --item, or --escapes")
+    if escapes and (key or row or run or item):
+        fail("cannot combine --escapes with --key, --row, --run, or --item")
     if item and (key or row or run):
         fail("cannot combine --item with --key, --row, or --run")
     if differences:
@@ -170,6 +176,11 @@ def show_flow(
     if flaky:
         with git.remote_snapshot(state_store(root), fetch=(name,)):
             return _show_proved_flaky(root, limit=limit, as_json=as_json)
+    if escapes:
+        from livery.workshop._proved import ESCAPES
+
+        with git.remote_snapshot(state_store(root), fetch=(ESCAPES.name,)):
+            return _show_proved_escapes(root, limit=limit, as_json=as_json)
     if item:
         with git.remote_snapshot(state_store(root), fetch=(name,)):
             return _show_proved_item(root, item, limit=limit, as_json=as_json)
@@ -196,6 +207,29 @@ def show_flow(
             limit=limit,
             as_json=as_json,
         )
+
+
+def _show_proved_escapes(root: Path, *, limit: int, as_json: bool) -> list[str]:
+    """Format recorded selection escapes caught by scheduled full runs."""
+    from livery.workshop._proved import read_escapes
+
+    found, why = read_escapes(root, limit=limit)
+    if why:
+        fail(why)
+    if as_json:
+        return [_json.dumps([e.to_dict() for e in found], indent=1, sort_keys=True)]
+    if not found:
+        return ["  proved: no escapes recorded"]
+    lines = [f"  proved (escapes): {len(found)} record(s)"]
+    for esc in found:
+        changed = ", ".join(esc.changed_files[:5]) or "(unknown)"
+        if len(esc.changed_files) > 5:
+            changed += f", +{len(esc.changed_files) - 5} more"
+        lines.append(
+            f"  {esc.unit}  [{esc.leg}]  package={esc.package}"
+            f"  changed={changed}  {esc.when or '(unstamped)'}"
+        )
+    return lines
 
 
 def _show_proved_flaky(root: Path, *, limit: int, as_json: bool) -> list[str]:
@@ -502,6 +536,9 @@ def store_show(
     flaky: Annotated[
         bool, doc("list units flagged flaky (both green and red on one fingerprint)")
     ] = False,
+    escapes: Annotated[
+        bool, doc("list selection escapes caught on scheduled audit runs")
+    ] = False,
     limit: Annotated[int, doc("maximum number of newest rows to show (0 for all)")] = 0,
     json: Annotated[bool, doc("the rows as JSON, newest first")] = False,
 ) -> None:
@@ -514,10 +551,12 @@ def store_show(
     ``proved`` family, ``--item`` lists what one test item read in the
     ``proved`` family, ``--differences`` lists shadow comparison
     disagreements recorded for the ``proved`` family, ``--flaky`` lists
-    units flagged flaky in the ``proved`` family, ``--limit`` caps
-    how many newest rows print, and ``--json`` prints every selected
-    row as JSON. A family (``store.ls`` shows its key parts) is shown
-    one key at a time, and without ``--key`` lists the keys it holds.
+    units flagged flaky in the ``proved`` family, ``--escapes`` lists
+    selection escapes recorded for the ``proved`` family, ``--limit``
+    caps how many newest rows print, and ``--json`` prints every
+    selected row as JSON. A family (``store.ls`` shows its key parts) is
+    shown one key at a time, and without ``--key`` lists the keys it
+    holds.
     """
     for line in show_flow(
         _root(),
@@ -528,6 +567,7 @@ def store_show(
         item=item,
         differences=differences,
         flaky=flaky,
+        escapes=escapes,
         limit=limit,
         as_json=json,
     ):

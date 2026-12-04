@@ -502,15 +502,37 @@ def run_test(
                         print(result.stderr, end="")
                         fail(f"pytest exited {result.code}")
             else:
-                # Bare --cov on a measured run: the measured source is
-                # the configuration's `[run] source`, the namespace the
-                # render derived, never a spelled module. The runner's
-                # variables are set, so a test that reads them is
-                # judged here as on the leg.
-                metered = ("--cov", "--cov-report=") if measured else ()
-                pytest.opts(in_process=False, env=runner_shaped(env))(
-                    *dirs, *metered, *pytest_args
+                from livery.workshop import answer as _answer
+
+                desk_item_runner = (
+                    _answer(root, ITEM_RUNNER)
+                    if not explicit
+                    and not _wants_single_session(pytest_args)
+                    and any(p.test_selection == "on" for p in packages)
+                    else None
                 )
+                if desk_item_runner is not None:
+                    failures = desk_item_runner(
+                        *pytest_args,
+                        dirs=dirs,
+                        root=root,
+                        env=runner_shaped(env),
+                        serial=_is_serial_args(pytest_args),
+                        sums_file=sums,
+                    )
+                    if failures:
+                        joined = ", ".join(failures)
+                        fail(f"pytest failed in {len(failures)} item(s): {joined}")
+                else:
+                    # Bare --cov on a measured run: the measured source is
+                    # the configuration's `[run] source`, the namespace the
+                    # render derived, never a spelled module. The runner's
+                    # variables are set, so a test that reads them is
+                    # judged here as on the leg.
+                    metered = ("--cov", "--cov-report=") if measured else ()
+                    pytest.opts(in_process=False, env=runner_shaped(env))(
+                        *dirs, *metered, *pytest_args
+                    )
         finally:
             for line in speed_lines(root, sums, leg=run.leg if run else ""):
                 print(line)
