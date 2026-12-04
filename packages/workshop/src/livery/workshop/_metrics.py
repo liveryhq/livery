@@ -782,6 +782,13 @@ def drop_halves(
         ref = RUNS.series(*key).ref
         gone = git.drop(state_store(root), ref)
         lines.append(f"  {ref}: {gone or 'dropped'}")
+    from livery.workshop._shard import PLANS
+
+    plan_keys = PLANS.listed(state_store(root))
+    if plan_keys and (git.slug(run.run_id),) in plan_keys:
+        plan_ref = PLANS.series(run.run_id).ref
+        gone = git.drop(state_store(root), plan_ref)
+        lines.append(f"  {plan_ref}: {gone or 'dropped'}")
     return lines
 
 

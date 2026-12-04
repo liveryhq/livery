@@ -1,0 +1,303 @@
+"""Plan a CI run's check legs and shard counts from the selected test items.
+
+A check leg whose configured shard count is above one does not need all
+of its configured shards when only a handful of test items are selected.
+`plan_legs` runs in the workflow's opening ``legs`` job (via ``fm
+ci.legs``): for each platform leg it asks the proved record which suites
+and test items are selected, reads the leg's item durations and balance
+measures, and calls [livery.workshop._shard.shards_for_selection][] to
+choose ``1 .. max_shards`` shards. It writes the planned shard counts to
+``plan/<run_id>`` ([livery.workshop._shard.write_shard_plan][]) so the
+gate job's fold validates the exact shards started for the run, and
+emits the matrix JSON for ``fromJSON(needs.legs.outputs.matrix)``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from livery.workshop._balance import Reading, readings
+from livery.workshop._ci_context import RunContext, run_context, state_store
+from livery.workshop._contract import load_contract
+from livery.workshop._metrics import SERIES
+from livery.workshop._packages import Package, discover_packages, workspace_suite
+from livery.workshop._points import (
+    EVERY_RUNNER_LABEL,
+    pull_request_listed,
+    pull_request_runners,
+    shard_counts,
+)
+from livery.workshop._proved import (
+    Platform,
+    active_escaped_packages,
+    current_platform,
+    decide_units,
+    lookup_proved_rows_for_decision,
+    shadow_select_items,
+    unit_id,
+)
+from livery.workshop._pythons import gate_pythons
+from livery.workshop._queries import TEST_ITEMS, answer
+from livery.workshop._shard import (
+    ONE,
+    checkout_time,
+    read_durations,
+    shards_for_selection,
+    write_shard_plan,
+)
+
+if TYPE_CHECKING:
+    from livery import git
+
+
+def _configured_runners_and_shards(
+    root: Path, run: RunContext | None
+) -> tuple[list[str], dict[str, int]]:
+    """Active runners and configured max shard counts for *run*'s event."""
+    contract = load_contract(root / "workshop.toml")
+    ci = contract.get("ci") or {}
+    all_runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
+    all_shards = shard_counts(
+        ci, key="shards", runners=all_runners, listed="[ci] runners"
+    )
+    pr_narrowed = (
+        run is not None
+        and run.event == "pull_request"
+        and EVERY_RUNNER_LABEL not in run.labels
+    )
+    if not pr_narrowed:
+        return all_runners, all_shards
+    runners = pull_request_runners(ci)
+    if ci.get("pull-request-shards") is None:
+        return runners, {runner: all_shards[runner] for runner in runners}
+    counts = shard_counts(
+        ci,
+        key="pull-request-shards",
+        runners=runners,
+        listed=pull_request_listed(ci),
+    )
+    return runners, counts
+
+
+def _balance_readings(
+    root: Path, *, store: git.StateStore | None = None
+) -> dict[tuple[str, str], Reading]:
+    """Latest per-(os, version) balance readings; empty when store cannot be read."""
+    target_store = state_store(root) if store is None else store
+    found = SERIES.rows(target_store)
+    if found.failed or not found.rows:
+        return {}
+    return {(r.os, r.python): r for r in readings([row.data for row in found.rows])}
+
+
+def _selected_items_for_leg(
+    root: Path,
+    *,
+    leg: str,
+    os_label: str,
+    version: str,
+    suites: tuple[Package, ...],
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
+    all_items: tuple[str, ...],
+    escaped: frozenset[str],
+    run: RunContext | None,
+    point: str,
+    store: git.StateStore | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Compute which test items *leg* will execute; fails open to *all_items*."""
+    from livery.footman import Failed
+    from livery.workshop import _steps
+    from livery.workshop._phases import PhaseContext
+
+    if not all_items:
+        return (), ""
+    if run is not None and run.event == "workflow_dispatch":
+        return all_items, "workflow_dispatch runs full gate"
+
+    leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
+    target_platform = Platform(os=os_label, image="", python=version)
+    local_os_family = current_platform().os_family
+    same_os = target_platform.os_family == local_os_family
+    suite_by_path = {suite.path: suite for suite in suites}
+
+    # Step-level (B4) proved skip check for each step/suite pair.
+    skipped_units: set[str] = set()
+    candidates: list[tuple[_steps.StepRecord, str]] = []
+    for step_name, by_suite in items_by_step.items():
+        try:
+            record = _steps.step_for(step_name)
+        except (KeyError, Failed):
+            continue
+        for suite_path in by_suite:
+            candidates.append((record, suite_path))
+
+    if candidates:
+        primary, branch_rows, _why = lookup_proved_rows_for_decision(
+            root,
+            run=leg_run,
+            platform=target_platform,
+            store=store,
+        )
+        if primary or branch_rows:
+            packages = tuple(s for s in suites if s.path != "tests")
+            ctx = PhaseContext(
+                root=root,
+                packages=packages,
+                point=point,
+                shard=ONE,
+            )
+            decision = decide_units(
+                ctx,
+                candidate_units=candidates,
+                primary_rows=primary,
+                branch_rows=branch_rows,
+                platform=target_platform,
+                exact_image=False,
+            )
+            skipped_units.update(decision.proved)
+
+    selected: set[str] = set()
+    for step_name, by_suite in items_by_step.items():
+        for suite_path, suite_items in by_suite.items():
+            if not suite_items:
+                continue
+            if unit_id(step_name, suite_path) in skipped_units:
+                continue
+            suite = suite_by_path.get(suite_path)
+            if (
+                suite is not None
+                and suite.test_selection == "on"
+                and suite_path not in escaped
+            ):
+                sel, why = shadow_select_items(
+                    root,
+                    suite_items,
+                    step=step_name,
+                    run=leg_run,
+                    store=store,
+                    exact_image=False,
+                    platform=target_platform,
+                    check_missing_dists=same_os,
+                )
+                if why:
+                    selected.update(suite_items)
+                else:
+                    selected.update(sel.selected)
+            else:
+                selected.update(suite_items)
+    return tuple(sorted(selected)), ""
+
+
+def plan_legs(
+    root: Path,
+    *,
+    point: str = "gate",
+    run: RunContext | None = None,
+    output: Path | None = None,
+    store: git.StateStore | None = None,
+    record: bool = True,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Compute the check matrix and planned shard counts per platform leg.
+
+    Sizes each sharded platform leg to the shards its selected test items
+    need, writes the planned counts to ``plan/<run_id>`` when inside CI
+    (and *record* is true), prints one summary line per leg, and appends
+    ``matrix=<json>`` to *output* when given.
+
+    Returns:
+        ``(matrix_dict, planned_counts)`` where *planned_counts* maps each
+        platform leg label (``check-<os>-<version>``) to its shard count.
+    """
+    from livery.workshop._ci_generate import matrix_for_leg_counts
+
+    active_run = run_context() if run is None else run
+    runners, configured = _configured_runners_and_shards(root, active_run)
+    versions = gate_pythons(root)
+    has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+
+    packages = discover_packages(root)
+    ws_suite = workspace_suite(root)
+    suites = (*packages, ws_suite) if ws_suite is not None else packages
+
+    items_by_step: dict[str, dict[str, tuple[str, ...]]] = {}
+    all_items_set: set[str] = set()
+    if has_split:
+        listers = answer(root, TEST_ITEMS)
+        for step_name, lister in sorted(listers.items()):
+            by_suite: dict[str, tuple[str, ...]] = {}
+            for suite in suites:
+                found_items = tuple(sorted(lister(suite)))
+                if found_items:
+                    by_suite[suite.path] = found_items
+                    all_items_set.update(found_items)
+            if by_suite:
+                items_by_step[step_name] = by_suite
+    all_items = tuple(sorted(all_items_set))
+
+    escaped: frozenset[str] = frozenset()
+    if has_split and items_by_step:
+        escaped, _escaped_why = active_escaped_packages(root, store=store)
+    measured = (
+        _balance_readings(root, store=store) if has_split and items_by_step else {}
+    )
+    before = checkout_time(root) if has_split and items_by_step else None
+
+    planned: dict[str, int] = {}
+    leg_counts: dict[tuple[str, str], int] = {}
+    for runner in runners:
+        max_shards = configured.get(runner, 1)
+        for version in versions:
+            leg = f"check-{runner}-{version}"
+            if max_shards <= 1 or not items_by_step:
+                count = max_shards
+                planned[leg] = count
+                leg_counts[(runner, version)] = count
+                continue
+            selected, note = _selected_items_for_leg(
+                root,
+                leg=leg,
+                os_label=runner,
+                version=version,
+                suites=suites,
+                items_by_step=items_by_step,
+                all_items=all_items,
+                escaped=escaped,
+                run=active_run,
+                point=point,
+                store=store,
+            )
+            durations: dict[str, float] = {}
+            if before is not None:
+                durations, _head, _rows, _why = read_durations(root, leg, before=before)
+            reading = measured.get((runner, version))
+            count = shards_for_selection(
+                selected,
+                all_items,
+                durations,
+                max_shards=max_shards,
+                fixed=reading.fixed if reading is not None and reading.enough else 0.0,
+                other=reading.other if reading is not None and reading.enough else 0.0,
+                speed=reading.speed if reading is not None and reading.enough else 0.0,
+            )
+            planned[leg] = count
+            leg_counts[(runner, version)] = count
+            suffix = f" ({note})" if note else ""
+            print(
+                f"  legs: {leg}: {len(selected)} of {len(all_items)} item(s)"
+                f" selected -> {count} of {max_shards} shard(s){suffix}"
+            )
+
+    matrix = matrix_for_leg_counts(runners, versions, leg_counts, sharded=has_split)
+    if record and active_run is not None and active_run.run_id:
+        why = write_shard_plan(root, active_run.run_id, planned, store=store)
+        if why:
+            print(f"  legs: plan/{active_run.run_id} not written ({why})")
+    if output is not None:
+        encoded = json.dumps(matrix, separators=(",", ":"))
+        with output.open("a", encoding="utf-8") as handle:
+            handle.write(f"matrix={encoded}\n")
+    return matrix, planned

@@ -383,3 +383,16 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
         store=store,
     )
     assert "proved (escapes): escape write err" in capsys.readouterr().out
+
+
+def test_slice_item_listers_answers_ci_test_items(tmp_path: Path) -> None:
+    """item_listers answers ci.test-items with pytest's suite file collector."""
+    from livery.extensions.pytest import _slice
+
+    listers = _slice.item_listers(tmp_path)
+    assert list(listers) == ["test.pytest"]
+    pkg_dir = tmp_path / "packages" / "demo"
+    (pkg_dir / "tests").mkdir(parents=True)
+    (pkg_dir / "tests" / "test_one.py").write_text("def test_x(): pass\n")
+    pkg = Package(path="packages/demo", directory=pkg_dir, name="demo", depends=())
+    assert listers["test.pytest"](pkg) == ("packages/demo/tests/test_one.py",)

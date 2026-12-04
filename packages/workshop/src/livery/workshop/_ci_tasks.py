@@ -1232,6 +1232,28 @@ def ci_due(
     )
 
 
+@ci.task(name="legs")
+def ci_legs(
+    *,
+    point: Annotated[str, doc("the CI point whose check legs to plan")] = "gate",
+    output: Annotated[
+        str, doc("file to append matrix=<json> to, such as $GITHUB_OUTPUT")
+    ] = "",
+) -> None:
+    """Plan the check matrix and shard counts for this run from selected items.
+
+    Sizes each sharded platform leg to the shards its selected test items
+    need, records the planned shard counts on ``plan/<run_id>`` for the
+    gate job's fold, and writes ``matrix=<json>`` to ``--output``.
+    """
+    from livery.workshop._legs import plan_legs
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    plan_legs(root, point=point, output=Path(output) if output else None)
+
+
 @ci.task(name="run")
 def ci_run(
     *,

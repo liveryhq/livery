@@ -35,7 +35,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +220,21 @@ def _current_legs(root: Path) -> set[tuple[str, ...]] | None:
         return None
     return {(git.slug(leg),) for leg in legs}
 
+
+#: The family: one series per run, ``plan/<run>``, holding the planned
+#: shard count per platform leg written by ``fm ci.legs`` so the gate
+#: job's fold validates the exact shards started for the run. Swept
+#: after six hours alongside ``run/*``.
+PLANS: git.Keyed = git.Keyed(
+    "plan", ("run",), schema=SCHEMA, stale_after=timedelta(hours=6)
+)
+
+#: The file `PLANS` writes per run, holding ``{"schema": 1, "shards": {...}}``.
+PLAN_FILE = "plan.json"
+
+#: Fallback minimum summed test seconds worth splitting across more than
+#: one shard when no balance timing reading is available.
+MIN_SHARD_SECONDS = 60.0
 
 #: The family: one series per platform leg, ``durations/<leg>``, one row
 #: per run, ``{"run": "<id>", "items": {"<item>": <seconds>}, "head":
@@ -441,3 +456,118 @@ def read_shard(root: Path) -> tuple[ShardMarker | None, str]:
     except (OSError, ValueError) as error:
         return None, f"{SHARD_FILE} does not parse ({error})"
     return parse_marker(loaded, source=SHARD_FILE)
+
+
+def shards_for_selection(
+    selected_items: Iterable[str],
+    all_items: Iterable[str],
+    durations: Mapping[str, float],
+    *,
+    max_shards: int,
+    fixed: float = 0.0,
+    other: float = 0.0,
+    speed: float = 0.0,
+) -> int:
+    """How many shards a platform leg needs for *selected_items*, within *max_shards*.
+
+    A full un-narrowed selection (every item of *all_items* selected)
+    keeps *max_shards* (clamped to item count when fewer than
+    *max_shards* items exist). When narrowed, if balance measures
+    (*fixed* setup seconds and *speed* test parallelism) are available,
+    applies the balancer's wall model ``F + max(O, (S / p + O) / n)`` and
+    adds a shard only while it saves at least *fixed* seconds. Without a
+    balance reading, scales proportionally by summed item durations
+    (staying at 1 when summed seconds fit within `MIN_SHARD_SECONDS`), or
+    by item share when no durations exist yet.
+
+    Raises:
+        ValueError: When *max_shards* is below 1 or any timing measure is
+            negative.
+    """
+    if max_shards < 1:
+        raise ValueError(f"max_shards is {max_shards}; a leg needs at least one shard")
+    if fixed < 0 or other < 0 or speed < 0:
+        raise ValueError("fixed, other, and speed must be non-negative")
+    selected = set(selected_items)
+    total = set(all_items)
+    if max_shards == 1 or len(selected) <= 1:
+        return 1
+    cap = min(max_shards, len(selected))
+    if total and selected >= total:
+        return cap
+    named = [float(seconds) for seconds in durations.values() if seconds >= 0]
+    fill = statistics.median(named) if named else 1.0
+
+    def weight(name: str) -> float:
+        seconds = durations.get(name)
+        return float(seconds) if seconds is not None else fill
+
+    selected_seconds = sum(weight(name) for name in selected)
+    if fixed > 0.0 and speed > 0.0:
+
+        def _wall(n: int) -> float:
+            return fixed + max(other, (selected_seconds / speed + other) / n)
+
+        count = 1
+        for n in range(2, cap + 1):
+            if _wall(n - 1) - _wall(n) >= fixed:
+                count = n
+            else:
+                break
+        return count
+    if durations:
+        if selected_seconds <= MIN_SHARD_SECONDS:
+            return 1
+        total_seconds = sum(weight(name) for name in total) if total else 0.0
+        if total_seconds > 0.0:
+            scaled = round(max_shards * (selected_seconds / total_seconds))
+            return min(cap, max(1, scaled))
+        return min(cap, max(1, round(selected_seconds / MIN_SHARD_SECONDS)))
+    if total:
+        scaled = round(max_shards * (len(selected) / len(total)))
+        return min(cap, max(1, scaled))
+    return 1 if len(selected) <= 5 else cap
+
+
+def write_shard_plan(
+    root: Path,
+    run_id: str,
+    counts: Mapping[str, int],
+    *,
+    store: git.StateStore | None = None,
+) -> str:
+    """Write planned shard counts per platform leg onto ``plan/<run_id>``."""
+    target_store = state_store(root) if store is None else store
+    payload: dict[str, Any] = {
+        "schema": SCHEMA,
+        "shards": dict(sorted(counts.items())),
+    }
+    return PLANS.series(run_id).put(
+        target_store,
+        {PLAN_FILE: payload},
+        message=f"plan: run {run_id}, {len(counts)} leg(s)",
+    )
+
+
+def read_shard_plan(
+    root: Path,
+    run_id: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[dict[str, int] | None, str]:
+    """Read planned shard counts per platform leg for *run_id*; empty when absent."""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    raw = found.data.get("shards")
+    if not isinstance(raw, Mapping):
+        return None, f"plan/{run_id}: {PLAN_FILE} carries no shards map"
+    counts: dict[str, int] = {}
+    for leg, value in raw.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            return None, f"plan/{run_id}: invalid shard count {value!r} for {leg}"
+        counts[str(leg)] = value
+    return counts, ""

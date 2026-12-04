@@ -181,15 +181,28 @@ def _read_ref(store: git.StateStore, key: tuple[str, ...]) -> _Ref:
 def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
     """The shard labels the matrix produces, by platform leg, where it splits one.
 
-    From ``[ci] pull-request-shards`` on a pull request and ``[ci]
-    shards`` otherwise ([livery.workshop.pull_request_shards][],
+    Reads the run's planned shard counts (``plan/<run_id>`` written by
+    ``fm ci.legs``) when present; otherwise falls back to ``[ci]
+    pull-request-shards`` on a pull request and ``[ci] shards`` otherwise
+    ([livery.workshop.pull_request_shards][],
     [livery.workshop.check_shards][]). A platform of one shard is left
     out. Empty without a root contract, as a test workspace may be.
     """
     from livery.workshop._points import check_shards, pull_request_shards
+    from livery.workshop._shard import read_shard_plan
 
     if not (root / "workshop.toml").is_file():
         return {}
+    if run.run_id:
+        planned, why = read_shard_plan(root, run.run_id)
+        if not why and planned is not None:
+            return {
+                platform: tuple(
+                    f"{platform}-{Shard(index, count)}" for index in range(1, count + 1)
+                )
+                for platform, count in planned.items()
+                if count > 1
+            }
     legs = (
         pull_request_shards(root) if run.event == "pull_request" else check_shards(root)
     )
