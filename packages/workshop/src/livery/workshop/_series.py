@@ -37,6 +37,7 @@ LOOP = git.Series("loop", window=200, ci_only=False, local=True)
 BASE: tuple[git.Series | git.Keyed, ...] = (
     _metrics.SERIES,
     _metrics.RUNS,
+    _shard.PLANS,
     _shard.DURATIONS,
     _verified.SERIES,
     _proved.FAMILY,

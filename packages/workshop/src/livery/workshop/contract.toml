@@ -1346,6 +1346,15 @@ combine = "livery.workshop._ci_generate:checkout_inputs"
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 
+# What test items each package (and the workspace's own suite) holds for a
+# shardable test step: each listed test extension answers with a mapping from
+# step name to a callable ``(suite: Package) -> tuple[str, ...]`` returning
+# sorted root-relative item paths. Used by ``fm ci.legs`` to size each
+# platform's shards to its selected items.
+[queries."ci.test-items"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
 # What a change reaches beyond its own packages and their dependents:
 # each listed extension answers with functions, each called with the
 # run's livery.workshop.Changes, that map each changed path they widen

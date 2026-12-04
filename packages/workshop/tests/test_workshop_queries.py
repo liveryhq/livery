@@ -932,6 +932,7 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "job-built-members",
         "checkout-inputs",
         "ci.fold",
+        "ci.test-items",
         "reaches",
     ]
     assert all(spec.extension == "livery.workshop" for spec in found.values())
@@ -944,6 +945,7 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "job-built-members",
         "checkout-inputs",
         "ci.fold",
+        "ci.test-items",
         "reaches",
     ]
     assert found["reaches"].combine == "union"

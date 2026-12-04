@@ -135,6 +135,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     """
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
+    from livery.workshop._packages import discover_packages
     from livery.workshop._points import schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
 
@@ -143,6 +144,11 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
     narrowed = pull_request_runners(ci)
     shards, pull_request_shards = _shard_facts(ci, runners, narrowed)
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        packages = ()
+    selection_enabled = any(pkg.test_selection == "on" for pkg in packages)
     return {
         "forge_kind": str((contract.get("forge") or {}).get("kind", "github")),
         # What the listed extensions add to the checkout step, such as
@@ -155,6 +161,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         # request's over its runners.
         "shards": shards,
         "pull_request_shards": pull_request_shards,
+        "selection_enabled": selection_enabled,
         "required_context": str(ci.get("required-context", "gate")),
         "python_versions": python_matrix(root),
         "gate_pythons": gate_pythons(root),
@@ -500,8 +507,17 @@ def _narrows(answers: dict[str, Any]) -> bool:
     return pull != {runner: shards[runner] for runner in narrowed}
 
 
+def _shard_count_for(counts: Mapping[Any, int], runner: str, python: str) -> int:
+    """Shard count for *(runner, python)* from a per-leg or per-runner map."""
+    if (runner, python) in counts:
+        return counts[(runner, python)]
+    return counts.get(runner, 1)
+
+
 def _entries(
-    runners: Sequence[str], pythons: Sequence[str], counts: Mapping[str, int]
+    runners: Sequence[str],
+    pythons: Sequence[str],
+    counts: Mapping[Any, int],
 ) -> list[tuple[str, str, str]]:
     """One ``(os, python, shard)`` per matrix entry, in that order.
 
@@ -513,14 +529,36 @@ def _entries(
     """
     entries: list[tuple[str, str, str]] = []
     for runner in runners:
-        count = counts.get(runner, 1)
         for python in pythons:
+            count = _shard_count_for(counts, runner, python)
             if count == 1:
                 entries.append((runner, python, ""))
                 continue
             for index in range(1, count + 1):
                 entries.append((runner, python, str(Shard(index, count))))
     return entries
+
+
+def matrix_for_leg_counts(
+    runners: Sequence[str],
+    pythons: Sequence[str],
+    counts: Mapping[Any, int],
+    *,
+    sharded: bool,
+) -> dict[str, Any]:
+    """Matrix dictionary for *runners*, *pythons*, and per-leg shard *counts*."""
+    if sharded:
+        return {
+            "include": [
+                {
+                    "os": os_label,
+                    "python": python,
+                    **({"shard": shard} if shard else {}),
+                }
+                for os_label, python, shard in _entries(runners, pythons, counts)
+            ]
+        }
+    return {"os": list(runners), "python": list(pythons)}
 
 
 def _literal(
@@ -536,20 +574,7 @@ def _literal(
     with its shard and an entry of a runner with one shard without the
     key; the ``os`` and ``python`` lists otherwise.
     """
-    matrix: dict[str, Any] = (
-        {
-            "include": [
-                {
-                    "os": os_label,
-                    "python": python,
-                    **({"shard": shard} if shard else {}),
-                }
-                for os_label, python, shard in _entries(runners, pythons, counts)
-            ]
-        }
-        if sharded
-        else {"os": list(runners), "python": list(pythons)}
-    )
+    matrix = matrix_for_leg_counts(runners, pythons, counts, sharded=sharded)
     return json.dumps(matrix, separators=(",", ":"))
 
 
@@ -615,6 +640,66 @@ def _needs_due(point: Point, answers: dict[str, Any]) -> bool:
 def _narrows_point(point: Point, answers: dict[str, Any]) -> bool:
     """Whether *point*'s ``legs`` matrix narrows on pull requests."""
     return "pull_request" in point.events and _narrows(answers)
+
+
+def _dynamic_shards(point: Point, answers: dict[str, Any]) -> bool:
+    """Whether *point*'s ``legs`` job dynamically sizes shards from selected items."""
+    return (
+        "pull_request" in point.events
+        and _carries_shards(answers)
+        and bool(answers.get("selection_enabled"))
+    )
+
+
+def _uses_legs_job(point: Point, answers: dict[str, Any]) -> bool:
+    """Whether *point*'s check job reads its matrix from a preceding ``legs`` job."""
+    return _narrows_point(point, answers) or _dynamic_shards(point, answers)
+
+
+def _dynamic_legs_job(
+    answers: dict[str, Any], prog: str, point: Point, *, forge: str
+) -> str:
+    """The planning ``legs`` job that sizes each sharded platform to its selection."""
+    runners = [str(runner) for runner in answers.get("runners", ["ubuntu-latest"])]
+    first = runners[0]
+    lines = [
+        _comment(
+            "Decide each check leg's shard count from its selected test items."
+            " A leg whose selected items fit in fewer shards than [ci] shards"
+            " starts only the shards it needs; the planned counts are written"
+            " on the run's plan ref for the gate job's fold.",
+            "  ",
+        ),
+        "  legs:\n",
+    ]
+    if forge == "github":
+        lines.append("    permissions:\n      contents: write\n")
+    lines.extend(
+        [
+            f"    runs-on: {first}\n",
+            "    outputs:\n",
+            "      matrix: ${{ steps.legs.outputs.matrix }}\n",
+            "    steps:\n",
+            _checkout_step(
+                point,
+                Job("legs", fetch="full"),
+                forge=forge,
+                inputs=answers.get("checkout_inputs"),
+            ),
+        ]
+    )
+    if forge == "github":
+        lines.append(_setup_uv_step(answers))
+        lines.append(_store_cache_step())
+    lines.append(_enter_step(answers, matrix_python=False))
+    lines.extend(
+        [
+            "      - id: legs\n",
+            "        name: Plan check legs\n",
+            f'        run: {prog} ci.legs --point={point.name} --output="$GITHUB_OUTPUT"\n',
+        ]
+    )
+    return "".join(lines)
 
 
 def _due_job(answers: dict[str, Any], prog: str, point: Point, *, forge: str) -> str:
@@ -940,7 +1025,7 @@ def _actions_job(
     needs = _needs(point, job, answers, everything)
     if _needs_due(point, answers):
         needs = ["due", *needs]
-    if job.matrix == "legs" and _narrows_point(point, answers):
+    if job.matrix == "legs" and _uses_legs_job(point, answers):
         needs = ["legs", *needs]
     if needs:
         lines.append(f"    needs: [{', '.join(needs)}]\n")
@@ -950,7 +1035,7 @@ def _actions_job(
             lines.append(f"    environment: {job.environment}\n")
     if job.matrix == "legs":
         gate = [str(version) for version in answers.get("gate_pythons", ["3.11"])]
-        if _narrows_point(point, answers):
+        if _uses_legs_job(point, answers):
             lines.append(
                 "    strategy:\n      fail-fast: false\n"
                 "      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}\n"
@@ -1105,8 +1190,11 @@ def _actions_workflow(
         for job in point.jobs:
             if job.joins:
                 continue
-            if job.matrix == "legs" and _narrows_point(point, answers):
-                lines.append(_legs_job(answers))
+            if job.matrix == "legs" and _uses_legs_job(point, answers):
+                if _dynamic_shards(point, answers):
+                    lines.append(_dynamic_legs_job(answers, prog, point, forge=forge))
+                else:
+                    lines.append(_legs_job(answers))
             if _renders(point, job, answers):
                 lines.append(
                     _actions_job(

@@ -53,6 +53,7 @@ reads = [{ category = "example", suffixes = [".py", ".pyi"] }]
 # Per-item CI runner: runs each test file in its own process, longest
 # first, with the .pth observer hook recording per-item read-sets.
 [queries]
+"ci.test-items" = "livery.extensions.pytest._slice:item_listers"
 "python.test.item-runner" = "livery.extensions.pytest._runner:item_runner"
 
 # pytest imports the project's environment, so it lives in the venv:

@@ -278,6 +278,7 @@ def _item_read_set_matches_cached(
     file_cache: dict[str, str],
     dir_cache: dict[str, str],
     installed_dists: Mapping[str, str] | None = None,
+    check_missing_dists: bool = True,
 ) -> tuple[bool, str]:
     """Cached implementation of `item_read_set_matches` shared across items."""
     if read_set.unrecorded:
@@ -306,7 +307,10 @@ def _item_read_set_matches_cached(
             else _installed_distributions()
         )
         for dist, expected in sorted(read_set.dists.items()):
-            if versions.get(dist, "") != expected:
+            actual_ver = versions.get(dist, "")
+            if not actual_ver and not check_missing_dists:
+                continue
+            if actual_ver != expected:
                 return False, f"dist:{dist}"
     return True, ""
 
@@ -1645,6 +1649,7 @@ def is_item_proved(
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    check_missing_dists: bool = True,
 ) -> tuple[bool, str]:
     """Whether *candidates* prove a test item on *root* and *platform*.
 
@@ -1696,6 +1701,7 @@ def is_item_proved(
                     file_cache=f_cache,
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
+                    check_missing_dists=check_missing_dists,
                 )[0]
             ):
                 matched_red = True
@@ -1709,6 +1715,7 @@ def is_item_proved(
                     file_cache=f_cache,
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
+                    check_missing_dists=check_missing_dists,
                 )[0]
             ):
                 matched_red = True
@@ -1724,6 +1731,7 @@ def is_item_proved(
             file_cache=f_cache,
             dir_cache=d_cache,
             installed_dists=installed_dists,
+            check_missing_dists=check_missing_dists,
         )
         if ok:
             matched_green = True
@@ -1748,6 +1756,8 @@ def shadow_select_items(
     run: RunContext | None = None,
     store: git.StateStore | None = None,
     exact_image: bool | None = None,
+    platform: Platform | None = None,
+    check_missing_dists: bool = True,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -1762,7 +1772,11 @@ def shadow_select_items(
     if not normalized:
         return ItemSelection(selected=(), skipped=(), reasons={}), ""
     active_run = run_context() if run is None else run
-    plat = current_platform(active_run.leg if active_run is not None else "")
+    plat = (
+        platform
+        if platform is not None
+        else current_platform(active_run.leg if active_run is not None else "")
+    )
     strict = (active_run is not None) if exact_image is None else exact_image
     target_units = frozenset(unit_id(step, item) for item in normalized)
     rows_by_unit, why = lookup_proved_item_rows(
@@ -1796,6 +1810,7 @@ def shadow_select_items(
             file_cache=file_cache,
             dir_cache=dir_cache,
             installed_dists=installed_dists,
+            check_missing_dists=check_missing_dists,
         )
         reasons[item] = reason
         if proved:

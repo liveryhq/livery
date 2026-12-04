@@ -346,6 +346,14 @@ CHECKOUT_INPUTS: Query[Mapping[str, str]] = Query("checkout-inputs")
 #: refuses; a file nobody folds is red by name in the fold.
 FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 
+#: What test items each package holds for a shardable test step, by step
+#: name: each callable takes a [livery.workshop.Package][] and returns
+#: sorted root-relative test item paths. Used by ``fm ci.legs`` to size
+#: shards to the selected items without naming any test runner in the base.
+TEST_ITEMS: Query[Mapping[str, Callable[[Package], tuple[str, ...]]]] = Query(
+    "ci.test-items"
+)
+
 #: What one answer to `REACHES` says of a change: each changed path it
 #: widens, to why it widens and the paths of the members it reaches.
 Reached = Mapping[str, tuple[str, tuple[str, ...]]]

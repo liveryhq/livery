@@ -31,7 +31,7 @@ from livery.workshop import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from datetime import datetime
     from pathlib import Path
 
@@ -60,6 +60,12 @@ def test_files(ctx: PhaseContext, suite: Package) -> tuple[str, ...]:
     if named:
         return tuple(sorted(named))
     return _collected(suite)
+
+
+def item_listers(root: Path) -> dict[str, Callable[[Package], tuple[str, ...]]]:
+    """Answer ``ci.test-items``: pytest's step name to its suite item lister."""
+    del root
+    return {"test.pytest": _collected}
 
 
 def _collected(suite: Package) -> tuple[str, ...]:
