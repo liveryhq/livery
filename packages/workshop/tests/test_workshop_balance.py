@@ -1004,6 +1004,25 @@ def test_a_due_change_is_committed_on_the_days_branch_and_submitted_unarmed(
     assert pr.number == 1
 
 
+def test_submit_arms_auto_merge_when_auto_balance_is_enabled(
+    work: Path,
+    forge: tuple[FakeForge, Any, list[Path]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _fake, repo, _synced = forge
+    _contract_text(work, CONTRACT.replace("[ci]\n", "[ci]\nauto-balance = true\n", 1))
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "chore: enable auto-balance")
+    _git(work, "push", "-q", "origin", "main")
+    _store(work, _measures_files(SHAPES))
+    _balance.submit(work, on=DAY)
+    out = capsys.readouterr().out.splitlines()
+    assert "  arming: on - decided by [ci] auto-balance" in out
+    assert "  submitted armed: PR #1 merges when green" in out
+    pr = repo.pr.get(1)
+    assert pr.merged or repo.pr.is_armed(pr.number)
+
+
 def test_folded_sharded_rows_are_read_beside_raw_forge_shards() -> None:
     # ci.fold folds a sharded leg into one entry carrying shard metadata, the
     # first shard's steps/task_steps, and the summed packages, while the forge's
