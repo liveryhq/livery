@@ -36,3 +36,23 @@ def test_the_public_surface_is_every_function_of_the_root() -> None:
     }
     assert set(package.__all__) == functions | constants
     assert "GitError" in functions
+    for name in package.__all__:
+        assert getattr(package, name) is not None
+    import pytest
+
+    missing = "_does_not_exist_export"
+    with pytest.raises(AttributeError, match="no attribute"):
+        getattr(package, missing)
+
+
+def test_importing_pytest_isolation_loads_no_other_git_module() -> None:
+    """Loading the pytest11 plugin leaves `_store`, `_ops`, and peers unimported."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, livery.git._pytest_isolation; "
+        "loaded = sorted(m for m in sys.modules if m.startswith('livery.git.')); "
+        "assert loaded == ['livery.git._pytest_isolation'], loaded"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
