@@ -84,6 +84,9 @@ class Package:
         extensions: The extensions the package lists, in its contract's
             order: its canonical list, which the extensions it requires
             complete into its set.
+        test_reads: Extra paths or globs declared under ``[tests] reads``
+            that tests read outside the Python observer hook (package-relative,
+            or workspace-root-relative when prefixed with ``//``).
     """
 
     directory: Path
@@ -99,6 +102,7 @@ class Package:
         default=(), hash=False
     )
     extensions: tuple[str, ...] = ()
+    test_reads: tuple[str, ...] = ()
 
     @property
     def member(self) -> str:
@@ -372,6 +376,40 @@ def package_paths(packages: tuple[Package, ...]) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
+    """Validate and normalize ``[tests] reads`` patterns for *member*."""
+    if entries is None:
+        return ()
+    if not isinstance(entries, list):
+        raise ValueError(
+            f"{member}: [tests] reads must be a list of relative path patterns"
+        )
+    cleaned: list[str] = []
+    for raw in entries:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError(
+                f"{member}: [tests] reads contains an empty or non-string pattern"
+            )
+        norm = raw.strip().replace("\\", "/")
+        body = norm[2:] if norm.startswith("//") else norm
+        if (
+            not body
+            or body.startswith("/")
+            or (len(body) >= 2 and body[1] == ":" and body[0].isalpha())
+        ):
+            raise ValueError(
+                f"{member}: [tests] reads pattern {raw!r} must be relative to the"
+                " package (or prefixed with // for workspace-root-relative)"
+            )
+        parts = PurePosixPath(body).parts
+        if ".." in parts:
+            raise ValueError(
+                f"{member}: [tests] reads pattern {raw!r} must not traverse with '..'"
+            )
+        cleaned.append(norm)
+    return tuple(cleaned)
+
+
 def discover_packages(root: Path) -> tuple[Package, ...]:
     """Every package the workspace carries, by its contract, sorted by path.
 
@@ -429,6 +467,8 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
                 if isinstance(nested, dict)
             )
         publish = bool(release.get("publish", True))
+        tests_table = contract.get("tests") or {}
+        test_reads = _validate_test_reads(member, tests_table.get("reads"))
         package = Package(
             directory=directory,
             path=f"{PACKAGES_DIR}/{member}",
@@ -438,6 +478,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             categories=tuple(reassigned),
             step_options=tuple(options),
             extensions=tuple(str(name) for name in contract.get("extensions", ())),
+            test_reads=test_reads,
         )
         if (
             holds_runtime_language(package)

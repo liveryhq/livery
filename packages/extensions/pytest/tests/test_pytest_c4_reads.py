@@ -1,0 +1,370 @@
+"""Phase C4: [tests] reads, runner config invalidation, dirs, and dist closure."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from livery import git
+from livery.extensions.pytest import _observer, _runner
+from livery.workshop import (
+    ItemReadSet,
+    Package,
+    item_read_set_matches,
+    shadow_select_items,
+)
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_ENV,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _desk_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=False,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+# --- Transitive distribution dependency closure ------------------------------
+
+
+def test_parse_requirement_name_skips_extras_and_normalizes() -> None:
+    """Requirement parser strips specifiers, normalizes names, skips extras."""
+    assert _observer._parse_requirement_name("Pluggy_Core>=1.5,<2") == "pluggy-core"
+    assert (
+        _observer._parse_requirement_name("colorama>=0.4; sys_platform == 'win32'")
+        == "colorama"
+    )
+    assert _observer._parse_requirement_name("pkg[cli]>=1.0") == "pkg"
+    assert _observer._parse_requirement_name("sphinx>=7; extra == 'docs'") == ""
+    assert _observer._parse_requirement_name("ruff; extra=='dev'") == ""
+
+
+def test_expand_dist_closure_follows_transitive_deps_and_handles_cycles() -> None:
+    """Transitive dependencies of imported dists enter ItemReadSet.dists."""
+    graph: dict[str, tuple[str, tuple[str, ...]]] = {
+        "alpha": ("1.0.0", ("beta", "missing-opt")),
+        "beta": ("2.0.0", ("gamma", "alpha")),
+        "gamma": ("3.0.0", ()),
+        "unrelated": ("9.0.0", ()),
+    }
+    expanded = _observer._expand_dist_closure(
+        {"alpha": "1.0.0", "ghost": "0.1.0"}, graph
+    )
+    assert expanded == {
+        "alpha": "1.0.0",
+        "beta": "2.0.0",
+        "gamma": "3.0.0",
+        "ghost": "0.1.0",
+    }
+
+    # Changing transitive dep gamma invalidates the ItemReadSet.
+    rs = ItemReadSet(files={}, dists=expanded)
+    ok_same, _ = item_read_set_matches(
+        rs,
+        Path("."),
+        installed_dists={
+            "alpha": "1.0.0",
+            "beta": "2.0.0",
+            "gamma": "3.0.0",
+            "ghost": "0.1.0",
+        },
+    )
+    assert ok_same is True
+    ok_moved, reason = item_read_set_matches(
+        rs,
+        Path("."),
+        installed_dists={
+            "alpha": "1.0.0",
+            "beta": "2.0.0",
+            "gamma": "3.1.0",
+            "ghost": "0.1.0",
+        },
+    )
+    assert ok_moved is False
+    assert reason == "dist:gamma"
+
+
+def test_dist_dependency_graph_caches_and_ignores_nameless_dists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_dist_dependency_graph builds once, caches, and skips nameless entries."""
+
+    class _FakeDist:
+        def __init__(self, name: str, version: str, requires: list[str] | None) -> None:
+            self.name = name
+            self.version = version
+            self.requires = requires
+
+    calls = 0
+
+    def _fake_dists() -> list[_FakeDist]:
+        nonlocal calls
+        calls += 1
+        return [
+            _FakeDist("", "0.0", None),
+            _FakeDist(
+                "Alpha_Pkg", "1.0", ["beta>=1", "alpha-pkg", "doc; extra == 'd'"]
+            ),
+            _FakeDist("beta", "2.0", None),
+        ]
+
+    monkeypatch.setattr(_observer, "_DIST_GRAPH", None)
+    monkeypatch.setattr("importlib.metadata.distributions", _fake_dists)
+    first = _observer._dist_dependency_graph()
+    second = _observer._dist_dependency_graph()
+    assert calls == 1
+    assert first is second
+    assert first == {
+        "alpha-pkg": ("1.0", ("beta",)),
+        "beta": ("2.0", ()),
+    }
+
+
+def test_collect_raw_reads_skips_closure_when_no_dists_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When imported tops map to no third-party dist, dists remains empty."""
+    out = tmp_path / "obs"
+    out.mkdir()
+    item = tmp_path / "test_x.py"
+    item.write_text("def test_x(): pass\n")
+    (out / "proc-1-0.json").write_text(
+        '{"dirs":[],"files":[],"imported-tops":["stdlib_only"],'
+        '"lost-child-hook":false,"native-tools":[],"pid":1,"ppid":0,'
+        '"spawned-python-children":0}'
+    )
+    monkeypatch.setattr(_observer, "_dist_versions_by_top", lambda: {})
+    raw = _observer.collect_raw_reads(out, tmp_path, "test_x.py")
+    assert raw.dists == {}
+
+
+# --- Runner configuration files and declared [tests] reads -------------------
+
+
+def test_runner_config_reads_tracks_configs_and_ancestor_conftest(
+    tmp_path: Path,
+) -> None:
+    """Runner config reads hash existing configs and mark absent conftest.py."""
+    (tmp_path / "pytest.toml").write_text("[pytest]\n")
+    pkg_dir = tmp_path / "packages" / "demo"
+    (pkg_dir / "tests" / "sub").mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text('extensions = []\nname = "demo"\n')
+    (pkg_dir / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    (pkg_dir / "tests" / "conftest.py").write_text("# fixture\n")
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/demo",
+        name="demo",
+        depends=(),
+    )
+
+    present, absent = _runner.runner_config_reads(
+        tmp_path, "packages/demo/tests/sub/test_a.py", package=pkg
+    )
+    assert "pytest.toml" in present
+    assert "packages/demo/workshop.toml" in present
+    assert "packages/demo/pyproject.toml" in present
+    assert "packages/demo/tests/conftest.py" in present
+    assert ".coveragerc" in absent
+    assert "conftest.py" in absent
+    assert "packages/demo/tests/sub/conftest.py" in absent
+
+    # Creating a new ancestor conftest.py immediately invalidates the read-set.
+    rs = ItemReadSet(files=present, absent=absent)
+    assert item_read_set_matches(rs, tmp_path) == (True, "")
+    (pkg_dir / "tests" / "sub" / "conftest.py").write_text("# new\n")
+    assert item_read_set_matches(rs, tmp_path) == (
+        False,
+        "packages/demo/tests/sub/conftest.py",
+    )
+
+
+def test_declared_test_reads_handles_files_dirs_globs_and_absent(
+    tmp_path: Path,
+) -> None:
+    """declared_test_reads covers literal files, dirs, globs, // root, and absent."""
+    (tmp_path / "root.txt").write_text("root\n")
+    pkg = tmp_path / "packages" / "demo"
+    (pkg / "fixtures" / "nested").mkdir(parents=True)
+    (pkg / "fixtures" / "a.txt").write_text("a\n")
+    (pkg / "fixtures" / "nested" / "b.txt").write_text("b\n")
+    (pkg / "fixtures" / "__pycache__").mkdir()
+    (pkg / "fixtures" / "__pycache__" / "skip.pyc").write_bytes(b"x")
+    (pkg / "dir_only").mkdir()
+    (pkg / "dir_only" / "c.txt").write_text("c\n")
+    (pkg / "dir_only" / "__pycache__").mkdir()
+    (pkg / "dir_only" / "__pycache__" / "skip.pyc").write_bytes(b"x")
+    (pkg / "dir_only" / "sub").mkdir()
+
+    present, absent, dirs = _runner.declared_test_reads(
+        tmp_path,
+        "packages/demo",
+        [
+            "//root.txt",
+            "fixtures/**",
+            "dir_only",
+            "missing.txt",
+            "no_such_dir/*.json",
+            "*.missing",
+        ],
+    )
+    assert "root.txt" in present
+    assert "packages/demo/fixtures/a.txt" in present
+    assert "packages/demo/fixtures/nested/b.txt" in present
+    assert "packages/demo/dir_only/c.txt" in present
+    assert all("__pycache__" not in p for p in present)
+    assert "packages/demo/fixtures" in dirs
+    assert "packages/demo/fixtures/nested" in dirs
+    assert "packages/demo/dir_only" in dirs
+    assert "packages/demo/missing.txt" in absent
+    assert "packages/demo/no_such_dir" in absent
+
+    # Adding a new file matching fixtures/** invalidates via dir digest.
+    rs = ItemReadSet(files=present, absent=absent, dirs=dirs)
+    assert item_read_set_matches(rs, tmp_path) == (True, "")
+    (pkg / "fixtures" / "new.txt").write_text("new\n")
+    ok, reason = item_read_set_matches(rs, tmp_path)
+    assert ok is False
+    assert reason == "packages/demo/fixtures"
+
+
+def test_package_for_item_picks_longest_prefix_and_handles_root_items(
+    tmp_path: Path,
+) -> None:
+    """_package_for_item resolves nested package prefixes and returns None at root."""
+    outer = Package(tmp_path / "packages" / "a", "packages/a", "a", ())
+    inner = Package(tmp_path / "packages" / "a" / "b", "packages/a/b", "ab", ())
+    assert _runner._package_for_item(
+        "packages/a/b/tests/test_x.py", (outer, inner)
+    ) == (inner)
+    assert _runner._package_for_item("packages/a/tests/test_x.py", (outer, inner)) == (
+        outer
+    )
+    assert _runner._package_for_item("tests/test_root.py", (outer, inner)) is None
+
+
+def test_run_items_tolerates_invalid_packages_directory(tmp_path: Path) -> None:
+    """A malformed packages/ directory falls back gracefully to no declared reads."""
+    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    (tmp_path / "packages" / "broken").mkdir(parents=True)
+    # Missing workshop.toml under packages/broken triggers ValueError.
+    test_file = tmp_path / "test_ok.py"
+    test_file.write_text("def test_ok():\n    assert True\n")
+    outcomes = _runner.run_items(tmp_path, ["test_ok.py"], max_workers=1)
+    assert len(outcomes) == 1
+    assert outcomes[0].verdict == "green"
+
+
+# --- C4 Acceptance: scratch workspace reading a file through git -------------
+
+
+def test_git_read_escapes_without_declaration_and_selects_with_tests_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test reading a file through git selects iff declared in [tests] reads."""
+    for marker in ("CI", "GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
+        monkeypatch.delenv(marker, raising=False)
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-q", "-b", "main")
+    repo = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", str(bare), str(repo))
+
+    (repo / "workshop.toml").write_text("[workspace]\n")
+    (repo / "pytest.toml").write_text("[pytest]\n")
+    pkg = repo / "packages" / "demo"
+    (pkg / "fixtures").mkdir(parents=True)
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "fixtures" / "banner.txt").write_text("v1\n")
+    item_rel = "packages/demo/tests/test_git_banner.py"
+    (repo / item_rel).write_text(
+        "import subprocess\n"
+        "from pathlib import Path\n\n"
+        "def test_banner_is_v1():\n"
+        "    out = subprocess.check_output(\n"
+        '        ["git", "show", "HEAD:packages/demo/fixtures/banner.txt"],\n'
+        f"        cwd={str(repo)!r},\n"
+        "        text=True,\n"
+        "    ).strip()\n"
+        '    assert out == "v1"\n'
+    )
+    # 1. Without [tests] reads: hook sees git in native_tools, NOT banner.txt.
+    (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-demo"\n')
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed without declared reads")
+    _git(repo, "push", "-q", "-u", "origin", "main")
+
+    store = _desk_store(repo)
+    outcomes1 = _runner.run_items(
+        repo, [item_rel], max_workers=1, record=True, local=True, store=store
+    )
+    assert outcomes1[0].verdict == "green"
+    assert outcomes1[0].read_set is not None
+    assert "git" in outcomes1[0].read_set.native_tools
+    assert "packages/demo/fixtures/banner.txt" not in outcomes1[0].read_set.files
+
+    # Edit & commit banner.txt -> without [tests] reads, selection misses it (escape)!
+    (pkg / "fixtures" / "banner.txt").write_text("v2\n")
+    _git(repo, "add", "packages/demo/fixtures/banner.txt")
+    _git(repo, "commit", "-q", "-m", "change banner to v2")
+    sel_undeclared, why = shadow_select_items(
+        repo, [item_rel], step="test.pytest", store=store
+    )
+    assert why == ""
+    assert sel_undeclared.skipped == (item_rel,)
+    # Confirm a full run actually fails (escape confirmed!).
+    escape_run = _runner.run_items(repo, [item_rel], max_workers=1)
+    assert escape_run[0].verdict == "red"
+
+    # 2. Restore v1 and declare [tests] reads = ["fixtures/banner.txt"]!
+    (pkg / "fixtures" / "banner.txt").write_text("v1\n")
+    (pkg / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-demo"\n\n'
+        '[tests]\nreads = ["fixtures/banner.txt"]\n'
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "declare [tests] reads")
+
+    outcomes2 = _runner.run_items(
+        repo, [item_rel], max_workers=1, record=True, local=True, store=store
+    )
+    assert outcomes2[0].verdict == "green"
+    assert outcomes2[0].read_set is not None
+    assert "packages/demo/fixtures/banner.txt" in outcomes2[0].read_set.files
+
+    # Unchanged tree -> proved!
+    sel_clean, _ = shadow_select_items(
+        repo, [item_rel], step="test.pytest", store=store
+    )
+    assert sel_clean.skipped == (item_rel,)
+
+    # Now edit & commit banner.txt -> declared read immediately selects the item!
+    (pkg / "fixtures" / "banner.txt").write_text("v2\n")
+    _git(repo, "add", "packages/demo/fixtures/banner.txt")
+    _git(repo, "commit", "-q", "-m", "change banner to v2 with declared reads")
+    sel_declared, _ = shadow_select_items(
+        repo, [item_rel], step="test.pytest", store=store
+    )
+    assert sel_declared.selected == (item_rel,)
+    assert sel_declared.reasons[item_rel] == "packages/demo/fixtures/banner.txt"

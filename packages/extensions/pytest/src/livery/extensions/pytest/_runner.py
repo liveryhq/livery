@@ -11,6 +11,7 @@ failure.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -21,13 +22,16 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from livery.extensions.pytest._guard import FLAG as GUARD_FLAG
 from livery.extensions.pytest._guard import VARIABLE as GUARD_VARIABLE
 from livery.extensions.pytest._observer import (
     OBSERVER_VARIABLE,
+    RawReads,
+    _dir_digest,
+    _is_ignored_relative,
     collect_raw_reads,
     ensure_pth,
 )
@@ -35,8 +39,10 @@ from livery.workshop import (
     SPEED_FILE_VARIABLE,
     ItemReadSet,
     ItemSelection,
+    Package,
     checkout_time,
     ci_run,
+    discover_packages,
     read_durations,
     record_item_observations,
     record_selection_measure,
@@ -214,6 +220,146 @@ def _merge_profile_fragments(
     return target
 
 
+#: Workspace-root configuration files owned by the pytest runner.
+RUNNER_CONFIG_FILES: tuple[str, ...] = ("pytest.toml", ".coveragerc")
+
+
+def _file_sha256(path: Path) -> str:
+    """SHA-256 hex digest of *path*."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def runner_config_reads(
+    root: Path, item: str, *, package: Package | None = None
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Runner configuration files that govern *item*: existing hashes and absent paths.
+
+    Includes root ``pytest.toml`` and ``.coveragerc``, every ancestor
+    ``conftest.py`` from *item*'s directory up to *root*, and the owning
+    package's ``workshop.toml`` and ``pyproject.toml``. Missing paths land
+    in ``absent`` so creating one invalidates the item.
+    """
+    norm_item = item.replace("\\", "/").lstrip("./")
+    candidates: list[str] = list(RUNNER_CONFIG_FILES)
+    parent = PurePosixPath(norm_item).parent
+    while True:
+        conftest = (
+            "conftest.py" if str(parent) in ("", ".") else f"{parent}/conftest.py"
+        )
+        candidates.append(conftest)
+        if str(parent) in ("", "."):
+            break
+        parent = parent.parent
+    if package is not None:
+        candidates.append(f"{package.path}/workshop.toml")
+        candidates.append(f"{package.path}/pyproject.toml")
+
+    present: dict[str, str] = {}
+    absent: list[str] = []
+    for rel in dict.fromkeys(candidates):
+        target = root / rel
+        if target.is_file():
+            present[rel] = _file_sha256(target)
+        else:
+            absent.append(rel)
+    return present, tuple(sorted(absent))
+
+
+def declared_test_reads(
+    root: Path, package_path: str, patterns: Sequence[str]
+) -> tuple[dict[str, str], tuple[str, ...], dict[str, str]]:
+    """Expand a package's ``[tests] reads`` *patterns* into files, absent, and dirs."""
+    present: dict[str, str] = {}
+    absent: set[str] = set()
+    dirs: dict[str, str] = {}
+    pkg_dir = root if package_path in ("", ".") else root / package_path
+
+    for raw in patterns:
+        if raw.startswith("//"):
+            base_dir = root
+            sub = raw[2:]
+        else:
+            base_dir = pkg_dir
+            sub = raw
+        if any(ch in sub for ch in "*?["):
+            parts = PurePosixPath(sub).parts
+            first_glob = next(
+                i for i, part in enumerate(parts) if any(ch in part for ch in "*?[")
+            )
+            static_parts = parts[:first_glob]
+            parent_dir = base_dir.joinpath(*static_parts) if static_parts else base_dir
+            parent_rel = (
+                "." if parent_dir == root else parent_dir.relative_to(root).as_posix()
+            )
+            if not parent_dir.is_dir():
+                absent.add(parent_rel)
+                continue
+            dirs[parent_rel] = _dir_digest(root, parent_rel)
+            for matched in sorted(base_dir.glob(sub)):
+                m_rel = matched.relative_to(root).as_posix()
+                if _is_ignored_relative(m_rel):
+                    continue
+                if matched.is_file():
+                    present[m_rel] = _file_sha256(matched)
+                else:
+                    dirs[m_rel] = _dir_digest(root, m_rel)
+            continue
+
+        target = base_dir / sub
+        rel = target.relative_to(root).as_posix()
+        if target.is_file():
+            present[rel] = _file_sha256(target)
+        elif target.is_dir():
+            dirs[rel] = _dir_digest(root, rel)
+            for child in sorted(target.rglob("*")):
+                if child.is_file():
+                    c_rel = child.relative_to(root).as_posix()
+                    if not _is_ignored_relative(c_rel):
+                        present[c_rel] = _file_sha256(child)
+        else:
+            absent.add(rel)
+
+    return present, tuple(sorted(absent - set(present))), dirs
+
+
+def _merge_extra_reads(
+    raw: RawReads, root: Path, item: str, *, package: Package | None = None
+) -> ItemReadSet:
+    """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
+    cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
+    if package is not None and package.test_reads:
+        decl_files, decl_absent, decl_dirs = declared_test_reads(
+            root, package.path, package.test_reads
+        )
+    else:
+        decl_files, decl_absent, decl_dirs = {}, (), {}
+    files = {**raw.files, **cfg_files, **decl_files}
+    absent = tuple(
+        sorted((set(raw.absent) | set(cfg_absent) | set(decl_absent)) - set(files))
+    )
+    dirs = {**raw.dirs, **decl_dirs}
+    return ItemReadSet(
+        files=files,
+        absent=absent,
+        dirs=dirs,
+        dists=raw.dists,
+        native_tools=raw.native_tools,
+        unrecorded=raw.unrecorded,
+    )
+
+
+def _package_for_item(item: str, packages: Sequence[Package]) -> Package | None:
+    """The owning package for *item*, by longest matching package path prefix."""
+    norm = item.replace("\\", "/").lstrip("./")
+    best: Package | None = None
+    for pkg in packages:
+        if norm.startswith(pkg.path + "/") and (
+            best is None or len(pkg.path) > len(best.path)
+        ):
+            best = pkg
+    return best
+
+
 def _run_one_item(
     root: Path,
     item: str,
@@ -224,6 +370,7 @@ def _run_one_item(
     python_exe: str,
     on_start: Callable[[str], None] | None,
     profile_dir: Path | None = None,
+    package: Package | None = None,
 ) -> tuple[ItemOutcome, Path]:
     """Execute one *item* in an isolated pytest subprocess with observer armed."""
     item_scratch.mkdir(parents=True, exist_ok=True)
@@ -274,14 +421,7 @@ def _run_one_item(
         )
 
     raw = collect_raw_reads(obs_out, root, item)
-    read_set = ItemReadSet(
-        files=raw.files,
-        absent=raw.absent,
-        dirs=raw.dirs,
-        dists=raw.dists,
-        native_tools=raw.native_tools,
-        unrecorded=raw.unrecorded,
-    )
+    read_set = _merge_extra_reads(raw, root, item, package=package)
     verdict = "green" if completed.returncode == 0 else "red"
     return (
         ItemOutcome(
@@ -350,6 +490,13 @@ def run_items(
         else max(1, min(len(ordered), os.cpu_count() or 4))
     )
 
+    packages: tuple[Package, ...] = ()
+    if (root / "packages").is_dir():
+        try:
+            packages = discover_packages(root)
+        except (ValueError, OSError):
+            packages = ()
+
     outcomes_by_index: dict[int, ItemOutcome] = {}
     speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
@@ -369,6 +516,7 @@ def run_items(
                     python_exe=exe,
                     on_start=on_start,
                     profile_dir=item_profile,
+                    package=_package_for_item(item, packages),
                 )
                 outcomes_by_index[idx] = outcome
                 speed_files.append(speed_file)
@@ -395,6 +543,7 @@ def run_items(
                         python_exe=exe,
                         on_start=on_start,
                         profile_dir=item_profile,
+                        package=_package_for_item(item, packages),
                     )
                     return slot, outcome, speed_file, item_profile
                 finally:
