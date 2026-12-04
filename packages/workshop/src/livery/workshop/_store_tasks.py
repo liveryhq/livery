@@ -163,6 +163,9 @@ def show_flow(
     if item:
         with git.remote_snapshot(state_store(root), fetch=(name,)):
             return _show_proved_item(root, item, limit=limit, as_json=as_json)
+    if name == "measures" and not row and not key:
+        with git.remote_snapshot(state_store(root), fetch=(name,)):
+            return _show_measures(root, limit=limit, as_json=as_json)
     if series_decl.local:
         return _show_item(
             root,
@@ -241,6 +244,56 @@ def _show_proved_item(
                 lines.append(f"      {dist}=={ver}")
         if decoded.native_tools:
             lines.append(f"    native-tools: {', '.join(decoded.native_tools)}")
+    return lines
+
+
+def _show_measures(root: Path, *, limit: int, as_json: bool) -> list[str]:
+    """Format recorded ``measures`` rows (including ``selected`` share per run)."""
+    from livery.workshop._proved import read_measures
+
+    rows, why = read_measures(root, limit=limit)
+    if why:
+        fail(why)
+    if as_json:
+        return [_json.dumps(list(rows), indent=1, sort_keys=True)]
+    if not rows:
+        return ["  measures: no rows recorded yet"]
+    selected_rows = [r for r in rows if r.get("measure") == "selected"]
+    summary = f"  measures: {len(rows)} row(s)"
+    if selected_rows:
+        mean_items = (
+            sum(float(r.get("items-ratio", 0.0)) for r in selected_rows)
+            / len(selected_rows)
+            * 100.0
+        )
+        mean_secs = (
+            sum(float(r.get("seconds-ratio", 0.0)) for r in selected_rows)
+            / len(selected_rows)
+            * 100.0
+        )
+        summary += (
+            f" (selected mean: {mean_items:.1f}% items, {mean_secs:.1f}% test seconds)"
+        )
+    lines = [summary]
+    for entry in rows:
+        run_id = entry.get("run", "")
+        leg = entry.get("leg", "")
+        branch = entry.get("branch", "")
+        when = entry.get("when", "")
+        if entry.get("measure") == "selected":
+            i_sel = entry.get("items-selected", 0)
+            i_tot = entry.get("items-total", 0)
+            i_pct = float(entry.get("items-ratio", 0.0)) * 100.0
+            s_sel = float(entry.get("seconds-selected", 0.0))
+            s_tot = float(entry.get("seconds-total", 0.0))
+            s_pct = float(entry.get("seconds-ratio", 0.0)) * 100.0
+            lines.append(
+                f"  run={run_id}  {leg}"
+                f"  selected: {i_sel}/{i_tot} items ({i_pct:.1f}%),"
+                f" {s_sel:.1f}/{s_tot:.1f}s ({s_pct:.1f}%)  [{branch}]  {when}"
+            )
+        else:
+            lines.append(f"  run={run_id}  {leg}  {_compact(entry)}")
     return lines
 
 

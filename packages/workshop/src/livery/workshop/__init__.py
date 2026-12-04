@@ -249,11 +249,16 @@ if TYPE_CHECKING:
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
     from livery.workshop._proved import ItemReadSet as ItemReadSet
+    from livery.workshop._proved import ItemSelection as ItemSelection
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
         record_item_observations as record_item_observations,
     )
+    from livery.workshop._proved import (
+        record_selection_measure as record_selection_measure,
+    )
+    from livery.workshop._proved import shadow_select_items as shadow_select_items
     from livery.workshop._provenance import generated_header as generated_header
     from livery.workshop._publish import discover_release as discover_release
     from livery.workshop._pythons import python_matrix as python_matrix
@@ -347,6 +352,7 @@ __all__ = [
     "Changes",
     "Edge",
     "ItemReadSet",
+    "ItemSelection",
     "LegScope",
     "Neighbours",
     "Package",
@@ -407,6 +413,7 @@ __all__ = [
     "read_durations",
     "read_shard",
     "record_item_observations",
+    "record_selection_measure",
     "registry",
     "release_notes",
     "release_tag",
@@ -419,6 +426,7 @@ __all__ = [
     "scoped_suite",
     "scripts_dir",
     "selected_files",
+    "shadow_select_items",
     "shard_of",
     "shipped_content",
     "speed_marks",
@@ -483,9 +491,12 @@ _EXPORTS: dict[str, str] = {
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
     "ItemReadSet": "livery.workshop._proved",
+    "ItemSelection": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
     "item_read_set_matches": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
+    "record_selection_measure": "livery.workshop._proved",
+    "shadow_select_items": "livery.workshop._proved",
     "Shard": "livery.workshop._shard",
     "ShardMarker": "livery.workshop._shard",
     "checkout_time": "livery.workshop._shard",

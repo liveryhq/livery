@@ -34,10 +34,13 @@ from livery.extensions.pytest._observer import (
 from livery.workshop import (
     SPEED_FILE_VARIABLE,
     ItemReadSet,
+    ItemSelection,
     checkout_time,
     ci_run,
     read_durations,
     record_item_observations,
+    record_selection_measure,
+    shadow_select_items,
 )
 
 if TYPE_CHECKING:
@@ -304,6 +307,7 @@ def run_items(
     durations: Mapping[str, float] | None = None,
     max_workers: int | None = None,
     record: bool = False,
+    shadow: bool = False,
     local: bool = False,
     sums_file: Path | None = None,
     step: str = "test.pytest",
@@ -320,6 +324,20 @@ def run_items(
     ordered = order_items(items, durations or {})
     if not ordered:
         return ()
+    selection: ItemSelection | None = None
+    if shadow:
+        selection, shadow_why = shadow_select_items(
+            root, ordered, step=step, store=store
+        )
+        if shadow_why:
+            print(f"  proved (shadow items): {shadow_why}")
+            selection = None
+        else:
+            print(
+                f"  proved (shadow items): would run"
+                f" {len(selection.selected)}/{len(ordered)} item(s),"
+                f" skipping {len(selection.skipped)}"
+            )
     ensure_pth()
     cleaned_args = _strip_xdist_args(pytest_args)
     if GUARD_FLAG not in cleaned_args:
@@ -415,6 +433,18 @@ def run_items(
                 unrec = sum(1 for _, _, rs in to_record if rs.unrecorded)
                 suffix = f" ({unrec} unrecorded)" if unrec else ""
                 print(f"  proved (items): recorded {len(to_record)} item(s){suffix}")
+    if selection is not None and (active_run := ci_run()) is not None:
+        item_durations = {o.item: o.duration for o in outcomes}
+        measure_why = record_selection_measure(
+            root,
+            run=active_run,
+            selection=selection,
+            durations=item_durations,
+            step=step,
+            store=store,
+        )
+        if measure_why:
+            print(f"  measures: {measure_why}")
     return outcomes
 
 
@@ -473,6 +503,7 @@ def ci_item_runner(
         durations=durations,
         max_workers=1 if serial else None,
         record=run is not None,
+        shadow=run is not None,
         sums_file=sums_file,
     )
     failures: list[str] = []
