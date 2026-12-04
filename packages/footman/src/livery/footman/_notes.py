@@ -276,18 +276,24 @@ def _site() -> str:
     """Where the noted call was made: the nearest frame outside footman.
 
     `file:line`, path relative to the cwd when it is under it — the form a
-    whitelist audit reads and an agent can jump to. Empty when every frame
+    whitelist audit reads and an agent can jump to. Skips stdlib `subprocess`
+    wrapper frames (`subprocess.run` / `check_output`) so a `popen-inject`
+    points at the caller rather than `subprocess.py`. Empty when every frame
     is footman's own (an interception fired with no user code on the
     stack), and never an error: a note must not fail for want of a frame.
     """
     import sys
 
-    package = os.path.dirname(os.path.abspath(__file__))
+    package = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
+    sub_mod = sys.modules.get("subprocess")
+    sub_raw = getattr(sub_mod, "__file__", None) if sub_mod is not None else None
+    sub_file = os.path.normcase(os.path.abspath(sub_raw)) if sub_raw else None
     try:
         frame: Any = sys._getframe(1)
         while frame is not None:
             filename = frame.f_code.co_filename
-            if not os.path.abspath(filename).startswith(package):
+            norm = os.path.normcase(os.path.abspath(filename))
+            if not norm.startswith(package) and norm != sub_file:
                 path = filename
                 try:
                     rel = os.path.relpath(path)

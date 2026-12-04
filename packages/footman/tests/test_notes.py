@@ -344,6 +344,28 @@ def test_a_raw_spawn_notes_its_program(monkeypatch):
     (note,) = [n for n in results[0].notes if n.kind.startswith("popen-inject:")]
     program = note.kind.split(":", 1)[1]
     assert program == os.path.basename(sys.executable)
+    # The site names the caller of subprocess.run, not stdlib subprocess.py.
+    assert "test_notes.py:" in note.site
+
+
+def test_stdlib_platform_probe_triggers_no_popen_inject():
+    import platform
+
+    syscmd_ver = getattr(platform, "_syscmd_ver")
+    _notes.install_policy({"*": "error"})
+
+    def tasks(reg):
+        @reg.task
+        def go():
+            # On Windows, platform.system()/uname() falls back to _syscmd_ver()
+            # (which calls subprocess.check_output('ver', shell=True)) when WMI
+            # times out under load. Exercising the fallback directly on any OS
+            # must never fail a task with popen-inject.
+            syscmd_ver(supported_platforms=(sys.platform,))
+
+    results = drive(tasks, "go")
+    assert results[0].ok, results[0].error
+    assert not [n for n in results[0].notes if n.kind.startswith("popen-inject:")]
 
 
 def test_a_hook_return_is_a_levelled_note():

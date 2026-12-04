@@ -287,12 +287,45 @@ def _managed_task() -> tuple[Any, bool]:
     return ctx, guarded
 
 
+# Stdlib modules that shell out internally to read host facts (notably
+# `platform.system()` / `platform.uname()` on Windows falling back to
+# `subprocess.check_output('ver', shell=True)` when WMI times out under load,
+# `platform.processor()`, and `uuid.getnode()`). A task calling those never
+# wrote a subprocess spawn and cannot pass `cwd=`/`env=`, so footman still
+# injects safe defaults without attributing a `popen-inject` misuse note.
+_STDLIB_PROBE_MODULES = frozenset({"platform.py", "uuid.py", "_aix_support.py"})
+
+
+def _is_stdlib_probe(subprocess_file: str | None) -> bool:
+    """Whether the caller of `subprocess` on the stack is a stdlib host probe."""
+    if not subprocess_file:
+        return False
+    sub_abs = os.path.normcase(os.path.abspath(subprocess_file))
+    stdlib_dir = os.path.dirname(sub_abs)
+    package = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
+    try:
+        frame: Any = sys._getframe(1)
+        while frame is not None:
+            filename = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
+            if filename.startswith(package) or filename == sub_abs:
+                frame = frame.f_back
+                continue
+            return (
+                os.path.dirname(filename) == stdlib_dir
+                and os.path.basename(filename) in _STDLIB_PROBE_MODULES
+            )
+    except Exception:
+        pass
+    return False
+
+
 def _install_popen() -> None:
     import subprocess
 
     global _popen_saved
     _popen_saved = subprocess.Popen.__init__
     orig = _popen_saved
+    subprocess_file = getattr(subprocess, "__file__", None)
 
     def __init__(self: Any, args: Any, *pa: Any, **kw: Any) -> None:
         ctx, guarded = _managed_task()
@@ -307,7 +340,7 @@ def _install_popen() -> None:
             if kw.get("env") is None:
                 kw["env"] = dict(ctx.env)  # the task's own, handed over whole
                 filled.append("env")
-            if filled:
+            if filled and not _is_stdlib_probe(subprocess_file):
                 from livery.footman import _notes
 
                 _note(
