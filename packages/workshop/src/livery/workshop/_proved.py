@@ -626,8 +626,19 @@ def _merge_entries(
         if existing is None:
             by_key[key] = entry
             continue
+        same_obs = (
+            bool(entry.run)
+            and entry.run == existing.run
+            and entry.attempt == existing.attempt
+            and entry.when == existing.when
+        )
         merged_counts = {
-            v: existing.counts.get(v, 0) + entry.counts.get(v, 0) for v in VERDICTS
+            v: (
+                max(existing.counts.get(v, 0), entry.counts.get(v, 0))
+                if same_obs
+                else existing.counts.get(v, 0) + entry.counts.get(v, 0)
+            )
+            for v in VERDICTS
         }
         newer, older = (
             (entry, existing)
@@ -1138,6 +1149,228 @@ def lookup_proved_rows(
     return grouped, ""
 
 
+def lookup_proved_rows_for_decision(
+    root: Path,
+    *,
+    run: RunContext | None,
+    platform: Platform,
+    store: git.StateStore | None = None,
+) -> tuple[
+    dict[str, list[UnitRow]],
+    dict[str, list[tuple[str, UnitRow]]],
+    str,
+]:
+    """Load primary proved rows plus lingering branch rows for a ``main`` CI run.
+
+    Returns ``(primary_rows_by_unit, branch_rows_by_unit, reason)``.
+    On desks and PR branches, ``branch_rows_by_unit`` is empty. On a
+    ``main`` CI run, lingering ``proved/<branch>/<leg>`` refs for the
+    same platform leg are also loaded so main's run can reuse and copy a
+    branch's proved rows without re-executing unchanged units.
+    """
+    from livery.workshop._ci_context import state_store
+
+    if run is None or leg_base(run) != MAIN:
+        found_rows, why = lookup_proved_rows(
+            root, run=run, platform=platform, store=store
+        )
+        return found_rows, {}, why
+
+    target_store = state_store(root) if store is None else store
+    leg = leg_key(run)
+    primary: dict[str, list[UnitRow]] = {}
+    branch_rows: dict[str, list[tuple[str, UnitRow]]] = {}
+    with git.remote_snapshot(target_store):
+        main_rows, why = read_unit_rows(root, base=MAIN, leg=leg, store=target_store)
+        if why:
+            return primary, branch_rows, why
+        for row in main_rows:
+            primary.setdefault(row.unit, []).append(row)
+        keys = FAMILY.listed(target_store)
+        if keys is None:
+            return primary, branch_rows, ""
+        branch_bases = sorted(b for b, lg in keys if lg == leg and b != MAIN)
+        for base_key in branch_bases:
+            rows, b_why = read_unit_rows(
+                root, base=base_key, leg=leg, store=target_store
+            )
+            if b_why:
+                continue
+            for row in rows:
+                branch_rows.setdefault(row.unit, []).append((base_key, row))
+    return primary, branch_rows, ""
+
+
+@dataclass(frozen=True)
+class UnitDecision:
+    """Gate decision computed from the proved record for a set of candidate units.
+
+    Attributes:
+        proved: Canonical unit ids proved green and skipped.
+        running: ``(record, target, reason)`` tuples for units that must run.
+        copied: Observations matched on lingering branch refs during a ``main``
+            run, ready to copy onto ``proved/main/<leg>``.
+        matched_branches: Sorted branch base keys whose rows supplied ``copied``.
+    """
+
+    proved: frozenset[str]
+    running: tuple[tuple[StepRecord, str, str], ...]
+    copied: tuple[Observation, ...] = ()
+    matched_branches: tuple[str, ...] = ()
+
+
+def decide_units(
+    ctx: PhaseContext,
+    *,
+    candidate_units: Sequence[tuple[StepRecord, str]],
+    primary_rows: Mapping[str, Sequence[UnitRow]],
+    branch_rows: Mapping[str, Sequence[tuple[str, UnitRow]]] | None = None,
+    platform: Platform,
+    exact_image: bool,
+    fp_cache: FingerprintContext | None = None,
+) -> UnitDecision:
+    """Decide which *candidate_units* are proved green and which must run."""
+    cache = (
+        fp_cache
+        if fp_cache is not None
+        else FingerprintContext.for_root(ctx.root, ctx.packages)
+    )
+    proved_ids: set[str] = set()
+    running: list[tuple[StepRecord, str, str]] = []
+    copied: list[Observation] = []
+    matched_branches: set[str] = set()
+    branches = branch_rows or {}
+
+    for record, target in candidate_units:
+        unit = unit_id(record.name, target)
+        fp = step_fingerprint(record, ctx, target, cache=cache)
+        own = primary_rows.get(unit, ())
+        ok, reason = is_proved_from_rows(own, fp, platform, exact_image=exact_image)
+        if ok:
+            proved_ids.add(unit)
+            continue
+        branch_pairs = branches.get(unit, ())
+        if branch_pairs:
+            combined = (*own, *(row for _, row in branch_pairs))
+            b_ok, b_reason = is_proved_from_rows(
+                combined, fp, platform, exact_image=exact_image
+            )
+            if b_ok:
+                best: tuple[str, UnitRow, ReadSetEntry] | None = None
+                for base_key, row in branch_pairs:
+                    for entry in row.entries:
+                        if entry.fingerprint != fp:
+                            continue
+                        if not _entry_platform(entry, row).matches(
+                            platform, exact_image=exact_image
+                        ):
+                            continue
+                        if entry.counts.get(GREEN, 0) <= 0:
+                            continue
+                        if best is None or entry.when > best[2].when:
+                            best = (base_key, row, entry)
+                if best is not None:
+                    base_key, row, entry = best
+                    matched_branches.add(base_key)
+                    copied.append(
+                        Observation(
+                            step=record.name,
+                            target=target,
+                            verdict=GREEN,
+                            fingerprint=fp,
+                            platform=_entry_platform(entry, row),
+                            run=entry.run,
+                            sha=entry.sha,
+                            branch=entry.branch or base_key,
+                            attempt=entry.attempt,
+                            trigger=entry.trigger,
+                            when=entry.when,
+                        )
+                    )
+                    proved_ids.add(unit)
+                    continue
+            reason = b_reason
+        running.append((record, target, reason))
+
+    return UnitDecision(
+        proved=frozenset(proved_ids),
+        running=tuple(running),
+        copied=tuple(copied),
+        matched_branches=tuple(sorted(matched_branches)),
+    )
+
+
+def copy_branch_rows_to_main(
+    root: Path,
+    *,
+    observations: Sequence[Observation],
+    leg: str,
+    matched_branches: Sequence[str] = (),
+    platform: Platform | None = None,
+    store: git.StateStore | None = None,
+) -> str:
+    """Copy matched branch unit rows and item read-sets onto ``proved/main/<leg>``."""
+    if not observations and not matched_branches:
+        return ""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    all_obs = list(observations)
+    if matched_branches:
+        with git.remote_snapshot(target_store):
+            for base_key in matched_branches:
+                series = FAMILY.series(base_key, leg)
+                found = series.rows(target_store)
+                if found.failed:
+                    continue
+                blob_cache: dict[str, ItemReadSet | None] = {}
+                for raw in found.rows:
+                    row = UnitRow.from_dict(raw.data)
+                    for entry in row.entries:
+                        if not entry.read_set:
+                            continue
+                        if entry.counts.get(GREEN, 0) <= 0 or entry.flaky:
+                            continue
+                        entry_plat = _entry_platform(entry, row)
+                        if platform is not None and not entry_plat.matches(
+                            platform, exact_image=True
+                        ):
+                            continue
+                        if entry.read_set not in blob_cache:
+                            text, why = series.file(
+                                target_store, read_set_blob_name(entry.read_set)
+                            )
+                            decoded: ItemReadSet | None = None
+                            if not why and text is not None:
+                                try:
+                                    blob_data = json.loads(text)
+                                except ValueError:
+                                    blob_data = None
+                                if isinstance(blob_data, Mapping):
+                                    decoded = ItemReadSet.from_dict(blob_data)
+                            blob_cache[entry.read_set] = decoded
+                        read_set = blob_cache[entry.read_set]
+                        if read_set is None:
+                            continue
+                        all_obs.append(
+                            Observation(
+                                step=row.step,
+                                target=row.target,
+                                verdict=GREEN,
+                                fingerprint=entry.fingerprint,
+                                platform=entry_plat,
+                                run=entry.run,
+                                sha=entry.sha,
+                                branch=entry.branch or base_key,
+                                attempt=entry.attempt,
+                                trigger=entry.trigger,
+                                when=entry.when,
+                                read_set=read_set,
+                            )
+                        )
+    return write_observations(root, all_obs, base=MAIN, leg=leg, store=target_store)
+
+
 def evaluate_shadow(
     ctx: PhaseContext,
     *,
@@ -1622,6 +1855,12 @@ def _file_digest(root: Path, relative: str) -> str:
         return "unreadable"
 
 
+#: Path categories of an upstream dependency that cannot affect downstream units.
+_DEP_IGNORED_CATEGORIES: frozenset[str] = frozenset(
+    {"test", "example", "prose", "site", "readme", "nav", "asset"}
+)
+
+
 @dataclass
 class FingerprintContext:
     """Shared per-walk cache for computing step unit fingerprints quickly."""
@@ -1634,6 +1873,9 @@ class FingerprintContext:
     _channels: dict[str, str] | None = field(default=None, repr=False)
     _categories: dict[str, tuple[str, str]] | None = field(default=None, repr=False)
     _sets: dict[str, frozenset[str]] | None = field(default=None, repr=False)
+    _dep_paths: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
+    _dep_files: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
+    _root_configs: tuple[str, ...] | None = field(default=None, repr=False)
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -1721,6 +1963,54 @@ class FingerprintContext:
                 for path in self.files
             }
         return self._sets.get(relative, frozenset())
+
+    def dependency_paths(self, target: str) -> tuple[str, ...]:
+        """Sorted paths of upstream workspace dependencies of *target*."""
+        found = self._dep_paths.get(target)
+        if found is None:
+            from livery.workshop._graph import dependencies_closure
+
+            closure = dependencies_closure(self.packages, {target})
+            found = tuple(sorted(p.path for p in closure if p.path != target))
+            self._dep_paths[target] = found
+        return found
+
+    def dependency_files(self, dep_path: str) -> tuple[str, ...]:
+        """Sorted non-test, non-doc files under upstream dependency *dep_path*."""
+        found = self._dep_files.get(dep_path)
+        if found is None:
+            prefix = dep_path + "/"
+            selected: list[str] = []
+            for path in self.files:
+                if not path.startswith(prefix):
+                    continue
+                _, cat = self.category_of_path(path)
+                if cat in _DEP_IGNORED_CATEGORIES:
+                    continue
+                selected.append(path)
+            found = tuple(selected)
+            self._dep_files[dep_path] = found
+        return found
+
+    def root_config_files(self) -> tuple[str, ...]:
+        """Sorted root workspace configuration files that can affect package steps."""
+        if self._root_configs is None:
+            from livery.workshop._graph import is_prose, is_site, reaches_no_package
+            from livery.workshop._packages import WORKSPACE_TESTS
+
+            pkg_prefixes = tuple(p.path + "/" for p in self.packages)
+            ws_tests_prefix = WORKSPACE_TESTS + "/"
+            configs: list[str] = []
+            for path in self.files:
+                if path.startswith(pkg_prefixes) or path.startswith(ws_tests_prefix):
+                    continue
+                if path in ("toolroom.lock", "tasks.py"):
+                    continue
+                if is_prose(path) or is_site(path) or reaches_no_package(path):
+                    continue
+                configs.append(path)
+            self._root_configs = tuple(configs)
+        return self._root_configs
 
 
 def _matches_entry(
@@ -1819,5 +2109,22 @@ def step_fingerprint(
     # Matched files and their content digests.
     for path in _matched_files(record, target, fp_cache):
         feed(f"file:{path}", fp_cache.digest(path))
+
+    # Package targets also depend on root workspace configuration and upstream
+    # workspace dependencies (so changing a dependency's source invalidates its
+    # consumers without invalidating unrelated packages).
+    if target != ".":
+        from livery.workshop._packages import WORKSPACE_TESTS
+
+        for path in fp_cache.root_config_files():
+            feed(f"root:{path}", fp_cache.digest(path))
+        dep_targets = (
+            tuple(sorted(p.path for p in ctx.packages))
+            if target == WORKSPACE_TESTS
+            else fp_cache.dependency_paths(target)
+        )
+        for dep in dep_targets:
+            for path in fp_cache.dependency_files(dep):
+                feed(f"dep:{path}", fp_cache.digest(path))
 
     return hasher.hexdigest()

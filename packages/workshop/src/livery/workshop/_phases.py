@@ -736,11 +736,27 @@ class _Unit:
         needs: The units that run before it.
     """
 
-    __slots__ = ("done", "failed", "needs", "package", "record", "title", "verdict")
+    __slots__ = (
+        "done",
+        "failed",
+        "needs",
+        "package",
+        "record",
+        "subset",
+        "title",
+        "verdict",
+    )
 
-    def __init__(self, record: StepRecord, package: Package | None) -> None:
+    def __init__(
+        self,
+        record: StepRecord,
+        package: Package | None,
+        *,
+        subset: tuple[Package, ...] | None = None,
+    ) -> None:
         self.record = record
         self.package = package
+        self.subset = subset
         self.title = record.name if package is None else f"{record.name} {package.path}"
         self.done = threading.Event()
         self.failed = False
@@ -760,6 +776,7 @@ def walk_steps(
     inputs: Mapping[str, Mapping[str, object]] | None = None,
     fixing: bool = False,
     outcomes: list[StepOutcome] | None = None,
+    skip_units: frozenset[str] = frozenset(),
 ) -> PhaseContext:
     """Run *steps* as footman steps inside one ``parallel()`` block.
 
@@ -797,9 +814,11 @@ def walk_steps(
         Exception: the first failing step's, raised again once every
             step ran.
     """
+    from livery.workshop._packages import workspace_suite
     from livery.workshop._steps import (
         PACKAGE,
         judges_package,
+        judges_unit,
         members,
         option_value,
         reads_files,
@@ -832,10 +851,50 @@ def walk_steps(
         if not serves(record, given.get(record.phase, {})):
             continue
         if record.scope != PACKAGE:
+            if skip_units:
+                if record.extensions:
+                    judged_pkgs = tuple(
+                        p for p in held.judged if judges_unit(record, p)
+                    )
+                    suite = workspace_suite(held.root) if held.subset is None else None
+                    suite_judged = suite is not None and judges_unit(record, suite)
+                    if judged_pkgs or suite_judged:
+                        unproved_pkgs = tuple(
+                            p
+                            for p in judged_pkgs
+                            if f"{record.name}@{p.path}" not in skip_units
+                        )
+                        suite_needs_run = (
+                            suite_judged
+                            and suite is not None
+                            and f"{record.name}@{suite.path}" not in skip_units
+                        )
+                        if not unproved_pkgs and not suite_needs_run:
+                            continue
+                        if len(unproved_pkgs) < len(judged_pkgs) or (
+                            suite_judged and not suite_needs_run
+                        ):
+                            unit_subset = (
+                                unproved_pkgs
+                                if unproved_pkgs
+                                else (
+                                    (suite,)
+                                    if suite is not None and suite_needs_run
+                                    else ()
+                                )
+                            )
+                            units.append(_Unit(record, None, subset=unit_subset))
+                            continue
+                    elif f"{record.name}@." in skip_units:
+                        continue
+                elif f"{record.name}@." in skip_units:
+                    continue
             units.append(_Unit(record, None))
             continue
         for package in members(held):
             if not judges_package(record, held, package):
+                continue
+            if skip_units and f"{record.name}@{package.path}" in skip_units:
                 continue
             if package.path not in removed:
                 removed[package.path] = set_deletions(package)
@@ -880,6 +939,7 @@ def _collect_unit_outcomes(
     ctx: PhaseContext, units: Sequence[_Unit], outcomes: list[StepOutcome]
 ) -> None:
     """Append package-grain or workspace-grain `StepOutcome` rows for *units*."""
+    from livery.workshop._packages import workspace_suite
     from livery.workshop._steps import (
         judges_unit,
         option_value,
@@ -892,17 +952,34 @@ def _collect_unit_outcomes(
             continue
         record = unit.record
         if record.extensions:
+            target_pkgs = unit.subset if unit.subset is not None else ctx.judged
+            seen_targets: set[str] = set()
             matched_any = False
-            for package in ctx.judged:
+            for package in target_pkgs:
                 if not judges_unit(record, package):
                     continue
                 matched_any = True
+                seen_targets.add(package.path)
                 if not option_value(record, package, "enabled") or not reads_files(
                     record, ctx, (package.path,)
                 ):
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 else:
                     outcomes.append(StepOutcome(record, package.path, unit.verdict))
+            suite = workspace_suite(ctx.root)
+            if (
+                suite is not None
+                and suite.path not in seen_targets
+                and judges_unit(record, suite)
+                and (unit.subset is None or record.phase == "test")
+            ):
+                matched_any = True
+                if not option_value(record, suite, "enabled") or not reads_files(
+                    record, ctx, (suite.path,)
+                ):
+                    outcomes.append(StepOutcome(record, suite.path, "skipped"))
+                else:
+                    outcomes.append(StepOutcome(record, suite.path, unit.verdict))
             if not matched_any:
                 outcomes.append(StepOutcome(record, ".", unit.verdict))
         else:
@@ -1237,7 +1314,12 @@ def _body(
                 reason = f"{unit.title}: not run, since {failed[0].title} failed"
                 print(f"  {reason}")
                 fail(reason)
-            view = ctx if unit.package is None else ctx.for_package(unit.package)
+            if unit.package is not None:
+                view = ctx.for_package(unit.package)
+            elif unit.subset is not None:
+                view = replace(ctx, subset=unit.subset)
+            else:
+                view = ctx
             view = replace(view, step=record.name, phase=record.phase)
             if unit.package is not None:
                 held = extension_set(unit.package)

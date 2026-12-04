@@ -107,6 +107,7 @@ def walk(
     only: frozenset[str] | None = None,
     inputs: Mapping[str, Mapping[str, object]] = GATE_INPUTS,
     record_proved: bool = False,
+    skip_units: frozenset[str] = frozenset(),
 ) -> None:
     """Walk the registry: the one place the gate's order lives.
 
@@ -148,7 +149,12 @@ def walk(
     if not judge:
         return
     if not record_proved:
-        walk_steps(ctx, _steps.with_earlier(kept(_steps.judges(ctx))), inputs=inputs)
+        walk_steps(
+            ctx,
+            _steps.with_earlier(kept(_steps.judges(ctx))),
+            inputs=inputs,
+            skip_units=skip_units,
+        )
         return
     outcomes: list[StepOutcome] = []
     candidates = _steps.judges(ctx)
@@ -164,9 +170,11 @@ def walk(
             matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
             if matched:
                 for package in matched:
-                    outcomes.append(StepOutcome(record, package.path, "skipped"))
+                    if f"{record.name}@{package.path}" not in skip_units:
+                        outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
-        outcomes.append(StepOutcome(record, ".", "skipped"))
+        if f"{record.name}@." not in skip_units:
+            outcomes.append(StepOutcome(record, ".", "skipped"))
     running = _steps.on_this_shard(after_files, ctx)
     try:
         walk_steps(
@@ -174,23 +182,30 @@ def walk(
             _steps.with_earlier(running),
             inputs=inputs,
             outcomes=outcomes,
+            skip_units=skip_units,
         )
     finally:
         _flush_proved(ctx, outcomes)
 
 
 def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
-    """Write *outcomes* to CI's proved store family, best-effort."""
+    """Write *outcomes* to CI's proved store family or local ``proved-local``."""
     from livery.workshop import _proved
     from livery.workshop._ci_context import run_context
 
+    if not outcomes:
+        return
     run = run_context()
-    if run is None or not outcomes:
+    if run is None and ctx.shard != ONE:
         return
     try:
         fp_cache = _proved.FingerprintContext.for_root(ctx.root, ctx.packages)
-        plat = _proved.current_platform(run.leg)
-        branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+        plat = _proved.current_platform(run.leg if run is not None else "")
+        branch = (
+            (run.head_ref or run.ref.removeprefix("refs/heads/"))
+            if run is not None
+            else ""
+        )
         trigger = _current_point()
         observations = [
             _proved.Observation(
@@ -201,14 +216,24 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
                     outcome.record, ctx, outcome.target, cache=fp_cache
                 ),
                 platform=plat,
-                run=run.run_id,
-                sha=run.head_sha,
+                run=run.run_id if run is not None else "",
+                sha=run.head_sha if run is not None else "",
                 branch=branch,
-                attempt=run.attempt,
+                attempt=run.attempt if run is not None else "",
                 trigger=trigger,
             )
             for outcome in outcomes
         ]
+        if run is None:
+            why = _proved.write_observations(ctx.root, observations, local=True)
+            if not why:
+                print(
+                    f"  proved: wrote {len(observations)} unit(s) to"
+                    f" {_proved.LOCAL.name}"
+                )
+            elif "not a git repository" not in why:
+                print(f"  proved: {why}")
+            return
         base = _proved.leg_base(run)
         leg = _proved.leg_key(run)
         why = _proved.write_observations(ctx.root, observations, base=base, leg=leg)
@@ -225,6 +250,9 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
 
 def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
     """Every judge unit owned by this shard for *ctx*'s judged packages."""
+    from livery.workshop._packages import workspace_suite
+
+    suite = workspace_suite(ctx.root) if ctx.subset is None else None
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.on_this_shard(_steps.judges(ctx), ctx):
         record = _steps.step_for(name)
@@ -232,9 +260,57 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
             matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
             for package in matched:
                 units.append((record, package.path))
+            if (
+                record.scope != _steps.PACKAGE
+                and suite is not None
+                and _steps.judges_unit(record, suite)
+            ):
+                units.append((record, suite.path))
         else:
             units.append((record, "."))
     return units
+
+
+def _proved_decision(
+    root: Path,
+    *,
+    run: RunContext | None,
+    point: str,
+    shard: Shard,
+    pre_fix: Callable[[], None] | None = None,
+) -> tuple[PhaseContext, Any, Any] | None:
+    """Compute the proved-record gate decision, or ``None`` when no rows exist."""
+    from livery.workshop import _proved
+
+    try:
+        ctx_all = _context(point=point, shard=shard)
+        candidates = _candidate_units(ctx_all)
+        if not candidates:
+            return None
+        plat = _proved.current_platform(run.leg if run is not None else "")
+        primary, branch_rows, why = _proved.lookup_proved_rows_for_decision(
+            root, run=run, platform=plat
+        )
+        if not primary and not branch_rows:
+            if why and run is not None:
+                print(f"  proved: {why}; falling back")
+            return None
+        if pre_fix is not None:
+            pre_fix()
+            ctx_all = _context(point=point, shard=shard)
+            candidates = _candidate_units(ctx_all)
+        decision = _proved.decide_units(
+            ctx_all,
+            candidate_units=candidates,
+            primary_rows=primary,
+            branch_rows=branch_rows,
+            platform=plat,
+            exact_image=run is not None,
+        )
+        return ctx_all, decision, plat
+    except Exception as error:
+        print(f"  proved: decision failed ({error}); falling back")
+        return None
 
 
 def _planned_units(ctx: PhaseContext) -> frozenset[str]:
@@ -838,6 +914,66 @@ def _run_check(
     elif dispatched:
         print("  dispatched: the whole gate, the verified record set aside")
     if not (nightly or dispatched) and root_for_ci is not None and run is not None:
+        from livery.workshop import _proved
+
+        decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
+        if decided is not None:
+            ctx_all, decision, plat = decided
+            if _proved.leg_base(run) == _proved.MAIN and decision.copied:
+                copy_why = _proved.copy_branch_rows_to_main(
+                    root_for_ci,
+                    observations=decision.copied,
+                    leg=_proved.leg_key(run),
+                    matched_branches=decision.matched_branches,
+                    platform=plat,
+                )
+                if copy_why:
+                    print(f"  proved: copy to main failed ({copy_why})")
+                else:
+                    print(
+                        f"  proved: copied {len(decision.copied)} unit(s) from"
+                        f" branch record onto {_proved.FAMILY.name}/{_proved.MAIN}/"
+                        f"{_proved.leg_key(run)}"
+                    )
+            total_units = len(decision.proved) + len(decision.running)
+            if not decision.running:
+                say_skipped(
+                    f"proved: all {total_units} unit(s) proved green; skipping the gate"
+                )
+                _verified.write_marker(root_for_ci, _verified.VERIFIED, leg=run.leg)
+                return
+            print(
+                f"  proved: {len(decision.proved)}/{total_units} unit(s) proved"
+                f" green; running {len(decision.running)} unit(s)"
+            )
+            for rec, tgt, why_run in decision.running[:10]:
+                print(f"    {rec.name}@{tgt}: {why_run}")
+            if len(decision.running) > 10:
+                print(f"    ... and {len(decision.running) - 10} more")
+            all_test_pkgs = {
+                tgt
+                for rec, tgt in _candidate_units(ctx_all)
+                if rec.phase == "test" and tgt != "."
+            }
+            running_test_pkgs = {
+                tgt
+                for rec, tgt, _ in decision.running
+                if rec.phase == "test" and tgt != "."
+            }
+            if not running_test_pkgs:
+                _verified.write_marker(root_for_ci, _verified.NOTHING, leg=run.leg)
+            elif all_test_pkgs and running_test_pkgs >= all_test_pkgs:
+                _verified.write_marker(root_for_ci, _verified.FULL, leg=run.leg)
+            else:
+                _verified.write_marker(
+                    root_for_ci,
+                    _verified.AFFECTED,
+                    tuple(sorted(running_test_pkgs)),
+                    leg=run.leg,
+                )
+            walk(ctx_all, skip_units=decision.proved, record_proved=True)
+            return
+
         from livery.git import remote_snapshot
 
         with remote_snapshot(state_store(root_for_ci), fetch=("verified",)):
@@ -942,6 +1078,39 @@ def _run_check(
             proved_tree = git.working_tree_id(root_for_ci)
             print("  full: everything runs, whatever the record proves")
         else:
+            pre_fix = (
+                (
+                    lambda: walk(
+                        _context(fix=True, safe=safe, point=point, shard=shard),
+                        judge=False,
+                    )
+                )
+                if fix
+                else None
+            )
+            decided = _proved_decision(
+                root_for_ci, run=None, point=point, shard=shard, pre_fix=pre_fix
+            )
+            if decided is not None:
+                ctx_all, decision, _plat = decided
+                total_units = len(decision.proved) + len(decision.running)
+                if not decision.running:
+                    say_skipped("proved: every unit is green already; nothing to run")
+                    return
+                print(
+                    f"  proved: {len(decision.proved)}/{total_units} unit(s) proved"
+                    f" green; running {len(decision.running)} unit(s)"
+                )
+                for rec, tgt, why_run in decision.running[:10]:
+                    print(f"    {rec.name}@{tgt}: {why_run}")
+                if len(decision.running) > 10:
+                    print(f"    ... and {len(decision.running) - 10} more")
+                walk(
+                    ctx_all,
+                    skip_units=decision.proved,
+                    record_proved=shard == ONE,
+                )
+                return
             reflex = _gate_record.plan(root_for_ci, base=base)
             proved_tree = reflex.tree
             if reflex.mode == "proved":
@@ -1103,7 +1272,7 @@ def _run_check(
     walk(
         _context(fix=fix, safe=safe, point=point, shard=shard),
         between=measure_whole,
-        record_proved=run is not None,
+        record_proved=(run is not None) or (shard == ONE),
     )
     _remember_local(root_for_ci, run, tree=proved_tree, packages=None, shard=shard)
 
@@ -1283,7 +1452,7 @@ def _scoped_check(
             changes=changes,
         ),
         between=between,
-        record_proved=run_context() is not None,
+        record_proved=(run_context() is not None) or (shard == ONE),
     )
 
 
