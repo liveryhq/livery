@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from livery.footman import Failed, fail
-from livery.workshop._contract import load_contract
+from livery.workshop._contract import load_contract, unjudged
 from livery.workshop._tokens import admin_token
 from livery.workshop._workflow_tasks import assert_configuration, contract_changed
 
@@ -51,18 +51,22 @@ def run_govern(
         print(f"  governed paths changed: {', '.join(changed)}")
 
     running_in_ci = _in_ci() if in_ci is None else in_ci
-    if running_in_ci:
-        contract = load_contract(root / "workshop.toml")
-        forge_table = contract.get("forge") or {}
-        kind = str(forge_table.get("kind", ""))
-        url = str(forge_table.get("url", ""))
-        token, var = admin_token(kind, url)
-        if not token or not var.startswith("FORGE_ADMIN_TOKEN"):
-            fail(
-                "isolated govern refuses to fall back to FORGE_TOKEN in CI:"
-                " set FORGE_ADMIN_TOKEN in the govern environment"
-            )
-    assert_configuration(root)
+    # Isolated govern installs livery-workshop alone without extension
+    # packages beside FORGE_ADMIN_TOKEN, so extension-owned tables in
+    # workshop.toml (already validated on the PR) cannot be judged here.
+    with unjudged():
+        if running_in_ci:
+            contract = load_contract(root / "workshop.toml")
+            forge_table = contract.get("forge") or {}
+            kind = str(forge_table.get("kind", ""))
+            url = str(forge_table.get("url", ""))
+            token, var = admin_token(kind, url)
+            if not token or not var.startswith("FORGE_ADMIN_TOKEN"):
+                fail(
+                    "isolated govern refuses to fall back to FORGE_TOKEN in CI:"
+                    " set FORGE_ADMIN_TOKEN in the govern environment"
+                )
+        assert_configuration(root)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
