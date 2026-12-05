@@ -1,0 +1,1 @@
+{"schema": 1, "shards": {}, "verified_branch": "fix-2007-ignore-importlib-metadata-sys-path-probe", "verified_run": "47484438936", "verified_tree": "5afcd3d33ef0ebe151d4b16519f094e1623934a3", "when": "2026-12-05T06:04:27.592075+00:00"}
