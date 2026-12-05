@@ -530,9 +530,16 @@ def _failure_excerpt(repo: Repository, job: Job, *, limit: int = 12) -> list[str
     return fallback[:limit]
 
 
-def _head_of(repo: Repository, branch: str, *, pr_number: int = 0) -> str:
+def _head_of(
+    repo: Repository, branch: str, *, pr_number: int = 0, head_repo: str = ""
+) -> str:
     """The pull request's head for *branch* (or *pr_number*), or empty without one."""
-    pr = repo.pr.get(pr_number) if pr_number else repo.pr.find_by_head(branch)
+    if pr_number:
+        pr = repo.pr.get(pr_number)
+    elif head_repo:
+        pr = repo.pr.find_by_head(branch, head_repo=head_repo)
+    else:
+        pr = repo.pr.find_by_head(branch)
     return pr.head_sha if pr is not None else ""
 
 
@@ -564,8 +571,9 @@ def classify(
     single un-watched read never reports 16: the server may simply not
     have evaluated yet.
     """
-    from livery.workshop._forge_lane import pull_request_for
+    from livery.workshop._forge_lane import fork_context, pull_request_for
 
+    fork = fork_context(root)
     if pr is None:
         pr = pull_request_for(repo, root, branch)
     if pr is None:
@@ -618,9 +626,23 @@ def classify(
         # and the self-heal integrates and re-submits. The forge's
         # published state decides where the local probe cannot see the
         # conflict.
-        git.fetch(root)
+        if fork.base_remote != "origin":
+            git.fetch(root, remote=fork.base_remote)
+        else:
+            git.fetch(root)
         probe = _probe_head(root, pr, own=own)
-        if probe and git.conflicts_with_base(root, pr.base_branch, head=probe):
+        conflicts = (
+            (
+                git.conflicts_with_base(
+                    root, pr.base_branch, head=probe, remote=fork.base_remote
+                )
+                if fork.base_remote != "origin"
+                else git.conflicts_with_base(root, pr.base_branch, head=probe)
+            )
+            if probe
+            else False
+        )
+        if conflicts:
             return Verdict(
                 "conflicts",
                 EXIT_CONFLICTS,
@@ -643,9 +665,23 @@ def classify(
     # it is classified first; behind matters only once an armed pull
     # request has been given time, because without strict protection an
     # armed behind head still merges.
-    git.fetch(root)
+    if fork.base_remote != "origin":
+        git.fetch(root, remote=fork.base_remote)
+    else:
+        git.fetch(root)
     probe = _probe_head(root, pr, own=own)
-    if probe and git.conflicts_with_base(root, pr.base_branch, head=probe):
+    conflicts = (
+        (
+            git.conflicts_with_base(
+                root, pr.base_branch, head=probe, remote=fork.base_remote
+            )
+            if fork.base_remote != "origin"
+            else git.conflicts_with_base(root, pr.base_branch, head=probe)
+        )
+        if probe
+        else False
+    )
+    if conflicts:
         return Verdict(
             "conflicts",
             EXIT_CONFLICTS,
@@ -661,7 +697,17 @@ def classify(
         current = repo.pr.get(pr.number)
         if current is not None and current.merged:
             return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-        behind = git.behind_base(root, pr.base_branch, head=probe) if probe else 0
+        behind = (
+            (
+                git.behind_base(
+                    root, pr.base_branch, head=probe, remote=fork.base_remote
+                )
+                if fork.base_remote != "origin"
+                else git.behind_base(root, pr.base_branch, head=probe)
+            )
+            if probe
+            else 0
+        )
         if behind:
             # Without this, the parked answer says "merge it" while
             # the merge verb refuses behindness, and the two point at
@@ -685,7 +731,16 @@ def classify(
         )
     if not grace_spent:
         return Verdict("in-flight", 0, "green and armed; awaiting the merge", pr.number)
-    if probe and git.behind_base(root, pr.base_branch, head=probe) > 0:
+    behind = (
+        (
+            git.behind_base(root, pr.base_branch, head=probe, remote=fork.base_remote)
+            if fork.base_remote != "origin"
+            else git.behind_base(root, pr.base_branch, head=probe)
+        )
+        if probe
+        else 0
+    )
+    if behind > 0:
         return Verdict(
             "behind",
             EXIT_BEHIND,
@@ -697,7 +752,7 @@ def classify(
     if current is not None and current.merged:
         return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
     outstanding = _approvals_outstanding(
-        repo, pr.number, pr.base_branch, root, head=probe
+        repo, pr.number, pr.base_branch, root, head=probe, base_remote=fork.base_remote
     )
     if outstanding is not None:
         return Verdict("awaiting-approvals", 0, outstanding, pr.number)
@@ -717,6 +772,7 @@ def _approvals_outstanding(
     root: Path,
     *,
     head: str = "HEAD",
+    base_remote: str = "origin",
 ) -> str | None:
     """The awaiting-approvals message, or None when reviews are not it.
 
@@ -744,7 +800,11 @@ def _approvals_outstanding(
     if needed <= 0:
         return None
     author = details.author if details is not None else ""
-    eligible = _eligible_reviewers(root, base, head=head) - approved - {author}
+    eligible = (
+        _eligible_reviewers(root, base, head=head, base_remote=base_remote)
+        - approved
+        - {author}
+    )
     who = ", ".join(sorted(eligible)) if eligible else "the declared owners"
     plural = "approval" if needed == 1 else "approvals"
     return (
@@ -754,7 +814,9 @@ def _approvals_outstanding(
     )
 
 
-def _eligible_reviewers(root: Path, base: str, *, head: str = "HEAD") -> set[str]:
+def _eligible_reviewers(
+    root: Path, base: str, *, head: str = "HEAD", base_remote: str = "origin"
+) -> set[str]:
     """Owners of the touched paths, from the package declarations.
 
     Best effort: an unreadable workspace answers empty and the
@@ -766,7 +828,7 @@ def _eligible_reviewers(root: Path, base: str, *, head: str = "HEAD") -> set[str
         from livery.workshop._governance import governance_entries
 
         touched = git.run(
-            root, "diff", "--name-only", f"origin/{base}...{head}"
+            root, "diff", "--name-only", f"{base_remote}/{base}...{head}"
         ).splitlines()
         owners: set[str] = set()
         for entry in governance_entries(root):
@@ -803,6 +865,9 @@ def follow_pull_request(
     *clock* and *sleep* the deadline and the waits use are
     [livery.workshop._verdict.follow][]'s.
     """
+    from livery.workshop._forge_lane import fork_context
+
+    head_repo = fork_context(root).fork_owner
     green_polls = 0
     confirm_streak = 0
     last_state = ""
@@ -823,7 +888,7 @@ def follow_pull_request(
         head_sha = (
             current_pr.head_sha
             if current_pr is not None
-            else _head_of(repo, active_branch, pr_number=pr_number)
+            else _head_of(repo, active_branch, pr_number=pr_number, head_repo=head_repo)
         )
         jobs.report(repo, head_sha)
         last_verdict = verdict
@@ -859,7 +924,9 @@ def follow_pull_request(
         verdict = follow(
             repo,
             read,
-            subject=lambda: _pull_request_words(repo, branch, pr_number=pr_number),
+            subject=lambda: _pull_request_words(
+                repo, branch, pr_number=pr_number, head_repo=head_repo
+            ),
             interval=interval,
             timeout=timeout,
             quiet=None,
@@ -880,14 +947,17 @@ def follow_pull_request(
     return verdict
 
 
-def _pull_request_words(repo: Repository, branch: str, *, pr_number: int = 0) -> str:
+def _pull_request_words(
+    repo: Repository, branch: str, *, pr_number: int = 0, head_repo: str = ""
+) -> str:
     """The pull request to look at, or the branch when the forge cannot say."""
     try:
-        pr = (
-            repo.pr.get(pr_number)
-            if pr_number
-            else repo.pr.find_by_head(branch, state="all")
-        )
+        if pr_number:
+            pr = repo.pr.get(pr_number)
+        elif head_repo:
+            pr = repo.pr.find_by_head(branch, state="all", head_repo=head_repo)
+        else:
+            pr = repo.pr.find_by_head(branch, state="all")
     except ForgeError:
         pr = None
     if pr is None:

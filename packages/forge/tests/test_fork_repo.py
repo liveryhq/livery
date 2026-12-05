@@ -155,6 +155,248 @@ def test_gitlab_fork_repo_polls_async_import_cassette(
     assert fork.owner == "contrib" and fork.name == "demo"
 
 
+def test_fake_fork_pr_open_and_find_by_head_discriminate_forks() -> None:
+    fake = FakeForge(user="contrib")
+    upstream = fake.create_repo("upstream", "demo", private=False)
+    fake.push("upstream", "demo", "main")
+    fake.fork_repo("upstream", "demo", into="contrib")
+    fake.fork_repo("upstream", "demo", into="other")
+
+    # Refusal: missing branch in fork.
+    with pytest.raises(ForgeError) as missing:
+        upstream.pr.open("feat/missing", "main", "feat: missing", head_repo="contrib")
+    assert missing.value.status == 422
+
+    # Same branch name pushed to two different forks and upstream.
+    up_sha = fake.push("upstream", "demo", "feat/same")
+    c_sha = fake.push("contrib", "demo", "feat/same")
+    o_sha = fake.push("other", "demo", "feat/same")
+
+    up_pr = upstream.pr.open("feat/same", "main", "feat: upstream")
+    c_pr = upstream.pr.open("feat/same", "main", "feat: contrib", head_repo="contrib")
+    o_pr = upstream.pr.open("feat/same", "main", "feat: other", head_repo="other")
+
+    assert up_pr.head_sha == up_sha
+    assert c_pr.head_sha == c_sha
+    assert o_pr.head_sha == o_sha
+    assert len({up_pr.number, c_pr.number, o_pr.number}) == 3
+
+    # Refusal: duplicate open PR for the same (fork, branch).
+    with pytest.raises(ForgeError) as dup:
+        upstream.pr.open("feat/same", "main", "feat: dup", head_repo="contrib")
+    assert dup.value.status == 409
+
+    # Lookup discriminates by head_repo.
+    found_c = upstream.pr.find_by_head("feat/same", head_repo="contrib")
+    found_o = upstream.pr.find_by_head("feat/same", head_repo="other")
+    found_none = upstream.pr.find_by_head("feat/same", head_repo="ghost")
+    assert found_c is not None and found_c.number == c_pr.number
+    assert found_o is not None and found_o.number == o_pr.number
+    assert found_none is None
+
+
+def test_github_fork_pr_open_and_find_by_head_cassette() -> None:
+    base = "https://api.github.com"
+    pr_row = {
+        "number": 7,
+        "title": "feat: from fork",
+        "body": "desc",
+        "state": "open",
+        "merged": False,
+        "head": {
+            "ref": "feat/fork-x",
+            "sha": "abc123",
+            "label": "contrib:feat/fork-x",
+            "repo": {"owner": {"login": "contrib"}},
+        },
+        "base": {"ref": "main"},
+        "html_url": "https://github.com/upstream/demo/pull/7",
+        "user": {"login": "contrib"},
+    }
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange(
+                "POST",
+                f"{base}/repos/upstream/demo/pulls",
+                201,
+                pr_row,
+                request_body=json.dumps(
+                    {
+                        "title": "feat: from fork",
+                        "body": "desc",
+                        "head": "contrib:feat/fork-x",
+                        "base": "main",
+                    }
+                ),
+            ),
+            _exchange(
+                "GET",
+                f"{base}/repos/upstream/demo/pulls?state=open&head=contrib:feat/fork-x&page=1&per_page=50",
+                200,
+                [pr_row],
+            ),
+            _exchange(
+                "GET",
+                f"{base}/repos/upstream/demo/pulls/7",
+                200,
+                pr_row,
+            ),
+            _exchange(
+                "GET",
+                f"{base}/repos/upstream/demo/pulls?state=open&head=other:feat/fork-x&page=1&per_page=50",
+                200,
+                [],
+            ),
+        ]
+    )
+    forge = GithubForge.connect(token="tok", opener=ReplayOpener(cassette))
+    repo = forge.repository("upstream", "demo")
+    opened = repo.pr.open(
+        "feat/fork-x", "main", "feat: from fork", "desc", head_repo="contrib"
+    )
+    assert opened.number == 7
+    found = repo.pr.find_by_head("feat/fork-x", head_repo="contrib")
+    assert found is not None and found.number == 7
+    assert repo.pr.find_by_head("feat/fork-x", head_repo="other") is None
+
+
+def test_gitea_fork_pr_open_and_find_by_head_cassette() -> None:
+    base = "http://gitea.local/api/v1"
+    upstream_row = {
+        "number": 3,
+        "title": "feat: upstream",
+        "body": "",
+        "state": "open",
+        "merged": False,
+        "head": {
+            "ref": "feat/fork-x",
+            "sha": "111",
+            "label": "upstream:feat/fork-x",
+            "repo": {"owner": {"login": "upstream"}},
+        },
+        "base": {"ref": "main"},
+        "html_url": "http://gitea.local/upstream/demo/pulls/3",
+        "user": {"login": "upstream"},
+    }
+    fork_row = {
+        "number": 4,
+        "title": "feat: from fork",
+        "body": "desc",
+        "state": "open",
+        "merged": False,
+        "head": {
+            "ref": "feat/fork-x",
+            "sha": "222",
+            "label": "contrib:feat/fork-x",
+            "repo": {"owner": {"login": "contrib"}},
+        },
+        "base": {"ref": "main"},
+        "html_url": "http://gitea.local/upstream/demo/pulls/4",
+        "user": {"login": "contrib"},
+    }
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange(
+                "POST",
+                f"{base}/repos/upstream/demo/pulls",
+                201,
+                fork_row,
+                request_body=json.dumps(
+                    {
+                        "title": "feat: from fork",
+                        "body": "desc",
+                        "head": "contrib:feat/fork-x",
+                        "base": "main",
+                    }
+                ),
+            ),
+            _exchange(
+                "GET",
+                f"{base}/repos/upstream/demo/pulls?state=open&page=1&limit=50",
+                200,
+                [upstream_row, fork_row],
+            ),
+            _exchange(
+                "GET",
+                f"{base}/repos/upstream/demo/pulls?state=open&page=1&limit=50",
+                200,
+                [upstream_row, fork_row],
+            ),
+        ]
+    )
+    forge = GiteaForge.connect(
+        url="http://gitea.local", token="tok", opener=ReplayOpener(cassette)
+    )
+    repo = forge.repository("upstream", "demo")
+    opened = repo.pr.open(
+        "feat/fork-x", "main", "feat: from fork", "desc", head_repo="contrib"
+    )
+    assert opened.number == 4
+    found = repo.pr.find_by_head("feat/fork-x", head_repo="contrib")
+    assert found is not None and found.number == 4
+    assert repo.pr.find_by_head("feat/fork-x", head_repo="other") is None
+
+
+def test_gitlab_fork_mr_open_and_find_by_head_cassette() -> None:
+    base = "http://gitlab.local/api/v4"
+    mr_row = {
+        "iid": 9,
+        "title": "feat: from fork",
+        "description": "desc",
+        "state": "opened",
+        "source_branch": "feat/fork-x",
+        "target_branch": "main",
+        "source_project_id": 42,
+        "target_project_id": 10,
+        "sha": "abc999",
+        "web_url": "http://gitlab.local/upstream/demo/-/merge_requests/9",
+        "author": {"username": "contrib"},
+    }
+    other_mr = {**mr_row, "iid": 8, "source_project_id": 10}
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange("GET", f"{base}/projects/upstream%2Fdemo", 200, {"id": 10}),
+            _exchange(
+                "POST",
+                f"{base}/projects/contrib%2Fdemo/merge_requests",
+                201,
+                mr_row,
+                request_body=json.dumps(
+                    {
+                        "source_branch": "feat/fork-x",
+                        "target_branch": "main",
+                        "target_project_id": 10,
+                        "title": "feat: from fork",
+                        "description": "desc",
+                    }
+                ),
+            ),
+            _exchange("GET", f"{base}/projects/contrib%2Fdemo", 200, {"id": 42}),
+            _exchange(
+                "GET",
+                f"{base}/projects/upstream%2Fdemo/merge_requests?state=all&source_branch=feat/fork-x&page=1&per_page=50",
+                200,
+                [other_mr, mr_row],
+            ),
+            _exchange("GET", f"{base}/projects/ghost%2Fdemo", 404, {"message": "404"}),
+        ]
+    )
+    forge = GitlabForge.connect(
+        url="http://gitlab.local", token="tok", opener=ReplayOpener(cassette)
+    )
+    repo = forge.repository("upstream", "demo")
+    opened = repo.pr.open(
+        "feat/fork-x", "main", "feat: from fork", "desc", head_repo="contrib"
+    )
+    assert opened.number == 9
+    found = repo.pr.find_by_head("feat/fork-x", head_repo="contrib")
+    assert found is not None and found.number == 9
+    assert repo.pr.find_by_head("feat/fork-x", head_repo="ghost") is None
+
+
 # --- Live fork-PR conformance against local Gitea and GitLab CE containers ---
 
 
@@ -323,19 +565,14 @@ jobs:
             head_sha = _git(fwork, "rev-parse", "HEAD")
             _git(fwork, "push", "origin", "feat/fork-e2e")
 
-        st, pr_data = _http(
-            f"{url}/api/v1/repos/{admin_user}/{repo_name}/pulls",
-            method="POST",
-            headers={"Authorization": f"token {contrib_tok}"},
-            data={
-                "head": f"{contrib_user}:feat/fork-e2e",
-                "base": "main",
-                "title": "feat: fork change",
-                "body": "",
-            },
+        contrib_upstream = contrib.repository(admin_user, repo_name)
+        opened = contrib_upstream.pr.open(
+            "feat/fork-e2e", "main", "feat: fork change", head_repo=contrib_user
         )
-        assert st == 201, pr_data
-        pr_num = pr_data["number"]
+        pr_num = opened.number
+        found = upstream.pr.find_by_head("feat/fork-e2e", head_repo=contrib_user)
+        assert found is not None and found.number == pr_num
+        assert upstream.pr.find_by_head("feat/fork-e2e", head_repo="nobody") is None
 
         deadline = time.monotonic() + 180
         approved = False
@@ -488,13 +725,6 @@ gate:
             _git(work, "push", "origin", "HEAD:main")
 
         fork = contrib.fork_repo(admin_user, repo_name)
-        up_enc = urllib.parse.quote(f"{admin_user}/{repo_name}", safe="")
-        fk_enc = urllib.parse.quote(f"{contrib_user}/{repo_name}", safe="")
-        _, up_proj = _http(f"{url}/api/v4/projects/{up_enc}", headers=hdr_admin)
-        _, fk_proj = _http(
-            f"{url}/api/v4/projects/{fk_enc}",
-            headers={"PRIVATE-TOKEN": contrib_tok},
-        )
 
         with tempfile.TemporaryDirectory() as td:
             fwork = Path(td) / "fork"
@@ -511,18 +741,13 @@ gate:
             head_sha = _git(fwork, "rev-parse", "HEAD")
             _git(fwork, "push", "origin", "feat/fork-e2e")
 
-        st, mr_data = _http(
-            f"{url}/api/v4/projects/{fk_proj['id']}/merge_requests",
-            method="POST",
-            headers={"PRIVATE-TOKEN": contrib_tok},
-            data={
-                "source_branch": "feat/fork-e2e",
-                "target_branch": "main",
-                "target_project_id": up_proj["id"],
-                "title": "feat: fork mr change",
-            },
+        contrib_upstream = contrib.repository(admin_user, repo_name)
+        opened = contrib_upstream.pr.open(
+            "feat/fork-e2e", "main", "feat: fork mr change", head_repo=contrib_user
         )
-        assert st == 201, mr_data
+        found = upstream.pr.find_by_head("feat/fork-e2e", head_repo=contrib_user)
+        assert found is not None and found.number == opened.number
+        assert upstream.pr.find_by_head("feat/fork-e2e", head_repo="nobody") is None
 
         deadline = time.monotonic() + 180
         run_found = None

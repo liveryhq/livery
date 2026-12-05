@@ -755,12 +755,21 @@ class _GiteaPullRequests:
         self._client = client
         self._base = base
 
-    def open(self, head: str, base: str, title: str, body: str = "") -> PullRequest:
+    def open(
+        self,
+        head: str,
+        base: str,
+        title: str,
+        body: str = "",
+        *,
+        head_repo: str = "",
+    ) -> PullRequest:
         """Open a pull request (``POST /pulls``)."""
+        qualified = f"{head_repo}:{head}" if head_repo else head
         data = self._client.request(
             f"{self._base}/pulls",
             method="POST",
-            data={"title": title, "body": body, "head": head, "base": base},
+            data={"title": title, "body": body, "head": qualified, "base": base},
         )
         return _as_pull_request(data)
 
@@ -785,18 +794,36 @@ class _GiteaPullRequests:
         )
 
     def find_by_head(
-        self, branch: str, *, state: StateFilter = "open"
+        self,
+        branch: str,
+        *,
+        state: StateFilter = "open",
+        head_repo: str = "",
     ) -> PullRequest | None:
         """The pull request whose head branch is *branch*, or None.
 
         Once a merged pull request's branch is deleted, Gitea reports
         its head ``ref`` as the pull's own ref (``refs/pull/N/head``)
         and keeps the branch name in the head's ``label``, so a merged
-        pull request is still found by the branch it came from.
+        pull request is still found by the branch it came from. When
+        *head_repo* is given, matches only pull requests from that fork
+        owner.
         """
+        qualified = f"{head_repo}:{branch}".lower() if head_repo else ""
         for raw in self._scan(state):
             head = raw.get("head") or {}
-            if branch in (head.get("ref"), head.get("label")):
+            ref = str(head.get("ref") or "")
+            label = str(head.get("label") or "")
+            if head_repo:
+                repo_owner = str(
+                    ((head.get("repo") or {}).get("owner") or {}).get("login") or ""
+                )
+                if label.lower() == qualified or (
+                    ref == branch and repo_owner.lower() == head_repo.lower()
+                ):
+                    return _as_pull_request(raw)
+                continue
+            if branch in (ref, label):
                 return _as_pull_request(raw)
         return None
 
