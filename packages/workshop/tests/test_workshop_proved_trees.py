@@ -396,3 +396,97 @@ def test_drop_many_batches_remote_and_local_ref_deletions(tmp_path: Path) -> Non
     assert listed == {}
     listed_local = git.list_refs(store, f"{git.LOCAL_NAMESPACE}tmp-")
     assert listed_local == {}
+
+
+def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
+    tmp_path: Path,
+) -> None:
+    """sweep_proved_store drops unreferenced reads/ blobs and expired kept parts."""
+    from datetime import UTC, datetime, timedelta
+
+    work, store = _init_repo_with_remote(tmp_path)
+    leg = "check-ubuntu-latest-3.14"
+    plat = _proved.Platform(os="ubuntu-latest", image="img-1", python="3.14.0")
+    live_rs = _proved.ItemReadSet(
+        files={"packages/pkg/src/pkg/mod.py": "abc"},
+        dirs={},
+    )
+    live_digest = live_rs.fingerprint()
+    obs = _proved.Observation(
+        step="test.pytest",
+        target="packages/pkg/tests/test_pkg.py",
+        verdict="green",
+        fingerprint=live_digest,
+        platform=plat,
+        run="800",
+        sha=git.head_sha(work),
+        branch="main",
+        read_set=live_rs,
+    )
+    assert (
+        _proved.write_observations(work, [obs], base=_proved.MAIN, leg=leg, store=store)
+        == ""
+    )
+    # Plant two orphan reads/ blobs beside the live one.
+    proved_ref = _proved.FAMILY.series(_proved.MAIN, leg).ref
+    assert (
+        git.put(
+            store,
+            proved_ref,
+            {
+                "reads/dead0001.json": '{"files":{}}',
+                "reads/dead0002.json": '{"files":{}}',
+            },
+            message="plant orphans",
+        )
+        == ""
+    )
+
+    # Plant current + fresh kept + expired kept + malformed kept parts on proved-parts.
+    now = datetime(2026, 12, 5, 16, 0, tzinfo=UTC)
+    expired_stamp = (now - timedelta(days=2)).strftime("%Y%m%dT%H%M%SZ")
+    fresh_stamp = (now - timedelta(hours=2)).strftime("%Y%m%dT%H%M%SZ")
+    parts_ref = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    assert (
+        git.put(
+            store,
+            parts_ref,
+            {
+                "blobs/facts/f1.json": "{}",
+                "packages-pkg.json": json.dumps({"closure": "cur"}),
+                f"{fresh_stamp}.c1.packages-pkg.json": json.dumps({"closure": "c1"}),
+                f"{expired_stamp}.c0.packages-pkg.json": json.dumps({"closure": "c0"}),
+                "badstamp.c0.packages-pkg.json": json.dumps({"closure": "bad"}),
+                "too.many.dots.packages-pkg.json": "{}",
+            },
+            message="seed parts",
+        )
+        == ""
+    )
+
+    # Dry-run reports what would go without modifying refs.
+    dry_lines = _proved.sweep_proved_store(work, dry_run=True, now=now, store=store)
+    assert any("would drop 2 unreferenced read-set blob(s)" in ln for ln in dry_lines)
+    assert any("would drop 3 expired kept part(s)" in ln for ln in dry_lines)
+
+    # Live sweep prunes orphans and expired kept parts while preserving live rows/blobs.
+    lines = _proved.sweep_proved_store(work, dry_run=False, now=now, store=store)
+    assert any("dropped 2 unreferenced read-set blob(s)" in ln for ln in lines)
+    assert any("dropped 3 expired kept part(s)" in ln for ln in lines)
+
+    after_proved = git.read(store, proved_ref)
+    assert after_proved.files is not None
+    assert _proved.read_set_blob_name(live_digest) in after_proved.files
+    assert "reads/dead0001.json" not in after_proved.files
+    assert "reads/dead0002.json" not in after_proved.files
+
+    after_parts = git.read(store, parts_ref)
+    assert after_parts.files is not None
+    assert set(after_parts.files) == {
+        "blobs/facts/f1.json",
+        "packages-pkg.json",
+        f"{fresh_stamp}.c1.packages-pkg.json",
+    }
+
+    # Second sweep finds nothing to do.
+    assert _proved.sweep_proved_store(work, dry_run=False, now=now, store=store) == []
