@@ -572,6 +572,10 @@ class Observation:
 #: each shard until `ci.fold` proves every shard of the platform succeeded.
 PROVED_SHARDED_FILE = "proved-sharded.json"
 
+#: Per-run spool file carrying selection measure rows from read-only check legs
+#: until `ci.fold` flushes them to `MEASURES` in one batch.
+MEASURES_SPOOL_FILE = "measures-spooled.json"
+
 
 def unit_id(step: str, target: str) -> str:
     """Canonical unit identifier for *step* over *target*."""
@@ -2283,6 +2287,31 @@ def shadow_select_items(
     )
 
 
+def spool_selection_measure(
+    root: Path, row_file: str, payload: Mapping[str, Any]
+) -> None:
+    """Merge *row_file* into ``LEG_SPOOL / MEASURES_SPOOL_FILE`` for gate flush.
+
+    Keeps ``check`` legs read-only by carrying selection measures in the
+    ephemeral leg artifact so the ``gate`` job flushes all legs in one batch.
+    """
+    from livery.workshop._metrics import LEG_SPOOL, leave_leg_file
+
+    spool_path = root / LEG_SPOOL / MEASURES_SPOOL_FILE
+    rows: dict[str, dict[str, Any]] = {}
+    if spool_path.is_file():
+        try:
+            existing = json.loads(spool_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+        if isinstance(existing, dict) and isinstance(existing.get("rows"), dict):
+            for name, raw in existing["rows"].items():
+                if isinstance(name, str) and isinstance(raw, dict):
+                    rows[name] = dict(raw)
+    rows[row_file] = dict(payload)
+    leave_leg_file(root, MEASURES_SPOOL_FILE, {"rows": rows})
+
+
 def record_selection_measure(
     root: Path,
     *,
@@ -2293,8 +2322,13 @@ def record_selection_measure(
     trigger: str = "",
     store: git.StateStore | None = None,
 ) -> str:
-    """Record one ``selected`` share measure row in `MEASURES` for a CI leg."""
-    from livery.workshop._ci_context import state_store
+    """Record one ``selected`` share measure row in `MEASURES` for a CI leg.
+
+    Inside CI gate/merge ``check`` legs (without an explicit *store*), spools
+    the row into the leg bundle so ``check`` stays read-only and ``gate``
+    flushes every leg's rows in one batched push.
+    """
+    from livery.workshop._ci_context import POINT_VARIABLE, state_store
 
     if run.is_fork_pr:
         return ""
@@ -2345,6 +2379,10 @@ def record_selection_measure(
         "trigger": trigger,
         "when": datetime.now(UTC).isoformat(),
     }
+    point = trigger or os.environ.get(POINT_VARIABLE, "gate")
+    if store is None and point in ("gate", "merge"):
+        spool_selection_measure(root, row_file, payload)
+        return ""
     target_store = state_store(root) if store is None else store
     return MEASURES.put(
         target_store,

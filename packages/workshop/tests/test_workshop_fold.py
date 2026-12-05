@@ -1052,3 +1052,138 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
         in capsys.readouterr().out
     )
     assert _refs(work) == {_leg_ref(WINDOWS)}
+
+
+def test_selection_measures_spool_in_check_and_flush_in_gate(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Read-only check legs spool selection measures and gate flushes them once."""
+    from livery.workshop import _proved
+    from livery.workshop._ci_context import POINT_VARIABLE, RunContext
+
+    real_origin = git.remote_url(work, "origin")
+    # Break origin during check to prove record_selection_measure does not push.
+    git.set_remote_url(work, "origin", str(tmp_path / "gone.git"))
+    monkeypatch.setenv(POINT_VARIABLE, "gate")
+
+    selection = _proved.ItemSelection(
+        selected=("tests/test_a.py",),
+        skipped=("tests/test_b.py",),
+        reasons={"tests/test_a.py": "changed"},
+        fingerprints={"tests/test_b.py": "b" * 64},
+    )
+    run_s1 = RunContext(
+        "github", RUN.run_id, "pull_request", "refs/pull/9/merge", "d" * 40, leg=WIN1
+    )
+    run_s2 = RunContext(
+        "github", RUN.run_id, "pull_request", "refs/pull/9/merge", "d" * 40, leg=WIN2
+    )
+    # Corrupt pre-existing spool is tolerated and overwritten cleanly.
+    spool_path = work / _metrics.LEG_SPOOL / _proved.MEASURES_SPOOL_FILE
+    spool_path.parent.mkdir(parents=True, exist_ok=True)
+    spool_path.write_text("{corrupt", encoding="utf-8")
+
+    assert (
+        _proved.record_selection_measure(
+            work,
+            run=run_s1,
+            selection=selection,
+            durations={"tests/test_a.py": 2.0, "tests/test_b.py": 1.0},
+            step="test.pytest",
+        )
+        == ""
+    )
+    spooled_1 = json.loads(spool_path.read_text("utf-8"))
+    # Merge a second row into the same leg spool.
+    _proved.spool_selection_measure(
+        work,
+        f"{RUN.run_id}-extra.json",
+        {**next(iter(spooled_1["rows"].values())), "step": "test.extra"},
+    )
+    spooled_1 = json.loads(spool_path.read_text("utf-8"))
+    assert len(spooled_1["rows"]) == 2
+    spool_path.unlink()
+
+    assert (
+        _proved.record_selection_measure(
+            work,
+            run=run_s2,
+            selection=selection,
+            durations={"tests/test_a.py": 3.0, "tests/test_b.py": 1.0},
+            step="test.pytest",
+        )
+        == ""
+    )
+    spooled_2 = json.loads(spool_path.read_text("utf-8"))
+    assert len(spooled_2["rows"]) == 1
+
+    # Restore origin and run fold_run in gate: all spooled rows flush in one batch.
+    git.set_remote_url(work, "origin", real_origin)
+    _put(
+        work,
+        WIN1,
+        _row(WIN1, marker=_marker("1of2", FILES[:1])),
+        **{
+            "coverage.json": _coverage(WIN1, {"packages/a": ["a1"]}),
+            _proved.MEASURES_SPOOL_FILE: spooled_1,
+        },
+    )
+    _put(
+        work,
+        WIN2,
+        _row(WIN2, marker=_marker("2of2", FILES[1:])),
+        **{
+            "coverage.json": _coverage(WIN2, {"packages/a": ["a2"]}),
+            _proved.MEASURES_SPOOL_FILE: spooled_2,
+        },
+    )
+    _fold.fold_run(work, RUN, folders=FOLDERS)
+    out = capsys.readouterr().out
+    assert "fold: flushed 3 selection measure(s)" in out
+    rows, why = _proved.read_measures(work, store=state_store(work))
+    assert why == "" and len(rows) == 3
+
+    # Fork PR skips flushing spooled measures; unreachable origin prints failure.
+    fork_run = RunContext(
+        "github",
+        RUN.run_id,
+        "pull_request",
+        "refs/pull/9/merge",
+        "d" * 40,
+        is_fork_pr=True,
+    )
+    _clear(work)
+    _put(
+        work,
+        UBUNTU,
+        _row(UBUNTU, sums={"a": (10.0, 1)}),
+        **{_proved.MEASURES_SPOOL_FILE: spooled_2},
+    )
+    _fold.fold_run(work, fork_run, folders=FOLDERS)
+    assert "flushed" not in capsys.readouterr().out
+
+    git.set_remote_url(work, "origin", str(tmp_path / "gone.git"))
+    _fold.fold_run(work, RUN, folders=FOLDERS)
+    assert "measures flush failed" in capsys.readouterr().out
+
+    # Nightly (writes=True) writes directly to MEASURES without spooling.
+    git.set_remote_url(work, "origin", real_origin)
+    run_nightly = RunContext(
+        "github", "999", "schedule", "refs/heads/main", "d" * 40, leg="suite"
+    )
+    assert (
+        _proved.record_selection_measure(
+            work,
+            run=run_nightly,
+            selection=selection,
+            durations={"tests/test_a.py": 1.0},
+            step="test.pytest",
+            trigger="nightly",
+        )
+        == ""
+    )
+    rows_after, why = _proved.read_measures(work, store=state_store(work))
+    assert why == "" and any(r["run"] == "999" for r in rows_after)

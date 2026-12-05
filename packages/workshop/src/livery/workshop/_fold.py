@@ -110,6 +110,7 @@ class _Ref:
     why: str
     skipped: tuple[str, ...]
     deferred_proved: Mapping[str, Any] | None = None
+    deferred_measures: Mapping[str, Any] | None = None
 
     @property
     def shard(self) -> Shard:
@@ -159,11 +160,12 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
     rows, skipped, error = read_all_leg_files(leg_dir)
     if error:
         fail(f"{error}; the fold proves nothing from a malformed leg artifact")
-    from livery.workshop._proved import PROVED_SHARDED_FILE
+    from livery.workshop._proved import MEASURES_SPOOL_FILE, PROVED_SHARDED_FILE
 
     ref_name = f"{RUN_LEGS}/{slug}"
     row = rows.pop(ROW_FILE, None)
     deferred_proved = rows.pop(PROVED_SHARDED_FILE, None)
+    deferred_measures = rows.pop(MEASURES_SPOOL_FILE, None)
     label = slug
     marker: ShardMarker | None = None
     why = ""
@@ -185,6 +187,9 @@ def _read_leg(slug: str, leg_dir: Path) -> _Ref:
         skipped,
         deferred_proved=deferred_proved
         if isinstance(deferred_proved, Mapping)
+        else None,
+        deferred_measures=deferred_measures
+        if isinstance(deferred_measures, Mapping)
         else None,
     )
 
@@ -285,6 +290,7 @@ def fold_run(
         except QueryError as error:
             fail(str(error))
     folded = 0
+    flushed_refs: list[_Ref] = []
     for key in sorted(set(groups) | set(names)):
         platform = names.get(key, key)
         held = groups.get(key, [])
@@ -293,21 +299,61 @@ def fold_run(
         if not shards and not wanted and not any(ref.folded for ref in held):
             # Flush proved observations spooled by unsharded check legs.
             _flush_deferred_proved(root, store, held, run=run)
+            flushed_refs.extend(held)
             continue
         folded += 1
-        _fold_platform(
-            root,
-            store,
-            run,
-            platform,
-            shards,
-            held,
-            wanted,
-            folders,
-            planned_count=planned_counts.get(platform),
+        flushed_refs.extend(
+            _fold_platform(
+                root,
+                store,
+                run,
+                platform,
+                shards,
+                held,
+                wanted,
+                folders,
+                planned_count=planned_counts.get(platform),
+            )
         )
+    _flush_deferred_measures(root, store, flushed_refs, run=run)
     if not folded:
         print("  fold: no check leg ran as shards; nothing to fold")
+
+
+def _flush_deferred_measures(
+    root: Path,
+    store: git.StateStore,
+    chosen: Sequence[_Ref],
+    *,
+    run: RunContext | None = None,
+) -> None:
+    """Publish spooled selection measure rows in one batched MEASURES.put."""
+    from livery.workshop import _proved
+
+    if run is not None and run.is_fork_pr:
+        return
+    merged: dict[str, dict[str, Any]] = {}
+    for ref in chosen:
+        payload = ref.deferred_measures
+        if not payload:
+            continue
+        raw_rows = payload.get("rows")
+        if not isinstance(raw_rows, Mapping):
+            continue
+        for name, row in raw_rows.items():
+            if isinstance(name, str) and isinstance(row, Mapping):
+                merged[name] = dict(row)
+    if not merged:
+        return
+    why = _proved.MEASURES.put(
+        store,
+        merged,
+        message=f"measures: flushed {len(merged)} row(s)",
+    )
+    if why:
+        print(f"  fold: measures flush failed ({why})")
+    else:
+        print(f"  fold: flushed {len(merged)} selection measure(s)")
 
 
 def _flush_deferred_proved(
@@ -399,14 +445,15 @@ def _fold_platform(
     folders: Mapping[str, Folder],
     *,
     planned_count: int | None = None,
-) -> None:
+) -> list[_Ref]:
     """Prove *platform*'s *shards* are one leg's work, put the folded ref, drop theirs.
 
     *held* is every ref of the platform, *wanted* the shard labels the
     matrix produces for it. A folded ref already there with no shard
     ref beside it is the fold's earlier work, said so and left; one
     with shard refs beside it whose rows the fold stamped is a drop
-    that failed, and the leftovers go.
+    that failed, and the leftovers go. Returns the chosen refs folded so
+    the caller can flush their spooled measures together.
     """
     whole = [ref for ref in held if not ref.sharded]
     already = [ref for ref in whole if ref.folded]
@@ -422,7 +469,7 @@ def _fold_platform(
             f"  fold: {platform}: planned as 1 shard; dropped {len(shards)} stale"
             " shard artifact(s) from an earlier attempt"
         )
-        return
+        return list(stray)
     if stray and (shards or wanted):
         fail(
             f"{platform}: {', '.join(ref.ref for ref in stray)} carries no shard"
@@ -432,7 +479,7 @@ def _fold_platform(
     if already and not shards:
         count = _recorded_count(already[0])
         print(f"  fold: {platform}: already folded, {count} shard(s)")
-        return
+        return []
     if not shards:
         fail(
             f"{platform}: the matrix splits it into {len(wanted)} shards"
@@ -446,7 +493,7 @@ def _fold_platform(
             f"  fold: {platform}: already folded, {_recorded_count(already[0])}"
             f" shard(s); {len(shards)} artifact(s) left behind dropped"
         )
-        return
+        return []
     # A rerun via `fm ci.legs` can change the shard count between attempts
     # (for example 3 -> 2). Drop shard dirs belonging to an older plan count
     # instead of folding two attempts together.
@@ -481,6 +528,7 @@ def _fold_platform(
             f"  fold: {platform}: no shard partitioned items ({unpartitioned});"
             " folded without a partition"
         )
+    return list(chosen)
 
 
 def _recorded_count(folded: _Ref) -> int:
