@@ -481,6 +481,27 @@ def test_sparse_recent_rows_look_back_per_item_across_the_window(work: Path) -> 
     )
 
 
+def test_read_durations_caps_lookback_below_retention_window(work: Path) -> None:
+    # A row beyond LOOKBACK is never read, so concurrent runs trimming the tail
+    # of WINDOW cannot change the rows list seen between two shards or a top-up.
+    total = _shard.LOOKBACK + 3
+    rows = {
+        f"r{index:02d}.json": (
+            _stamp(total - index + 1),
+            {"old.py": 50.0} if index == 0 else {"a.py": float(index)},
+        )
+        for index in range(total)
+    }
+    _rows(work, LEG, rows)
+    per_file, _head, read, why = _shard.read_durations(
+        work, LEG, before=datetime.now(UTC) + timedelta(hours=1)
+    )
+    assert why == ""
+    assert "old.py" not in per_file
+    assert "r00.json" not in read
+    assert len(read) <= _shard.LOOKBACK
+
+
 def test_the_head_is_the_median_over_the_rows_read_and_absent_reads_as_zero(
     work: Path,
 ) -> None:

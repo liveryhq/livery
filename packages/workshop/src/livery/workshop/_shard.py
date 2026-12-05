@@ -47,8 +47,16 @@ from livery.workshop._ci_context import state_store
 #: the next.
 SCHEMA = 1
 
-#: How many rows a platform leg's durations series keeps.
+#: How many rows a platform leg's durations series keeps. Kept well above
+#: `LOOKBACK` so concurrent runs writing new rows never evict a row that
+#: an in-flight run's shards are reading under their checkout bound.
 WINDOW = 30
+
+#: How many newest rows before the checkout bound `read_durations` scans
+#: when collecting up to `NEWEST` observations per item. Staying well below
+#: `WINDOW` guarantees every shard and top-up step in a run reads the exact
+#: same rows list even when other runs append to the series mid-flight.
+LOOKBACK = 15
 
 #: How many of the newest rows before the bound a read takes the
 #: median over.
@@ -293,6 +301,8 @@ def read_durations(
         if when is None or when >= bound:
             continue
         eligible.append(row)
+        if len(eligible) >= LOOKBACK:
+            break
     seen: dict[str, list[float]] = defaultdict(list)
     used: list[str] = []
     head_rows = eligible[:NEWEST]
