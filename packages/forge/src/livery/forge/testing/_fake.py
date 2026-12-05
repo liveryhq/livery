@@ -73,6 +73,7 @@ _ALL_CAPABILITIES: tuple[Capability, ...] = (
     "ci_secrets",
     "schedule_events",
     "min_approvals",
+    "dismiss_stale_reviews",
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
@@ -721,6 +722,13 @@ class _FakeRepository:
                 "this forge cannot require approving reviews"
                 " (capability: min_approvals)"
             )
+        if config.dismiss_stale_reviews is not None and not self._fake.supports(
+            "dismiss_stale_reviews"
+        ):
+            raise Unsupported(
+                "this forge cannot dismiss stale approving reviews"
+                " (capability: dismiss_stale_reviews)"
+            )
 
         state = self._fake._require_repo(self._owner, self._name)
         if config.required_contexts is not None and not self._fake.supports(
@@ -745,8 +753,10 @@ class _FakeRepository:
             state.allow_auto_merge = config.allow_auto_merge
         if config.require_pipeline_success is not None:
             state.require_pipeline_success = config.require_pipeline_success
-        if config.min_approvals is not None or (
-            config.require_codeowner_review is not None
+        if (
+            config.min_approvals is not None
+            or config.require_codeowner_review is not None
+            or config.dismiss_stale_reviews is not None
         ):
             branch = state.default_branch
             current = state.protections.get(branch, Protection())
@@ -760,6 +770,11 @@ class _FakeRepository:
                     config.require_codeowner_review
                     if config.require_codeowner_review is not None
                     else current.require_codeowner_review
+                ),
+                dismiss_stale_reviews=(
+                    config.dismiss_stale_reviews
+                    if config.dismiss_stale_reviews is not None
+                    else current.dismiss_stale_reviews
                 ),
                 block_on_outdated=current.block_on_outdated,
                 block_on_rejected=current.block_on_rejected,
@@ -776,6 +791,9 @@ class _FakeRepository:
                 required_approvals=existing.required_approvals if existing else 0,
                 require_codeowner_review=(
                     existing.require_codeowner_review if existing else None
+                ),
+                dismiss_stale_reviews=(
+                    existing.dismiss_stale_reviews if existing else False
                 ),
                 block_on_outdated=existing.block_on_outdated if existing else False,
                 block_on_rejected=existing.block_on_rejected if existing else False,

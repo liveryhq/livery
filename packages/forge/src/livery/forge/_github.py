@@ -263,6 +263,7 @@ class GithubForge:
             "required_contexts",
             "schedule_events",
             "min_approvals",
+            "dismiss_stale_reviews",
             "pages_config",
             "job_annotations",
         )
@@ -522,6 +523,7 @@ class _GithubRepository:
             config.required_contexts is not None
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
+            or config.dismiss_stale_reviews is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -602,12 +604,24 @@ class _GithubRepository:
             if current
             else False
         )
-        reviews = None
-        if approvals or codeowner:
+        dismiss = (
+            config.dismiss_stale_reviews
+            if config.dismiss_stale_reviews is not None
+            else (current.dismiss_stale_reviews if current else False)
+        )
+        reviews: dict[str, Any] | None = None
+        if (
+            approvals
+            or codeowner
+            or dismiss
+            or config.dismiss_stale_reviews is not None
+        ):
             reviews = {
                 "required_approving_review_count": approvals,
                 "require_code_owner_reviews": codeowner,
             }
+            if config.dismiss_stale_reviews is not None or dismiss:
+                reviews["dismiss_stale_reviews"] = dismiss
         # restrictions and the review settings this protocol does not
         # model are cleared by the whole-rule PUT; strict is modelled
         # (block_on_outdated) and preserved like the rest.
@@ -691,6 +705,7 @@ class _GithubRepository:
             require_codeowner_review=(
                 bool(reviews.get("require_code_owner_reviews")) if reviews else None
             ),
+            dismiss_stale_reviews=bool(reviews.get("dismiss_stale_reviews")),
             block_on_outdated=bool(checks.get("strict")),
             block_on_rejected=bool(reviews),
             required_contexts=tuple(str(c) for c in (checks.get("contexts") or [])),

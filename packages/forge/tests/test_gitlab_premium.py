@@ -65,11 +65,13 @@ def test_an_unlicensed_instance_answers_no_and_the_answer_is_cached() -> None:
     forge = _forge(*_probe(licensed=False))
     assert forge.supports("min_approvals") is False
     assert forge.supports("min_approvals") is False
+    assert forge.supports("dismiss_stale_reviews") is False
 
 
 def test_a_licensed_instance_answers_yes() -> None:
     forge = _forge(*_probe(licensed=True))
     assert forge.supports("min_approvals") is True
+    assert forge.supports("dismiss_stale_reviews") is True
 
 
 def test_configure_on_an_unlicensed_instance_declines_before_acting() -> None:
@@ -79,6 +81,9 @@ def test_configure_on_an_unlicensed_instance_declines_before_acting() -> None:
         repo.configure(RepoConfig(min_approvals=1))
     assert "licence" in str(caught.value)
     assert "min_approvals" in str(caught.value)
+    with pytest.raises(Unsupported) as caught_dismiss:
+        repo.configure(RepoConfig(dismiss_stale_reviews=True))
+    assert "dismiss_stale_reviews" in str(caught_dismiss.value)
     # The cassette held only the probe: nothing else went on the wire.
 
 
@@ -186,11 +191,47 @@ def test_protection_reads_the_highest_rule_count() -> None:
                 {"id": 2, "rule_type": "regular", "approvals_required": 1},
             ],
         ),
+        _exchange(
+            "GET",
+            f"{BASE}{PROJECT}/approvals",
+            200,
+            {"reset_approvals_on_push": True},
+        ),
     )
     protection = forge.repository("acme", "ws").protection("main")
     assert protection is not None
     assert protection.required_approvals == 2
     assert protection.require_codeowner_review is True
+    assert protection.dismiss_stale_reviews is True
+
+
+def test_configure_sets_reset_approvals_on_push_idempotently() -> None:
+    forge = _forge(
+        *_probe(licensed=True),
+        _exchange(
+            "GET",
+            f"{BASE}{PROJECT}/approvals",
+            200,
+            {"reset_approvals_on_push": False},
+        ),
+        _exchange(
+            "POST",
+            f"{BASE}{PROJECT}/approvals",
+            200,
+            {"reset_approvals_on_push": True},
+            request_body=json.dumps({"reset_approvals_on_push": True}),
+        ),
+        # Second call probes and writes nothing when already True.
+        _exchange(
+            "GET",
+            f"{BASE}{PROJECT}/approvals",
+            200,
+            {"reset_approvals_on_push": True},
+        ),
+    )
+    repo = forge.repository("acme", "ws")
+    repo.configure(RepoConfig(dismiss_stale_reviews=True))
+    repo.configure(RepoConfig(dismiss_stale_reviews=True))
 
 
 def test_protection_on_an_unlicensed_instance_reads_inert() -> None:

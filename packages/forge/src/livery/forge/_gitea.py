@@ -268,6 +268,7 @@ class GiteaForge:
             "force_cancel",
             "required_contexts",
             "min_approvals",
+            "dismiss_stale_reviews",
             "ci_secrets",
             "schedule_events",
         )
@@ -505,6 +506,7 @@ class _GiteaRepository:
             config.required_contexts is not None
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
+            or config.dismiss_stale_reviews is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -558,6 +560,8 @@ class _GiteaRepository:
             payload["block_on_official_review_requests"] = (
                 config.require_codeowner_review
             )
+        if config.dismiss_stale_reviews is not None:
+            payload["dismiss_stale_approvals"] = config.dismiss_stale_reviews
         existing = self._client.request(
             f"{self._base}/branch_protections/{quote(branch)}", none_on=(404,)
         )
@@ -626,6 +630,7 @@ class _GiteaRepository:
             require_codeowner_review=bool(
                 data.get("block_on_official_review_requests")
             ),
+            dismiss_stale_reviews=bool(data.get("dismiss_stale_approvals")),
             block_on_outdated=bool(data.get("block_on_outdated_branch")),
             block_on_rejected=bool(data.get("block_on_rejected_reviews")),
             required_contexts=tuple(
