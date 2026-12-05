@@ -13,7 +13,7 @@ here too, for the extension whose tables render the reference.
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -59,10 +59,20 @@ The function that writes an extension's tables for the config a
 to say there.
 """
 
+PageDigester = Callable[["Package", str], str]
+"""Return a content digest for external sources *text* reads, or ``""``."""
+
+DigesterFactory = Callable[[Path, Sequence["Package"]], PageDigester]
+"""An answer to the ``docs.page-digests`` query."""
+
 #: The query asking the installed extensions for their tables in the
 #: site's config: each answers with a `Writer`, and the answers keep
 #: composition order.
 CONFIG: Query[tuple[tuple[str, Writer], ...]] = Query("docs.config")
+
+#: The query asking installed extensions for per-page external source
+#: digests used to stamp mounted pages for incremental site builds.
+PAGE_DIGESTS: Query[tuple[DigesterFactory, ...]] = Query("docs.page-digests")
 
 #: The query deciding whether private members are documented: ``public``
 #: keeps the reference's default filter, ``all`` documents every
@@ -97,6 +107,27 @@ def writers(
             )
         found.append((extension, cast("Writer", value)))
     return tuple(found)
+
+
+def digesters(
+    answers: Mapping[str, Any], lookup: object
+) -> tuple[DigesterFactory, ...]:
+    """``docs.page-digests``'s rule: each answering extension's factory, in order."""
+    del lookup
+    found: list[DigesterFactory] = []
+    for extension, value in answers.items():
+        if not callable(value):
+            raise ValueError(
+                f"{extension} answers {value!r}, and an answer is a digester factory"
+            )
+        found.append(cast("DigesterFactory", value))
+    return tuple(found)
+
+
+def page_digesters(root: Path, packages: Sequence[Package]) -> tuple[PageDigester, ...]:
+    """Active per-page external source digesters for the workspace at *root*."""
+    factories = answer(root, PAGE_DIGESTS)
+    return tuple(factory(root, packages) for factory in factories)
 
 
 def written_tables(text: str) -> list[str]:

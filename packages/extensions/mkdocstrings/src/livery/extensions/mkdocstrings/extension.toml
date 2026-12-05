@@ -58,6 +58,7 @@ extensions = ["python"]
 # options, with the docs.members answer applied.
 [queries]
 "docs.config" = "livery.extensions.mkdocstrings._config:writer"
+"docs.page-digests" = "livery.extensions.mkdocstrings._digests:digester"
 
 # mkdocstrings-python, the python handler: the site's builder imports
 # it from the workspace's environment to render the reference, and it

@@ -789,6 +789,7 @@ class _Reader:
             if "installs" in entry
             else None,
             conan_cache=bool(entry.get("conan-cache", False)),
+            cache_dir=str(entry.get("cache-dir", "")),
             deploy=self.reference(entry["deploy"], (*where, "deploy"))
             if "deploy" in entry
             else None,

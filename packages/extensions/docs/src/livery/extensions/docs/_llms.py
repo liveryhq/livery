@@ -27,6 +27,10 @@ from livery.extensions.docs._contract import docs_table, project_name
 from livery.extensions.docs._site import zensical_config
 from livery.workshop import discover_packages
 
+#: Cache stamp comment written into mounted pages by ``_site`` and stripped
+#: here so agent files carry only authored prose.
+_DIGEST_STAMP = re.compile(r"\n?<!-- livery-docs-digest: [0-9a-f]+ -->\n?")
+
 #: Site-tree prefixes whose pages never enter ``llms-full.txt``:
 #: machine territory whose content is history or reference the
 #: authored pages already link.
@@ -183,7 +187,8 @@ def llms_files(root: Path) -> tuple[str, str]:
         source = root / "docs" / page
         if not source.is_file():
             continue
-        resolved = resolve_snippets(source.read_text(encoding="utf-8").rstrip(), root)
+        raw = _DIGEST_STAMP.sub("", source.read_text(encoding="utf-8")).rstrip()
+        resolved = resolve_snippets(raw, root)
         url = page_url(site, page)
         summary = first_sentence(resolved, site, page)
         index.append(

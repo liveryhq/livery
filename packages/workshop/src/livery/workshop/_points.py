@@ -133,6 +133,9 @@ class Job:
             what they are for.
         conan_cache: Whether the job builds native packages, so the
             lane restores and saves conan's home around it.
+        cache_dir: Workspace-relative directory restored before the job
+            enters and saved after, keyed on the job name, runner,
+            ``uv.lock`` and commit; ``""`` for none.
         deploy: The function naming the seam the job publishes a site
             through after the call, given the workspace's root; None
             for a job that publishes none. A ``pages`` seam is the
@@ -180,6 +183,7 @@ class Job:
     publishes_index: bool = False
     installs: Callable[[Path], Sequence[str]] | None = None
     conan_cache: bool = False
+    cache_dir: str = ""
     deploy: Callable[[Path], str] | None = None
     publishes: str = ""
     paths: tuple[str, ...] = ()

@@ -910,6 +910,25 @@ def test_a_job_naming_labels_fans_out_over_the_runners_its_function_names(
     assert wheels.job.conan_cache is True
 
 
+def test_a_job_naming_cache_dir_renders_a_github_cache_step(
+    package: Path,
+) -> None:
+    from livery.workshop._ci_generate import _job_cache_step
+
+    found = _declare(
+        package,
+        '[ci.jobs.gate.docs]\nentries = ["acme.docs"]\n'
+        'cache-dir = ".workshop/.cache/zensical"\n',
+    )
+    (docs,) = found.additions.jobs
+    assert docs.job.cache_dir == ".workshop/.cache/zensical"
+    step = _job_cache_step(docs.job)
+    assert "path: .workshop/.cache/zensical\n" in step
+    assert (
+        "docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}-" in step
+    )
+
+
 def test_a_reference_imports_when_it_runs(package: Path) -> None:
     found = _declare(package, STEP)
     (record,) = found.additions.steps

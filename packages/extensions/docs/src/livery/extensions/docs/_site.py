@@ -34,16 +34,19 @@ deploy artifact.
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import re
 import shutil
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable, Sequence
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import livery.toolroom.tools as tools
 from livery import git
-from livery.extensions.docs._config import Scope, joined
+from livery.extensions.docs._config import PageDigester, Scope, joined, page_digesters
 from livery.extensions.docs._contract import (
     docs_table,
     generator_outputs,
@@ -1058,6 +1061,87 @@ def generate_release_pages(root: Path) -> list[str]:
 #: package, so an unchanged section is not copied again.
 BUILD_DIR = ".workshop/.cache/docs"
 
+#: Zensical's incremental build cache, stored under ``.workshop/.cache``
+#: between builds so the workspace root stays clean and CI can cache it.
+ZENSICAL_CACHE_DIR = ".workshop/.cache/zensical"
+
+#: Inline snippet directives whose rendered output reads external files.
+_SNIPPET_DIRECTIVE = re.compile(r"""(?m)^\s*--8<--\s+["']([^"']+)["']""")
+
+
+def _snippet_files(root: Path, text: str) -> list[Path]:
+    """Existing workspace files referenced by ``--8<--`` directives in *text*."""
+    found: list[Path] = []
+    for raw in _SNIPPET_DIRECTIVE.findall(text):
+        rel = raw.split(":", 1)[0]
+        candidate = root / rel
+        if candidate.is_file():
+            found.append(candidate)
+    return sorted(set(found))
+
+
+def _page_dependency_digest(
+    root: Path,
+    package: Package,
+    text: str,
+    active_digesters: Sequence[PageDigester],
+) -> str | None:
+    """Digest of external sources/snippets a mounted markdown page reads, or None."""
+    parts = [
+        value for digester in active_digesters if (value := digester(package, text))
+    ]
+    snippets = _snippet_files(root, text)
+    if not parts and not snippets:
+        return None
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(b"ext\0" + part.encode() + b"\n")
+    for path in snippets:
+        digest.update(b"snip\0" + path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\n")
+    return digest.hexdigest()[:24]
+
+
+def _stamp_mounted_pages(
+    root: Path,
+    package: Package,
+    target: Path,
+    active_digesters: Sequence[PageDigester],
+) -> None:
+    """Append content-addressed dependency stamps to mounted pages with directives."""
+    for page in sorted(target.rglob("*.md")):
+        text = page.read_text(encoding="utf-8")
+        stamp = _page_dependency_digest(root, package, text, active_digesters)
+        if stamp is not None:
+            page.write_text(
+                text.rstrip("\n") + f"\n\n<!-- livery-docs-digest: {stamp} -->\n",
+                encoding="utf-8",
+            )
+
+
+def _package_mount_digest(
+    root: Path,
+    package: Package,
+    docs: Path,
+    active_digesters: Sequence[PageDigester],
+) -> str:
+    """Section digest augmented with external source and snippet digests."""
+    base = section_digest(docs)
+    page_stamps: list[tuple[str, str]] = []
+    for page in sorted(docs.rglob("*.md")):
+        text = page.read_text(encoding="utf-8")
+        stamp = _page_dependency_digest(root, package, text, active_digesters)
+        if stamp is not None:
+            page_stamps.append((page.relative_to(docs).as_posix(), stamp))
+    if not page_stamps:
+        return base
+    digest = hashlib.sha256()
+    digest.update(base.encode() + b"\n")
+    for rel, stamp in page_stamps:
+        digest.update(rel.encode() + b"\0" + stamp.encode() + b"\n")
+    return digest.hexdigest()
+
 
 #: The coverage report tree a package's generated docs carry: coverage.py
 #: stamps its creation time into every page, so the tree never digests
@@ -1106,12 +1190,14 @@ def mount_package_docs(root: Path, *, full: bool = False) -> list[str]:
     if full:
         shutil.rmtree(base, ignore_errors=True)
     base.mkdir(parents=True, exist_ok=True)
-    present = {package.member for package in discover_packages(root)}
+    packages = discover_packages(root)
+    present = {package.member for package in packages}
     for stale in _stale_mounts(base, present):
         shutil.rmtree(base / stale, ignore_errors=True)
         (stamps / f"{stale}.digest").unlink(missing_ok=True)
+    active_digesters = page_digesters(root, packages)
     mounted: list[str] = []
-    for package in discover_packages(root):
+    for package in packages:
         docs = package.directory / "docs"
         name = package.member
         target = base / name
@@ -1120,7 +1206,7 @@ def mount_package_docs(root: Path, *, full: bool = False) -> list[str]:
             shutil.rmtree(target, ignore_errors=True)
             stamp.unlink(missing_ok=True)
             continue
-        digest = section_digest(docs)
+        digest = _package_mount_digest(root, package, docs, active_digesters)
         if (
             not full
             and target.is_dir()
@@ -1144,6 +1230,7 @@ def mount_package_docs(root: Path, *, full: bool = False) -> list[str]:
         )
         _merge_generated(docs / GENERATED_DIR, target, package.path)
         _strip_generated_links(target)
+        _stamp_mounted_pages(root, package, target, active_digesters)
         # A member in a group directory keeps its stamp in the group's.
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text(digest, encoding="utf-8")
@@ -1591,6 +1678,105 @@ def _generate_all(root: Path, *, full: bool = False) -> None:
     print(f"  assembled {write_site_config(root).name}")
 
 
+def _file_content_hash(path: Path) -> int:
+    """Deterministic 63-bit integer digest of *path*'s bytes."""
+    raw = hashlib.sha256(path.read_bytes()).digest()[:8]
+    return int.from_bytes(raw, "big") & ((1 << 63) - 1)
+
+
+def _rehash_watched(
+    entries: Iterable[tuple[str, int]],
+    resolved_root: Path,
+    theme_dirs: Sequence[Path] = (),
+) -> list[tuple[str, int]]:
+    """Replace mtime-based watcher entries with path-stable content hashes."""
+    rehashed: list[tuple[str, int]] = []
+    for raw, _mtime in entries:
+        path = Path(raw).resolve()
+        label = raw
+        if path.is_relative_to(resolved_root):
+            label = path.relative_to(resolved_root).as_posix()
+        else:
+            for base in theme_dirs:
+                if path.is_relative_to(base):
+                    label = path.relative_to(base).as_posix()
+                    break
+        rehashed.append((label, _file_content_hash(path)))
+    return sorted(rehashed)
+
+
+@contextmanager
+def _zensical_cache_session(root: Path, *, full: bool) -> Generator[None]:
+    """Persist Zensical's ``.cache/`` under ``ZENSICAL_CACHE_DIR`` across builds.
+
+    Zensical hardcodes ``.cache/`` beside ``zensical.toml``; staging it
+    into ``.workshop/.cache/zensical/`` keeps the workspace root clean
+    while preserving incremental build state locally and across CI runs.
+    """
+    live = root / ".cache"
+    stored = root / ZENSICAL_CACHE_DIR
+    if full:
+        shutil.rmtree(stored, ignore_errors=True)
+        shutil.rmtree(live, ignore_errors=True)
+    elif stored.is_dir():
+        shutil.rmtree(live, ignore_errors=True)
+        stored.rename(live)
+    try:
+        yield
+    finally:
+        if live.is_dir():
+            shutil.rmtree(stored, ignore_errors=True)
+            stored.parent.mkdir(parents=True, exist_ok=True)
+            live.rename(stored)
+
+
+@contextmanager
+def _content_addressed_zensical_cache(root: Path) -> Generator[None]:
+    """Make Zensical's incremental cache key on content rather than mtimes.
+
+    Zensical hashes external source files and theme templates by
+    ``(abspath, mtime)``, which invalidates every page on a fresh CI
+    checkout and on any single-package source edit. Mounted pages carry
+    content-addressed per-package source and snippet stamps, so clearing
+    the global ``_list_sources`` watch and content-hashing the template,
+    snippet and watch entries keeps untouched packages cached.
+    """
+    try:
+        zc: Any = importlib.import_module("zensical.config")
+    except ImportError:
+        yield
+        return
+    resolved_root = root.resolve()
+    orig_sources = zc._list_sources
+    orig_templates = zc._list_templates
+    orig_snippets = zc._list_snippet_files
+    orig_watch = zc._list_watch_files
+
+    def _stable_templates(config: dict[str, Any]) -> list[tuple[str, int]]:
+        bases = [Path(d).resolve() for d in config.get("theme_dirs", ())]
+        return _rehash_watched(orig_templates(config), resolved_root, bases)
+
+    def _stable_snippets(
+        config: dict[str, Any], config_file: str
+    ) -> set[tuple[str, int]]:
+        return set(_rehash_watched(orig_snippets(config, config_file), resolved_root))
+
+    def _stable_watch(config: dict[str, Any], config_file: str) -> set[tuple[str, int]]:
+        return set(_rehash_watched(orig_watch(config, config_file), resolved_root))
+
+    zc._list_sources = lambda config, config_file: set()
+    zc._list_templates = _stable_templates
+    zc._list_snippet_files = _stable_snippets
+    zc._list_watch_files = _stable_watch
+    try:
+        yield
+    finally:
+        zc._list_sources = orig_sources
+        zc._list_templates = orig_templates
+        zc._list_snippet_files = orig_snippets
+        zc._list_watch_files = orig_watch
+
+
 @docs_group.task(name="build")
 def docs_build(
     package: Annotated[
@@ -1631,14 +1817,13 @@ def docs_build(
     from livery.workshop import ci_run
 
     print(source_summary(root))
-    try:
+    with (
+        _zensical_cache_session(root, full=full),
+        _content_addressed_zensical_cache(root),
+    ):
         result = tools.zensical.opts(cwd=root, nofail=True).build(
-            clean=True, strict=True
+            clean=full, strict=True
         )
-    finally:
-        # Zensical hardcodes `.cache/` beside zensical.toml and leaves it
-        # behind even on `--clean` builds; keep the workspace root clean.
-        shutil.rmtree(root / ".cache", ignore_errors=True)
     if result.code != 0:
         fail(f"zensical build exited {result.code}:\n{result.stdout}{result.stderr}")
     in_ci = ci_run() is not None
