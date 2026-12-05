@@ -244,13 +244,26 @@ def fold_run(
             be put; the shards' refs then stay for the next run.
     """
     store = state_store(root)
+    from livery.workshop._proved import head_tree_id
+    from livery.workshop._shard import read_shard_plan, read_verified_plan
+
+    if run.run_id:
+        verified, verified_why = read_verified_plan(root, run.run_id, store=store)
+        if not verified_why and verified is not None:
+            current_tree = head_tree_id(root)
+            if current_tree and verified.tree == current_tree:
+                print(
+                    f"  fold: tree {verified.tree[:12]} proved on run"
+                    f" {verified.run} ({verified.branch}); check skipped,"
+                    " nothing to fold"
+                )
+                return
     keys = RUNS.listed(store, run.run_id)
     if keys is None:
         fail(
             f"{RUNS.prefix}{run.run_id}/*: the remote could not be listed; the fold"
             " proves nothing from refs it cannot read"
         )
-    from livery.workshop._shard import read_shard_plan
 
     refs = [_read_ref(store, key) for key in keys]
     expected = expected_shards(root, run)

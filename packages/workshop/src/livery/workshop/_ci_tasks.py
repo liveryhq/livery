@@ -1300,29 +1300,71 @@ def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:
     return f"cancelled, superseded by run {found.run.id} {where}"
 
 
-def verdict_flow(repo: Repository, *, needs: tuple[str, ...], job: str) -> list[str]:
-    """The red jobs of this run among *needs*, and any other red job; empty is green.
+def _verified_skip(root: Path | None, run_id: str) -> bool:
+    """Whether *run_id*'s plan verified HEAD's tree and skipped check legs."""
+    if root is None or not run_id:
+        return False
+    from livery.git import remote_snapshot
+    from livery.workshop._proved import head_tree_id
+    from livery.workshop._shard import read_verified_plan
 
-    A needed job is matched by name or, for a matrix job, by its
-    display name's prefix (``check (ubuntu-latest, 3.14)`` answers to
-    ``check``). A needed job the forge does not list at all counts as
-    red: the verdict never passes on a job it could not see.
-    """
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return False
+    with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
+        verified, why = read_verified_plan(root, run_id)
+    return not why and verified is not None and verified.tree == tree_id
+
+
+def _evaluate_verdict(
+    repo: Repository,
+    *,
+    needs: tuple[str, ...],
+    job: str,
+    root: Path | None = None,
+) -> tuple[list[str], tuple[Job, ...], bool]:
+    """Evaluate the run's verdict; returns ``(red_lines, jobs, verified_skip)``."""
     from livery.workshop._ci_context import run_context
 
     run = run_context()
     if run is None:
-        return ["not a CI run: the verdict reads the run's jobs from the forge"]
+        return (
+            ["not a CI run: the verdict reads the run's jobs from the forge"],
+            (),
+            False,
+        )
     runs = repo.checks.runs(head_sha=run.head_sha) if run.head_sha else ()
     forge_run = next((r for r in runs if str(r.id) == run.run_id), None)
     if forge_run is None:
-        return [f"the forge lists no run {run.run_id} for {run.head_sha[:12]}"]
-    jobs = repo.checks.jobs(forge_run.id)
+        return (
+            [f"the forge lists no run {run.run_id} for {run.head_sha[:12]}"],
+            (),
+            False,
+        )
+    jobs = tuple(repo.checks.jobs(forge_run.id))
+    verified_skip = _verified_skip(root, run.run_id)
     red: list[str] = []
+    if verified_skip:
+        legs_jobs = [j for j in jobs if j.name == "legs"]
+        if not legs_jobs:
+            red.append("legs: not among the run's jobs")
+        for found in legs_jobs:
+            if found.status != "completed" or found.conclusion != "success":
+                red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
     for needed in needs:
         matching = [
             j for j in jobs if j.name == needed or j.name.startswith(f"{needed} (")
         ]
+        if verified_skip and needed == "check":
+            for found in matching:
+                if found.status != "completed" or found.conclusion not in (
+                    "success",
+                    "skipped",
+                ):
+                    red.append(
+                        f"{found.name}: {_conclusion_words(repo, forge_run, found)}"
+                    )
+            continue
         if not matching:
             red.append(f"{needed}: not among the run's jobs")
         for found in matching:
@@ -1336,7 +1378,69 @@ def verdict_flow(repo: Repository, *, needs: tuple[str, ...], job: str) -> list[
             "skipped",
         ):
             red.append(f"{found.name}: {found.conclusion}")
+    return red, jobs, verified_skip
+
+
+def verdict_flow(
+    repo: Repository,
+    *,
+    needs: tuple[str, ...],
+    job: str,
+    root: Path | None = None,
+) -> list[str]:
+    """The red jobs of this run among *needs*, and any other red job; empty is green.
+
+    A needed job is matched by name or, for a matrix job, by its
+    display name's prefix (``check (ubuntu-latest, 3.14)`` answers to
+    ``check``). A needed job the forge does not list at all counts as
+    red: the verdict never passes on a job it could not see. When
+    ``plan/<run_id>`` carries a verified-tree early-out matching HEAD's
+    tree, ``legs`` must have succeeded and ``check`` may be skipped.
+    """
+    red, _jobs, _verified = _evaluate_verdict(repo, needs=needs, job=job, root=root)
     return red
+
+
+def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
+    """Stamp ``proved/trees/<head_tree>.json`` after a green verdict; fails open."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._proved import head_tree_id, leg_base, stamp_proved_tree
+    from livery.workshop._shard import platform_leg
+    from livery.workshop._speed import leg_label
+
+    run = run_context()
+    if run is None or not run.run_id:
+        return
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return
+    proved_legs = sorted(
+        {
+            platform_leg(leg_label(j.name))
+            for j in jobs
+            if (j.name == "check" or j.name.startswith("check ("))
+            and j.status == "completed"
+            and j.conclusion == "success"
+        }
+    )
+    if not proved_legs:
+        return
+    branch = leg_base(run)
+    why = stamp_proved_tree(
+        root,
+        tree_id=tree_id,
+        branch=branch,
+        run_id=run.run_id,
+        sha=run.head_sha or git.head_sha(root),
+        legs=proved_legs,
+    )
+    if why:
+        print(f"  proved: tree {tree_id[:12]} not stamped ({why})")
+    else:
+        print(
+            f"  proved: stamped tree {tree_id[:12]} ({branch},"
+            f" {len(proved_legs)} leg(s))"
+        )
 
 
 @ci.task(name="verdict", hidden=True)
@@ -1349,16 +1453,25 @@ def ci_verdict(
     Runs in the gate job, the one required context, after the jobs
     it needs have completed. It asks the forge for the run's jobs, so
     the YAML carries no expression over them; a job it cannot see is
-    red, never assumed.
+    red, never assumed. On a green verdict whose check legs ran, stamps
+    HEAD's git tree id on ``proved/trees`` so an up-to-date merge to
+    ``main`` can early-out its check matrix.
     """
     import os as _os
 
-    repo, _ = _resolved()
+    repo, root = _resolved()
     names = tuple(name.strip() for name in needs.split(",") if name.strip())
-    red = verdict_flow(repo, needs=names, job=_os.environ.get("GITHUB_JOB", "gate"))
+    red, jobs, verified_skip = _evaluate_verdict(
+        repo,
+        needs=names,
+        job=_os.environ.get("GITHUB_JOB", "gate"),
+        root=root,
+    )
     if red:
         fail("the run is red:\n  " + "\n  ".join(red))
     print(f"  green: {', '.join(names) or 'every job'} succeeded")
+    if not verified_skip:
+        _stamp_green_tree(root, jobs)
 
 
 def leg_flow(root: Path, *, job: str, trace: Path) -> None:
@@ -1418,7 +1531,9 @@ def fold_flow(root: Path) -> None:
     if run is None:
         print("  not a CI run: a platform's shards are folded by CI only")
         return
-    with remote_snapshot(state_store(root), fetch=(f"run/{run.run_id}/",)):
+    with remote_snapshot(
+        state_store(root), fetch=(f"run/{run.run_id}/", f"plan/{run.run_id}")
+    ):
         fold_run(root, run)
 
 

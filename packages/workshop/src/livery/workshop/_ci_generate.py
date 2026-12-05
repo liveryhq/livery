@@ -681,6 +681,7 @@ def _dynamic_legs_job(
             f"    runs-on: {first}\n",
             "    outputs:\n",
             "      matrix: ${{ steps.legs.outputs.matrix }}\n",
+            "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
             "    steps:\n",
             _checkout_step(
                 point,
@@ -1022,12 +1023,21 @@ def _actions_job(
         conditions.append(_event_filter(point))
     if _needs_due(point, answers):
         conditions.append(f"needs.due.outputs.{job.name} == 'true'")
+    if job.matrix == "legs" and _dynamic_shards(point, answers):
+        conditions.append("needs.legs.outputs.skip_check != 'true'")
     if conditions:
         lines.append(f"    if: {' && '.join(conditions)}\n")
     needs = _needs(point, job, answers, everything)
     if _needs_due(point, answers):
         needs = ["due", *needs]
     if job.matrix == "legs" and _uses_legs_job(point, answers):
+        needs = ["legs", *needs]
+    if (
+        job.always
+        and _dynamic_shards(point, answers)
+        and "check" in needs
+        and "legs" not in needs
+    ):
         needs = ["legs", *needs]
     if needs:
         lines.append(f"    needs: [{', '.join(needs)}]\n")

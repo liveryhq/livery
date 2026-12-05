@@ -124,7 +124,12 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         run_legs,
         unit_keys,
     )
-    from livery.workshop import LegScope, ci_run
+    from livery.workshop import (
+        LegScope,
+        ci_run,
+        head_tree_id,
+        read_verified_plan,
+    )
 
     # The floors read the union file this run writes, and no other.
     (root / UNION).unlink(missing_ok=True)
@@ -138,6 +143,17 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     if why:
         fail(f"the run's per-run refs could not be read ({why}); nothing to union")
     if not legs:
+        if run.run_id:
+            verified, verified_why = read_verified_plan(root, run.run_id)
+            if not verified_why and verified is not None:
+                current_tree = head_tree_id(root)
+                if current_tree and verified.tree == current_tree:
+                    print(
+                        f"  coverage: tree {verified.tree[:12]} proved on run"
+                        f" {verified.run} ({verified.branch}); check skipped,"
+                        " coverage parts promoted to main"
+                    )
+                    return ()
         fail(
             f"no check leg left its parts on run {run.run_id}'s refs: every leg"
             f" puts its scope and its parts there ({RUN_FILE}) at its end, and"

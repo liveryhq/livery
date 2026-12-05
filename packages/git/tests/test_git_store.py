@@ -1629,3 +1629,31 @@ def test_fetch_store_mirrors_named_prefixes_and_fetched_snapshot_scopes_them(
     )
     with git.fetched_snapshot(_store(work)):
         assert proved.series("main", "ubuntu").rows(_store(work)).failed
+
+
+def test_drop_many_batches_and_falls_back_on_error(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    _, work = repos
+    store = _store(work)
+    remote_refs = [f"{git.NAMESPACE}plan/drop-{i}" for i in range(3)]
+    for ref in remote_refs:
+        assert git.put(store, ref, {"a.json": "{}"}, message="seed") == ""
+    local_ref = f"{git.LOCAL_NAMESPACE}drop-local"
+    assert git.put(store, local_ref, {"a.json": "{}"}, message="seed local") == ""
+
+    # Single remote ref, local ref, and outside-namespace refusal.
+    mixed = git.drop_many(store, ["refs/heads/main", local_ref, remote_refs[0]])
+    assert mixed["refs/heads/main"].startswith("refusing refs/heads/main")
+    assert mixed[local_ref] == ""
+    assert mixed[remote_refs[0]] == ""
+
+    # Remaining two remote refs drop in one batch push.
+    batched = git.drop_many(store, remote_refs[1:])
+    assert batched == {remote_refs[1]: "", remote_refs[2]: ""}
+    assert git.list_refs(store, f"{git.NAMESPACE}plan/") == {}
+
+    # Batch fallback when origin is unreachable returns per-ref failure reasons.
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    failed = git.drop_many(store, [f"{git.NAMESPACE}plan/a", f"{git.NAMESPACE}plan/b"])
+    assert all("delete refused" in why for why in failed.values())

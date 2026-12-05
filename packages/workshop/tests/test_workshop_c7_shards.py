@@ -249,7 +249,10 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     doc = yaml.safe_load(rendered)
     jobs = doc["jobs"]
     assert list(jobs)[:2] == ["legs", "check"]
-    assert jobs["legs"]["outputs"] == {"matrix": "${{ steps.legs.outputs.matrix }}"}
+    assert jobs["legs"]["outputs"] == {
+        "matrix": "${{ steps.legs.outputs.matrix }}",
+        "skip_check": "${{ steps.legs.outputs.skip_check }}",
+    }
     if kind == "github":
         assert jobs["legs"]["permissions"] == {"contents": "write"}
     else:
@@ -258,7 +261,9 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     assert any(
         'ci.legs --point=gate --output="$GITHUB_OUTPUT"' in cmd for cmd in run_steps
     )
+    assert jobs["check"]["if"] == "needs.legs.outputs.skip_check != 'true'"
     assert jobs["check"]["needs"] == ["legs"]
+    assert jobs["gate"]["needs"][:2] == ["legs", "check"]
     assert (
         jobs["check"]["strategy"]["matrix"]
         == "${{ fromJSON(needs.legs.outputs.matrix) }}"
@@ -409,8 +414,11 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
             {"os": "windows-latest", "python": "3.14"},
         ]
     }
-    written = gh_output.read_text("utf-8").strip()
-    assert written == f"matrix={json.dumps(matrix, separators=(',', ':'))}"
+    written = gh_output.read_text("utf-8").strip().splitlines()
+    assert written == [
+        f"matrix={json.dumps(matrix, separators=(',', ':'))}",
+        "skip_check=false",
+    ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 
     # Simulate the 3 unsharded check legs writing their per-run refs.

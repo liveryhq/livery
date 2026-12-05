@@ -47,8 +47,11 @@ from livery.workshop._proved import (
     active_escaped_packages,
     current_platform,
     decide_units,
+    head_tree_id,
     leg_base,
     lookup_proved_rows_for_decision,
+    promote_proved_tree_to_main,
+    read_proved_tree,
     shadow_select_items,
     unit_id,
 )
@@ -234,6 +237,102 @@ def _selected_items_for_leg(
     return tuple(sorted(selected)), ""
 
 
+def _write_legs_output(
+    output: Path | None,
+    matrix: Mapping[str, Any],
+    *,
+    skip_check: bool,
+) -> None:
+    """Append ``matrix`` and ``skip_check`` outputs for GitHub/Gitea Actions."""
+    if output is None:
+        return
+    encoded = json.dumps(matrix, separators=(",", ":"))
+    skip_flag = "true" if skip_check else "false"
+    with output.open("a", encoding="utf-8") as handle:
+        handle.write(f"matrix={encoded}\n")
+        handle.write(f"skip_check={skip_flag}\n")
+
+
+def _try_verified_main_early_out(
+    root: Path,
+    *,
+    active_run: RunContext | None,
+    expected_legs: tuple[str, ...],
+    placeholder_matrix: dict[str, Any],
+    output: Path | None,
+    store: StateStore | None,
+    record: bool,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Skip check legs on a push to ``main`` when HEAD's tree is already proved.
+
+    Checks ``proved/trees/<tree>.json`` for an exact git tree match that covers
+    every leg in *expected_legs* (with no active escaped packages), promotes
+    the proving branch's proved rows and extension parts to ``main``, writes
+    verified-tree metadata onto ``plan/<run_id>``, and emits ``skip_check=true``.
+    Returns ``None`` on any miss or store error so `plan_legs` fails open.
+    """
+    if (
+        active_run is None
+        or active_run.event != "push"
+        or active_run.ref != "refs/heads/main"
+        or not active_run.run_id
+        or not expected_legs
+    ):
+        return None
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    target_store = state_store(root) if store is None else store
+    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+        escaped, escaped_why = active_escaped_packages(root, store=store)
+        if escaped_why or escaped:
+            return None
+        proved_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or proved_tree is None:
+            return None
+        if not set(expected_legs).issubset(set(proved_tree.legs)):
+            return None
+        promoted, promo_why = promote_proved_tree_to_main(
+            root,
+            proved_tree,
+            expected_legs=expected_legs,
+            store=store,
+        )
+        if not promoted:
+            print(
+                f"  legs: tree {tree_id[:12]} proved on run {proved_tree.run}"
+                f" ({proved_tree.branch}), but promotion to main failed"
+                f" ({promo_why}); running checks"
+            )
+            return None
+        if record:
+            plan_why = write_shard_plan(
+                root,
+                active_run.run_id,
+                {},
+                store=store,
+                verified_tree=tree_id,
+                verified_branch=proved_tree.branch,
+                verified_run=proved_tree.run,
+            )
+            if plan_why:
+                print(
+                    f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                    " running checks"
+                )
+                return None
+    print(
+        f"  legs: tree {tree_id[:12]} already proved green on run {proved_tree.run}"
+        f" ({proved_tree.branch}) across all {len(expected_legs)} leg(s);"
+        " skipping check"
+    )
+    # Emit a valid non-empty placeholder matrix alongside skip_check=true:
+    # GitHub Actions validates strategy.matrix even on skipped jobs and
+    # rejects an empty include array.
+    _write_legs_output(output, placeholder_matrix, skip_check=True)
+    return placeholder_matrix, {}
+
+
 def plan_legs(
     root: Path,
     *,
@@ -248,7 +347,13 @@ def plan_legs(
     Sizes each sharded platform leg to the shards its selected test items
     need, writes the planned counts to ``plan/<run_id>`` when inside CI
     (and *record* is true), prints one summary line per leg, and appends
-    ``matrix=<json>`` to *output* when given.
+    ``matrix=<json>`` and ``skip_check=<bool>`` to *output* when given.
+
+    On a ``push`` to ``main``, checks the hybrid proved-tree record first:
+    when HEAD's exact git tree was already proved green across every required
+    leg (for example on an up-to-date pull request that just merged), promotes
+    the branch's proved rows and extension parts to ``main``, records the
+    verified tree on ``plan/<run_id>``, and emits ``skip_check=true``.
 
     Returns:
         ``(matrix_dict, planned_counts)`` where *planned_counts* maps each
@@ -259,7 +364,24 @@ def plan_legs(
     active_run = run_context() if run is None else run
     runners, configured = _configured_runners_and_shards(root, active_run)
     versions = gate_pythons(root)
+    expected_legs = tuple(
+        f"check-{runner}-{version}" for runner in runners for version in versions
+    )
     has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+    placeholder_matrix = matrix_for_leg_counts(
+        runners[:1], versions[:1], {}, sharded=has_split
+    )
+    early_out = _try_verified_main_early_out(
+        root,
+        active_run=active_run,
+        expected_legs=expected_legs,
+        placeholder_matrix=placeholder_matrix,
+        output=output,
+        store=store,
+        record=record,
+    )
+    if early_out is not None:
+        return early_out
 
     packages = discover_packages(root)
     ws_suite = workspace_suite(root)
@@ -371,8 +493,5 @@ def plan_legs(
         why = write_shard_plan(root, active_run.run_id, planned, store=store)
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
-    if output is not None:
-        encoded = json.dumps(matrix, separators=(",", ":"))
-        with output.open("a", encoding="utf-8") as handle:
-            handle.write(f"matrix={encoded}\n")
+    _write_legs_output(output, matrix, skip_check=False)
     return matrix, planned

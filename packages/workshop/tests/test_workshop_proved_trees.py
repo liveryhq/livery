@@ -1,0 +1,398 @@
+"""Tests for proved-tree early-out, batched read-set lookup, and batched ref drops."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from livery import git
+from livery.workshop import _ci_tasks, _fold, _legs, _proved, _shard
+from livery.workshop._ci_context import RunContext, state_store
+
+
+def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    """Create a minimal workspace repository with a local bare ``origin`` remote."""
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    git.run(bare, "init", "--bare", "-b", "main")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    git.run(work, "init", "-b", "main")
+    git.run(work, "config", "user.name", "Test User")
+    git.run(work, "config", "user.email", "test@example.com")
+    git.run(work, "config", "commit.gpgsign", "false")
+    git.run(work, "remote", "add", "origin", str(bare))
+
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        "extensions = []\n"
+        "[ci]\n"
+        'runners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.14"]\n'
+        "shards = { ubuntu-latest = 2, macos-latest = 2 }\n",
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.14"\n',
+        encoding="utf-8",
+    )
+    pkg = work / "packages" / "alpha"
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    (pkg / "tests" / "test_one.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "init")
+    git.run(work, "push", "-u", "origin", "main")
+    store = dataclasses.replace(state_store(work), in_ci=True)
+    return work, store
+
+
+def test_lookup_proved_item_rows_reads_blobs_without_per_file_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lookup_proved_item_rows decodes blobs from Series.rows, never Series.file."""
+    work, store = _init_repo_with_remote(tmp_path)
+    plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
+    rs = _proved.ItemReadSet(files={"packages/alpha/tests/test_one.py": "abc"})
+    obs = [
+        _proved.Observation(
+            step="test.pytest",
+            target=f"packages/alpha/tests/test_{i}.py",
+            verdict=_proved.GREEN,
+            fingerprint=rs.fingerprint(),
+            platform=plat,
+            run="101",
+            sha=git.head_sha(work),
+            branch="main",
+            read_set=rs,
+        )
+        for i in range(5)
+    ]
+    assert (
+        _proved.write_observations(
+            work,
+            obs,
+            base=_proved.MAIN,
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    def _forbid_file(*_args: Any, **_kwargs: Any) -> tuple[str | None, str]:
+        raise AssertionError("Series.file must not be called per read-set blob")
+
+    monkeypatch.setattr(git.Series, "file", _forbid_file)
+    run = RunContext(
+        forge="github",
+        run_id="102",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=git.head_sha(work),
+        leg="check-ubuntu-latest-3.14",
+    )
+    targets = frozenset(
+        f"test.pytest@packages/alpha/tests/test_{i}.py" for i in range(5)
+    )
+    grouped, why = _proved.lookup_proved_item_rows(
+        work, targets, run=run, platform=plat, store=store
+    )
+    assert why == ""
+    assert len(grouped) == 5
+    for unit in targets:
+        _row, decoded = grouped[unit][0]
+        assert rs.fingerprint() in decoded
+        assert decoded[rs.fingerprint()].files == rs.files
+
+
+def test_proved_tree_stamp_promote_and_plan_legs_early_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main push with an already-proved git tree promotes records and skips checks."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    assert len(tree_id) == 40
+
+    branch = "feat-123-fast-tree"
+    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+
+    # Seed main with an older coverage row (different closure) so promotion keeps it.
+    old_row_name = "packages-alpha.json"
+    for leg in legs:
+        main_parts = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg)
+        assert (
+            main_parts.put(
+                store,
+                {old_row_name: {"path": "packages/alpha", "closure": "oldclosure111"}},
+                blobs={"blobs/facts/oldfact.json": '{"a":1}'},
+                message="seed main coverage",
+            )
+            == ""
+        )
+        branch_parts = _proved.PROVED_PARTS.series("coverage", branch, leg)
+        assert (
+            branch_parts.put(
+                store,
+                {old_row_name: {"path": "packages/alpha", "closure": "newclosure222"}},
+                blobs={"blobs/facts/newfact.json": '{"b":2}'},
+                message="seed branch coverage",
+            )
+            == ""
+        )
+        plat = _proved.Platform(
+            os=leg.split("-")[1] + "-latest", image="", python="3.14.6"
+        )
+        rs = _proved.ItemReadSet(files={"packages/alpha/tests/test_one.py": "hash1"})
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step="test.pytest",
+                        target="packages/alpha/tests/test_one.py",
+                        verdict=_proved.GREEN,
+                        fingerprint=rs.fingerprint(),
+                        platform=plat,
+                        run="500",
+                        sha=sha,
+                        branch=branch,
+                        read_set=rs,
+                    )
+                ],
+                base=branch,
+                leg=git.slug(leg),
+                store=store,
+            )
+            == ""
+        )
+
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch=branch,
+            run_id="500",
+            sha=sha,
+            legs=legs,
+            store=store,
+        )
+        == ""
+    )
+    stamped, why = _proved.read_proved_tree(work, tree_id, store=store)
+    assert why == ""
+    assert stamped is not None
+    assert stamped.branch == branch
+    assert stamped.legs == tuple(sorted(legs))
+
+    # Push to main hits the proved-tree early-out.
+    main_run = RunContext(
+        forge="github",
+        run_id="501",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    gh_output = tmp_path / "gh_output.txt"
+    matrix, planned = _legs.plan_legs(work, run=main_run, output=gh_output, store=store)
+    assert planned == {}
+    # Matrix is a valid non-empty placeholder so GitHub accepts strategy.matrix.
+    assert matrix["include"]
+    lines = gh_output.read_text("utf-8").strip().splitlines()
+    assert "skip_check=true" in lines
+
+    # Plan ref carries verified-tree metadata.
+    verified, plan_why = _shard.read_verified_plan(work, "501", store=store)
+    assert plan_why == ""
+    assert verified == _shard.VerifiedPlan(tree=tree_id, branch=branch, run="500")
+
+    # Branch proved rows and coverage parts were promoted to main (with kept old row).
+    for leg in legs:
+        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+        assert not main_proved.failed
+        assert any(
+            r.data.get("target") == "packages/alpha/tests/test_one.py"
+            for r in main_proved.rows
+        )
+
+        promoted_parts = git.read(
+            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+        )
+        assert promoted_parts.files is not None
+        assert "blobs/facts/oldfact.json" in promoted_parts.files
+        assert "blobs/facts/newfact.json" in promoted_parts.files
+        current_data = json.loads(promoted_parts.files[old_row_name])
+        assert current_data["closure"] == "newclosure222"
+        assert any(
+            name.endswith(f".oldclosure111.{old_row_name}")
+            for name in promoted_parts.files
+        )
+
+    # ci.fold early-outs cleanly on this verified main run.
+    _fold.fold_run(work, main_run)
+
+    # workflow_dispatch on main never early-outs.
+    dispatch_out = tmp_path / "dispatch_output.txt"
+    dispatch_run = RunContext(
+        forge="github",
+        run_id="502",
+        event="workflow_dispatch",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    _dispatch_matrix, dispatch_planned = _legs.plan_legs(
+        work, run=dispatch_run, output=dispatch_out, store=store
+    )
+    assert dispatch_planned
+    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+
+
+def test_plan_legs_misses_when_not_all_main_legs_proved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A narrowed PR stamp (subset of legs) does not let main skip checks."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-narrow",
+            run_id="600",
+            sha=sha,
+            legs=("check-ubuntu-latest-3.14",),
+            store=store,
+        )
+        == ""
+    )
+    out = tmp_path / "out.txt"
+    main_run = RunContext(
+        forge="github",
+        run_id="601",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    assert len(planned) == 2
+    assert "skip_check=false" in out.read_text("utf-8").splitlines()
+
+
+def test_verdict_flow_accepts_skipped_check_on_verified_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """verdict_flow passes when check is skipped under a verified plan."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    assert (
+        _shard.write_shard_plan(
+            work,
+            "701",
+            {},
+            store=store,
+            verified_tree=tree_id,
+            verified_branch="feat-ok",
+            verified_run="700",
+        )
+        == ""
+    )
+    run = RunContext(
+        forge="github",
+        run_id="701",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: run)
+
+    def _fake_repo(jobs: list[Any]) -> Any:
+        forge_run = SimpleNamespace(id="701", head_sha=sha)
+        checks = SimpleNamespace(
+            runs=lambda **_kw: [forge_run],
+            jobs=lambda _rid: jobs,
+        )
+        return SimpleNamespace(checks=checks)
+
+    # Green: legs succeeded, check skipped, docs succeeded.
+    repo_ok = _fake_repo(
+        [
+            SimpleNamespace(name="legs", status="completed", conclusion="success"),
+            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="docs", status="completed", conclusion="success"),
+            SimpleNamespace(name="gate", status="in_progress", conclusion=None),
+        ]
+    )
+    assert (
+        _ci_tasks.verdict_flow(repo_ok, needs=("check", "docs"), job="gate", root=work)
+        == []
+    )
+
+    # Red if legs failed.
+    repo_bad_legs = _fake_repo(
+        [
+            SimpleNamespace(name="legs", status="completed", conclusion="failure"),
+            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="docs", status="completed", conclusion="success"),
+        ]
+    )
+    red_legs = _ci_tasks.verdict_flow(
+        repo_bad_legs, needs=("check", "docs"), job="gate", root=work
+    )
+    assert any("legs" in line for line in red_legs)
+
+    # Red if docs failed.
+    repo_bad_docs = _fake_repo(
+        [
+            SimpleNamespace(name="legs", status="completed", conclusion="success"),
+            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="docs", status="completed", conclusion="failure"),
+        ]
+    )
+    red_docs = _ci_tasks.verdict_flow(
+        repo_bad_docs, needs=("check", "docs"), job="gate", root=work
+    )
+    assert any("docs" in line for line in red_docs)
+
+
+def test_drop_many_batches_remote_and_local_ref_deletions(tmp_path: Path) -> None:
+    """git.drop_many deletes remote refs in one push and handles missing refs."""
+    _work, store = _init_repo_with_remote(tmp_path)
+    refs = [f"{git.NAMESPACE}plan/batch-{i}" for i in range(4)]
+    for ref in refs:
+        assert git.put(store, ref, {"a.json": "{}"}, message="seed") == ""
+    local_refs = [f"{git.LOCAL_NAMESPACE}tmp-{i}" for i in range(2)]
+    for ref in local_refs:
+        assert git.put(store, ref, {"a.json": "{}"}, message="seed local") == ""
+
+    missing = f"{git.NAMESPACE}plan/does-not-exist"
+    results = git.drop_many(store, [*refs, missing, *local_refs])
+    assert all(why == "" for why in results.values())
+    listed = git.list_refs(store, f"{git.NAMESPACE}plan/")
+    assert listed == {}
+    listed_local = git.list_refs(store, f"{git.LOCAL_NAMESPACE}tmp-")
+    assert listed_local == {}

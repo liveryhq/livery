@@ -259,6 +259,7 @@ if TYPE_CHECKING:
     )
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
+    from livery.workshop._proved import head_tree_id as head_tree_id
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
@@ -313,6 +314,7 @@ if TYPE_CHECKING:
     from livery.workshop._shard import DURATIONS as DURATIONS
     from livery.workshop._shard import Shard as Shard
     from livery.workshop._shard import ShardMarker as ShardMarker
+    from livery.workshop._shard import VerifiedPlan as VerifiedPlan
     from livery.workshop._shard import checkout_time as checkout_time
     from livery.workshop._shard import files_digest as files_digest
     from livery.workshop._shard import leave_shard as leave_shard
@@ -320,6 +322,7 @@ if TYPE_CHECKING:
     from livery.workshop._shard import platform_leg as platform_leg
     from livery.workshop._shard import read_durations as read_durations
     from livery.workshop._shard import read_shard as read_shard
+    from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
     from livery.workshop._speed import SPEED_FILE_VARIABLE as SPEED_FILE_VARIABLE
     from livery.workshop._speed import SpeedMark as SpeedMark
@@ -398,6 +401,7 @@ __all__ = [
     "SpeedMark",
     "ToolReceipt",
     "VerifiedBranch",
+    "VerifiedPlan",
     "__version__",
     "active_escaped_packages",
     "answer",
@@ -422,6 +426,7 @@ __all__ = [
     "generated_header",
     "graph_changed",
     "guidance",
+    "head_tree_id",
     "holds_runtime_language",
     "is_example",
     "item_read_set_matches",
@@ -450,6 +455,7 @@ __all__ = [
     "read_proved_part",
     "read_ran_items",
     "read_shard",
+    "read_verified_plan",
     "record_escapes",
     "record_item_observations",
     "record_ran_items",
@@ -540,6 +546,7 @@ _EXPORTS: dict[str, str] = {
     "active_escaped_packages": "livery.workshop._proved",
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
+    "head_tree_id": "livery.workshop._proved",
     "item_read_set_matches": "livery.workshop._proved",
     "item_selection_disabled": "livery.workshop._proved",
     "proved_parts_prefixes": "livery.workshop._proved",
@@ -556,6 +563,7 @@ _EXPORTS: dict[str, str] = {
     "shadow_select_items": "livery.workshop._proved",
     "Shard": "livery.workshop._shard",
     "ShardMarker": "livery.workshop._shard",
+    "VerifiedPlan": "livery.workshop._shard",
     "checkout_time": "livery.workshop._shard",
     "files_digest": "livery.workshop._shard",
     "leave_shard": "livery.workshop._shard",
@@ -563,6 +571,7 @@ _EXPORTS: dict[str, str] = {
     "platform_leg": "livery.workshop._shard",
     "read_durations": "livery.workshop._shard",
     "read_shard": "livery.workshop._shard",
+    "read_verified_plan": "livery.workshop._shard",
     "shard_of": "livery.workshop._shard",
     "holds_runtime_language": "livery.workshop._packages",
     "leave_leg_file": "livery.workshop._metrics",

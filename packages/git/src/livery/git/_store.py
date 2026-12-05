@@ -1520,6 +1520,57 @@ def drop(store: StateStore, ref: str) -> str:
     return ""
 
 
+#: Maximum number of ref deletions sent in one ``git push`` batch.
+_DROP_BATCH = 100
+
+
+def drop_many(store: StateStore, refs: Sequence[str]) -> dict[str, str]:
+    """Delete every ref in *refs*, batching remote deletes into one push per chunk.
+
+    Returns a mapping of each ref in *refs* to ``""`` when gone or the
+    failure reason otherwise. Local refs are deleted in one repository
+    open; valid remote refs are sent together in chunks of `_DROP_BATCH`
+    so sweeping dozens of stale refs costs one round trip instead of one
+    per ref. If a batch push fails (for example because one ref raced and
+    is already absent on origin), falls back to `drop` per ref in that
+    chunk so every ref gets an accurate result.
+    """
+    unique = list(dict.fromkeys(refs))
+    results: dict[str, str] = {}
+    remote_refs: list[str] = []
+    for ref in unique:
+        if not ref.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
+            results[ref] = (
+                f"refusing {ref}: the state store deletes only under {NAMESPACE},"
+                f" {LOCAL_NAMESPACE} and {TRACE_NAMESPACE}"
+            )
+        elif ref.startswith(LOCAL_NAMESPACE):
+            results[ref] = drop(store, ref)
+        else:
+            remote_refs.append(ref)
+    snapshot = _snapshot(store)
+    for start in range(0, len(remote_refs), _DROP_BATCH):
+        chunk = remote_refs[start : start + _DROP_BATCH]
+        if len(chunk) == 1:
+            results[chunk[0]] = drop(store, chunk[0])
+            continue
+        deleted = _git(
+            store.root,
+            "push",
+            "--quiet",
+            "origin",
+            *(f":{ref}" for ref in chunk),
+        )
+        if deleted.code == 0:
+            for ref in chunk:
+                _record_published_write(store, snapshot, ref, None)
+                results[ref] = ""
+            continue
+        for ref in chunk:
+            results[ref] = drop(store, ref)
+    return results
+
+
 def _commit_times(store: StateStore, refs: Sequence[str]) -> dict[str, datetime | None]:
     """When each of *refs*' commits was made; ``None`` for one gone or unreadable.
 
@@ -1685,13 +1736,14 @@ def _sweep_family(
         or (family.linger is not None and current is not None and key not in current)
     ]
     made_by = _commit_times(store, timed) if timed else {}
+    pending: list[tuple[str, Series, str]] = []
     for key in keys:
         series = family.at(*key)
         reason = "" if key[0] not in beyond else over_words
         if family.stale_after is not None:
             made = made_by.get(series.ref)
             if made is None:
-                lines.append(f"  {series.ref}: unreadable; kept")
+                pending.append(("line", series, f"  {series.ref}: unreadable; kept"))
                 continue
             age = now - made
             if age > family.stale_after:
@@ -1704,16 +1756,26 @@ def _sweep_family(
                 if kept is not None and kept <= family.linger:
                     # A run in flight may still read it: main's union
                     # carries from the record of the branch it merged.
-                    lines.append(
+                    linger_note = (
                         f"  {series.ref}: {reason}; kept {_hours(kept)} into the"
                         f" {_span(family.linger)} a run in flight may still need it"
                     )
+                    pending.append(("line", series, linger_note))
                     continue
         if reason:
-            why = "" if dry_run else drop(store, series.ref)
-            lines.append(f"  {series.ref}: {reason}; {why or verb}")
+            pending.append(("drop", series, reason))
             continue
         if family.holds_rows:
+            pending.append(("sweep", series, ""))
+    to_drop = [series.ref for kind, series, _ in pending if kind == "drop"]
+    dropped = {} if dry_run or not to_drop else drop_many(store, to_drop)
+    for kind, series, payload in pending:
+        if kind == "line":
+            lines.append(payload)
+        elif kind == "drop":
+            why = "" if dry_run else dropped.get(series.ref, "")
+            lines.append(f"  {series.ref}: {payload}; {why or verb}")
+        else:
             lines += _sweep_series(store, series, dry_run=dry_run, now=now)
     return lines
 

@@ -834,17 +834,17 @@ def drop_halves(
             "  the per-run refs stay: " + ", ".join(dict.fromkeys([*red, *waiting]))
         )
         return lines
-    for key in sorted(keys):
-        ref = RUNS.series(*key).ref
-        gone = git.drop(state_store(root), ref)
-        lines.append(f"  {ref}: {gone or 'dropped'}")
+    store = state_store(root)
+    refs_to_drop = [RUNS.series(*key).ref for key in sorted(keys)]
     from livery.workshop._shard import PLANS
 
-    plan_keys = PLANS.listed(state_store(root))
+    plan_keys = PLANS.listed(store)
     if plan_keys and (git.slug(run.run_id),) in plan_keys:
-        plan_ref = PLANS.series(run.run_id).ref
-        gone = git.drop(state_store(root), plan_ref)
-        lines.append(f"  {plan_ref}: {gone or 'dropped'}")
+        refs_to_drop.append(PLANS.series(run.run_id).ref)
+    dropped = git.drop_many(store, refs_to_drop)
+    for ref in refs_to_drop:
+        gone = dropped.get(ref, "")
+        lines.append(f"  {ref}: {gone or 'dropped'}")
     return lines
 
 

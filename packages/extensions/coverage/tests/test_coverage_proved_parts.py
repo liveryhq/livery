@@ -1123,3 +1123,54 @@ def test_top_up_carries_unrecorded_items_by_proved_owner_closure(
     )
     assert [u.path for u in missing] == [item_one, item_two]
     assert carried == {}
+
+
+def test_combine_union_skips_when_plan_verified_head_tree(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When ci.legs verified HEAD's tree and skipped check, combine_union skips."""
+    from livery.footman import Failed
+    from livery.workshop import _proved, _shard
+
+    packages = _packages(work)
+    tree_id = _proved.head_tree_id(work)
+    assert tree_id
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    assert (
+        _shard.write_shard_plan(
+            work,
+            "9001",
+            {},
+            verified_tree=tree_id,
+            verified_branch="feat-verified",
+            verified_run="9000",
+        )
+        == ""
+    )
+    gate_run = _ci_context.RunContext(
+        "gitea", "9001", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(coverage_record, "run_legs", lambda root, r: ([], ""))
+    assert coverage_union.combine_union(work, packages) == ()
+
+    # A stale verified_tree does not early-out and still refuses missing legs.
+    assert (
+        _shard.write_shard_plan(
+            work,
+            "9002",
+            {},
+            verified_tree="0" * 40,
+            verified_branch="feat-stale",
+            verified_run="9000",
+        )
+        == ""
+    )
+    stale_run = _ci_context.RunContext(
+        "gitea", "9002", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: stale_run)
+    with pytest.raises(Failed, match="no check leg left its parts"):
+        coverage_union.combine_union(work, packages)

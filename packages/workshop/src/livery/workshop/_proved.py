@@ -781,6 +781,15 @@ ESCAPES: git.Series = git.Series(
     schema=SCHEMA,
 )
 
+#: Proved-tree series: one row per git tree SHA proved green across a run's
+#: check legs, letting a push to main with the exact same tree skip re-running
+#: the check matrix after promoting the branch's proved rows and parts to main.
+TREES: git.Series = git.Series(
+    "proved/trees",
+    window=600,
+    schema=SCHEMA,
+)
+
 #: Local escape audit series for desk / loop runs, never pushed.
 LOCAL_ESCAPES: git.Series = git.Series(
     "proved-escapes-local",
@@ -1097,10 +1106,8 @@ def item_read_details(
             for entry in unit_row.entries:
                 decoded: ItemReadSet | None = None
                 if entry.read_set:
-                    text, why = series.file(
-                        target_store, read_set_blob_name(entry.read_set)
-                    )
-                    if not why and text is not None:
+                    text = found.blobs.get(read_set_blob_name(entry.read_set))
+                    if text is not None:
                         try:
                             blob_data = json.loads(text)
                         except ValueError:
@@ -1904,11 +1911,9 @@ def lookup_proved_item_rows(
                 if not entry.read_set:
                     continue
                 if entry.read_set not in blob_cache:
-                    text, why = series.file(
-                        target_store, read_set_blob_name(entry.read_set)
-                    )
+                    text = found.blobs.get(read_set_blob_name(entry.read_set))
                     decoded: ItemReadSet | None = None
-                    if not why and text is not None:
+                    if text is not None:
                         try:
                             blob_data = json.loads(text)
                         except ValueError:
@@ -3063,4 +3068,272 @@ def base_proved(
             for entry in UnitRow.from_dict(raw.data).entries
         ):
             return False, ""
+    return True, ""
+
+
+@dataclass(frozen=True)
+class ProvedTree:
+    """Record that a git tree hash was proved green across a set of check legs.
+
+    Attributes:
+        tree: Git tree object id (``HEAD:``).
+        branch: Proved-record base key (``main`` or branch slug) that proved it.
+        run: Forge run id that stamped this tree.
+        sha: Commit SHA checked out by that run.
+        legs: Sorted platform leg labels proved green for this tree.
+        when: ISO 8601 UTC timestamp stamped on the row.
+    """
+
+    tree: str
+    branch: str
+    run: str
+    sha: str
+    legs: tuple[str, ...]
+    when: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "branch": self.branch,
+            "legs": list(self.legs),
+            "run": self.run,
+            "sha": self.sha,
+            "tree": self.tree,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any], *, when: str = "") -> ProvedTree | None:
+        """Deserialize from a `TREES` row; returns ``None`` if malformed."""
+        tree = str(data.get("tree", "") or "")
+        branch = str(data.get("branch", "") or "")
+        run = str(data.get("run", "") or "")
+        sha = str(data.get("sha", "") or "")
+        raw_legs = data.get("legs")
+        if not tree or not branch or not isinstance(raw_legs, list):
+            return None
+        legs = tuple(sorted({str(leg) for leg in raw_legs if str(leg)}))
+        if not legs:
+            return None
+        return cls(
+            tree=tree,
+            branch=branch,
+            run=run,
+            sha=sha,
+            legs=legs,
+            when=when or str(data.get("when", "") or ""),
+        )
+
+
+def head_tree_id(root: Path) -> str:
+    """Return the git tree object id of ``HEAD:``, or ``""`` on error."""
+    try:
+        return git.run(root, "rev-parse", "HEAD:").strip()
+    except git.GitError:
+        return ""
+
+
+def tree_row_name(tree_id: str) -> str:
+    """Stable row filename on `TREES` for git tree hash *tree_id*."""
+    return f"{tree_id}.json"
+
+
+def read_proved_tree(
+    root: Path,
+    tree_id: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[ProvedTree | None, str]:
+    """Look up a green `ProvedTree` stamp for *tree_id*; ``(None, "")`` if absent."""
+    if not tree_id:
+        return None, ""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    found, why = TREES.row(target_store, tree_row_name(tree_id))
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    parsed = ProvedTree.from_dict(found.data, when=found.when)
+    if parsed is None or parsed.tree != tree_id:
+        return None, ""
+    return parsed, ""
+
+
+def stamp_proved_tree(
+    root: Path,
+    *,
+    tree_id: str,
+    branch: str,
+    run_id: str,
+    sha: str,
+    legs: Sequence[str],
+    store: git.StateStore | None = None,
+) -> str:
+    """Record *tree_id* as proved green across *legs* on `TREES`; ``""`` or reason."""
+    if not tree_id:
+        return "no git tree id for HEAD"
+    normalized_legs = tuple(sorted({leg for leg in legs if leg}))
+    if not normalized_legs:
+        return "no check legs to stamp"
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    record = ProvedTree(
+        tree=tree_id,
+        branch=MAIN if branch == MAIN else git.slug(branch),
+        run=run_id,
+        sha=sha,
+        legs=normalized_legs,
+    )
+    return TREES.put(
+        target_store,
+        {tree_row_name(tree_id): record.to_dict()},
+        message=f"proved: tree {tree_id[:12]} ({len(normalized_legs)} leg(s))",
+    )
+
+
+def _merge_parts_for_promotion(
+    existing: dict[str, str],
+    incoming: dict[str, str],
+    *,
+    stamp: str,
+) -> dict[str, str]:
+    """Merge branch ``proved-parts`` files onto ``main`` preserving kept rows and blobs.
+
+    Current rows (top-level files with a single dot) in *incoming* replace
+    *existing*'s current rows, demoting any replaced or removed ``main`` current
+    row that carries a ``closure`` key into a kept row under
+    ``<stamp>.<closure>.<name>`` so concurrent PR runs reading ``main``'s prior
+    closure still resolve it. All blobs and kept rows from both sides are
+    retained.
+    """
+    incoming_current = {
+        name for name in incoming if "/" not in name and name.count(".") == 1
+    }
+    merged: dict[str, str] = {}
+    for name, text in existing.items():
+        if name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") != 1 or "/" in name:
+            merged[name] = text
+            continue
+        if name in incoming_current and incoming[name] == text:
+            merged[name] = text
+            continue
+        # Replaced or removed current row: keep under <stamp>.<closure>.<name>
+        # when it carries a closure so concurrent runs still find it.
+        try:
+            old_data = json.loads(text)
+        except ValueError:
+            old_data = None
+        closure = (
+            str(old_data.get("closure", "") or "")
+            if isinstance(old_data, Mapping)
+            else ""
+        )
+        if closure:
+            merged[f"{stamp}.{closure}.{name}"] = text
+        elif name not in incoming_current:
+            merged[name] = text
+    for name, text in incoming.items():
+        merged[name] = text
+    return merged
+
+
+def promote_proved_tree_to_main(
+    root: Path,
+    proved_tree: ProvedTree,
+    *,
+    expected_legs: Sequence[str],
+    store: git.StateStore | None = None,
+) -> tuple[bool, str]:
+    """Promote branch proved rows and extension proved-parts to ``main``.
+
+    Merges ``proved/<branch>/<leg>`` into ``proved/main/<leg>`` and every
+    extension's ``proved-parts/<ext>/<branch>/<leg>`` into
+    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs*.
+    Returns ``(True, "")`` when already on ``main`` or when every ref promotes
+    cleanly; returns ``(False, reason)`` on any store read/write failure so
+    callers fail open and run checks normally.
+    """
+    if proved_tree.branch == MAIN:
+        return True, ""
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._shard import platform_leg
+
+    target_store = state_store(root) if store is None else store
+    branch_slug = git.slug(proved_tree.branch)
+    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in expected_legs if leg})
+    if not leg_slugs:
+        return True, ""
+
+    # Discover which extensions hold proved-parts for this branch and legs.
+    parts_keys = PROVED_PARTS.listed(target_store)
+    if parts_keys is None:
+        return False, "proved-parts refs could not be listed"
+    matching_parts = sorted(
+        (ext, leg_slug)
+        for ext, base, leg_slug in parts_keys
+        if base == branch_slug and leg_slug in leg_slugs
+    )
+
+    prefixes: list[str] = []
+    for leg_slug in leg_slugs:
+        prefixes.append(f"{FAMILY.name}/{branch_slug}/{leg_slug}")
+        prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
+    for ext, leg_slug in matching_parts:
+        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{branch_slug}/{leg_slug}")
+        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{MAIN}/{leg_slug}")
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+    def _merge_parts(
+        existing: dict[str, str], incoming: dict[str, str]
+    ) -> dict[str, str]:
+        return _merge_parts_for_promotion(existing, incoming, stamp=stamp)
+
+    with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
+        for leg_slug in leg_slugs:
+            src_ref = FAMILY.at(branch_slug, leg_slug).ref
+            dst_ref = FAMILY.at(MAIN, leg_slug).ref
+            src = git.read(target_store, src_ref)
+            if src.failed:
+                return False, f"could not read {src_ref}: {src.reason}"
+            if src.files:
+                why = git.put(
+                    target_store,
+                    dst_ref,
+                    src.files,
+                    message=(
+                        f"proved: promote {branch_slug} ({proved_tree.tree[:12]})"
+                        f" to main on {leg_slug}"
+                    ),
+                    ci_only=True,
+                    merge=lambda existing, incoming: merge_unit_files(
+                        existing, incoming, keep=KEEP_READ_SETS
+                    ),
+                )
+                if why:
+                    return False, f"could not write {dst_ref}: {why}"
+
+        for ext, leg_slug in matching_parts:
+            src_ref = PROVED_PARTS.at(ext, branch_slug, leg_slug).ref
+            dst_ref = PROVED_PARTS.at(ext, MAIN, leg_slug).ref
+            src = git.read(target_store, src_ref)
+            if src.failed:
+                return False, f"could not read {src_ref}: {src.reason}"
+            if src.files:
+                why = git.put(
+                    target_store,
+                    dst_ref,
+                    src.files,
+                    message=(
+                        f"proved-parts({ext}): promote {branch_slug}"
+                        f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
+                    ),
+                    ci_only=True,
+                    merge=_merge_parts,
+                )
+                if why:
+                    return False, f"could not write {dst_ref}: {why}"
+
     return True, ""
