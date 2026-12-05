@@ -332,15 +332,29 @@ class GitlabForge:
         A section headed ``[name][n]`` carries the per-path approval
         count in the file itself, the one dialect that can; nothing
         is approximated. Every entry after a heading belongs to that
-        section until the next one, so the plain entries render
-        first and each counted entry gets its own section after
-        them: order in the input can never leak a count onto a
-        neighbour. Enforcing the counts still needs a paid tier,
-        which the ``min_approvals`` capability declines.
+        section until the next one, so unnamed plain entries render
+        first, each unnamed counted entry gets its own section after
+        them, and named sections (such as ``governance``) render last
+        as grouped additive sections: order in the input can never
+        leak a count onto a neighbour. A leading ``# approvals: <n>``
+        comment records the highest count so ``1 -> 0`` changes also
+        force a CODEOWNERS diff. Enforcing the counts still needs a
+        paid tier, which the ``min_approvals`` capability declines.
         """
-        plain = [entry for entry in entries if entry.min_approvals <= 1]
-        counted = [entry for entry in entries if entry.min_approvals > 1]
-        lines = []
+        if not entries:
+            return Codeowners(path=".gitlab/CODEOWNERS", content="", notes=())
+        highest = max(entry.min_approvals for entry in entries)
+        plain = [
+            entry for entry in entries if not entry.section and entry.min_approvals <= 1
+        ]
+        counted = [
+            entry for entry in entries if not entry.section and entry.min_approvals > 1
+        ]
+        named: dict[str, list[CodeownersEntry]] = {}
+        for entry in entries:
+            if entry.section:
+                named.setdefault(entry.section, []).append(entry)
+        lines = [f"# approvals: {highest}"]
         for entry in plain:
             owners = " ".join(f"@{name}" for name in entry.owners)
             lines.append(f"{entry.path} {owners}")
@@ -348,9 +362,20 @@ class GitlabForge:
             owners = " ".join(f"@{name}" for name in entry.owners)
             lines.append(f"[owners-{index}][{entry.min_approvals}]")
             lines.append(f"{entry.path} {owners}")
+        for section, group in named.items():
+            approvals = max(entry.min_approvals for entry in group)
+            if approvals == 0:
+                lines.append(f"^[{section}]")
+            elif approvals == 1:
+                lines.append(f"[{section}]")
+            else:
+                lines.append(f"[{section}][{approvals}]")
+            for entry in group:
+                owners = " ".join(f"@{name}" for name in entry.owners)
+                lines.append(f"{entry.path} {owners}")
         return Codeowners(
             path=".gitlab/CODEOWNERS",
-            content="\n".join(lines) + "\n" if lines else "",
+            content="\n".join(lines) + "\n",
             notes=(),
         )
 

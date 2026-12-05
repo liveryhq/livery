@@ -16,6 +16,7 @@ from livery.workshop._governance import (
     governance_config,
     governance_entries,
     owners_of,
+    privileged_paths,
     unknown_owners,
 )
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
@@ -66,13 +67,157 @@ def test_entries_guard_the_governance_files_and_qualify_teams(tmp_path: Path) ->
     root = _workspace(tmp_path)
     entries = governance_entries(root)
     paths = [entry.path for entry in entries]
-    # Config-as-code guarded by itself: the contract and the file.
+    # Config-as-code guarded by itself: the contract, CODEOWNERS, workflows,
+    # entry, locks, and root .repo.env.
     assert "/workshop.toml" in paths
     assert "/.github/CODEOWNERS" in paths
+    assert "/.github/workflows/" in paths
+    assert "/pyproject.toml" in paths
+    assert "/uv.lock" in paths
+    assert "/.repo.env" in paths
     assert "/packages/core/" in paths
+    # Package entries come before the governance section (last-match-wins).
+    assert paths.index("/packages/core/") < paths.index("/workshop.toml")
     guard = next(entry for entry in entries if entry.path == "/workshop.toml")
     assert guard.owners == ("alice", "acme/reviewers")
     assert guard.min_approvals == 2
+    assert guard.section == "governance"
+
+
+def test_privileged_paths_omits_package_contracts_and_consumer_packages(
+    tmp_path: Path,
+) -> None:
+    root = _workspace(tmp_path)
+    paths = privileged_paths(root)
+    for expected in (
+        "/workshop.toml",
+        "/.github/CODEOWNERS",
+        "/.github/workflows/",
+        "/.gitea/workflows/",
+        "/.gitlab-ci.yml",
+        "/.gitlab/",
+        "/setup.sh",
+        "/tasks.py",
+        "/pyproject.toml",
+        "/uv.lock",
+        "/toolroom.lock",
+        "/records/",
+        "/.repo.env",
+    ):
+        assert expected in paths
+    # Consumer packages and per-package workshop.toml / .repo.env stay
+    # outside root CODEOWNERS; drift.check guards privileged edits indirectly.
+    assert "/packages/core/" not in paths
+    assert "/packages/core/workshop.toml" not in paths
+    assert "/packages/core/.repo.env" not in paths
+
+
+def test_privileged_paths_guards_driver_closure_when_self_hosting(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "selfhost"
+    for name in ("workshop", "forge", "strongroom", "app"):
+        (root / "packages" / name).mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 2\n'
+    )
+    (root / "packages" / "strongroom" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-strongroom"\n'
+    )
+    (root / "packages" / "strongroom" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-strongroom"\nversion = "0.1.0"\n'
+    )
+    (root / "packages" / "forge" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-forge"\n\n'
+        '[[depends]]\npath = "packages/strongroom"\nkind = "runtime"\nfloor = "0.1.0"\n'
+    )
+    (root / "packages" / "forge" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-forge"\nversion = "0.1.0"\n'
+    )
+    (root / "packages" / "workshop" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-workshop"\n\n'
+        '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.1.0"\n\n'
+        '[owners]\nusers = ["bob"]\n'
+    )
+    (root / "packages" / "workshop" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-workshop"\nversion = "0.1.0"\n'
+    )
+    (root / "packages" / "app" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-app"\n\n[owners]\nusers = ["bob"]\n'
+    )
+    (root / "packages" / "app" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-app"\nversion = "0.1.0"\n'
+    )
+
+    paths = privileged_paths(root)
+    assert "/packages/workshop/" in paths
+    assert "/packages/forge/" in paths
+    assert "/packages/strongroom/" in paths
+    assert "/packages/app/" not in paths
+
+    # On GitHub and Gitea (last-match-wins), the package entry for
+    # /packages/workshop/ (@bob) must appear before the governance guard
+    # (@alice) so package owners cannot shadow root owners.
+    for kind in ("github", "gitea"):
+        (root / "workshop.toml").write_text(
+            f'[workspace]\n\n[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            '[owners]\nusers = ["alice"]\napprovals = 2\n'
+        )
+        rendered = codeowners_file(root)
+        assert rendered is not None
+        lines = rendered.content.splitlines()
+        assert lines.index("/packages/workshop/ @bob") < lines.index(
+            "/packages/workshop/ @alice"
+        )
+
+    # On GitLab, the governance guard renders in its own additive
+    # [governance][2] section after package entries.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 2\n'
+    )
+    rendered = codeowners_file(root)
+    assert rendered is not None
+    lines = rendered.content.splitlines()
+    assert lines.index("/packages/workshop/ @bob") < lines.index("[governance][2]")
+    assert lines.index("[governance][2]") < lines.index("/packages/workshop/ @alice")
+
+
+def test_lowering_package_approvals_changes_codeowners_on_all_forges(
+    tmp_path: Path,
+) -> None:
+    root = _workspace(tmp_path)
+    for kind in ("github", "gitea", "gitlab"):
+        (root / "workshop.toml").write_text(
+            f'[workspace]\n\n[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            '[owners]\nusers = ["alice"]\napprovals = 0\n'
+        )
+        (root / "packages" / "core" / "workshop.toml").write_text(
+            'extensions = ["python"]\nname = "livery-core"\n\n'
+            '[owners]\nusers = ["bob"]\napprovals = 1\n'
+        )
+        with_one = codeowners_file(root)
+        (root / "packages" / "core" / "workshop.toml").write_text(
+            'extensions = ["python"]\nname = "livery-core"\n\n'
+            '[owners]\nusers = ["bob"]\napprovals = 0\n'
+        )
+        with_zero = codeowners_file(root)
+        assert with_one is not None and with_zero is not None
+        assert with_one.content != with_zero.content
+        assert "# approvals: 1" in with_one.content
+        assert "# approvals: 0" in with_zero.content
+
+
+def test_unknown_root_owner_is_reported_once_at_root_contract(
+    tmp_path: Path,
+) -> None:
+    root = _workspace(tmp_path)
+    fake = FakeForge()
+    fake.set_members("acme", ("bob",))
+    fake.set_teams("acme", ("reviewers",))
+    missing = unknown_owners(root, fake, "acme")
+    assert missing == ("user alice (declared on /workshop.toml)",)
 
 
 def test_no_declarations_means_no_file_and_no_requirement(tmp_path: Path) -> None:
@@ -657,31 +802,40 @@ def test_the_forge_doctor_names_the_ladder_and_the_owner_verdicts(
     assert "drop it from the contract" in standing[0].fix and standing[0].repair is None
 
 
-def test_the_entry_step_carries_declared_keys_only(tmp_path: Path) -> None:
-    # The secrets are the entry step's environment, data the emission
-    # reads; no step of the job tests or writes them in shell.
+def test_the_entry_step_carries_declared_keys_as_vars_never_secrets(
+    tmp_path: Path,
+) -> None:
+    # Non-secret Actions variables ride the entry step's environment
+    # (vars.*), never CI secrets (secrets.*): declaring a key name in
+    # committed .repo.env can never pull a secret into pull_request jobs.
     from livery.workshop._ci_generate import generate
 
     root = _contract_root(tmp_path, "gitea", runners=["host-linux"])
     (root / ".repo.env").write_text(
         "PYTHON_PUBLISH_INDEX=https://forge/api/packages/o/pypi\n"
         "PYTHON_REGISTRY_URL=https://forge/api/packages/o/pypi/simple\n"
+        "FORGE_ADMIN_TOKEN=\n"
     )
     files = generate(root)
     release = files[".gitea/workflows/release.yml"]
     entry = release.index("- name: Enter the workspace")
     run = release.index("run: bash setup.sh github", entry)
     step = release[entry:run]
-    assert "RUNG_PYTHON_PUBLISH_INDEX: ${{ secrets.PYTHON_PUBLISH_INDEX }}" in step
-    assert "RUNG_PYTHON_REGISTRY_URL: ${{ secrets.PYTHON_REGISTRY_URL }}" in step
+    assert "RUNG_PYTHON_PUBLISH_INDEX: ${{ vars.PYTHON_PUBLISH_INDEX }}" in step
+    assert "RUNG_PYTHON_REGISTRY_URL: ${{ vars.PYTHON_REGISTRY_URL }}" in step
+    assert "RUNG_FORGE_ADMIN_TOKEN: ${{ vars.FORGE_ADMIN_TOKEN }}" in step
+    assert "${{ secrets.PYTHON_PUBLISH_INDEX }}" not in step
+    assert "${{ secrets.PYTHON_REGISTRY_URL }}" not in step
+    assert "${{ secrets.FORGE_ADMIN_TOKEN }}" not in step
     for content in files.values():
         assert "Environment rung" not in content
         assert 'if [ -n "$RUNG_' not in content
         assert "WORKSHOP_SHARED_ENV_FILE" not in content
         # The whole-store dump would hand every job the lot.
         assert "toJSON(secrets)" not in content
-    # An undeclared secret is invisible to the entry by construction.
-    assert "FORGE_ADMIN_TOKEN" not in release
+    # Even with FORGE_ADMIN_TOKEN= in .repo.env, secrets.FORGE_ADMIN_TOKEN
+    # never leaks into release.yml or check jobs.
+    assert "${{ secrets.FORGE_ADMIN_TOKEN }}" not in release
 
 
 def test_no_secret_rides_the_entry_without_declared_keys(tmp_path: Path) -> None:

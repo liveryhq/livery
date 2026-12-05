@@ -19,6 +19,7 @@ from typing import Any
 from livery.footman import fail
 from livery.forge import Codeowners, CodeownersEntry, Forge, RepoConfig
 from livery.workshop._contract import load_contract
+from livery.workshop._shipped_files import PROJECT_FILE
 
 
 def _owners_table(contract: dict[str, Any]) -> dict[str, Any]:
@@ -62,14 +63,89 @@ def offline_forge(root: Path) -> Forge:
     fail(f"unknown forge kind {kind!r}: use github, gitea, or gitlab")
 
 
-def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
-    """The neutral ownership declarations, root guard first.
+#: The distribution name of the workshop itself; when a workspace
+#: builds it as a member (self-hosting / dogfooding), the workshop and
+#: its transitive workspace dependencies execute in privileged jobs and
+#: belong in the governance guard.
+_DRIVER_DIST = "livery-workshop"
 
-    The root contract's owners guard the root ``workshop.toml`` and
-    the rendered codeowners file itself (config-as-code guarded by
-    itself); each package's owners guard its directory. A workspace
-    with no owner declarations anywhere answers empty, and no file
-    is generated.
+#: Root-relative paths that can alter CI execution, tool resolution,
+#: environment defaults, or governance rules on any forge.
+_PRIVILEGED_WORKFLOW_PATHS: tuple[str, ...] = (
+    "/.github/workflows/",
+    "/.gitea/workflows/",
+    "/.gitlab-ci.yml",
+    "/.gitlab/",
+)
+
+_PRIVILEGED_ROOT_PATHS: tuple[str, ...] = (
+    "/setup.sh",
+    "/tasks.py",
+    f"/{PROJECT_FILE}",
+    "/uv.lock",
+    "/toolroom.lock",
+    "/records/",
+    "/.repo.env",
+)
+
+
+def _driver_closure_paths(root: Path) -> tuple[str, ...]:
+    """Workspace package paths in the workshop's own dependency closure.
+
+    Empty in a consumer repository where ``livery-workshop`` is an
+    external dependency in ``uv.lock``; in a self-hosting workspace
+    such as ``livery`` itself, every workspace member that
+    ``livery-workshop`` transitively depends on executes beside
+    privileged credentials and is guarded under root ``[owners]``.
+    """
+    from livery.workshop._graph import dependencies_closure
+    from livery.workshop._packages import discover_packages
+
+    if not (root / "packages").is_dir():
+        return ()
+    packages = discover_packages(root)
+    driver = next((pkg for pkg in packages if pkg.name == _DRIVER_DIST), None)
+    if driver is None:
+        return ()
+    closure = dependencies_closure(packages, {driver.path})
+    return tuple(f"/{pkg.path}/" for pkg in closure)
+
+
+def privileged_paths(root: Path) -> tuple[str, ...]:
+    """The authoritative root-relative paths guarded by root ``[owners]``.
+
+    Every path that can alter CI execution, CI credentials, tool
+    resolution, root environment defaults, or governance rules comes
+    from this one function; CODEOWNERS generation, drift checking, and
+    security checks all read it. Per-package ``workshop.toml`` files
+    are intentionally omitted: edits to ``[owners]`` force a CODEOWNERS
+    diff (including ``# approvals: <n>``), and edits to extensions,
+    dependencies, package names, or new CI points force diffs in
+    guarded root files via ``drift.check``.
+    """
+    contract = load_contract(root / "workshop.toml")
+    forge_table = contract.get("forge") or {}
+    paths: list[str] = ["/workshop.toml"]
+    if str(forge_table.get("kind", "")):
+        rendered_path = offline_forge(root).codeowners(()).path
+        paths.append(f"/{rendered_path}")
+    paths.extend(_PRIVILEGED_WORKFLOW_PATHS)
+    paths.extend(_PRIVILEGED_ROOT_PATHS)
+    paths.extend(_driver_closure_paths(root))
+    return tuple(dict.fromkeys(paths))
+
+
+def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
+    """The neutral ownership declarations, packages first and root guard last.
+
+    Each package's owners guard its directory; the root contract's
+    owners guard every pattern from `privileged_paths` under the
+    ``governance`` section. Package entries come first and the
+    governance section comes last so last-match-wins dialects (GitHub
+    and Gitea) never let a package rule shadow a privileged path, and
+    GitLab renders the governance entries in their own additive
+    ``[governance]`` section. A workspace with no owner declarations
+    anywhere answers empty, and no file is generated.
     """
     from livery.workshop._packages import discover_packages
 
@@ -85,20 +161,6 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
         return users + tuple(f"{owner}/{team}" for team in teams)
 
     entries: list[CodeownersEntry] = []
-    root_users, root_teams, root_approvals = owners_of(contract)
-    rendered_path = offline_forge(root).codeowners(()).path
-    if root_users or root_teams:
-        guard = _qualified(root_users, root_teams)
-        entries.append(
-            CodeownersEntry(
-                path="/workshop.toml", owners=guard, min_approvals=root_approvals
-            )
-        )
-        entries.append(
-            CodeownersEntry(
-                path=f"/{rendered_path}", owners=guard, min_approvals=root_approvals
-            )
-        )
     if (root / "packages").is_dir():
         for package in discover_packages(root):
             contract_file = package.directory / "workshop.toml"
@@ -110,6 +172,18 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
                     path=f"/{package.path}/",
                     owners=_qualified(users, teams),
                     min_approvals=approvals,
+                )
+            )
+    root_users, root_teams, root_approvals = owners_of(contract)
+    if root_users or root_teams:
+        guard = _qualified(root_users, root_teams)
+        for path in privileged_paths(root):
+            entries.append(
+                CodeownersEntry(
+                    path=path,
+                    owners=guard,
+                    min_approvals=root_approvals,
+                    section="governance",
                 )
             )
     return tuple(entries)
@@ -166,11 +240,12 @@ def unknown_owners(root: Path, forge: Forge, owner: str) -> tuple[str, ...]:
     teams = set(forge.teams(owner))
     missing: list[str] = []
     for entry in governance_entries(root):
+        where = "/workshop.toml" if entry.section == "governance" else entry.path
         for name in entry.owners:
             _, slash, team = name.partition("/")
             if slash:
                 if team not in teams and name not in teams:
-                    missing.append(f"team {name} (declared on {entry.path})")
+                    missing.append(f"team {name} (declared on {where})")
             elif name not in members:
-                missing.append(f"user {name} (declared on {entry.path})")
+                missing.append(f"user {name} (declared on {where})")
     return tuple(dict.fromkeys(missing))

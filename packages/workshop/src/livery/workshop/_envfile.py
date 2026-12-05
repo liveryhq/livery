@@ -29,7 +29,8 @@ from pathlib import Path
 SECRET_SUFFIXES = ("_TOKEN", "_SECRET", "_PASSWORD", "_KEY", "_API_KEY")
 
 #: The prefix under which the emitted entry step carries each declared
-#: key's CI secret; the emission strips it when it writes the shared slot.
+#: key's non-secret CI variable; the emission strips it when it writes
+#: the shared slot.
 RUNG_PREFIX = "RUNG_"
 
 #: Matches a ``KEY=value`` assignment line in an env file.

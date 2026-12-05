@@ -305,11 +305,21 @@ class GithubForge:
         """GitHub's dialect: ``.github/CODEOWNERS``, ``@owner`` lines.
 
         A per-path approval count has no spelling here; protection
-        approximates it repository-wide, and the note says so.
+        approximates it repository-wide, and the note says so. The
+        highest declared count is still rendered as a leading comment
+        so lowering or raising ``approvals`` forces a CODEOWNERS diff.
         """
-        lines = []
+        if not entries:
+            return Codeowners(path=".github/CODEOWNERS", content="", notes=())
+        highest = max(entry.min_approvals for entry in entries)
+        lines = [f"# approvals: {highest}"]
         notes = []
+        current_section = ""
         for entry in entries:
+            if entry.section != current_section:
+                current_section = entry.section
+                if current_section:
+                    lines.append(f"# {current_section}")
             owners = " ".join(f"@{name}" for name in entry.owners)
             lines.append(f"{entry.path} {owners}")
             if entry.min_approvals > 1:
@@ -320,7 +330,7 @@ class GithubForge:
                 )
         return Codeowners(
             path=".github/CODEOWNERS",
-            content="\n".join(lines) + "\n" if lines else "",
+            content="\n".join(lines) + "\n",
             notes=tuple(notes),
         )
 

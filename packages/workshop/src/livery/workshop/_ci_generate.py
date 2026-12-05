@@ -179,7 +179,8 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "seams": job_seams(root, everything),
         "job_runners": job_runners(root, everything),
         # The committed .repo.env's keys: the offline, deterministic
-        # list of which secrets the entry step may carry into a job.
+        # list of which non-secret Actions variables the entry step may
+        # carry into a job's shared rung (never CI secrets).
         "env_keys": sorted(parse_env_file(root / ".repo.env")),
         # Scheduled points that carry at least one cadence or if-changed
         # entry, so the workflow opens with a short due job that skips
@@ -190,24 +191,25 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     }
 
 
-def _secret_lines(answers: dict[str, Any]) -> list[str]:
-    """The entry step's environment lines: each declared key's secret, prefixed.
+def _var_lines(answers: dict[str, Any]) -> list[str]:
+    """The entry step's environment lines: each declared key's variable, prefixed.
 
-    Each key the committed ``.repo.env`` declares may arrive as a CI
-    secret; the entry step carries it as ``RUNG_<KEY>``, and the
-    emission the entry runs writes the non-empty ones into a
+    Each key the committed ``.repo.env`` declares may be overridden by a
+    non-secret CI repository variable; the entry step carries it as
+    ``RUNG_<KEY>`` from ``vars.<KEY>`` (never ``secrets.<KEY>``), and
+    the emission the entry runs writes the non-empty ones into a
     runner-local file the cascade reads as the shared slot
-    (``WORKSHOP_SHARED_ENV_FILE``). Non-empty values only, so an
-    absent secret cannot mask a committed value, and a fork PR with
-    no secrets behaves like a machine without a shared file. Never
-    the whole secrets store: ``toJSON(secrets)`` would hand every job
-    and every third-party action the lot. Empty when the workspace
-    declares no keys.
+    (``WORKSHOP_SHARED_ENV_FILE``). Non-empty values only, so an absent
+    variable cannot mask a committed value, and a fork PR behaves like a
+    machine without a shared file. CI secrets never ride ``.repo.env``:
+    they enter workflows strictly through explicit credential
+    declarations on trusted jobs. Empty when the workspace declares no
+    keys.
     """
     from livery.workshop._envfile import RUNG_PREFIX
 
     keys = [str(key) for key in answers.get("env_keys", [])]
-    return [f"{RUNG_PREFIX}{key}: ${{{{ secrets.{key} }}}}" for key in keys]
+    return [f"{RUNG_PREFIX}{key}: ${{{{ vars.{key} }}}}" for key in keys]
 
 
 def _setup_uv_step(answers: dict[str, Any]) -> str:
@@ -349,14 +351,14 @@ def _enter_step(answers: dict[str, Any], *, matrix_python: bool = False) -> str:
     Every step after it calls the runner and the venv tools bare,
     from the persisted PATH. ``UV_PYTHON`` selects the matrix leg's
     interpreter for the entry sync where a matrix exists, and the
-    declared keys' secrets ride the step's environment as
-    ``RUNG_<KEY>`` for the emission to materialise into the shared
-    slot.
+    declared keys' non-secret Actions variables ride the step's
+    environment as ``RUNG_<KEY>`` for the emission to materialise into
+    the shared slot.
     """
     lines: list[str] = []
     if matrix_python:
         lines.append("UV_PYTHON: ${{ matrix.python }}")
-    lines.extend(_secret_lines(answers))
+    lines.extend(_var_lines(answers))
     env = "        env:\n" + "".join(f"          {line}\n" for line in lines)
     return (
         "      - name: Enter the workspace\n"
