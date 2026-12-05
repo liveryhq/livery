@@ -1,0 +1,347 @@
+"""Tests for ``fm security.check``, doctor security, and ``workflow.secret.set``."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import get_args
+
+import pytest
+
+from livery.footman import Failed
+from livery.forge import (
+    Capability,
+    EnvironmentConfig,
+    RepoConfig,
+    Repository,
+)
+from livery.forge.testing import FakeForge
+from livery.workshop._ci_generate import generate
+from livery.workshop._governance import codeowners_file
+from livery.workshop._security import (
+    format_tier_summary,
+    live_security_findings,
+    offline_security_findings,
+    security_findings,
+)
+from livery.workshop._workflow_tasks import place_secret
+
+ALL_CAPABILITIES: frozenset[Capability] = frozenset(get_args(Capability))
+
+
+def _make_workspace(
+    tmp_path: Path,
+    *,
+    kind: str = "github",
+    approvals: int = 1,
+    owners: bool = True,
+    env_overrides: str = "",
+) -> Path:
+    root = tmp_path / f"ws-{kind}"
+    root.mkdir()
+    owners_block = (
+        f'\n[owners]\nusers = ["alice"]\napprovals = {approvals}\n' if owners else ""
+    )
+    (root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        f'[forge]\nkind = "{kind}"\nowner = "acme"\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n'
+        f"{env_overrides}{owners_block}"
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n'
+    )
+    pkg = root / "packages" / "core"
+    pkg.mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-core"\nextensions = []\n\n[owners]\nusers = ["bob"]\n'
+    )
+    (pkg / "pyproject.toml").write_text('[project]\nname = "demo-core"\n')
+
+    rendered = codeowners_file(root)
+    if rendered is not None:
+        target = root / rendered.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rendered.content, encoding="utf-8")
+
+    for rel, content in generate(root).items():
+        wf = root / rel
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        wf.write_text(content, encoding="utf-8")
+    return root
+
+
+# --- offline checks -----------------------------------------------------------
+
+
+def test_clean_github_workspace_passes_offline_security_checks(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    findings = offline_security_findings(root)
+    assert [f for f in findings if f.found] == []
+    texts = [f.what for f in findings]
+    assert any("requires 1 approval(s)" in t for t in texts)
+    assert any("all" in t and "privileged paths guarded" in t for t in texts)
+    assert any("Tier 1 jobs run isolated" in t for t in texts)
+
+
+def test_approvals_zero_reports_solo_unprotected_mode_without_false_green(
+    tmp_path: Path,
+) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=0)
+    findings = offline_security_findings(root)
+    assert [f for f in findings if f.found] == []
+    assert any("solo/unprotected mode" in f.what for f in findings)
+
+
+def test_missing_root_owners_fails_offline_security_check(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="github", owners=False)
+    findings = offline_security_findings(root)
+    failing = [f for f in findings if f.found]
+    assert any("no root [owners] declared" in f.found for f in failing)
+
+
+def test_shadowed_privileged_path_in_codeowners_fails(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    co_path = root / ".github" / "CODEOWNERS"
+    # Appending a wildcard or overriding rule after governance shadows root paths.
+    co_path.write_text(co_path.read_text("utf-8") + "/workshop.toml @bob\n")
+    findings = offline_security_findings(root)
+    failing = [f for f in findings if f.found]
+    assert any("/workshop.toml is shadowed" in f.found for f in failing)
+
+
+def test_gitlab_missing_governance_path_fails(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
+    co_path = root / ".gitlab" / "CODEOWNERS"
+    filtered = "\n".join(
+        line
+        for line in co_path.read_text("utf-8").splitlines()
+        if not line.startswith("/uv.lock ")
+    )
+    co_path.write_text(filtered + "\n", encoding="utf-8")
+    findings = offline_security_findings(root)
+    failing = [f for f in findings if f.found]
+    assert any("/uv.lock is not guarded in [governance]" in f.found for f in failing)
+
+
+def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    ci_text = ci_path.read_text("utf-8")
+    # Simulate legacy .repo.env -> secrets.* wiring and unisolated govern.
+    ci_text = ci_text.replace(
+        "livery.workshop._govern_entry",
+        "setup.sh github",
+    )
+    ci_text = ci_text.replace(
+        "      - name: Check\n",
+        "      - name: Check\n"
+        "        env:\n"
+        "          RUNG_CUSTOM: ${{ secrets.CUSTOM }}\n",
+    )
+    ci_path.write_text(ci_text, encoding="utf-8")
+
+    rel_path = root / ".github" / "workflows" / "release.yml"
+    rel_text = rel_path.read_text("utf-8").replace(
+        "git merge-base --is-ancestor", "true"
+    )
+    rel_path.write_text(rel_text, encoding="utf-8")
+
+    findings = offline_security_findings(root)
+    found_msgs = [f.found for f in findings if f.found]
+    assert any("wires .repo.env keys via secrets.*" in m for m in found_msgs)
+    assert any("PR-reachable job 'check'" in m and "CUSTOM" in m for m in found_msgs)
+    assert any("govern job" in m and "not isolated" in m for m in found_msgs)
+    assert any("lacks inputs.ref ancestry verification" in m for m in found_msgs)
+
+
+def test_tier_summary_explicitly_warns_about_tier_2_package_contributors(
+    tmp_path: Path,
+) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    summary = format_tier_summary(root)
+    assert "Tier 1" in summary
+    assert "Tier 2" in summary
+    assert "Tier 3" in summary
+    assert "any contributor who can merge package code can read Tier 2" in summary
+
+
+# --- live checks --------------------------------------------------------------
+
+
+def _fake_github_repo(
+    *,
+    approvals: int = 1,
+    codeowner: bool = True,
+    dismiss: bool = True,
+    contexts: tuple[str, ...] = ("gate",),
+    envs: tuple[EnvironmentConfig, ...] = (
+        EnvironmentConfig("govern", True),
+        EnvironmentConfig("bot", True),
+        EnvironmentConfig("pypi", True),
+    ),
+    repo_secrets: dict[str, str] | None = None,
+    env_secrets: dict[str, dict[str, str]] | None = None,
+) -> tuple[FakeForge, Repository]:
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            required_contexts=contexts,
+            min_approvals=approvals,
+            require_codeowner_review=codeowner,
+            dismiss_stale_reviews=dismiss,
+            environments=envs,
+            secrets=repo_secrets,
+            environment_secrets=env_secrets,
+        )
+    )
+    return fake, repo
+
+
+def test_live_github_clean_config_passes(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    fake, repo = _fake_github_repo(
+        env_secrets={
+            "govern": {"FORGE_ADMIN_TOKEN": "admin"},
+            "bot": {"FORGE_TOKEN": "bot"},
+            "pypi": {"PYPI_TOKEN": "pypi"},
+        }
+    )
+    findings = live_security_findings(root, fake, repo)
+    assert [f for f in findings if f.found] == []
+    assert any(
+        "environment govern:" in f.what and "FORGE_ADMIN_TOKEN" in f.what
+        for f in findings
+    )
+
+
+def test_live_github_repo_scoped_admin_token_and_missing_dismiss_fail(
+    tmp_path: Path,
+) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    fake, repo = _fake_github_repo(
+        dismiss=False,
+        envs=(
+            EnvironmentConfig("govern", False),
+            EnvironmentConfig("bot", True),
+        ),
+        repo_secrets={"FORGE_ADMIN_TOKEN": "leaked-scope"},
+    )
+    findings = live_security_findings(root, fake, repo)
+    found_msgs = [f.found for f in findings if f.found]
+    assert any("dismiss_stale_reviews is disabled" in m for m in found_msgs)
+    assert any("environment 'govern' is not restricted" in m for m in found_msgs)
+    assert any("environment 'pypi' is missing" in m for m in found_msgs)
+    assert any("repository-scoped secret FORGE_ADMIN_TOKEN" in m for m in found_msgs)
+
+
+def test_live_gitlab_free_warns_and_flags_unprotected_variables(
+    tmp_path: Path,
+) -> None:
+    root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
+    fake = FakeForge(
+        capabilities=tuple(ALL_CAPABILITIES - {"min_approvals", "required_contexts"})
+    )
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+    # Unprotected repository secret (protected=False).
+    repo.configure(RepoConfig(secrets={"FORGE_ADMIN_TOKEN": "unprotected"}))
+    findings = live_security_findings(root, fake, repo)
+    assert any(
+        "gitlab-free:" in f.what
+        and "CODEOWNERS" in f.what
+        and "reset_approvals_on_push" in f.what
+        and "Maintainer-only" in f.what
+        for f in findings
+    )
+    assert any(
+        "CI variable FORGE_ADMIN_TOKEN is unprotected" in f.found
+        for f in findings
+        if f.found
+    )
+
+
+def test_live_gitea_warns_about_unscoped_actions_secrets(tmp_path: Path) -> None:
+    root = _make_workspace(tmp_path, kind="gitea", approvals=1)
+    fake = FakeForge(capabilities=tuple(ALL_CAPABILITIES - {"scoped_secrets"}))
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            required_contexts=("ci / gate (pull_request)",),
+            min_approvals=1,
+            require_codeowner_review=True,
+            dismiss_stale_reviews=True,
+        )
+    )
+    findings = live_security_findings(root, fake, repo)
+    assert [f for f in findings if f.found] == []
+    assert any(
+        "gitea:" in f.what and "fork-only" in f.what and "FORGE_ADMIN_TOKEN" in f.what
+        for f in findings
+    )
+
+
+# --- workflow.secret.set placement helper -------------------------------------
+
+
+def test_place_secret_github_places_in_protected_environment(tmp_path: Path) -> None:
+    root = _make_workspace(
+        tmp_path,
+        kind="github",
+        env_overrides='[ci.environments]\ngovern = "sec-admin"\n',
+    )
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+
+    msg = place_secret(
+        root, "FORGE_ADMIN_TOKEN", "top-secret-value", forge=fake, repo=repo
+    )
+    assert "sec-admin" in msg
+    assert "top-secret-value" not in msg
+    assert repo.secret_names() == ()
+    assert [s.name for s in repo.secret_names(environment="sec-admin")] == [
+        "FORGE_ADMIN_TOKEN"
+    ]
+    assert any(
+        e.name == "sec-admin" and e.protected_branches_only for e in repo.environments()
+    )
+
+    # Unknown secret without --environment refuses rather than writing repo scope.
+    with pytest.raises(Failed, match="no default GitHub environment"):
+        place_secret(root, "CUSTOM_TOKEN", "val", forge=fake, repo=repo)
+    assert repo.secret_names() == ()
+
+
+def test_place_secret_gitlab_and_gitea_behavior(tmp_path: Path) -> None:
+    gl_root = _make_workspace(tmp_path, kind="gitlab")
+    gl_fake = FakeForge()
+    gl_fake.create_repo("acme", "demo", private=True, description="t")
+    gl_repo = gl_fake.repository("acme", "demo")
+    msg = place_secret(
+        gl_root, "FORGE_ADMIN_TOKEN", "gl-secret", forge=gl_fake, repo=gl_repo
+    )
+    assert "protected=True" in msg
+    assert "gl-secret" not in msg
+    assert any(
+        s.name == "FORGE_ADMIN_TOKEN" and s.protected
+        for s in gl_repo.secret_names(environment="govern")
+    )
+
+    gt_root = _make_workspace(tmp_path, kind="gitea")
+    gt_fake = FakeForge(capabilities=tuple(ALL_CAPABILITIES - {"scoped_secrets"}))
+    gt_fake.create_repo("acme", "demo", private=True, description="t")
+    gt_repo = gt_fake.repository("acme", "demo")
+    with pytest.raises(Failed, match="lacks branch-scoped CI secrets"):
+        place_secret(
+            gt_root, "FORGE_ADMIN_TOKEN", "gt-secret", forge=gt_fake, repo=gt_repo
+        )
+
+
+def test_this_repository_passes_offline_security_check() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    findings = security_findings(repo_root, offline=True)
+    assert [f for f in findings if f.found] == []
+    assert any("solo/unprotected mode" in f.what for f in findings)

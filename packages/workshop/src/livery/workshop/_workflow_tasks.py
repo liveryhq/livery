@@ -506,3 +506,134 @@ def _reconcile_configuration(root: Path, head_sha: str) -> None:
             " repairs them (an administrator's token may be needed):\n"
             f"{indented}"
         )
+
+
+secret = workflow.group("secret", help="Place CI secrets in protected scopes")
+
+
+def place_secret(
+    root: Path,
+    name: str,
+    value: str,
+    *,
+    environment: str = "",
+    forge: Forge | None = None,
+    repo: Repository | None = None,
+) -> str:
+    """Write CI secret *name* into its protected scope on the forge.
+
+    On GitHub, ensures the target deployment environment exists with
+    ``protected_branches_only=True`` and stores *value* in that
+    environment (never at repository scope). On GitLab, stores *value*
+    as a ``protected: true`` project CI variable. On forges lacking
+    ``scoped_secrets`` (such as Gitea), refuses plainly with guidance.
+
+    Returns:
+        A human-readable summary of where *name* was placed (never
+        containing *value*).
+    """
+    from livery.forge import EnvironmentConfig, ForgeError, Unsupported
+    from livery.workshop._governance import ci_environments
+    from livery.workshop._security import SECRET_ROLES
+
+    cleaned = name.strip()
+    if not cleaned:
+        fail("secret name must be non-empty")
+    if not value:
+        fail(f"refusing to write an empty value for {cleaned}")
+
+    contract = load_contract(root / "workshop.toml")
+    kind = str((contract.get("forge") or {}).get("kind", ""))
+    envs = ci_environments(contract)
+    target_env = environment.strip()
+    if not target_env and cleaned in SECRET_ROLES:
+        target_env = envs[SECRET_ROLES[cleaned]]
+
+    if forge is None or repo is None:
+        from livery.workshop._forge_lane import admin_forge, admin_repository
+
+        resolved_repo, _var = admin_repository(root)
+        resolved_forge, _fvar = admin_forge(root)
+        repo = repo or resolved_repo
+        forge = forge or resolved_forge
+
+    if not forge.supports("scoped_secrets"):
+        fail(
+            f"{kind or 'this forge'} lacks branch-scoped CI secrets"
+            " (capability: scoped_secrets). Require fork-only contributions"
+            " or keep FORGE_ADMIN_TOKEN off CI and run"
+            f" `{footman.prog()} workflow.configure` from a maintainer's desk."
+        )
+
+    if kind == "github" and not target_env:
+        known = ", ".join(sorted(dict.fromkeys(envs.values())))
+        fail(
+            f"{cleaned} has no default GitHub environment: pass"
+            f" --environment=<name> (configured environments: {known});"
+            " refusing to place a secret at repository scope"
+        )
+
+    env_key = target_env or "protected"
+    cfg = RepoConfig(
+        environments=(EnvironmentConfig(name=env_key, protected_branches_only=True),),
+        environment_secrets={env_key: {cleaned: value}},
+    )
+    try:
+        repo.configure(cfg)
+    except (Unsupported, ForgeError) as error:
+        fail(f"failed to store scoped secret {cleaned}:\n{error}")
+
+    if kind == "gitlab":
+        return f"{cleaned}: stored as protected CI variable (protected=True)"
+    return (
+        f"{cleaned}: stored in protected environment {target_env!r}"
+        " (protected_branches_only=True)"
+    )
+
+
+@secret.task(name="set", interactive=True)
+def workflow_secret_set(
+    name: Annotated[
+        str,
+        doc("CI secret name (e.g. FORGE_ADMIN_TOKEN, FORGE_TOKEN, PYPI_TOKEN)"),
+    ],
+    value: Annotated[
+        str,
+        doc("secret value; omitted prompts securely or reads --from-env"),
+    ] = "",
+    environment: Annotated[
+        str,
+        doc("explicit protected environment name (defaults by secret role)"),
+    ] = "",
+    from_env: Annotated[
+        bool,
+        doc("read the secret value from the local environment variable <NAME>"),
+    ] = False,
+) -> None:
+    """Place a CI secret directly into its protected scope, never repo scope.
+
+    Maps ``FORGE_ADMIN_TOKEN`` to ``govern``, ``FORGE_TOKEN`` to ``bot``,
+    and ``PYPI_TOKEN`` / ``UV_PUBLISH_TOKEN`` to ``pypi`` (respecting
+    ``[ci.environments]`` overrides in ``workshop.toml``). On GitHub,
+    creates or locks the target environment to protected branches before
+    storing the secret; on GitLab, marks the project CI variable
+    ``protected: true``; on Gitea, refuses plainly with mitigation steps.
+    """
+    import getpass
+    import os
+
+    root = _root()
+    secret_value = value
+    if from_env and not secret_value:
+        secret_value = os.environ.get(name, "")
+        if not secret_value:
+            fail(f"--from-env requested but {name} is unset or empty")
+    if not secret_value:
+        if not footman.attended():
+            fail(
+                f"no value supplied for {name}: pass --from-env or run"
+                " interactively to enter the secret safely"
+            )
+        secret_value = getpass.getpass(f"Value for {name}: ")
+    summary = place_secret(root, name, secret_value, environment=environment)
+    print(f"  {summary}")
