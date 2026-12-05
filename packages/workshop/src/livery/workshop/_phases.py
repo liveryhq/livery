@@ -875,13 +875,9 @@ def walk_steps(
                             suite_judged and not suite_needs_run
                         ):
                             unit_subset = (
-                                unproved_pkgs
-                                if unproved_pkgs
-                                else (
-                                    (suite,)
-                                    if suite is not None and suite_needs_run
-                                    else ()
-                                )
+                                (*unproved_pkgs, suite)
+                                if suite is not None and suite_needs_run
+                                else unproved_pkgs
                             )
                             units.append(_Unit(record, None, subset=unit_subset))
                             continue
