@@ -1199,6 +1199,69 @@ def _push_about(root: Path) -> None:
         print(f"  {line}")
 
 
+def _job_declaration(root: Path, point: str, job: str) -> Job | None:
+    """The non-join `Job` declaration for *job* at *point* (or its inherited point)."""
+    everything = (
+        emitted_points(root) if (root / "workshop.toml").is_file() else points(None)
+    )
+    by_name = {item.name: item for item in everything}
+    target = by_name.get(point)
+    if target is None:
+        return None
+    for candidate in (*target.jobs, *inherited_jobs(target, everything)):
+        if not candidate.joins and candidate.name == job:
+            return candidate
+    return None
+
+
+def _spool_job(root: Path, drop: Path, *, job: str, leg: str) -> None:
+    """Write a read-only check leg's trace to ``.workshop/run-legs/_traces/``."""
+    from livery.footman.profile import as_trace, swept
+    from livery.workshop._traces import spool
+
+    try:
+        events, origin = swept(drop)
+        if not events:
+            return
+        written = drop.parent / f"{drop.name}.json"
+        written.write_text(as_trace(events, origin=origin), encoding="utf-8")
+        line = spool(root, written, job=job, leg=leg)
+        written.unlink(missing_ok=True)
+    except Exception as error:
+        line = f"profile: the job's trace was not spooled ({error})"
+    if line:
+        print(f"  {line}")
+
+
+def _push_spooled(root: Path, drop: Path | None, *, job: str, leg: str) -> None:
+    """Push spooled check-leg traces and this job's own trace in one batch."""
+    from livery.footman.profile import as_trace, swept
+    from livery.workshop._traces import push, push_spooled, spool_dir
+
+    written: Path | None = None
+    try:
+        if drop is not None:
+            events, origin = swept(drop)
+            if events:
+                written = drop.parent / f"{drop.name}.json"
+                written.write_text(as_trace(events, origin=origin), encoding="utf-8")
+        base = spool_dir(root)
+        has_spooled = base.is_dir() and any(entry.is_dir() for entry in base.iterdir())
+        if has_spooled:
+            line = push_spooled(root, own_trace=written, own_job=job, own_leg=leg)
+        elif written is not None:
+            line = push(root, written, job=job, leg=leg)
+        else:
+            line = ""
+    except Exception as error:
+        line = f"profile: the run's traces were not kept ({error})"
+    finally:
+        if written is not None:
+            written.unlink(missing_ok=True)
+    if line:
+        print(f"  {line}")
+
+
 def _push_job(root: Path, drop: Path, *, job: str, leg: str) -> None:
     """Write the job's own trace from what its entries left, and push it.
 
@@ -2391,12 +2454,23 @@ def run_point(
                 except Exception as error:
                     print(f"  {resolved}/{job}: red metrics collect failed ({error})")
             # A red job's timeline is the one most worth having, so the
-            # push happens whatever the entries did. What the run ran on
-            # is a row the merge point reads, so every job records it,
-            # traced or not.
-            if drop is not None and pushing:
-                _push_job(root, drop, job=display, leg=label)
-            _push_about(root)
+            # handoff happens whatever the entries did. Jobs without write
+            # permission never push to origin: check legs spool their trace
+            # into .workshop/run-legs/_traces/ for the gate job to batch-push,
+            # and other read-only jobs skip remote writes cleanly.
+            decl = _job_declaration(root, resolved, job)
+            can_write = decl is None or decl.writes
+            spools_legs = decl is not None and decl.publishes == "run-legs"
+            collects_legs = decl is not None and decl.collects == "run-legs"
+            if pushing:
+                if can_write and collects_legs:
+                    _push_spooled(root, drop, job=display, leg=label)
+                elif can_write and drop is not None:
+                    _push_job(root, drop, job=display, leg=label)
+                elif spools_legs and drop is not None:
+                    _spool_job(root, drop, job=display, leg=label)
+            if can_write:
+                _push_about(root)
         if red:
             fail("; ".join(red))
     if not entries:

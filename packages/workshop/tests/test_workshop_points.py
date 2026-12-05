@@ -1570,8 +1570,8 @@ def test_a_job_that_went_red_still_keeps_its_trace(
 
     monkeypatch.setattr(_traces, "push", kept)
     with pytest.raises(Failed):
-        _points.run_point(root, "merge", "govern", spawn=red)
-    assert pushed == ["govern"]
+        _points.run_point(root, "nightly", "nightly", spawn=red)
+    assert pushed == ["nightly"]
 
 
 def test_a_workspace_that_keeps_no_timing_pays_nothing(

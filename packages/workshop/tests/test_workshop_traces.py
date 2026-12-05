@@ -1442,3 +1442,230 @@ def test_a_platforms_shards_are_tracks_of_their_own_beside_each_other(
             line.startswith(f"{name}: ") and "event(s) of its own" in line
             for line in made.lines
         )
+
+
+def test_spool_and_push_spooled_hand_check_traces_through_run_legs(
+    work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check legs spool traces into run-legs/_traces/ and gate batch-pushes them."""
+    from livery.workshop import _metrics
+
+    _in_ci(monkeypatch, run="88", leg="check-ubuntu-latest-3.14-1of2")
+    t1 = _trace_file(work, "t1.json")
+    t2 = _trace_file(work, "t2.json")
+    t_gate = _trace_file(work, "t-gate.json")
+
+    # Spool two check shards; rerun overwrites existing spool cleanly.
+    line1 = _traces.spool(
+        work,
+        t1,
+        job="check (ubuntu-latest, 3.14, 1of2)",
+        leg="check-ubuntu-latest-3.14-1of2",
+    )
+    assert ".workshop/run-legs/_traces/check-ubuntu-latest-3-14-1of2" in line1
+    _traces.spool(
+        work,
+        t1,
+        job="check (ubuntu-latest, 3.14, 1of2)",
+        leg="check-ubuntu-latest-3.14-1of2",
+    )
+    line2 = _traces.spool(
+        work,
+        t2,
+        job="check (ubuntu-latest, 3.14, 2of2)",
+        leg="check-ubuntu-latest-3.14-2of2",
+    )
+    assert ".workshop/run-legs/_traces/check-ubuntu-latest-3-14-2of2" in line2
+
+    # run_leg_dirs skips _traces so fold/coverage/metrics ignore it.
+    assert _metrics.run_leg_dirs(work) == []
+    # Stray files and empty dirs under _traces are ignored cleanly.
+    (_traces.spool_dir(work) / "stray.txt").write_text("x", encoding="utf-8")
+    empty_dir = _traces.spool_dir(work) / "empty-leg"
+    empty_dir.mkdir()
+    bad_meta = _traces.spool_dir(work) / "bad-meta"
+    bad_meta.mkdir()
+    (bad_meta / _traces.TRACE_FILE).write_text(
+        t1.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (bad_meta / _traces.JOB_FILE).write_text("{not-json", encoding="utf-8")
+
+    # Gate batch-pushes all spooled traces plus its own trace.
+    pushed = _traces.push_spooled(
+        work, own_trace=t_gate, own_job="gate", own_leg="gate"
+    )
+    assert "pushed across 4 trace(s)" in pushed
+
+    for leg, expected_job in (
+        ("check-ubuntu-latest-3.14-1of2", "check (ubuntu-latest, 3.14, 1of2)"),
+        ("check-ubuntu-latest-3.14-2of2", "check (ubuntu-latest, 3.14, 2of2)"),
+        ("bad-meta", ""),
+        ("gate", "gate"),
+    ):
+        ref = _traces.TRACES.series("88", leg).ref
+        found = git.read(state_store(work), ref)
+        assert not found.failed and found.files is not None
+        assert _traces.TRACE_FILE in found.files
+        if expected_job:
+            assert json.loads(found.files[_traces.JOB_FILE]) == {"job": expected_job}
+        else:
+            assert _traces.JOB_FILE not in found.files
+
+    # Single trace (e.g. gate after early-out with no spooled check traces).
+    import shutil
+
+    shutil.rmtree(_traces.spool_dir(work))
+    single = _traces.push_spooled(
+        work, own_trace=t_gate, own_job="gate", own_leg="gate"
+    )
+    assert _traces.TRACES.series("88", "gate").ref in single
+    assert _traces.push_spooled(work) == ""
+
+    # Push refusal on unreachable origin is reported cleanly.
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    refused = _traces.push_spooled(
+        work, own_trace=t_gate, own_job="gate", own_leg="gate"
+    )
+    assert "were not pushed" in refused
+
+
+def test_spool_and_push_spooled_edge_cases(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spool and push_spooled respect policy, CI presence, forks, and missing files."""
+    trace = _trace_file(work)
+
+    # Profile off -> empty.
+    _contract(work, profile=False)
+    assert _traces.spool(work, trace, leg="check") == ""
+    assert _traces.push_spooled(work, own_trace=trace, own_leg="gate") == ""
+
+    # Invalid policy -> names why.
+    _contract(work, profile=True, profile_window=-2)
+    assert "profile-window" in _traces.spool(work, trace, leg="check")
+    assert "profile-window" in _traces.push_spooled(
+        work, own_trace=trace, own_leg="gate"
+    )
+
+    # Outside CI.
+    _contract(work, profile=True)
+    for key in ("GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
+        monkeypatch.delenv(key, raising=False)
+    assert "not a CI run" in _traces.spool(work, trace, leg="check")
+    assert "not a CI run" in _traces.push_spooled(work, own_trace=trace, own_leg="gate")
+
+    # Fork PR -> read-only skips both spool and push_spooled.
+    fork_ctx = _ci_context.RunContext(
+        "github", "99", "pull_request", "refs/pull/1/merge", "a" * 40, is_fork_pr=True
+    )
+    assert "fork PR" in _traces.spool(work, trace, leg="check", run=fork_ctx)
+    assert "fork PR" in _traces.push_spooled(
+        work, own_trace=trace, own_leg="gate", run=fork_ctx
+    )
+
+    # Missing leg and missing trace file.
+    _in_ci(monkeypatch, run="99", leg="")
+    monkeypatch.delenv("LIVERY_CI_LEG", raising=False)
+    assert "names no leg" in _traces.spool(work, trace)
+    assert "no trace at" in _traces.spool(work, work / "missing.json", leg="check")
+
+
+def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
+    work: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """run_point spools check traces locally and batch-pushes them in gate."""
+    from livery.workshop import _points
+
+    _in_ci(monkeypatch, run="123", leg="check-ubuntu-latest-3.14")
+    # Point origin at a nonexistent path to prove check never pushes to git.
+    real_origin = _git(work, "remote", "get-url", "origin").strip()
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+
+    def spawn_check(argv: list[str], env: dict[str, str]) -> int:
+        if "check" in argv:
+            event = {
+                "ph": "X",
+                "cat": "task",
+                "name": "check",
+                "pid": 1,
+                "tid": 1,
+                "ts": 0,
+                "dur": 5000,
+            }
+            (Path(env["FM_PROFILE_DIR"]) / "check.json").write_text(
+                json.dumps({"traceEvents": [event]}), encoding="utf-8"
+            )
+        return 0
+
+    _points.run_point(
+        work,
+        "gate",
+        "check",
+        os_label="ubuntu-latest",
+        python="3.14",
+        spawn=spawn_check,
+    )
+    check_out = capsys.readouterr().out
+    assert "spooled to .workshop/run-legs/_traces/check-ubuntu-latest-3-14" in check_out
+    assert "not pushed" not in check_out
+    assert "not recorded" not in check_out
+
+    # Restore origin and run gate: check's spooled trace and gate's own land together.
+    _git(work, "remote", "set-url", "origin", real_origin)
+
+    def spawn_gate(argv: list[str], env: dict[str, str]) -> int:
+        if "ci.verdict" in argv:
+            event = {
+                "ph": "X",
+                "cat": "task",
+                "name": "verdict",
+                "pid": 1,
+                "tid": 1,
+                "ts": 0,
+                "dur": 1000,
+            }
+            (Path(env["FM_PROFILE_DIR"]) / "gate.json").write_text(
+                json.dumps({"traceEvents": [event]}), encoding="utf-8"
+            )
+        return 0
+
+    _points.run_point(work, "gate", "gate", spawn=spawn_gate)
+    gate_out = capsys.readouterr().out
+    assert "pushed across 2 trace(s)" in gate_out
+    assert (
+        git.read(
+            state_store(work),
+            _traces.TRACES.series("123", "check-ubuntu-latest-3.14").ref,
+        ).files
+        is not None
+    )
+    assert (
+        git.read(state_store(work), _traces.TRACES.series("123", "gate").ref).files
+        is not None
+    )
+
+
+def test_about_family_sweeps_by_age_without_per_ref_row_listing(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ABOUT sets holds_rows=False so janitor skips per-ref ls-tree sweeps."""
+    from datetime import UTC, datetime, timedelta
+
+    assert _traces.ABOUT.holds_rows is False
+    ran_on, filed_under = "d" * 40, "e" * 40
+    _in_ci(monkeypatch, run="92", leg="gate")
+    moved = _ci_context.RunContext(
+        "github", "92", "workflow_dispatch", "refs/heads/main", filed_under
+    )
+    _head(monkeypatch, ran_on)
+    assert "recorded" in _traces.about(work, run=moved)
+    # Within 90 days: kept silently (no 'within its bounds' spam line).
+    lines = git.sweep(state_store(work), (_traces.ABOUT,), remote=True)
+    assert lines == []
+    # Past 90 days: dropped.
+    future = datetime.now(UTC) + timedelta(days=91)
+    dropped = git.sweep(state_store(work), (_traces.ABOUT,), remote=True, now=future)
+    assert any("dropped" in line for line in dropped)

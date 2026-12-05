@@ -172,6 +172,9 @@ required-context = "gate"
 # drops the push, for an installation that wants a run's timeline only
 # while investigating.
 profile = true
+# Keep the newest 20 runs of pushed Perfetto traces so origin's trace
+# channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
+profile-window = 20
 
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,

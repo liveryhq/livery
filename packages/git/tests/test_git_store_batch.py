@@ -469,3 +469,144 @@ def test_root_commit_serializes_each_directory_tree_once(
     assert "a/b/c.json" in entries
     # 4 unique trees: "", "reads", "a", "a/b" (serialized at most twice each).
     assert calls <= 8
+
+
+def test_put_many_batches_remote_and_local_refs(
+    repos: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """put_many writes multiple refs in a single remote push and handles local refs."""
+    _, work = repos
+    store = _store(work)
+    assert git.put_many(store, []) == ""
+
+    r1 = f"{git.TRACE_NAMESPACE}run/10/leg-a"
+    r2 = f"{git.TRACE_NAMESPACE}run/10/leg-b"
+    local_ref = f"{git.LOCAL_NAMESPACE}batch-local"
+    ops = [
+        git.RefPut(r1, {"trace.json": '{"a":1}', "job.json": '{"job":"a"}'}, "trace a"),
+        git.RefPut(r2, {"trace.json": '{"b":2}', "job.json": '{"job":"b"}'}, "trace b"),
+        git.RefPut(local_ref, {"x.json": '{"x":3}'}, "local"),
+    ]
+    with counting_spawns() as spawns:
+        assert git.put_many(store, ops) == ""
+    # Outside a snapshot: 1 ls-remote + 1 batched push.
+    assert spawns["git push"] == 1
+    assert spawns["git ls-remote"] == 1
+    assert read_files(store, r1) == {"trace.json": '{"a":1}', "job.json": '{"job":"a"}'}
+    assert read_files(store, r2) == {"trace.json": '{"b":2}', "job.json": '{"job":"b"}'}
+    local_read = git.read(store, local_ref)
+    assert local_read.files == {"x.json": '{"x":3}'}
+
+    # Inside a remote_snapshot: 0 ls-remote + 1 batched push, and overwrites existing.
+    with git.remote_snapshot(store), counting_spawns() as snap_spawns:
+        assert (
+            git.put_many(
+                store,
+                [
+                    git.RefPut(r1, {"trace.json": '{"a":2}'}, "update a"),
+                    git.RefPut(r2, {"trace.json": '{"b":3}'}, "update b"),
+                ],
+            )
+            == ""
+        )
+    assert snap_spawns["git push"] == 1
+    assert snap_spawns["git ls-remote"] == 0
+    assert read_files(store, r1) == {"trace.json": '{"a":2}'}
+    assert read_files(store, r2) == {"trace.json": '{"b":3}'}
+
+    # Concurrent update on another clone triggers CAS retry and succeeds.
+    other = _clone(tmp_path, "other-put-many", tmp_path / "origin.git")
+    with git.remote_snapshot(store):
+        assert (
+            git.put(_store(other), r1, {"trace.json": '{"a":99}'}, message="race") == ""
+        )
+        assert (
+            git.put_many(
+                store,
+                [git.RefPut(r1, {"trace.json": '{"a":100}'}, "winner")],
+            )
+            == ""
+        )
+    assert read_files(store, r1) == {"trace.json": '{"a":100}'}
+
+
+def test_put_many_refusals_and_failures(
+    repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """put_many enforces namespace, ci_only, offline snapshot, and error paths."""
+    _, work = repos
+    store = _store(work)
+    r1 = f"{git.TRACE_NAMESPACE}run/11/leg-a"
+    local_ref = f"{git.LOCAL_NAMESPACE}put-many-err"
+
+    assert "refusing refs/heads/main" in git.put_many(
+        store, [git.RefPut("refs/heads/main", {"a": "1"}, "bad")]
+    )
+    local_only = _store(work, in_ci=False)
+    assert "only a CI run" in git.put_many(
+        local_only, [git.RefPut(r1, {"a": "1"}, "ci")], ci_only=True
+    )
+    # Offline snapshot refuses remote writes.
+    assert git.fetch_store(store, series=(ROWS.name,))[:2] == (0, "")
+    with git.fetched_snapshot(store):
+        assert "writes nothing to origin" in git.put_many(
+            store, [git.RefPut(r1, {"a": "1"}, "offline")]
+        )
+
+    # Commit write OSError.
+    monkeypatch.setattr(
+        _objects,
+        "root_commit_from_entries",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("no space")),
+    )
+    assert "the commit could not be written: no space" in git.put_many(
+        store, [git.RefPut(r1, {"a": "1"}, "disk")]
+    )
+    monkeypatch.undo()
+
+    # Local ref CAS exhaustion and OSError.
+    monkeypatch.setattr(_objects, "set_ref", lambda *_a, **_kw: False)
+    assert "gave up on" in git.put_many(
+        store, [git.RefPut(local_ref, {"a": "1"}, "cas")], attempts=1
+    )
+    monkeypatch.setattr(
+        _objects,
+        "set_ref",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("locked")),
+    )
+    assert "update refused: locked" in git.put_many(
+        store, [git.RefPut(local_ref, {"a": "1"}, "lock")]
+    )
+    monkeypatch.undo()
+
+    # Local ref outside a git repository.
+    not_repo = tmp_path / "empty"
+    not_repo.mkdir()
+    assert "is not a git repository" in git.put_many(
+        _store(not_repo), [git.RefPut(local_ref, {"a": "1"}, "norepo")]
+    )
+
+    # Non-stale push refusal and unreachable remote ls-remote failure.
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    assert "refusing to write" in git.put_many(
+        store, [git.RefPut(r1, {"a": "1"}, "gone")]
+    )
+    with git.remote_snapshot(store):
+        assert "could not be listed" in git.put_many(
+            store, [git.RefPut(r1, {"a": "1"}, "gone-snap")]
+        )
+    # Force a push refusal with a valid snapshot.
+    orig_git = store_module._git
+
+    def fail_push(root: Path, *args: str) -> Any:
+        if args and args[0] == "push":
+            return type(
+                "R", (), {"code": 1, "stdout": "", "stderr": "permission denied"}
+            )()
+        return orig_git(root, *args)
+
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "origin.git"))
+    monkeypatch.setattr(store_module, "_git", fail_push)
+    assert "push refused: permission denied" in git.put_many(
+        store, [git.RefPut(r1, {"a": "1"}, "denied")]
+    )
