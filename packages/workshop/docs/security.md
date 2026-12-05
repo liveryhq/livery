@@ -158,7 +158,8 @@ under `packages/*/` are never installed in Tier 1 jobs.
 | `CODEOWNERS` enforcement | Enforced on `main` (last-match-wins) | Enforced on `main` (`[governance]` section) | Advisory only (licence-gated) | Enforced via official reviewers (last-match-wins) |
 | Stale approval dismissal | `dismiss_stale_reviews` | `reset_approvals_on_push` | Advisory only (licence-gated) | `dismiss_stale_approvals` |
 | Tier 1 isolated `govern` and `publish` | Yes | Yes | Yes | Yes |
-| Operational fallback | None required once configured | None required once configured | Restrict merge on `main` to Maintainers only | Require fork-only contributions, or keep `FORGE_ADMIN_TOKEN` off CI and run `fm workflow.configure` from a maintainer's desk |
+| Fork PR read-only CI gate | Yes | Yes | Yes | Yes (maintainer approves first-time fork runs) |
+| Operational fallback | None required once configured | None required once configured | Restrict merge on `main` to Maintainers only | Restrict contributors to fork PRs, or keep `FORGE_ADMIN_TOKEN` off CI and run `fm workflow.configure` from a maintainer's desk |
 
 Default GitHub environment names are `govern`, `bot`, and `pypi`. Override
 them under `[ci.environments]` in `workshop.toml`:
@@ -169,6 +170,82 @@ govern = "govern"
 bot = "bot"
 pypi = "pypi"
 ```
+
+## Fork contributor workflow
+
+Contributors without push access to the canonical repository work from a fork.
+The local CLI and the CI gate support fork pull requests across GitHub, GitLab,
+and Gitea.
+
+### Cloning and submitting from a fork
+
+1. Fork the repository on the forge and clone the fork as `origin`.
+2. Add the canonical repository as `upstream` and cut a feature branch from
+   `upstream/main`:
+
+```console
+git clone https://github.com/<you>/<repo>.git
+cd <repo>
+git remote add upstream https://github.com/<owner>/<repo>.git
+git fetch upstream
+git switch -c feat/my-change upstream/main
+```
+
+3. Commit changes and submit:
+
+```console
+fm submit
+```
+
+`fm submit` compares `origin`'s owner with `[forge] owner` in `workshop.toml`.
+When they differ, `fm submit`:
+
+- pushes the branch to `origin` (the fork),
+- computes the diff, conflict checks, and base merges against `upstream/main`
+  (falling back to `origin/main` when no `upstream` remote is configured),
+- opens or reuses a cross-repository pull request on the canonical repository
+  (`<fork_owner>:<branch>` on GitHub and Gitea; `target_project_id` on GitLab),
+- turns off repository-level `[ci] automerge` on fork checkouts, and refuses an
+  explicit `--armed` flag before pushing because fork contributors lack merge
+  permission on the canonical repository.
+
+### Read-only CI gate on fork pull requests
+
+On a fork pull request or merge request, CI detects the fork context from the
+forge event (`pull_request.head.repo.full_name != pull_request.base.repo.full_name`
+on GitHub and Gitea; `CI_MERGE_REQUEST_SOURCE_PROJECT_PATH != CI_MERGE_REQUEST_PROJECT_PATH`
+on GitLab) and runs in read-only mode:
+
+- **Full verdict and coverage union.** `check` and `gate` still fetch `main`'s
+  persistent coverage record and proved-unit record read-only from the canonical
+  repository, run affected-mode narrowing, union changed-suite coverage parts,
+  and enforce every coverage floor and quality check.
+- **Ephemeral artifact handoff.** Each `check` leg runs without `contents: write`
+  and uploads its leg bundle (`.workshop/run-legs/<leg>/`) as a 1-day workflow
+  artifact (`retention-days: 1` on GitHub and Gitea; `expire_in: 1 day` on
+  GitLab) with `if: always()` / `when: always` so red legs still deliver
+  diagnostics to `gate`.
+- **Zero state-store writes.** Neither `check` nor `gate` pushes any ref
+  (`verified`, branch coverage record, `metrics`, `traces`, or `about`) to the
+  canonical repository on a fork pull request. Once the pull request merges, the
+  trusted post-merge run on `main` updates persistent records normally.
+
+### Why Gitea projects using CI-hosted secrets require forks
+
+Gitea Actions has no branch-scoped or environment-scoped secrets, so repository
+Actions secrets are readable by any same-repo branch. On fork pull requests,
+Gitea withholds Actions secrets and holds first-time fork workflow runs until a
+maintainer approves them (in the Gitea web interface or via
+`POST /api/v1/repos/{owner}/{repo}/actions/runs/{run}/approve`).
+
+Projects hosted on Gitea therefore have two choices for administrative and
+publishing credentials:
+
+- **Restrict contributors to fork pull requests** so no unprivileged contributor
+  can push branches to the canonical repository while CI-hosted secrets stay
+  available on `main`.
+- **Keep `FORGE_ADMIN_TOKEN` off CI** and run `fm workflow.configure` from a
+  maintainer's workstation.
 
 ## Quickstart
 

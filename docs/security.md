@@ -30,6 +30,26 @@ Root `[owners]` in `workshop.toml` guards every workflow file, lockfile,
 root script, `.repo.env`, and every member of `livery-workshop`'s
 transitive workspace dependency closure in `.github/CODEOWNERS`.
 
+## Contributing from a fork
+
+External contributors fork `liveryhq/livery`, clone the fork as `origin`, add
+the canonical repository as `upstream`, and submit with `fm submit`:
+
+```console
+git clone https://github.com/<you>/livery.git
+cd livery
+git remote add upstream https://github.com/liveryhq/livery.git
+git fetch upstream
+git switch -c feat/my-change upstream/main
+fm submit
+```
+
+`fm submit` pushes to `origin` (the fork), compares against `upstream/main`,
+and opens a cross-repository pull request on `liveryhq/livery` without arming
+auto-merge. Fork CI runs `check` and `gate` read-only using 1-day leg artifacts
+and enforces floors against `main`'s coverage record without writing state refs
+to `liveryhq/livery`.
+
 ## Verifying the repository
 
 Run `fm security.check` (or `fm doctor`) to verify `CODEOWNERS` coverage,

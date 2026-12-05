@@ -100,7 +100,9 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
             exposure=(
                 "protected from unmerged PRs and merged packages/*/ code"
                 if kind != "gitea"
-                else "exposed on same-repo branches; require forks or desk-only"
+                else "exposed on same-repo branches; restrict contributors to"
+                " forks (fork PRs withhold secrets and run read-only CI) or"
+                " keep desk-only"
             ),
         ),
         TierEntry(
@@ -111,7 +113,8 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
             exposure=(
                 "protected from unmerged PRs and merged packages/*/ code"
                 if kind != "gitea"
-                else "exposed on same-repo branches; require forks"
+                else "exposed on same-repo branches; restrict contributors to"
+                " forks (fork PRs withhold secrets and run read-only CI)"
             ),
         ),
         TierEntry(
@@ -394,6 +397,16 @@ def _check_workflows(root: Path) -> list[Finding]:
                         "remove secrets from PR-reachable jobs",
                     )
                 )
+        check_job = _actions_job_block(ci_text, "check")
+        if check_job and "contents: write" in check_job:
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"check job in {ci_path.relative_to(root)} requests"
+                    " contents: write (fork PRs require read-only check legs)",
+                    f"run `{prog} sync` to regenerate workflows",
+                )
+            )
         govern = _actions_job_block(ci_text, "govern")
         if govern:
             if (
@@ -650,9 +663,12 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
         findings.append(
             Finding(
                 "security: gitea: Gitea Actions lacks branch-scoped secrets;"
-                " require fork-only contributions or keep FORGE_ADMIN_TOKEN off"
-                f" CI and run `{prog} workflow.configure` from a maintainer's"
-                " desk"
+                " restrict contributors to fork-only PRs (fork PRs withhold"
+                " Actions secrets, run read-only CI via ephemeral leg"
+                f" artifacts, and submit cleanly with `{prog} submit` once"
+                " first-time fork runs are approved) or keep FORGE_ADMIN_TOKEN"
+                f" off CI and run `{prog} workflow.configure` from a"
+                " maintainer's desk"
             )
         )
 
