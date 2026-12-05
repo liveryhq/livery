@@ -828,3 +828,34 @@ def test_merge_refs_reuses_unchanged_blobs_in_one_push_and_handles_errors(
     assert "refusing to write" in git.merge_refs(
         store, [git.RefMerge(lsrc, dst1, "baddst", noop_merge)]
     )
+
+
+def test_root_commit_serializes_each_directory_tree_once(
+    repos: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nested trees are linked bottom-up so large subdirs stay O(N), not O(N^2)."""
+    from datetime import UTC, datetime
+
+    from dulwich.objects import Tree
+
+    _, work = repos
+    calls = 0
+    real_serialize = Tree._serialize
+
+    def counted_serialize(self: Tree) -> list[bytes]:
+        nonlocal calls
+        calls += 1
+        return real_serialize(self)
+
+    monkeypatch.setattr(Tree, "_serialize", counted_serialize)
+    files = {f"reads/f{i:03d}.json": b"x" for i in range(100)}
+    files["a/b/c.json"] = b"nested"
+    with _objects.opened(work) as repo:
+        sha = _objects.root_commit(
+            repo, files, "linear", identity=IDENTITY, when=datetime.now(UTC)
+        )
+        entries = _objects.tree_entries(repo, sha)
+    assert len(entries) == 101
+    assert "a/b/c.json" in entries
+    # 4 unique trees: "", "reads", "a", "a/b" (serialized at most twice each).
+    assert calls <= 8
