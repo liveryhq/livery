@@ -370,8 +370,9 @@ def test_the_workspace_build_writes_the_site_its_pages_and_the_agent_files(
     (root / ".cache").mkdir()
     (root / ".cache" / "stale").write_text("x")
     _site.docs_build()
-    assert zensical.calls == [("build", root, {"clean": True, "strict": True})]
+    assert zensical.calls == [("build", root, {"clean": False, "strict": True})]
     assert not (root / ".cache").exists()
+    assert (root / _site.ZENSICAL_CACHE_DIR / "stale").is_file()
     assert not (root / ".docs-build").exists()
     assert (root / _site.BUILD_DIR / "core.digest").is_file()
     # The development section and the release view are written before it.
@@ -418,3 +419,151 @@ def test_the_serve_runs_the_builder_live_on_the_preview_or_the_workspace(
     assert zensical.calls == [("serve", root, {})]
     # The workspace's serve carries the release view the nav points at.
     assert (root / _site.RELEASES / "index.md").is_file()
+
+
+def test_docs_build_persists_and_restores_zensical_cache_and_full_wipes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zensical: _Zensical
+) -> None:
+    root = _workspace(tmp_path)
+    _mount(root)
+    monkeypatch.chdir(root)
+    stored = root / _site.ZENSICAL_CACHE_DIR
+    stored.mkdir(parents=True)
+    (stored / "entry").write_text("warm")
+
+    seen_live_before_build: list[bool] = []
+    orig_build = zensical.build
+
+    def _spy(**kwargs: object) -> SimpleNamespace:
+        seen_live_before_build.append((root / ".cache" / "entry").is_file())
+        return orig_build(**kwargs)
+
+    monkeypatch.setattr(zensical, "build", _spy)
+    _site.docs_build()
+    assert seen_live_before_build == [True]
+    assert zensical.calls == [("build", root, {"clean": False, "strict": True})]
+    assert not (root / ".cache").exists()
+    assert (stored / "entry").read_text() == "warm"
+
+    zensical.calls.clear()
+    seen_live_before_build.clear()
+    _site.docs_build(full=True)
+    assert seen_live_before_build == [False]
+    assert zensical.calls == [("build", root, {"clean": True, "strict": True})]
+    assert not stored.exists()
+
+
+def test_mount_stamps_external_digests_and_snippets_and_llms_strips_stamps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.docs._config import digesters
+    from livery.extensions.docs._llms import llms_files
+
+    root = _workspace(tmp_path)
+    snippet = root / "packages" / "core" / "sample.txt"
+    snippet.write_text("v1\n")
+    docs = root / "packages" / "core" / "docs"
+    (docs / "guide.md").write_text(
+        '# Guide\n\n--8<-- "packages/core/sample.txt:part"\n'
+        '--8<-- "packages/core/missing.txt"\n'
+    )
+    (docs / "api.md").write_text("# API\n\n::: core\n")
+    (docs / "nav.toml").write_text(
+        'nav = [\n    { "Home" = "index.md" },\n    { "Guide" = "guide.md" },\n'
+        '    { "API" = "api.md" },\n]\n'
+    )
+    state = {"tag": "a"}
+    monkeypatch.setattr(
+        _site,
+        "page_digesters",
+        lambda _r, _p: (lambda _pkg, text: state["tag"] if ":::" in text else "",),
+    )
+    assert _site.mount_package_docs(root) == ["core"]
+    guide_mounted = root / MOUNT / "core" / "guide.md"
+    api_mounted = root / MOUNT / "core" / "api.md"
+    index_mounted = root / MOUNT / "core" / "index.md"
+    assert "<!-- livery-docs-digest:" in guide_mounted.read_text()
+    assert "<!-- livery-docs-digest:" in api_mounted.read_text()
+    assert "<!-- livery-docs-digest:" not in index_mounted.read_text()
+    assert _site.mount_package_docs(root) == []
+
+    # Changing either the external digester or the snippet triggers remount.
+    state["tag"] = "b"
+    assert _site.mount_package_docs(root) == ["core"]
+    snippet.write_text("v2\n")
+    assert _site.mount_package_docs(root) == ["core"]
+
+    # llms-full strips the cache stamp comment.
+    _index_txt, full_txt = llms_files(root)
+    assert "livery-docs-digest" not in full_txt
+
+    # digesters rule validates callable answers.
+    fn = lambda _r, _p: lambda _pkg, _t: ""  # noqa: E731
+    assert digesters({"ext": fn}, None) == (fn,)
+    with pytest.raises(ValueError, match="digester factory"):
+        digesters({"ext": "not-callable"}, None)
+
+
+def test_content_addressed_zensical_cache_is_mtime_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+    import os
+    import sys
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    tpl_in = root / "overrides" / "main.html"
+    tpl_in.parent.mkdir()
+    tpl_in.write_text("<html/>")
+    theme_dir = tmp_path / "theme"
+    theme_dir.mkdir()
+    tpl_theme = theme_dir / "base.html"
+    tpl_theme.write_text("<base/>")
+    other = tmp_path / "outside.html"
+    other.write_text("<out/>")
+    snip = root / "snip.md"
+    snip.write_text("hello")
+    watched = root / "watch.txt"
+    watched.write_text("w")
+
+    fake_zc = SimpleNamespace(
+        _list_sources=lambda _c, _f: {("a.py", 1)},
+        _list_templates=lambda _c: [
+            (str(tpl_in), int(os.path.getmtime(tpl_in))),
+            (str(tpl_theme), int(os.path.getmtime(tpl_theme))),
+            (str(other), int(os.path.getmtime(other))),
+        ],
+        _list_snippet_files=lambda _c, _f: {(str(snip), int(os.path.getmtime(snip)))},
+        _list_watch_files=lambda _c, _f: {
+            (str(watched), int(os.path.getmtime(watched)))
+        },
+    )
+    monkeypatch.setattr(importlib, "import_module", lambda _name: fake_zc)
+
+    cfg = {"theme_dirs": [str(theme_dir)]}
+    with _site._content_addressed_zensical_cache(root):
+        assert fake_zc._list_sources(cfg, "zensical.toml") == set()
+        t1 = fake_zc._list_templates(cfg)
+        s1 = fake_zc._list_snippet_files(cfg, "zensical.toml")
+        w1 = fake_zc._list_watch_files(cfg, "zensical.toml")
+        # Bump mtimes without changing bytes: hashes must stay identical.
+        future = os.path.getmtime(tpl_in) + 500
+        for p in (tpl_in, tpl_theme, other, snip, watched):
+            os.utime(p, (future, future))
+        assert fake_zc._list_templates(cfg) == t1
+        assert fake_zc._list_snippet_files(cfg, "zensical.toml") == s1
+        assert fake_zc._list_watch_files(cfg, "zensical.toml") == w1
+        # Changing content moves the hash.
+        tpl_in.write_text("<html>changed</html>")
+        assert fake_zc._list_templates(cfg) != t1
+    # Original hooks restored on exit.
+    assert fake_zc._list_sources(cfg, "zensical.toml") == {("a.py", 1)}
+
+    # Missing zensical module is a clean no-op.
+    def _missing(_name: str) -> object:
+        raise ImportError("no zensical")
+
+    monkeypatch.setattr(importlib, "import_module", _missing)
+    with _site._content_addressed_zensical_cache(root):
+        assert sys.modules is not None

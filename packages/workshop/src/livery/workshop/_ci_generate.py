@@ -278,6 +278,24 @@ def _conan_cache_step() -> str:
     )
 
 
+def _job_cache_step(job: Job) -> str:
+    """A job's declared workspace cache restored before entry and saved after.
+
+    Keyed by the job name, runner OS and architecture, ``uv.lock`` (so a
+    toolchain upgrade starts from a clean cache) and the commit SHA, with
+    the lock-scoped prefix as restore key so each run restores the newest
+    cached state for the same toolchain and saves its updated state back.
+    """
+    prefix = f"{job.name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ hashFiles('uv.lock') }}}}"
+    return (
+        f"      - uses: {ACTIONS['github']['cache']}\n"
+        "        with:\n"
+        f"          path: {job.cache_dir}\n"
+        f"          key: {prefix}-${{{{ github.sha }}}}\n"
+        f"          restore-keys: {prefix}-\n"
+    )
+
+
 def _installs(
     answers: dict[str, Any],
     point: Point,
@@ -1251,6 +1269,8 @@ def _actions_job(
         lines.append(_store_cache_step())
         if job.conan_cache:
             lines.append(_conan_cache_step())
+        if job.cache_dir:
+            lines.append(_job_cache_step(job))
     lines.append(
         _enter_step(
             answers, matrix_python=job.matrix in ("legs", "pythons", "declared")

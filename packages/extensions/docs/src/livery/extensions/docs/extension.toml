@@ -154,6 +154,7 @@ render = "livery.extensions.docs._overrides:overrides_template"
 entries = ["docs.build"]
 gates = true
 fetch = "tags"
+cache-dir = ".workshop/.cache/zensical"
 installs = "livery.extensions.docs._contract:docs_requirements"
 note = """\
 The strict site build: broken links and orphan pages go red here, \
@@ -200,6 +201,14 @@ deploy = "livery.extensions.docs._contract:publish_seam"
 [queries."docs.config"]
 level = "workspace"
 combine = "livery.extensions.docs._config:writers"
+
+# External source digests for mounted markdown pages: each answering
+# extension supplies a factory (root, packages) -> (package, text) -> str
+# so the incremental site cache invalidates only the pages whose sources
+# moved.
+[queries."docs.page-digests"]
+level = "workspace"
+combine = "livery.extensions.docs._config:digesters"
 
 # The private-members policy the API reference renders, a query the
 # listed extensions answer: the nearest answer, the one of the

@@ -977,8 +977,10 @@ def test_a_github_job_restores_the_tool_store_and_caches_nothing_of_uv(
     assert "cache-suffix" not in ci
     assert "enable-cache: false" in ci
     assert "UV_CACHE_DIR" not in ci and "sweep" not in ci
-    assert "uv-cache" not in ci and "hashFiles('uv.lock')" not in ci
-    assert ci.count("uses: actions/cache@") == ci.count("- name: Enter the workspace")
+    assert "uv-cache" not in ci
+    assert ci.count("uses: actions/cache@") == ci.count(
+        "- name: Enter the workspace"
+    ) + ci.count("path: .workshop/.cache/zensical")
     assert "path: ${{ runner.temp }}/footman/toolroom" in ci
     assert (
         "key: tools-${{ runner.os }}-${{ runner.arch }}-"
