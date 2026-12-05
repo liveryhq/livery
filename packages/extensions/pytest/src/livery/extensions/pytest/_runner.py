@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -741,10 +742,8 @@ def run_items(
     speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
     profile_fragments: list[tuple[int, Path]] = []
-    with tempfile.TemporaryDirectory(
-        prefix="livery-items-", ignore_cleanup_errors=True
-    ) as tmp:
-        tmp_root = Path(tmp)
+    tmp_root = Path(tempfile.mkdtemp(prefix="livery-items-"))
+    try:
         if workers == 1:
             for idx, item, rep, seed in jobs:
                 item_scratch = tmp_root / f"item-{idx}-r{rep}"
@@ -812,6 +811,11 @@ def run_items(
             _merge_speed_files(speed_files, sums_file)
         if outer_profile and profile_fragments:
             _merge_profile_fragments(profile_fragments, Path(outer_profile))
+    finally:
+        # Avoid `TemporaryDirectory(ignore_cleanup_errors=True)` which on
+        # Python 3.14 still raises `PermissionError` in `_resetperms` when
+        # Docker leaves root-owned files inside `basetemp`.
+        shutil.rmtree(tmp_root, ignore_errors=True)
 
     per_item_runs = [
         [out for _, out in sorted(runs_by_index[i], key=lambda pair: pair[0])]

@@ -176,13 +176,21 @@ def _point_directories_away(config: pytest.Config) -> None:
     inherits its controller's.
     """
     import os
+    import tempfile
+    from pathlib import Path
 
     unset = [name for name in _variables() if not os.environ.get(name)]
     if not unset:
         return
-    from livery.footman import scratch_dir
+    # Create the process-tagged scratch directory directly through `_paths`
+    # instead of importing `footman.scratch_dir` (which lives in `_context` and
+    # pulls `_context`, `_gc`, and `_globals` into every pytest session's
+    # read-set, even for packages that never use footman).
+    from livery.footman import _paths
 
-    home = scratch_dir("test-session")
+    room = _paths.footman_cache_dir() / "scratch"
+    room.mkdir(parents=True, exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix=f"test-session-{os.getpid()}-", dir=room))
     for name in unset:
         target = home / name.lower()
         target.mkdir(parents=True, exist_ok=True)

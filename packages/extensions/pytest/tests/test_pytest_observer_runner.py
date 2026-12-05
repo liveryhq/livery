@@ -537,7 +537,7 @@ def test_run_items_ignores_tempdir_cleanup_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Per-item scratch cleanup ignores errors left by root-owned Docker outputs."""
-    import tempfile
+    import shutil
 
     repo = tmp_path / "repo"
     (repo / "tests").mkdir(parents=True)
@@ -546,13 +546,13 @@ def test_run_items_ignores_tempdir_cleanup_errors(
     )
 
     seen_flags: list[bool] = []
-    real_tempdir = tempfile.TemporaryDirectory
+    real_rmtree = shutil.rmtree
 
-    def _recording_tempdir(*args: Any, **kwargs: Any) -> Any:
-        seen_flags.append(bool(kwargs.get("ignore_cleanup_errors", False)))
-        return real_tempdir(*args, **kwargs)
+    def _recording_rmtree(path: Any, *args: Any, **kwargs: Any) -> Any:
+        seen_flags.append(bool(kwargs.get("ignore_errors", False)))
+        return real_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(tempfile, "TemporaryDirectory", _recording_tempdir)
+    monkeypatch.setattr(shutil, "rmtree", _recording_rmtree)
     outcomes = _runner.run_items(
         repo,
         ["tests/test_ok.py"],
