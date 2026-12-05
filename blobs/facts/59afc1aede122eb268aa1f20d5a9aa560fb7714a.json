@@ -1,0 +1,1 @@
+{"branches":[[414,415,0,"line 414 didn't jump to line 415 because the condition on line 414 was never true"],[414,416,1,"line 414 didn't jump to line 416 because the condition on line 414 was always true"]],"excluded":"35-154","regions":[["function","__getattr__",405,"406-416"]],"spans":[[1,26],[158,279],[282,402],[406,410]],"statements":"28,34,156,158,282,405,411,413-416"}
