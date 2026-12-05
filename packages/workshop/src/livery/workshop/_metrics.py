@@ -239,6 +239,54 @@ def _pair_id(event: dict[str, Any]) -> Any:
     return event.get("id")
 
 
+def _union_ms(intervals: list[tuple[float, float]]) -> float:
+    """Merged wall-clock duration of microsecond *(start, end)* spans, in ms."""
+    valid = sorted((s, e) for s, e in intervals if e > s)
+    if not valid:
+        return 0.0
+    cur_s, cur_e = valid[0]
+    total_us = 0.0
+    for s, e in valid[1:]:
+        if s <= cur_e:
+            if e > cur_e:
+                cur_e = e
+        else:
+            total_us += cur_e - cur_s
+            cur_s, cur_e = s, e
+    total_us += cur_e - cur_s
+    return round(total_us / 1000.0, 1)
+
+
+def _unsplit_intervals_ms(
+    spans: list[tuple[str, int, float, float]],
+    ran: list[tuple[str, int, float, float, float]],
+) -> float:
+    """Wall-clock ms occupied by unsplit (non-test) gate steps in a trace."""
+    intervals: list[tuple[float, float]] = []
+    seen_keys: set[str] = set()
+    for name, _track, start, end in spans:
+        if GATE_STEPS.match(name) and not name.startswith(TEST_PHASE):
+            intervals.append((start, end))
+            seen_keys.add(name)
+    for name, track, start, end, _ms_val in ran:
+        holding = [
+            span
+            for span in spans
+            if span[1] == track and span[2] <= start and end <= span[3]
+        ]
+        if not holding:
+            continue
+        task = min(holding, key=lambda span: span[3] - span[2])[0]
+        key = f"{task}/{name}"
+        if (
+            key not in seen_keys
+            and GATE_STEPS.match(key)
+            and not key.startswith(TEST_PHASE)
+        ):
+            intervals.append((start, end))
+    return _union_ms(intervals)
+
+
 def _steps_by_task(
     spans: list[tuple[str, int, float, float]],
     ran: list[tuple[str, int, float, float, float]],
@@ -361,11 +409,12 @@ def leg_row(trace: Path, *, job: str) -> tuple[dict[str, Any] | None, str]:
     if not tasks:
         return None, f"the trace at {trace} records no task: nothing to row"
     steps = _steps_by_task(spans, ran)
+    unsplit_wall = _unsplit_intervals_ms(spans, ran)
     total = round((max(ends) - min(begins)) / 1000.0, 1) if begins else 0.0
     # The slowest tests by their call phase, for the speed judge's
     # warning to name; the per-package sums count every phase.
     calls.sort(reverse=True)
-    return {
+    row: dict[str, Any] = {
         "job": job,
         "total_ms": total,
         "tasks": dict(sorted(tasks.items())),
@@ -376,7 +425,10 @@ def leg_row(trace: Path, *, job: str) -> tuple[dict[str, Any] | None, str]:
         "slowest": [
             {"test": name, "s": round(ms / 1000.0, 2)} for ms, name in calls[:SLOWEST]
         ],
-    }, ""
+    }
+    if unsplit_wall > 0.0:
+        row["unsplit_ms"] = unsplit_wall
+    return row, ""
 
 
 def put_leg(
@@ -866,23 +918,54 @@ def tests_ms(packages: Any) -> float:
     )
 
 
+def _unsplit_wall_ms(
+    row: Mapping[str, Any], steps: Mapping[str, float], unsplit: list[float]
+) -> float:
+    """Wall-clock ms the first shard's unsplit steps occupied, concurrently."""
+    recorded = _number(row.get("unsplit_ms"))
+    if recorded is not None and recorded >= 0.0:
+        return recorded
+    longest = max(unsplit)
+    summed = sum(unsplit)
+    test_wall = sum(ms for key, ms in steps.items() if key.startswith(TEST_PHASE))
+    first_wall = 0.0
+    shard = row.get("shard")
+    listed: Any = shard.get("shards") if isinstance(shard, Mapping) else None
+    for item in listed if isinstance(listed, list) else ():
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            if Shard.parse(str(item.get("shard", ""))).first:
+                first_wall = _number(item.get("total_ms")) or 0.0
+                break
+        except ValueError:
+            continue
+    if first_wall <= 0.0:
+        tasks = row.get("tasks")
+        if isinstance(tasks, Mapping):
+            first_wall = _number(tasks.get("check")) or 0.0
+    if first_wall > 0.0 and test_wall > 0.0:
+        return min(summed, max(longest, first_wall - test_wall))
+    return longest
+
+
 def first_shard_head(row: Mapping[str, Any]) -> float | None:
     """The item seconds the first shard's unsplit steps stand for on *row*.
 
     The unsplit steps are the gate's steps outside the test phase
     (`TEST_PHASE`); only a platform's first shard runs them, and the
     folded row of a platform's shards carries the first shard's steps.
-    On the sharded runs the first shard's wall is about the summed wall
-    W of those steps plus its slice's test wall, not the longer of the
-    two: the steps hold the shard's cores while they run, and its tests
-    wait. The partition packs item seconds, and a second of a shard's
-    test wall holds p of them, p being the parallelism its tests reach,
-    so the head is W times p. p is the median, over the shards after
-    the first that the folded row lists under ``shard``, of each one's
-    summed test time over its wall; with no such shard, the row's own
-    summed test time over its test steps' wall. When neither reads, the
-    head is the longest unsplit step's wall, the least the first
-    shard's tests wait.
+    Because `fm check` runs static steps concurrently, the head uses the
+    actual wall-clock duration W of the unsplit steps (`unsplit_ms` from
+    the trace's interval union, or the first shard's non-test wall bounded
+    between the longest single unsplit step and their sum) rather than
+    their sequential sum. The partition packs item seconds, and a second
+    of a shard's test wall holds p of them, p being the parallelism its
+    tests reach, so the head is W times p. p is the median, over the
+    shards after the first that the folded row lists under ``shard``, of
+    each one's summed test time over its wall; with no such shard, the
+    row's own summed test time over its test steps' wall. When neither
+    reads, the head is W itself, the least the first shard's tests wait.
 
     Returns:
         The head, to a tenth of a second; ``None`` when the row names
@@ -892,10 +975,11 @@ def first_shard_head(row: Mapping[str, Any]) -> float | None:
     unsplit = [ms for key, ms in steps.items() if not key.startswith(TEST_PHASE)]
     if not unsplit:
         return None
+    wall_ms = _unsplit_wall_ms(row, steps, unsplit)
     speed = _test_speed(row, steps)
     if speed is None:
-        return round(max(unsplit) / 1000.0, 1)
-    return round(sum(unsplit) / 1000.0 * speed, 1)
+        return round(wall_ms / 1000.0, 1)
+    return round(wall_ms / 1000.0 * speed, 1)
 
 
 def _test_speed(row: Mapping[str, Any], steps: Mapping[str, float]) -> float | None:

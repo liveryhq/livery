@@ -27,7 +27,6 @@ from livery.workshop import (
     partition,
     platform_leg,
     read_durations,
-    workspace_suite,
 )
 
 if TYPE_CHECKING:
@@ -146,11 +145,31 @@ def share(
     if leg and not rows:
         mine = every if ctx.shard.first else ()
     else:
-        slices = partition(
-            _workspace_files(ctx, every), durations, ctx.shard.count, head=head
-        )
-        ours = set(every)
-        mine = tuple(name for name in slices[ctx.shard.index - 1] if name in ours)
+        key = {
+            "shard": str(ctx.shard),
+            "before": before.isoformat(),
+            "rows": list(rows),
+            "head": head,
+        }
+        held_set, held_files, _held_suites = _held(ctx.root / SETS_FILE, key)
+        if held_set:
+            # A second run on the same shard (such as coverage top-up) keeps
+            # every previously partitioned file pinned to its original shard,
+            # and balances only newly added files cleanly across shards.
+            seen_set = set(held_set)
+            seen_mine = set(held_files)
+            pinned = tuple(name for name in every if name in seen_mine)
+            fresh = tuple(name for name in every if name not in seen_set)
+            if fresh:
+                fresh_slices = partition(fresh, durations, ctx.shard.count, head=0.0)
+                mine = tuple(
+                    dict.fromkeys((*pinned, *fresh_slices[ctx.shard.index - 1]))
+                )
+            else:
+                mine = pinned
+        else:
+            slices = partition(every, durations, ctx.shard.count, head=head)
+            mine = slices[ctx.shard.index - 1]
     _record(
         ctx.root,
         shard=ctx.shard,
@@ -159,6 +178,7 @@ def share(
         suites=named,
         rows=rows,
         before=before,
+        head=head,
         attempt=run.attempt if run is not None else "",
     )
     print(
@@ -172,22 +192,6 @@ def share(
     }
 
 
-def _workspace_files(ctx: PhaseContext, every: Iterable[str]) -> tuple[str, ...]:
-    """Every test file the workspace holds, with *every*, the run's own, among them.
-
-    The packages' test directories and the workspace's own, as pytest
-    collects them; a file the run selects outside them is added, so the
-    run's files are always packed.
-    """
-    suites = list(ctx.packages)
-    unit = workspace_suite(ctx.root)
-    if unit is not None:
-        suites.append(unit)
-    found = {name for suite in suites for name in _collected(suite)}
-    found.update(every)
-    return tuple(sorted(found))
-
-
 def _record(
     root: Path,
     *,
@@ -197,6 +201,7 @@ def _record(
     suites: Iterable[str],
     rows: tuple[str, ...],
     before: datetime,
+    head: float = 0.0,
     attempt: str = "",
 ) -> None:
     """Leave the shard's record, added to the one an earlier run of the step left.
@@ -210,7 +215,12 @@ def _record(
     does not read, is replaced.
     """
     path = root / SETS_FILE
-    key = {"shard": str(shard), "before": before.isoformat(), "rows": list(rows)}
+    key = {
+        "shard": str(shard),
+        "before": before.isoformat(),
+        "rows": list(rows),
+        "head": head,
+    }
     held = _held(path, key)
     names = sorted(set(held[0]) | set(every))
     files = tuple(dict.fromkeys((*held[1], *mine)))

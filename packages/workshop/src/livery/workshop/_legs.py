@@ -17,9 +17,13 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from contextvars import copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from livery import git
 from livery.workshop._balance import Reading, readings
 from livery.workshop._ci_context import RunContext, run_context, state_store
 from livery.workshop._contract import load_contract
@@ -32,10 +36,18 @@ from livery.workshop._points import (
     shard_counts,
 )
 from livery.workshop._proved import (
+    FAMILY as PROVED_FAMILY,
+)
+from livery.workshop._proved import (
+    MAIN as PROVED_MAIN,
+)
+from livery.workshop._proved import (
     Platform,
+    _installed_distributions,
     active_escaped_packages,
     current_platform,
     decide_units,
+    leg_base,
     lookup_proved_rows_for_decision,
     shadow_select_items,
     unit_id,
@@ -51,7 +63,7 @@ from livery.workshop._shard import (
 )
 
 if TYPE_CHECKING:
-    from livery import git
+    from livery.git import StateStore
 
 
 def _configured_runners_and_shards(
@@ -83,8 +95,29 @@ def _configured_runners_and_shards(
     return runners, counts
 
 
+def _prefetch_prefixes(
+    runners: list[str],
+    versions: list[str],
+    run: RunContext | None,
+) -> tuple[str, ...]:
+    """Store ref prefixes `plan_legs` reads, fetched once in a single snapshot."""
+    prefixes: list[str] = ["metrics", "escapes"]
+    bases = [PROVED_MAIN]
+    if run is not None:
+        base = leg_base(run)
+        if base != PROVED_MAIN:
+            bases.append(base)
+    for runner in runners:
+        for version in versions:
+            leg_slug = git.slug(f"check-{runner}-{version}")
+            prefixes.append(f"durations/{leg_slug}")
+            for base in bases:
+                prefixes.append(f"{PROVED_FAMILY.name}/{base}/{leg_slug}")
+    return tuple(dict.fromkeys(prefixes))
+
+
 def _balance_readings(
-    root: Path, *, store: git.StateStore | None = None
+    root: Path, *, store: StateStore | None = None
 ) -> dict[tuple[str, str], Reading]:
     """Latest per-(os, version) balance readings; empty when store cannot be read."""
     target_store = state_store(root) if store is None else store
@@ -106,7 +139,8 @@ def _selected_items_for_leg(
     escaped: frozenset[str],
     run: RunContext | None,
     point: str,
-    store: git.StateStore | None = None,
+    store: StateStore | None = None,
+    installed_dists: Mapping[str, str] | None = None,
 ) -> tuple[tuple[str, ...], str]:
     """Compute which test items *leg* will execute; fails open to *all_items*."""
     from livery.footman import Failed
@@ -161,7 +195,10 @@ def _selected_items_for_leg(
             skipped_units.update(decision.proved)
 
     selected: set[str] = set()
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
     for step_name, by_suite in items_by_step.items():
+        selectable: list[str] = []
         for suite_path, suite_items in by_suite.items():
             if not suite_items:
                 continue
@@ -173,22 +210,27 @@ def _selected_items_for_leg(
                 and suite.test_selection == "on"
                 and suite_path not in escaped
             ):
-                sel, why = shadow_select_items(
-                    root,
-                    suite_items,
-                    step=step_name,
-                    run=leg_run,
-                    store=store,
-                    exact_image=False,
-                    platform=target_platform,
-                    check_missing_dists=same_os,
-                )
-                if why:
-                    selected.update(suite_items)
-                else:
-                    selected.update(sel.selected)
+                selectable.extend(suite_items)
             else:
                 selected.update(suite_items)
+        if selectable:
+            sel, why = shadow_select_items(
+                root,
+                selectable,
+                step=step_name,
+                run=leg_run,
+                store=store,
+                exact_image=False,
+                platform=target_platform,
+                check_missing_dists=same_os,
+                file_cache=file_cache,
+                dir_cache=dir_cache,
+                installed_dists=installed_dists,
+            )
+            if why:
+                selected.update(selectable)
+            else:
+                selected.update(sel.selected)
     return tuple(sorted(selected)), ""
 
 
@@ -198,7 +240,7 @@ def plan_legs(
     point: str = "gate",
     run: RunContext | None = None,
     output: Path | None = None,
-    store: git.StateStore | None = None,
+    store: StateStore | None = None,
     record: bool = True,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Compute the check matrix and planned shard counts per platform leg.
@@ -238,25 +280,44 @@ def plan_legs(
                 items_by_step[step_name] = by_suite
     all_items = tuple(sorted(all_items_set))
 
-    escaped: frozenset[str] = frozenset()
-    if has_split and items_by_step:
-        escaped, _escaped_why = active_escaped_packages(root, store=store)
-    measured = (
-        _balance_readings(root, store=store) if has_split and items_by_step else {}
+    snapshot_ctx = (
+        git.remote_snapshot(
+            state_store(root) if store is None else store,
+            fetch=_prefetch_prefixes(runners, versions, active_run),
+        )
+        if has_split and items_by_step
+        else nullcontext()
     )
-    before = checkout_time(root) if has_split and items_by_step else None
 
     planned: dict[str, int] = {}
     leg_counts: dict[tuple[str, str], int] = {}
-    for runner in runners:
-        max_shards = configured.get(runner, 1)
-        for version in versions:
-            leg = f"check-{runner}-{version}"
-            if max_shards <= 1 or not items_by_step:
-                count = max_shards
-                planned[leg] = count
-                leg_counts[(runner, version)] = count
-                continue
+    with snapshot_ctx:
+        escaped: frozenset[str] = frozenset()
+        if has_split and items_by_step:
+            escaped, _escaped_why = active_escaped_packages(root, store=store)
+        measured = (
+            _balance_readings(root, store=store) if has_split and items_by_step else {}
+        )
+        before = checkout_time(root) if has_split and items_by_step else None
+        installed_dists = (
+            _installed_distributions() if has_split and items_by_step else None
+        )
+
+        split_specs: list[tuple[str, str, int, str]] = []
+        for runner in runners:
+            max_shards = configured.get(runner, 1)
+            for version in versions:
+                leg = f"check-{runner}-{version}"
+                if max_shards <= 1 or not items_by_step:
+                    planned[leg] = max_shards
+                    leg_counts[(runner, version)] = max_shards
+                else:
+                    split_specs.append((runner, version, max_shards, leg))
+
+        def _evaluate(
+            spec: tuple[str, str, int, str],
+        ) -> tuple[str, str, int, str, int, str, int]:
+            runner, version, max_shards, leg = spec
             selected, note = _selected_items_for_leg(
                 root,
                 leg=leg,
@@ -269,6 +330,7 @@ def plan_legs(
                 run=active_run,
                 point=point,
                 store=store,
+                installed_dists=installed_dists,
             )
             durations: dict[str, float] = {}
             if before is not None:
@@ -283,11 +345,24 @@ def plan_legs(
                 other=reading.other if reading is not None and reading.enough else 0.0,
                 speed=reading.speed if reading is not None and reading.enough else 0.0,
             )
+            return (runner, version, max_shards, leg, count, note, len(selected))
+
+        if len(split_specs) > 1:
+            with ThreadPoolExecutor(max_workers=len(split_specs)) as pool:
+                futures = [
+                    pool.submit(copy_context().run, _evaluate, spec)
+                    for spec in split_specs
+                ]
+                results = [future.result() for future in futures]
+        else:
+            results = [_evaluate(spec) for spec in split_specs]
+
+        for runner, version, max_shards, leg, count, note, sel_count in results:
             planned[leg] = count
             leg_counts[(runner, version)] = count
             suffix = f" ({note})" if note else ""
             print(
-                f"  legs: {leg}: {len(selected)} of {len(all_items)} item(s)"
+                f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
                 f" selected -> {count} of {max_shards} shard(s){suffix}"
             )
 

@@ -13,6 +13,10 @@ the provenance lint, whose ``--fix`` writes the computed text.
 from __future__ import annotations
 
 import os
+from collections.abc import Container, Generator, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -186,6 +190,92 @@ def _materialised(root: Path, relative: Path) -> Provenance | None:
     return None
 
 
+@dataclass(frozen=True)
+class _WorkspaceScan:
+    """Precomputed workspace provenance lookups shared across a batch of paths."""
+
+    root: Path
+    comp_frags: tuple[tuple[str, str, bool], ...]
+    receipts: frozenset[str]
+    target_owners: dict[str, tuple[str, ...]]
+    pkg_rendered: frozenset[str]
+    group_cache: dict[str, bool]
+
+
+_SCAN_CACHE: ContextVar[_WorkspaceScan | None] = ContextVar(
+    "_provenance_scan_cache", default=None
+)
+
+
+def _scan_workspace(root: Path) -> _WorkspaceScan:
+    """Compute the workspace-wide lookups `classify` reads, once for a batch."""
+    from livery.workshop._extensions import declaration
+    from livery.workshop._fragment_engine import local_receipts
+    from livery.workshop._fragments import package_files
+    from livery.workshop._shipped_files import delivery_order, shipped
+
+    has_contract = (root / "workshop.toml").is_file()
+    order = delivery_order(root) if has_contract else ()
+    comp_frags = tuple(
+        (extension, fragment.target, fragment.local)
+        for extension in order
+        if extension != SELF and (decl := declaration(extension)) is not None
+        for fragment in decl.fragments
+    )
+    fragments, _ = shipped(root) if has_contract else ((), ())
+    by_target: dict[str, list[str]] = {}
+    for fragment in fragments:
+        by_target.setdefault(fragment.target, []).append(fragment.owner)
+    target_owners = {
+        target: tuple(dict.fromkeys(owners)) for target, owners in by_target.items()
+    }
+    return _WorkspaceScan(
+        root=root,
+        comp_frags=comp_frags,
+        receipts=frozenset(local_receipts(root)),
+        target_owners=target_owners,
+        pkg_rendered=frozenset(package_files()),
+        group_cache={},
+    )
+
+
+def _cached_member_depth(
+    root: Path, relative: Path, scan: _WorkspaceScan | None
+) -> int:
+    """`member_depth` using *scan*'s per-group cache when inside a batch."""
+    from livery.workshop._packages import PACKAGES_DIR, is_group, member_depth
+
+    if scan is None or scan.root != root:
+        return member_depth(root, relative)
+    parts = relative.parts
+    if len(parts) <= 2 or parts[0] != PACKAGES_DIR:
+        return 0
+    first = parts[1]
+    grouped = scan.group_cache.get(first)
+    if grouped is None:
+        group = root / PACKAGES_DIR / first
+        grouped = group.is_dir() and is_group(group)
+        scan.group_cache[first] = grouped
+    if grouped:
+        return 3 if len(parts) > 3 else 0
+    return 2
+
+
+@contextmanager
+def _workspace_scan_cache(root: Path) -> Generator[_WorkspaceScan]:
+    """Reuse one workspace scan across every `classify` call in this block."""
+    current = _SCAN_CACHE.get()
+    if current is not None and current.root == root:
+        yield current
+        return
+    scan = _scan_workspace(root)
+    token = _SCAN_CACHE.set(scan)
+    try:
+        yield scan
+    finally:
+        _SCAN_CACHE.reset(token)
+
+
 def _computed(root: Path, relative: Path) -> Provenance | None:
     """The answer for a file a listed extension's code writes, or None.
 
@@ -193,44 +283,55 @@ def _computed(root: Path, relative: Path) -> Provenance | None:
     not write, is the repository's own: the agent's own skill beside the
     delivered ones, say.
     """
-    from livery.workshop._extensions import declaration
-    from livery.workshop._fragment_engine import local_receipts
-    from livery.workshop._shipped_files import delivery_order
-
     prog = footman.prog()
     path = relative.as_posix()
-    for extension in delivery_order(root):
-        found = None if extension == SELF else declaration(extension)
-        for fragment in found.fragments if found is not None else ():
-            target = fragment.target
-            if path != target and not (
-                target.endswith("/") and path.startswith(target)
-            ):
-                continue
-            where = f"`{prog} sync`, from {extension}'s [fragments] render for {target}"
-            if not fragment.local:
-                return Provenance(
-                    "computed",
-                    where,
-                    f"change what it is computed from and run `{prog} sync`;"
-                    " an edit here is drift",
-                )
-            # A linked directory's files are the link's: the receipt
-            # names the link, the nearest written ancestor.
-            receipts = local_receipts(root)
-            ancestors = [path, *(parent.as_posix() for parent in relative.parents)]
-            if any(candidate in receipts for candidate in ancestors):
-                return Provenance(
-                    "materialised",
-                    where,
-                    "edit what it is computed from; an edit here is a local"
-                    f" override `{prog} sync` keeps and names",
-                )
+    scan = _SCAN_CACHE.get()
+    if scan is not None and scan.root == root:
+        entries = scan.comp_frags
+        cached_receipts: frozenset[str] | None = scan.receipts
+    else:
+        from livery.workshop._extensions import declaration
+        from livery.workshop._shipped_files import delivery_order
+
+        entries = tuple(
+            (extension, fragment.target, fragment.local)
+            for extension in delivery_order(root)
+            if extension != SELF and (decl := declaration(extension)) is not None
+            for fragment in decl.fragments
+        )
+        cached_receipts = None
+    for extension, target, is_local in entries:
+        if path != target and not (target.endswith("/") and path.startswith(target)):
+            continue
+        where = f"`{prog} sync`, from {extension}'s [fragments] render for {target}"
+        if not is_local:
             return Provenance(
-                "yours",
-                "this repository",
-                "edit directly; it commits like any repo file",
+                "computed",
+                where,
+                f"change what it is computed from and run `{prog} sync`;"
+                " an edit here is drift",
             )
+        # A linked directory's files are the link's: the receipt
+        # names the link, the nearest written ancestor.
+        if cached_receipts is None:
+            from livery.workshop._fragment_engine import local_receipts
+
+            receipts: Container[str] = local_receipts(root)
+        else:
+            receipts = cached_receipts
+        ancestors = [path, *(parent.as_posix() for parent in relative.parents)]
+        if any(candidate in receipts for candidate in ancestors):
+            return Provenance(
+                "materialised",
+                where,
+                "edit what it is computed from; an edit here is a local"
+                f" override `{prog} sync` keeps and names",
+            )
+        return Provenance(
+            "yours",
+            "this repository",
+            "edit directly; it commits like any repo file",
+        )
     return None
 
 
@@ -300,29 +401,58 @@ def _rule_generated(
     )
 
 
+def classify_many(
+    root: Path,
+    paths: Iterable[Path],
+    *,
+    emitted: frozenset[str] | None = None,
+) -> dict[Path, Provenance]:
+    """Classify every path in *paths*, scanning workspace provenance data once.
+
+    Equivalent to calling `classify` for each path through the full channel
+    ladder, without re-reading extension declarations, shipped fragments, or
+    local receipts on every iteration.
+    """
+    items = tuple(paths)
+    if not items:
+        return {}
+    resolved_emitted = emitted_paths(root) if emitted is None else emitted
+    with _workspace_scan_cache(root):
+        return {path: classify(root, path, emitted=resolved_emitted) for path in items}
+
+
 def _rule_composed(
     root: Path, relative: Path, emitted: frozenset[str] | None
 ) -> Provenance | None:
     del emitted
     from livery.workshop._fragment_engine import PACKAGE_PREFIX
-    from livery.workshop._packages import member_depth
-    from livery.workshop._shipped_files import shipped
 
-    fragments, _order = shipped(root)
-    # A package's file is composed from the `package/` fragments.
-    depth = member_depth(root, relative)
+    scan = _SCAN_CACHE.get()
+    depth = _cached_member_depth(root, relative, scan)
+    posix = relative.as_posix()
     inner = PACKAGE_PREFIX + Path(*relative.parts[depth:]).as_posix() if depth else ""
-    owners = [
-        fragment.owner
-        for fragment in fragments
-        if fragment.target in (relative.as_posix(), inner)
-    ]
+    if scan is not None and scan.root == root:
+        owners_list: list[str] = list(scan.target_owners.get(posix, ()))
+        if inner and inner != posix:
+            owners_list.extend(scan.target_owners.get(inner, ()))
+        owners = tuple(dict.fromkeys(owners_list))
+    else:
+        from livery.workshop._shipped_files import shipped
+
+        fragments, _order = shipped(root)
+        owners = tuple(
+            dict.fromkeys(
+                fragment.owner
+                for fragment in fragments
+                if fragment.target in (posix, inner)
+            )
+        )
     if not owners:
         return None
     prog = footman.prog()
     return Provenance(
         "composed",
-        f"the fragment engine, from {', '.join(dict.fromkeys(owners))}",
+        f"the fragment engine, from {', '.join(owners)}",
         f"edit inside its regions, or the extension's lines, and run `{prog} sync`",
     )
 
@@ -415,9 +545,8 @@ def _rule_member(
 ) -> Provenance | None:
     """A package's own files: its changelog config, its receipts, its content."""
     del emitted
-    from livery.workshop._packages import member_depth
-
-    depth = member_depth(root, relative)
+    scan = _SCAN_CACHE.get()
+    depth = _cached_member_depth(root, relative, scan)
     if not depth:
         return None
     prog = footman.prog()
@@ -429,9 +558,13 @@ def _rule_member(
             "what the render wrote into this package for the steps' files",
             f"never by hand; `{prog} sync` keeps it",
         )
-    from livery.workshop._fragments import package_files
+    if scan is not None and scan.root == root:
+        rendered: Container[str] = scan.pkg_rendered
+    else:
+        from livery.workshop._fragments import package_files
 
-    if rest in package_files():
+        rendered = package_files()
+    if rest in rendered:
         return Provenance(
             "rendered",
             "a step record's fragment for this package's kind",
@@ -545,9 +678,11 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     has_contract = (root / "workshop.toml").is_file()
     emitted = emitted_paths(root) if has_contract else frozenset()
     if any(rule.extension != "livery.workshop" for rule in channel_rules()):
-        return {
-            path: classify(root, Path(path), emitted=emitted).channel for path in paths
-        }
+        with _workspace_scan_cache(root):
+            return {
+                path: classify(root, Path(path), emitted=emitted).channel
+                for path in paths
+            }
     fragments, _ = shipped(root) if has_contract else ((), ())
     frag_targets = frozenset(fragment.target for fragment in fragments)
     order = delivery_order(root) if has_contract else ()

@@ -264,14 +264,15 @@ def read_durations(
 ) -> tuple[dict[str, float], float, tuple[str, ...], str]:
     """The median seconds per item, and the head, of *leg*'s rows before *before*.
 
-    The rows are the newest `NEWEST` of the series ``durations/<platform
-    leg>`` whose store stamp is before *before*; a row stamped at or
-    after it, or not stamped, is not read, so every shard of a run
-    reads the same rows whatever lands while the run is in flight. The
-    median of an item is over the rows that name it with a number
-    under ``items``. The head is the median of every row read's
-    ``head``, a row without a number there counting as 0, and is what
-    [livery.workshop.partition][] starts the first shard's sum at. A
+    Scans *leg*'s ``durations/<platform leg>`` rows stamped before *before*
+    newest first across the retained window, keeping up to the newest `NEWEST`
+    observations for each item so narrowed or partial recent runs do not drop
+    durations for items that ran on earlier rows. The median of an item is over
+    the observations collected for it (at most `NEWEST`). The head is the median
+    over the newest `NEWEST` eligible rows' ``head``, a row without a number
+    there counting as 0, and is what [livery.workshop.partition][] starts the
+    first shard's sum at. The returned row names list every eligible row that
+    contributed at least one item observation or head reading, newest first. A
     naive *before* is read as UTC.
 
     Returns:
@@ -286,29 +287,35 @@ def read_durations(
     found = series.rows(state_store(root))
     if found.failed:
         return {}, 0.0, (), found.reason
-    chosen: list[git.Row] = []
+    eligible: list[git.Row] = []
     for row in found.rows:
         when = _moment(row.when)
         if when is None or when >= bound:
             continue
-        chosen.append(row)
-        if len(chosen) == NEWEST:
-            break
+        eligible.append(row)
     seen: dict[str, list[float]] = defaultdict(list)
-    for row in chosen:
+    used: list[str] = []
+    head_rows = eligible[:NEWEST]
+    for index, row in enumerate(eligible):
+        contributed = index < NEWEST
         held: Any = row.data.get("items")
-        if not isinstance(held, dict):
-            continue
-        for name, seconds in held.items():
-            if isinstance(seconds, int | float) and not isinstance(seconds, bool):
-                seen[str(name)].append(float(seconds))
+        if isinstance(held, dict):
+            for name, seconds in held.items():
+                if isinstance(seconds, int | float) and not isinstance(seconds, bool):
+                    key = str(name)
+                    values = seen[key]
+                    if len(values) < NEWEST:
+                        values.append(float(seconds))
+                        contributed = True
+        if contributed:
+            used.append(row.name)
     medians = {
         name: round(statistics.median(values), 1)
         for name, values in sorted(seen.items())
     }
-    heads = [_seconds(row.data.get("head")) for row in chosen]
+    heads = [_seconds(row.data.get("head")) for row in head_rows]
     head = round(statistics.median(heads), 1) if heads else 0.0
-    return medians, head, tuple(row.name for row in chosen), ""
+    return medians, head, tuple(used), ""
 
 
 def _seconds(value: Any) -> float:

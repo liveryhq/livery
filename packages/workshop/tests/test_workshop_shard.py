@@ -450,6 +450,37 @@ def test_the_median_per_file_is_over_the_newest_five_rows(work: Path) -> None:
     )
 
 
+def test_sparse_recent_rows_look_back_per_item_across_the_window(work: Path) -> None:
+    # Five newest runs are sparse/narrowed and never ran ``slow.py``, while
+    # two older runs in the retained window did. read_durations recovers
+    # ``slow.py`` from the older rows without exceeding NEWEST samples for
+    # items already saturated in the newest five.
+    rows = {
+        "r1.json": (_stamp(7), {"a.py": 1.0, "slow.py": 90.0}),
+        "r2.json": (_stamp(6), {"a.py": 2.0, "slow.py": 110.0}),
+        "r3.json": (_stamp(5), {"a.py": 3.0}),
+        "r4.json": (_stamp(4), {"a.py": 4.0}),
+        "r5.json": (_stamp(3), {"a.py": 5.0}),
+        "r6.json": (_stamp(2), {"a.py": 6.0}),
+        "r7.json": (_stamp(1), {"a.py": 7.0}),
+    }
+    _rows(work, LEG, rows)
+    per_file, _head, read, why = _shard.read_durations(
+        work, LEG, before=datetime.now(UTC) + timedelta(hours=1)
+    )
+    assert why == ""
+    assert per_file == {"a.py": 5.0, "slow.py": 100.0}
+    assert read == (
+        "r7.json",
+        "r6.json",
+        "r5.json",
+        "r4.json",
+        "r3.json",
+        "r2.json",
+        "r1.json",
+    )
+
+
 def test_the_head_is_the_median_over_the_rows_read_and_absent_reads_as_zero(
     work: Path,
 ) -> None:
