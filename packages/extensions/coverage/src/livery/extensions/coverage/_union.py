@@ -347,10 +347,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     _write_merged(root, merged)
     print(f"  coverage: the union of {ran} leg(s) and {reused} reused suite(s)")
     if not target:
-        print(
-            f"  coverage record: not written, a {run.event or 'local'} run"
-            " that names no branch has no record of its own"
-        )
+        if run.is_fork_pr:
+            print("  fork PR: read-only mode, skipping state-store writes")
+        else:
+            print(
+                f"  coverage record: not written, a {run.event or 'local'} run"
+                " that names no branch has no record of its own"
+            )
         return tuple(packages)
     # Two runs of one branch overlap when a push follows a push: the
     # older run's gate job can finish last, and its rows would replace
@@ -626,6 +629,6 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
                 " the tree it proved"
             )
         return record_bases(proving.branch), MAIN
-    if run.event == "pull_request" and run.head_ref:
+    if run.event == "pull_request" and run.head_ref and not run.is_fork_pr:
         return record_bases(run.head_ref), run.head_ref
     return (MAIN,), ""

@@ -299,6 +299,8 @@ def push(
     found = run or run_context()
     if found is None:
         return "profile: not a CI run; the trace stays on this machine"
+    if found.is_fork_pr:
+        return "fork PR: read-only mode, skipping state-store writes"
     named = leg or this_leg()
     if not named:
         return f"profile: {LEG_VARIABLE} names no leg; the trace is not pushed"
@@ -340,7 +342,7 @@ def about(root: Path, *, run: RunContext | None = None) -> str:
     other answer is a line.
     """
     found = run or run_context()
-    if found is None:
+    if found is None or found.is_fork_pr:
         return ""
     head = git.head_sha(root)
     if not head or head == found.head_sha:

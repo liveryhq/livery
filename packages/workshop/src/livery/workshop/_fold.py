@@ -292,7 +292,7 @@ def fold_run(
         wanted = expected.get(platform, ())
         if not shards and not wanted and not any(ref.folded for ref in held):
             # Flush proved observations spooled by unsharded check legs.
-            _flush_deferred_proved(root, store, held)
+            _flush_deferred_proved(root, store, held, run=run)
             continue
         folded += 1
         _fold_platform(
@@ -311,10 +311,19 @@ def fold_run(
 
 
 def _flush_deferred_proved(
-    root: Path, store: git.StateStore, chosen: Sequence[_Ref]
+    root: Path,
+    store: git.StateStore,
+    chosen: Sequence[_Ref],
+    *,
+    run: RunContext | None = None,
 ) -> None:
     """Publish spooled proved observations once collected in the gate job."""
     from livery.workshop import _proved
+
+    if run is not None and run.is_fork_pr:
+        if any(ref.deferred_proved for ref in chosen):
+            print("  fork PR: read-only mode, skipping state-store writes")
+        return
 
     by_target: dict[tuple[str, str], list[_proved.Observation]] = {}
     branches_by_target: dict[tuple[str, str], set[str]] = {}
@@ -408,7 +417,7 @@ def _fold_platform(
     if planned_count == 1 and stray and shards and not wanted:
         for ref in shards:
             drop_leg_dir(root, ref.key[-1])
-        _flush_deferred_proved(root, store, stray)
+        _flush_deferred_proved(root, store, stray, run=run)
         print(
             f"  fold: {platform}: planned as 1 shard; dropped {len(shards)} stale"
             " shard artifact(s) from an earlier attempt"
@@ -456,7 +465,7 @@ def _fold_platform(
     row = _folded_row(platform, chosen, shards)
     folded_files = _fold_files(platform, chosen, folders)
     write_leg_bundle(root, platform, {ROW_FILE: row, **folded_files})
-    _flush_deferred_proved(root, store, chosen)
+    _flush_deferred_proved(root, store, chosen, run=run)
     for ref in (*shards, *stale_plan):
         drop_leg_dir(root, ref.key[-1])
     print(

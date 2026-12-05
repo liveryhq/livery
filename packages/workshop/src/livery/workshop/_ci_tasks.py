@@ -1411,6 +1411,9 @@ def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
     run = run_context()
     if run is None or not run.run_id:
         return
+    if run.is_fork_pr:
+        print("  fork PR: read-only mode, skipping state-store writes")
+        return
     tree_id = head_tree_id(root)
     if not tree_id:
         return

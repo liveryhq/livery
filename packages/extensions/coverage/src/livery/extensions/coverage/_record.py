@@ -1035,6 +1035,8 @@ def put_record(
     """
     if not leg:
         return "refusing: the leg has no label, so the record has no key"
+    if run.is_fork_pr:
+        return "refusing: a fork pull request is read-only and never writes records"
     if not base:
         return "refusing: no branch to write a record for"
     if base == MAIN and run.event != "push":

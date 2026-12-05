@@ -426,11 +426,12 @@ def plan_legs(
         )
 
         split_specs: list[tuple[str, str, int, str]] = []
+        is_fork = active_run is not None and active_run.is_fork_pr
         for runner in runners:
             max_shards = configured.get(runner, 1)
             for version in versions:
                 leg = f"check-{runner}-{version}"
-                if max_shards <= 1 or not items_by_step:
+                if max_shards <= 1 or not items_by_step or is_fork:
                     planned[leg] = max_shards
                     leg_counts[(runner, version)] = max_shards
                 else:
@@ -489,7 +490,9 @@ def plan_legs(
             )
 
     matrix = matrix_for_leg_counts(runners, versions, leg_counts, sharded=has_split)
-    if record and active_run is not None and active_run.run_id:
+    if active_run is not None and active_run.is_fork_pr:
+        print("  fork PR: read-only mode, skipping state-store writes")
+    elif record and active_run is not None and active_run.run_id:
         why = write_shard_plan(root, active_run.run_id, planned, store=store)
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")

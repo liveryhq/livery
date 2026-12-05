@@ -691,7 +691,11 @@ def put_proved_part(
     The proved record keeps the payload untouched and does not inspect its
     schema or keys. Returns ``""`` on success or an error description.
     """
-    from livery.workshop._ci_context import state_store
+    from livery.workshop._ci_context import run_context, state_store
+
+    active_run = run_context()
+    if active_run is not None and active_run.is_fork_pr:
+        return ""
 
     if not extension:
         return "refusing: extension name is required"
@@ -814,6 +818,8 @@ MAIN_PREFIX = f"{FAMILY.name}/{MAIN}/"
 
 def leg_base(run: RunContext) -> str:
     """The proved-record base key (``main`` or branch slug) for *run*."""
+    if run.is_fork_pr:
+        return MAIN
     if run.event == "pull_request" and run.head_ref:
         return git.slug(run.head_ref)
     branch = run.ref.removeprefix("refs/heads/")
@@ -1503,7 +1509,7 @@ def lookup_proved_rows_for_decision(
     """
     from livery.workshop._ci_context import state_store
 
-    if run is None or leg_base(run) != MAIN:
+    if run is None or run.is_fork_pr or leg_base(run) != MAIN:
         found_rows, why = lookup_proved_rows(
             root, run=run, platform=platform, store=store
         )
@@ -1768,6 +1774,9 @@ def write_shadow_report(
 ) -> str:
     """Record one CI leg's shadow comparison on ``proved/differences``."""
     from livery.workshop._ci_context import state_store
+
+    if run.is_fork_pr:
+        return ""
 
     target_store = state_store(root) if store is None else store
     attempt_part = f"-{git.slug(run.attempt)}" if run.attempt else ""
@@ -2286,6 +2295,9 @@ def record_selection_measure(
 ) -> str:
     """Record one ``selected`` share measure row in `MEASURES` for a CI leg."""
     from livery.workshop._ci_context import state_store
+
+    if run.is_fork_pr:
+        return ""
 
     total_items = len(selection.selected) + len(selection.skipped)
     if total_items == 0:

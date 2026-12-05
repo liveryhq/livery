@@ -1,6 +1,6 @@
 # Fork pull request workflow: read-only CI gate and fork-aware submission
 
-Status: Phase 1 complete 2026-12-05 (ephemeral `check -> gate` artifact transport via `.workshop/run-legs/`, `retention-days: 1` / `expire_in: 1 day`, `if: always()` / `when: always`, `include-hidden-files: true`, `check` `writes=True` removed, `RUNS` ref writes retired); Phases 2-5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
+Status: Phases 1-2 complete 2026-12-05 (Phase 1: PR #2018 ephemeral `check -> gate` artifact transport; Phase 2: `RunContext.is_fork_pr` detection and read-only fork-PR mode across `check`, `gate`, `legs`, `fold`, `metrics`, `traces`, `proved`, `speed`, and `coverage`); Phases 3-5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
 
 ## The problem
 

@@ -769,7 +769,7 @@ def with_unstored_suites(
     skipped = tuple(
         package for package in suites_of(packages) if package.path not in kept
     )
-    bases = record_bases(run.head_ref)
+    bases = record_bases("" if run.is_fork_pr else run.head_ref)
     extra = {
         unit.path for unit in unrecorded(root, run, packages, skipped, bases=bases)
     }
@@ -849,11 +849,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         )
         branch = marker.branch or run.head_ref
 
-    bases = record_bases(branch)
+    bases = record_bases("" if run.is_fork_pr else branch)
     missing_pkgs: tuple[Package, ...] = ()
     missing_items: list[CoverageUnit] = []
     with remote_snapshot(
-        state_store(root), fetch=("proved/", *record_prefixes(branch))
+        state_store(root),
+        fetch=("proved/", *record_prefixes("" if run.is_fork_pr else branch)),
     ):
         missing_pkgs = unrecorded(root, run, packages, pkg_candidates, bases=bases)
         if item_candidates:
