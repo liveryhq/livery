@@ -444,8 +444,10 @@ def root_commit(
     commit.encoding = b"UTF-8"
     commit.message = message.encode()
     objects.append(commit)
+    store = repo.object_store
     for obj in objects:
-        repo.object_store.add_object(obj)
+        if obj.id not in store:
+            store.add_object(obj)
     return commit.id
 
 
