@@ -136,11 +136,19 @@ def write_leg_bundle(
 
 
 def run_leg_dirs(root: Path) -> list[tuple[str, Path]]:
-    """Every collected leg directory under ``.workshop/run-legs/``, sorted by slug."""
+    """Every collected leg directory under ``.workshop/run-legs/``, sorted by slug.
+
+    Subdirectories whose names start with ``_`` (such as ``_traces``) carry
+    auxiliary leg handoff data rather than leg row bundles and are skipped.
+    """
     base = root / RUN_LEGS
     if not base.is_dir():
         return []
-    return sorted((entry.name, entry) for entry in base.iterdir() if entry.is_dir())
+    return sorted(
+        (entry.name, entry)
+        for entry in base.iterdir()
+        if entry.is_dir() and not entry.name.startswith("_")
+    )
 
 
 def read_leg_json(

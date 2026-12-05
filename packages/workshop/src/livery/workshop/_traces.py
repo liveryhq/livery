@@ -246,16 +246,24 @@ TRACES = git.Keyed(
 )
 
 
+#: Subdirectory under `.workshop/run-legs/` where read-only check legs spool
+#: their traces for the gate job to push in one batched commit pass.
+SPOOL_SUBDIR = "_traces"
+
 #: What a run ran on, when the forge files it under another commit: one
 #: ref per commit, a row per run. A run dispatched on a branch is filed
 #: under that branch's tip, which a merge landing first moves past the
 #: commit the dispatch named, so the run writes down the commit it
 #: actually checked out. Read beside the forge's own listing, never
 #: instead of it, and kept by age because a sha ranks by nothing.
+#: ``holds_rows=False`` skips per-ref ``ls-tree`` sweeps (there is no
+#: per-ref window or row age) while still dropping refs older than
+#: ``stale_after``.
 ABOUT = git.Keyed(
     "about",
     ("commit",),
     namespace=git.TRACE_NAMESPACE,
+    holds_rows=False,
     stale_after=timedelta(days=90),
 )
 
@@ -263,6 +271,146 @@ ABOUT = git.Keyed(
 def this_leg() -> str:
     """The leg this process belongs to, as the job runner named it."""
     return os.environ.get(LEG_VARIABLE, "")
+
+
+def spool_dir(root: Path) -> Path:
+    """Directory where read-only check legs spool traces for the gate job."""
+    from livery.workshop._metrics import RUN_LEGS
+
+    return root / RUN_LEGS / SPOOL_SUBDIR
+
+
+def spool(
+    root: Path,
+    trace: Path,
+    *,
+    job: str = "",
+    leg: str = "",
+    run: RunContext | None = None,
+) -> str:
+    """Spool *trace* under ``.workshop/run-legs/_traces/<slug>/`` for the gate job.
+
+    Read-only check legs have no ``contents: write`` permission, so they
+    hand their traces to the gate job through the ``run-legs`` workflow
+    artifact rather than pushing directly to origin. Fork PRs skip spooling
+    because the gate job runs read-only and never pushes traces for them.
+    """
+    import shutil
+
+    from livery.workshop._metrics import RUN_LEGS
+
+    kept, why = policy(root)
+    if not kept.profile:
+        return ""
+    if why:
+        return f"profile: {why}"
+    found = run or run_context()
+    if found is None:
+        return "profile: not a CI run; the trace stays on this machine"
+    if found.is_fork_pr:
+        return "fork PR: read-only mode, skipping trace spool"
+    named = leg or this_leg()
+    if not named:
+        return f"profile: {LEG_VARIABLE} names no leg; the trace is not spooled"
+    if not trace.is_file():
+        return f"profile: no trace at {trace}; nothing to spool"
+    slug = git.slug(named)
+    target = spool_dir(root) / slug
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True, exist_ok=True)
+    text = trace.read_text(encoding="utf-8")
+    (target / TRACE_FILE).write_text(text, encoding="utf-8")
+    meta: dict[str, str] = {"leg": named}
+    if job:
+        meta["job"] = job
+    (target / JOB_FILE).write_text(json.dumps(meta, sort_keys=True), encoding="utf-8")
+    size = trace.stat().st_size
+    return f"profile: {size // 1024} KiB spooled to {RUN_LEGS}/{SPOOL_SUBDIR}/{slug}"
+
+
+def push_spooled(
+    root: Path,
+    *,
+    own_trace: Path | None = None,
+    own_job: str = "",
+    own_leg: str = "",
+    run: RunContext | None = None,
+) -> str:
+    """Push all spooled check-leg traces and optional *own_trace* in one batch.
+
+    Called by the gate job at the end of its run, after downloading the
+    ``run-legs`` artifacts from every check leg (green or red). Returns the
+    one summary line to print, or empty when profiling is off or nothing was
+    found to push.
+    """
+    kept, why = policy(root)
+    if not kept.profile:
+        return ""
+    if why:
+        return f"profile: {why}"
+    found = run or run_context()
+    if found is None:
+        return "profile: not a CI run; the trace stays on this machine"
+    if found.is_fork_pr:
+        return "fork PR: read-only mode, skipping state-store writes"
+
+    ops_by_ref: dict[str, tuple[git.RefPut, int]] = {}
+    base = spool_dir(root)
+    if base.is_dir():
+        for entry in sorted(base.iterdir()):
+            if not entry.is_dir():
+                continue
+            trace_path = entry / TRACE_FILE
+            if not trace_path.is_file():
+                continue
+            named = entry.name
+            job_name = ""
+            job_path = entry / JOB_FILE
+            if job_path.is_file():
+                try:
+                    meta = json.loads(job_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    meta = {}
+                if isinstance(meta, dict):
+                    named = str(meta.get("leg") or named)
+                    job_name = str(meta.get("job") or "")
+            text = trace_path.read_text(encoding="utf-8")
+            files = {TRACE_FILE: text}
+            if job_name:
+                files[JOB_FILE] = json.dumps({"job": job_name}, sort_keys=True)
+            ref = TRACES.series(found.run_id, named).ref
+            ops_by_ref[ref] = (
+                git.RefPut(ref, files, f"trace: {named} of run {found.run_id}"),
+                trace_path.stat().st_size,
+            )
+
+    if own_trace is not None and own_trace.is_file():
+        named = own_leg or this_leg()
+        if named:
+            text = own_trace.read_text(encoding="utf-8")
+            files = {TRACE_FILE: text}
+            if own_job:
+                files[JOB_FILE] = json.dumps({"job": own_job}, sort_keys=True)
+            ref = TRACES.series(found.run_id, named).ref
+            ops_by_ref[ref] = (
+                git.RefPut(ref, files, f"trace: {named} of run {found.run_id}"),
+                own_trace.stat().st_size,
+            )
+
+    if not ops_by_ref:
+        return ""
+    ops = [op for op, _size in ops_by_ref.values()]
+    total_size = sum(size for _op, size in ops_by_ref.values())
+    refused = git.put_many(state_store(root), ops, ci_only=True)
+    if refused:
+        return f"profile: {len(ops)} trace(s) were not pushed ({refused})"
+    if len(ops) == 1:
+        return f"profile: {total_size // 1024} KiB pushed to {ops[0].ref}"
+    return (
+        f"profile: {total_size // 1024} KiB pushed across {len(ops)} trace(s)"
+        f" to {TRACES.prefix}{found.run_id}/"
+    )
 
 
 def push(
