@@ -451,13 +451,11 @@ def root_commit_from_entries(
         directory, _, name = path.rpartition("/")
         parts = directory.split("/") if directory else []
         for depth in range(len(parts)):
-            parent = "/".join(parts[:depth])
             child = "/".join(parts[: depth + 1])
             trees.setdefault(child, Tree())
-            trees[parent].add(parts[depth].encode(), 0o040000, trees[child].id)
         trees[directory].add(name.encode(), 0o100644, oids[path])
-    # A parent tree's id depends on its children's: write the deepest first,
-    # re-adding each child's entry so the parent carries the final id.
+    # A parent tree's id depends on its children's: attach each finalized
+    # child tree bottom-up so every tree is serialized and hashed only once.
     for directory in sorted(trees, key=lambda d: d.count("/"), reverse=True):
         if directory:
             parent, _, leaf = directory.rpartition("/")
