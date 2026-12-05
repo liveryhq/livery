@@ -342,15 +342,21 @@ def head_message(root: Path) -> tuple[str, str]:
         return _objects.subject_and_body(commit.message)
 
 
-def fetch(root: Path, *refs: str, prune: bool = False, force: bool = False) -> None:
-    """Freshen ``origin/*``, or the *refs* named, from origin.
+def fetch(
+    root: Path,
+    *refs: str,
+    prune: bool = False,
+    force: bool = False,
+    remote: str = "origin",
+) -> None:
+    """Freshen ``<remote>/*``, or the *refs* named, from *remote*.
 
-    *prune* drops the remote-tracking refs origin no longer has, so a
+    *prune* drops the remote-tracking refs *remote* no longer has, so a
     branch the forge deleted does not linger; *force* takes a ref that
     moved to an unrelated commit, a receipt tag recut by a later wave.
     """
     flags = [flag for flag, on in (("--prune", prune), ("--force", force)) if on]
-    run(root, "fetch", "--quiet", *flags, "origin", *refs)
+    run(root, "fetch", "--quiet", *flags, remote, *refs)
 
 
 def fetch_tag(root: Path, tag: str) -> None:
@@ -600,30 +606,34 @@ def push_force(root: Path, branch: str) -> None:
     run(root, "push", "--force-with-lease", "-u", "origin", branch)
 
 
-def subjects_ahead(root: Path, base: str) -> list[str]:
-    """The subjects of the commits HEAD carries beyond ``origin/<base>``."""
+def subjects_ahead(root: Path, base: str, *, remote: str = "origin") -> list[str]:
+    """The subjects of the commits HEAD carries beyond ``<remote>/<base>``."""
     with _opened(root) as repo:
         return [
             _objects.subject_and_body(commit.message)[0]
-            for commit in _walk_span(repo, f"origin/{base}..HEAD", root)
+            for commit in _walk_span(repo, f"{remote}/{base}..HEAD", root)
         ]
 
 
-def behind_base(root: Path, base: str, head: str = "HEAD") -> int:
-    """How many commits ``origin/<base>`` is ahead of *head*."""
+def behind_base(
+    root: Path, base: str, head: str = "HEAD", *, remote: str = "origin"
+) -> int:
+    """How many commits ``<remote>/<base>`` is ahead of *head*."""
     with _opened(root) as repo:
-        return len(_walk_span(repo, f"{head}..origin/{base}", root))
+        return len(_walk_span(repo, f"{head}..{remote}/{base}", root))
 
 
-def conflicts_with_base(root: Path, base: str, head: str = "HEAD") -> bool:
-    """Whether merging ``origin/<base>`` into *head* would conflict.
+def conflicts_with_base(
+    root: Path, base: str, head: str = "HEAD", *, remote: str = "origin"
+) -> bool:
+    """Whether merging ``<remote>/<base>`` into *head* would conflict.
 
     Probed with ``git merge-tree`` so nothing in the working tree
     moves; exit 1 with conflicts is the answer, any other failure
     raises.
     """
     result = call(
-        root, "merge-tree", "--write-tree", "--name-only", head, f"origin/{base}"
+        root, "merge-tree", "--write-tree", "--name-only", head, f"{remote}/{base}"
     )
     if result.code in (0, 1):
         return result.code == 1
@@ -632,15 +642,15 @@ def conflicts_with_base(root: Path, base: str, head: str = "HEAD") -> bool:
     )
 
 
-def integrate(root: Path, base: str) -> None:
-    """Merge ``origin/<base>`` into the current branch, after a fetch.
+def integrate(root: Path, base: str, *, remote: str = "origin") -> None:
+    """Merge ``<remote>/<base>`` into the current branch, after a fetch.
 
     A conflict raises [livery.git.GitError][] with git's words and
     leaves the merging state in place for a person to resolve;
     re-running the caller after the resolution is the recovery.
     """
-    fetch(root)
-    run(root, "merge", "--no-edit", f"origin/{base}")
+    fetch(root, remote=remote)
+    run(root, "merge", "--no-edit", f"{remote}/{base}")
 
 
 def changed_between(

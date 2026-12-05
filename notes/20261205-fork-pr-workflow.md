@@ -1,6 +1,6 @@
 # Fork pull request workflow: read-only CI gate and fork-aware submission
 
-Status: Phases 1-3 complete 2026-12-05 (Phase 1: PR #2018 ephemeral `check -> gate` artifact transport; Phase 2: PR #2021 read-only fork-PR mode; Phase 3: `Forge.fork_repo` across all backends, live Gitea 1.28 and GitLab CE 18.9 fork-PR CI conformance, GitLab `CI_MERGE_REQUEST_PROJECT_PATH` detection fix, and `packages/forge/docs/quirks.md` entries); Phases 4-5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
+Status: Phases 1-4 complete 2026-12-05 (Phase 1: PR #2018 ephemeral `check -> gate` artifact transport; Phase 2: PR #2021 read-only fork-PR mode; Phase 3: PR #2024 `Forge.fork_repo` and live Gitea 1.28 / GitLab CE 18.9 fork-PR CI conformance; Phase 4: `head_repo` on `PullRequests.open`/`find_by_head`, live Gitea 1.28 / GitLab CE 18.9 fork PR/MR creation and lookup, and fork-aware `fm submit`); Phase 5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
 
 ## The problem
 
@@ -38,8 +38,8 @@ Each fact a phase builds on must be proved by a conformance scenario before code
 | `actions/upload-artifact` v7 + `download-artifact` v8 support `retention-days: 1`, `pattern:`, and `merge-multiple: true` on fork `pull_request` runs, and expire automatically after 24 hours | GitHub | GitHub Actions docs | Phase 1 / Phase 3 |
 | Gitea Actions withholds repo secrets on fork `pull_request` runs and exposes `pull_request.head.repo.full_name != pull_request.base.repo.full_name` in `$GITHUB_EVENT_PATH`; `actions/upload-artifact` v4 + `download-artifact` v4 support `retention-days: 1`, `pattern:`, and `merge-multiple: true` (first-time fork runs require `POST /actions/runs/{run}/approve`) | Gitea | Local Gitea 1.28 container | Phase 3 (live Gitea 1.28) |
 | GitLab fork MRs run in the fork project with `CI_MERGE_REQUEST_SOURCE_PROJECT_PATH != CI_MERGE_REQUEST_PROJECT_PATH` (while `CI_PROJECT_PATH` equals the fork), cannot access `protected: true` variables, and pass native `artifacts:` with `expire_in: 1 day` between jobs in the same pipeline | GitLab | Local GitLab CE 18.9 container | Phase 3 (live GitLab CE 18.9) |
-| `POST /repos/{owner}/{repo}/pulls` accepts `head: "{fork_owner}:{branch}"` for cross-repository fork PRs | GitHub / Gitea | Forge REST API docs | Phase 4 |
-| Fork merge requests on GitLab are created via `POST /projects/{source_project_id}/merge_requests` with `target_project_id` pointing at the upstream project | GitLab | GitLab REST API docs | Phase 4 (local CE) |
+| `POST /repos/{owner}/{repo}/pulls` accepts `head: "{fork_owner}:{branch}"` for cross-repository fork PRs | GitHub / Gitea | Forge REST API docs / Local Gitea 1.28 | Phase 4 (cassettes + live Gitea 1.28) |
+| Fork merge requests on GitLab are created via `POST /projects/{source_project_id}/merge_requests` with `target_project_id` pointing at the upstream project | GitLab | Local GitLab CE 18.9 container | Phase 4 (cassette + live GitLab CE 18.9) |
 
 ## Ground-truth contracts (do not violate)
 

@@ -388,11 +388,14 @@ def prepare(
     body: str = "",
     base: str = "main",
     branch: str = "",
+    remote: str = "origin",
 ) -> Plan:
     """Validate the branch and assemble the pull request shape.
 
     *branch* is the checked-out branch when the caller read it already;
-    read here otherwise.
+    read here otherwise. *remote* names the remote whose ``<base>``
+    defines the commits ahead (``"upstream"`` on a fork checkout with
+    an upstream remote, ``"origin"`` otherwise).
     """
     branch = branch or git.current_branch(root)
     if not branch or branch == base:
@@ -411,7 +414,11 @@ def prepare(
     # be HEAD, and "Merge branch ..." is never the intent: the last
     # real subject is. The squash erases the merge commits anyway.
     default_title, default_body = git.head_message(root)
-    subjects = tuple(git.subjects_ahead(root, base))
+    subjects = tuple(
+        git.subjects_ahead(root, base, remote=remote)
+        if remote != "origin"
+        else git.subjects_ahead(root, base)
+    )
     if not title and default_title.startswith("Merge "):
         real = [subject for subject in subjects if not subject.startswith("Merge ")]
         if real:
@@ -494,7 +501,9 @@ def abort_if_merged(repo: Repository, root: Path, branch: str) -> int | None:
     )
 
 
-def disarm_before_push(repo: Repository, root: Path, branch: str) -> int | None:
+def disarm_before_push(
+    repo: Repository, root: Path, branch: str, *, head_repo: str = ""
+) -> int | None:
     """Disarm an armed pull request before pushing to it.
 
     A push to an armed pull request races auto-merge: the merge can
@@ -506,7 +515,11 @@ def disarm_before_push(repo: Repository, root: Path, branch: str) -> int | None:
     pull request that already merged this very head, else None.
     """
     try:
-        pr = repo.pr.find_by_head(branch)
+        pr = (
+            repo.pr.find_by_head(branch, head_repo=head_repo)
+            if head_repo
+            else repo.pr.find_by_head(branch)
+        )
         if pr is not None and repo.pr.is_armed(pr.number):
             repo.pr.disarm(pr.number)
             print(f"  disarmed PR #{pr.number} before pushing (the race)")
@@ -605,7 +618,7 @@ def _disarm_and_say(repo: Repository, number: int) -> bool:
     return True
 
 
-def _merge_title(repo: Repository, plan: Plan) -> str:
+def _merge_title(repo: Repository, plan: Plan, *, head_repo: str = "") -> str:
     """The subject the squash will carry: the pull request's, not HEAD's.
 
     A defaulted title tracks HEAD, so a bare re-run on an open
@@ -616,7 +629,11 @@ def _merge_title(repo: Repository, plan: Plan) -> str:
     if plan.title_given:
         return plan.title
     try:
-        pr = repo.pr.find_by_head(plan.branch)
+        pr = (
+            repo.pr.find_by_head(plan.branch, head_repo=head_repo)
+            if head_repo
+            else repo.pr.find_by_head(plan.branch)
+        )
     except ForgeError:
         return plan.title
     return (pr.title.strip() if pr else "") or plan.title
@@ -723,7 +740,12 @@ def _required_context_at(root: Path, ref: str) -> str:
 
 
 def _heal_context_rename(
-    repo: Repository, root: Path, plan: Plan, *, fix: bool
+    repo: Repository,
+    root: Path,
+    plan: Plan,
+    *,
+    fix: bool,
+    base_remote: str = "origin",
 ) -> None:
     """The one order-sensitive transition: a renamed required context.
 
@@ -740,7 +762,7 @@ def _heal_context_rename(
     window at CI speed; --fix never implies --armed.
     """
     ours = _required_context_at(root, plan.branch)
-    theirs = _required_context_at(root, f"origin/{plan.base}")
+    theirs = _required_context_at(root, f"{base_remote}/{plan.base}")
     if not ours or not theirs or ours == theirs:
         return
     from livery.workshop._extensions import workspace_root
@@ -841,10 +863,11 @@ def push_and_pr(
     armed: bool,
     force: bool = False,
     every_runner: bool = False,
+    head_repo: str = "",
 ) -> int:
     """Disarm, push, find-or-open the pull request, label and arm as asked."""
     body = with_closes(plan.body, closes) if closes is not None else plan.body
-    merged = disarm_before_push(repo, root, plan.branch)
+    merged = disarm_before_push(repo, root, plan.branch, head_repo=head_repo)
     if merged is not None:
         # Re-running the submit is its recovery procedure: a head the
         # pull request already merged has nothing to push, open, or
@@ -855,10 +878,18 @@ def push_and_pr(
     # refusal below must run before the push: a refusal that leaves a
     # branch on the remote makes the next submit of a rebuilt branch
     # fail non-fast-forward.
-    pr = repo.pr.find_by_head(plan.branch)
+    pr = (
+        repo.pr.find_by_head(plan.branch, head_repo=head_repo)
+        if head_repo
+        else repo.pr.find_by_head(plan.branch)
+    )
     if pr is None:
         _push(root, plan.branch, force=force, repo=repo)
-        pr = repo.pr.open(plan.branch, plan.base, plan.title, body)
+        pr = (
+            repo.pr.open(plan.branch, plan.base, plan.title, body, head_repo=head_repo)
+            if head_repo
+            else repo.pr.open(plan.branch, plan.base, plan.title, body)
+        )
         print(f"  opened PR #{pr.number}: {pr.title}")
     else:
         _push(root, plan.branch, force=force, repo=repo)
@@ -875,7 +906,7 @@ def push_and_pr(
         _arm_and_say(
             repo,
             pr.number,
-            title=_merge_title(repo, plan),
+            title=_merge_title(repo, plan, head_repo=head_repo),
             message=body,
             kind=_contract_forge_kind(root),
         )
@@ -963,12 +994,29 @@ def submit_flow(
     same flow against livery.forge.testing.FakeForge and a temporary
     repository.
     """
+    from livery.workshop._forge_lane import fork_context
+
+    fork = fork_context(root)
+    if fork.is_fork and armed:
+        upstream_label = (
+            f"upstream ({fork.upstream_owner})"
+            if fork.base_remote == "upstream"
+            else f"[forge] owner {fork.upstream_owner}"
+        )
+        fail(
+            f"cannot arm auto-merge from a fork checkout: origin belongs to"
+            f" {fork.fork_owner}, while pull requests target {upstream_label},"
+            " where fork contributors lack merge permission.\n"
+            f"  Re-run without arming: `{footman.prog()} submit --no-armed`"
+        )
     # Every refusal the arguments decide comes before the gate: the
     # branch's name, the title's shape, and whether a title can
     # default at all. A person never pays minutes of gate for a flag
     # they could have passed, and the title is decided from the
     # branch as it is, before a fold adds a commit of its own.
     git.fetch(root)
+    if fork.base_remote != "origin":
+        git.fetch(root, remote=fork.base_remote)
     branch = git.current_branch(root)
     # The stack, read once for the flow: a restack that moved the branch
     # may have forgotten it, so it is read again after one.
@@ -977,15 +1025,27 @@ def submit_flow(
     if moved:
         stack = _stack.stack(root, branch)
     force = moved or force
-    plan = prepare(root, title=title, body=body, base=base, branch=branch)
+    plan = prepare(
+        root,
+        title=title,
+        body=body,
+        base=base,
+        branch=branch,
+        remote=fork.base_remote,
+    )
     # A first open only: a pull request that exists, open, merged, or
     # closed, keeps its title, and the merged and closed cases get
     # their own refusals further on.
-    if repo.pr.find_by_head(plan.branch, state="all") is None:
+    existing = (
+        repo.pr.find_by_head(plan.branch, state="all", head_repo=fork.fork_owner)
+        if fork.fork_owner
+        else repo.pr.find_by_head(plan.branch, state="all")
+    )
+    if existing is None:
         if not plan.subjects:
             fail(
-                f"{plan.branch} has no commits beyond origin/{plan.base}, so"
-                " there is nothing to submit: commit first"
+                f"{plan.branch} has no commits beyond {fork.base_remote}/{plan.base},"
+                " so there is nothing to submit: commit first"
                 f' (`{footman.prog()} commit <type> "<subject>"`), then re-run'
                 f" `{footman.prog()} submit`"
             )
@@ -1004,10 +1064,10 @@ def submit_flow(
     if local_check:
         _gate(fix, root=root, base=base)
         if fix and not git.is_clean(root):
-            _fold_fixes(root, base)
+            _fold_fixes(root, base, remote=fork.base_remote)
     else:
         print("  local check skipped (--no-local-check): CI is now the first verifier")
-    _heal_context_rename(repo, root, plan, fix=fix)
+    _heal_context_rename(repo, root, plan, fix=fix, base_remote=fork.base_remote)
     linked = resolve_closes(repo, plan.branch, closes) if close else None
     if linked is not None:
         print(f"  Closes #{linked} on merge")
@@ -1033,6 +1093,7 @@ def submit_flow(
         armed=armed,
         force=force,
         every_runner=every_runner,
+        head_repo=fork.fork_owner,
     )
     if not follow_to_verdict:
         return number
@@ -1067,13 +1128,16 @@ def submit_flow(
             if code in (EXIT_CONFLICTS, EXIT_BEHIND) and heals < _MAX_HEALS:
                 heals += 1
                 print(
-                    f"  exit {code}: integrating origin/{plan.base} and"
+                    f"  exit {code}: integrating {fork.base_remote}/{plan.base} and"
                     f" re-submitting (self-heal {heals}/{_MAX_HEALS})"
                 )
-                disarm_before_push(repo, root, plan.branch)
+                disarm_before_push(repo, root, plan.branch, head_repo=fork.fork_owner)
                 before = git.head_sha(root)
                 try:
-                    git.integrate(root, plan.base)
+                    if fork.base_remote != "origin":
+                        git.integrate(root, plan.base, remote=fork.base_remote)
+                    else:
+                        git.integrate(root, plan.base)
                 except git.GitError as exc2:
                     fail(
                         f"the merge stopped on a conflict; resolve it, commit,"
@@ -1096,6 +1160,7 @@ def submit_flow(
                     armed=armed,
                     force=force,
                     every_runner=every_runner,
+                    head_repo=fork.fork_owner,
                 )
                 continue
             trace_the_run()
@@ -1137,7 +1202,7 @@ def _gate(fix: bool = False, *, root: Path, base: str = "main") -> None:
     check(fix=fix, base=base)
 
 
-def _fold_fixes(root: Path, base: str) -> None:
+def _fold_fixes(root: Path, base: str, *, remote: str = "origin") -> None:
     """Put the gate's rewrites into the branch, consented by ``--fix``.
 
     Amended into HEAD while the commit is still the branch's own and
@@ -1149,7 +1214,12 @@ def _fold_fixes(root: Path, base: str) -> None:
     git.fetch(root)
     branch, head = git.position(root)
     pushed = git.remote_head(root, branch) == head
-    if pushed or not git.subjects_ahead(root, base):
+    ahead = (
+        git.subjects_ahead(root, base, remote=remote)
+        if remote != "origin"
+        else git.subjects_ahead(root, base)
+    )
+    if pushed or not ahead:
         git.commit_all(root, "chore: apply gate fixes")
         print("  gate fixes committed (the squash merge collapses this)")
     else:
@@ -1205,10 +1275,24 @@ def submit_default(
     a narrowed run judges red by name.
     """
     root = _root()
-    from livery.workshop._forge_lane import this_repository
+    from livery.workshop._forge_lane import fork_context, this_repository
 
     repo = this_repository(root)
-    reason = arming_reason(armed=armed, flag_given=footman.given("armed"))
+    fork = fork_context(root)
+    flag_given = footman.given("armed")
+    if (
+        fork.is_fork
+        and armed
+        and not flag_given
+        and os.environ.get("WORKSHOP_AUTOMERGE") is None
+    ):
+        armed = False
+        reason = (
+            f"fork checkout (origin is {fork.fork_owner}, upstream is"
+            f" {fork.upstream_owner}); repo [ci] automerge does not apply to forks"
+        )
+    else:
+        reason = arming_reason(armed=armed, flag_given=flag_given)
     base = resolve_base(root, base, given=footman.given("base"))
     with forge_failures_named():
         submit_flow(
@@ -1413,12 +1497,19 @@ def teardown_branch(
     it in a parallel one), so every verb that reaches this from
     inside a worktree is declared ``serial``.
     """
-    pr = repo.pr.find_by_head(branch)
+    from livery.workshop._forge_lane import fork_context
+
+    fork = fork_context(root)
+    pr = (
+        repo.pr.find_by_head(branch, head_repo=fork.fork_owner)
+        if fork.fork_owner
+        else repo.pr.find_by_head(branch)
+    )
     if pr is not None and not pr.merged:
         _disarm_and_say(repo, pr.number)
         repo.pr.close(pr.number)
         print(f"  closed PR #{pr.number}")
-    if repo.branch_exists(branch):
+    if not fork.is_fork and repo.branch_exists(branch):
         repo.delete_branch(branch)
         print(f"  deleted origin/{branch}")
     git_dir = git.run(root, "rev-parse", "--git-dir").strip()
@@ -1442,7 +1533,10 @@ def teardown_branch(
         return
     if standing:
         git.switch(root, base)
-        git.integrate(root, base)
+        if fork.base_remote != "origin":
+            git.integrate(root, base, remote=fork.base_remote)
+        else:
+            git.integrate(root, base)
     else:
         tree = worktree_for(root, branch)
         if tree:
@@ -1476,7 +1570,14 @@ def abandon_flow(repo: Repository, root: Path, branch: str, base: str) -> None:
                 f"the worktree {tree} has uncommitted changes; commit or"
                 " discard them before abandoning"
             )
-    pr = repo.pr.find_by_head(branch)
+    from livery.workshop._forge_lane import fork_context
+
+    head_repo = fork_context(root).fork_owner
+    pr = (
+        repo.pr.find_by_head(branch, head_repo=head_repo)
+        if head_repo
+        else repo.pr.find_by_head(branch)
+    )
     if pr is not None and pr.merged:
         fail(f"PR #{pr.number} already merged: nothing to abandon")
     if pr is None:
@@ -1549,7 +1650,14 @@ def pull_request_named(
         branch = git.current_branch(root)
         if not branch:
             fail("HEAD is detached, so no branch names a pull request: name its number")
-        pr = repo.pr.find_by_head(branch)
+        from livery.workshop._forge_lane import fork_context
+
+        head_repo = fork_context(root).fork_owner
+        pr = (
+            repo.pr.find_by_head(branch, head_repo=head_repo)
+            if head_repo
+            else repo.pr.find_by_head(branch)
+        )
         if pr is None:
             done = repo.pr.find_by_head_sha(git.head_sha(root))
             pr = done if done is not None and done.merged else None

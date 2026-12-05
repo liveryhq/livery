@@ -578,7 +578,9 @@ class _GitlabRepository:
         self._forge = forge
         self._client = client
         self._base = f"/projects/{_path(owner, name)}"
-        self.pr: PullRequests = _GitlabPullRequests(client, self._base)
+        self.pr: PullRequests = _GitlabPullRequests(
+            client, self._base, owner=owner, name=name
+        )
         self.checks: Checks = _GitlabChecks(client, self._base)
         self.issue: Issues = _GitlabIssues(forge, client, self._base)
         self.release: Releases = _GitlabReleases(client, self._base, forge._web_root)
@@ -991,9 +993,13 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
 class _GitlabPullRequests:
     """The merge request operations of one GitLab project."""
 
-    def __init__(self, client: JsonClient, base: str) -> None:
+    def __init__(
+        self, client: JsonClient, base: str, *, owner: str = "", name: str = ""
+    ) -> None:
         self._client = client
         self._base = base
+        self._owner = owner
+        self._name = name
 
     def _delete_source_branch(self) -> bool:
         """Whether the project wants source branches deleted on merge.
@@ -1006,8 +1012,37 @@ class _GitlabPullRequests:
         data = self._client.request(self._base) or {}
         return bool(data.get("remove_source_branch_after_merge"))
 
-    def open(self, head: str, base: str, title: str, body: str = "") -> PullRequest:
-        """Open a merge request; a duplicate open source branch is refused."""
+    def open(
+        self,
+        head: str,
+        base: str,
+        title: str,
+        body: str = "",
+        *,
+        head_repo: str = "",
+    ) -> PullRequest:
+        """Open a merge request; a duplicate open source branch is refused.
+
+        When *head_repo* names a fork namespace different from this
+        project's owner, creates the merge request on the fork project
+        with ``target_project_id`` pointing at this upstream project.
+        """
+        if head_repo and head_repo.lower() != self._owner.lower():
+            upstream = self._client.request(self._base) or {}
+            target_id = int(upstream["id"])
+            fork_base = f"/projects/{_path(head_repo, self._name)}"
+            data = self._client.request(
+                f"{fork_base}/merge_requests",
+                method="POST",
+                data={
+                    "source_branch": head,
+                    "target_branch": base,
+                    "target_project_id": target_id,
+                    "title": title,
+                    "description": body,
+                },
+            )
+            return _as_pull_request(data)
         data = self._client.request(
             f"{self._base}/merge_requests",
             method="POST",
@@ -1038,14 +1073,32 @@ class _GitlabPullRequests:
         )
 
     def find_by_head(
-        self, branch: str, *, state: StateFilter = "open"
+        self,
+        branch: str,
+        *,
+        state: StateFilter = "open",
+        head_repo: str = "",
     ) -> PullRequest | None:
         """The merge request whose source branch is *branch*, or None.
 
         The protocol's ``closed`` filter takes GitLab's closed and
-        merged states both.
+        merged states both. When *head_repo* names a fork namespace,
+        resolves that fork's project id and matches ``source_project_id``.
         """
+        fork_id: int | None = None
+        if head_repo and head_repo.lower() != self._owner.lower():
+            fork_data = self._client.request(
+                f"/projects/{_path(head_repo, self._name)}", none_on=(404,)
+            )
+            if fork_data is None:
+                return None
+            fork_id = int(fork_data["id"])
         for raw in self._scan(f"&source_branch={quote(branch)}"):
+            if (
+                fork_id is not None
+                and int(raw.get("source_project_id") or 0) != fork_id
+            ):
+                continue
             candidate = _as_pull_request(raw)
             if candidate.head_branch == branch and _matches(candidate, state):
                 return candidate

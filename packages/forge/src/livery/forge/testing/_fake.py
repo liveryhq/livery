@@ -170,6 +170,7 @@ class _PullRequestState:
     events: list[ScheduleEvent] = field(default_factory=list)
     merged_sha: str = ""
     labels: list[str] = field(default_factory=list)
+    head_repo: str = ""
 
 
 @dataclass
@@ -941,7 +942,12 @@ class _FakePullRequests:
         # forges; a merged or closed one keeps the sha it ended with.
         head_sha = pr.head_sha
         if pr.state == "open" and not pr.merged:
-            head_sha = self._state().branches.get(pr.head_branch, pr.head_sha)
+            head_state = (
+                self._fake._repos.get((pr.head_repo, self._name), self._state())
+                if pr.head_repo
+                else self._state()
+            )
+            head_sha = head_state.branches.get(pr.head_branch, pr.head_sha)
         return PullRequest(
             number=pr.number,
             title=pr.title,
@@ -957,17 +963,38 @@ class _FakePullRequests:
             labels=tuple(pr.labels),
         )
 
-    def open(self, head: str, base: str, title: str, body: str = "") -> PullRequest:
+    def open(
+        self,
+        head: str,
+        base: str,
+        title: str,
+        body: str = "",
+        *,
+        head_repo: str = "",
+    ) -> PullRequest:
         """Open a pull request from *head* into *base*."""
         state = self._state()
-        for branch in (head, base):
-            if branch not in state.branches:
-                raise ForgeError(
-                    f"branch {branch} does not exist in {self._owner}/{self._name}",
-                    status=422,
-                )
+        if base not in state.branches:
+            raise ForgeError(
+                f"branch {base} does not exist in {self._owner}/{self._name}",
+                status=422,
+            )
+        fork_owner = head_repo if head_repo and head_repo != self._owner else ""
+        head_state = (
+            self._fake._require_repo(fork_owner, self._name) if fork_owner else state
+        )
+        if head not in head_state.branches:
+            owner_shown = fork_owner or self._owner
+            raise ForgeError(
+                f"branch {head} does not exist in {owner_shown}/{self._name}",
+                status=422,
+            )
         for pr in state.prs.values():
-            if pr.state == "open" and pr.head_branch == head:
+            if (
+                pr.state == "open"
+                and pr.head_branch == head
+                and pr.head_repo == fork_owner
+            ):
                 raise ForgeError(
                     f"an open pull request for {head} already exists: #{pr.number}",
                     status=409,
@@ -979,19 +1006,29 @@ class _FakePullRequests:
             state="open",
             merged=False,
             head_branch=head,
-            head_sha=state.branches[head],
+            head_sha=head_state.branches[head],
             base_branch=base,
+            head_repo=fork_owner,
         )
         state.next_pr += 1
         state.prs[pr.number] = pr
         return self._as_pull_request(pr)
 
     def find_by_head(
-        self, branch: str, *, state: StateFilter = "open"
+        self,
+        branch: str,
+        *,
+        state: StateFilter = "open",
+        head_repo: str = "",
     ) -> PullRequest | None:
         """The pull request whose head branch is *branch*, or None."""
+        fork_owner = head_repo if head_repo and head_repo != self._owner else ""
         for pr in self._state().prs.values():
-            if pr.head_branch == branch and _matches(pr.state, state):
+            if (
+                pr.head_branch == branch
+                and pr.head_repo == fork_owner
+                and _matches(pr.state, state)
+            ):
                 return self._as_pull_request(pr)
         return None
 
@@ -1028,7 +1065,12 @@ class _FakePullRequests:
         pr = self._fake._require_pr(state, number)
         if pr.state == "open":
             # Tracking stops here, as at a merge.
-            pr.head_sha = state.branches.get(pr.head_branch, pr.head_sha)
+            head_state = (
+                self._fake._repos.get((pr.head_repo, self._name), state)
+                if pr.head_repo
+                else state
+            )
+            pr.head_sha = head_state.branches.get(pr.head_branch, pr.head_sha)
             pr.events.append(ScheduleEvent(kind="closed", actor="fake-user"))
         pr.state = "closed"
 

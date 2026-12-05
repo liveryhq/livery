@@ -978,23 +978,35 @@ class _GithubPullRequests:
         self._base = base
         self._owner = owner
 
-    def open(self, head: str, base: str, title: str, body: str = "") -> PullRequest:
+    def open(
+        self,
+        head: str,
+        base: str,
+        title: str,
+        body: str = "",
+        *,
+        head_repo: str = "",
+    ) -> PullRequest:
         """Open a pull request (``POST /pulls``)."""
+        qualified = f"{head_repo}:{head}" if head_repo else head
         data = self._client.request(
             f"{self._base}/pulls",
             method="POST",
-            data={"title": title, "body": body, "head": head, "base": base},
+            data={"title": title, "body": body, "head": qualified, "base": base},
         )
         return _as_pull_request(data)
 
-    def _scan(self, state: StateFilter, *, head: str = "") -> Iterator[dict[str, Any]]:
+    def _scan(
+        self, state: StateFilter, *, head: str = "", head_owner: str = ""
+    ) -> Iterator[dict[str, Any]]:
         """The pull requests in *state*, newest first, fetched as they are read.
 
         *head* asks the server for the pull requests whose head is that
-        branch of this repository's owner, which GitHub answers with
-        one short page.
+        branch of *head_owner* (or this repository's owner), which GitHub
+        answers with one short page.
         """
-        narrowed = f"&head={quote(self._owner)}:{quote(head)}" if head else ""
+        owner = head_owner or self._owner
+        narrowed = f"&head={quote(owner)}:{quote(head)}" if head else ""
         return self._client.pages(
             lambda page: (
                 self._client.request(
@@ -1007,7 +1019,11 @@ class _GithubPullRequests:
         )
 
     def find_by_head(
-        self, branch: str, *, state: StateFilter = "open"
+        self,
+        branch: str,
+        *,
+        state: StateFilter = "open",
+        head_repo: str = "",
     ) -> PullRequest | None:
         """The pull request whose head branch is *branch*, or None.
 
@@ -1016,9 +1032,22 @@ class _GithubPullRequests:
         backend does: a server that ignored the filter still gives the
         right answer, read until the first match.
         """
-        for raw in self._scan(state, head=branch):
-            if (raw.get("head") or {}).get("ref") == branch:
-                return self.get(int(raw["number"]))
+        for raw in self._scan(state, head=branch, head_owner=head_repo):
+            head_info = raw.get("head") or {}
+            if head_info.get("ref") != branch:
+                continue
+            if head_repo:
+                label = str(head_info.get("label") or "")
+                repo_owner = str(
+                    ((head_info.get("repo") or {}).get("owner") or {}).get("login")
+                    or ""
+                )
+                if (
+                    repo_owner.lower() != head_repo.lower()
+                    and not label.lower().startswith(f"{head_repo.lower()}:")
+                ):
+                    continue
+            return self.get(int(raw["number"]))
         return None
 
     def find_by_head_sha(self, sha: str) -> PullRequest | None:

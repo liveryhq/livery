@@ -11,6 +11,7 @@ documented lookups.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from livery import git
@@ -29,9 +30,10 @@ from livery.workshop._contract import load_contract
 from livery.workshop._tokens import admin_token, forge_token, host_qualifier
 
 # http and https (ports and embedded credentials included), and the
-# git@host:owner/name form: the dev rig speaks plain http on a port.
+# git@host:owner/name form: the dev rig speaks plain http on a port,
+# and GitLab namespaces may contain nested group segments.
 _REMOTE_RE = re.compile(
-    r"(?:https?://[^/]+/|git@[^:]+:)(?P<owner>[^/]+)/(?P<name>[^/]+?)(?:\.git)?$"
+    r"(?:https?://[^/]+/|git@[^:]+:)(?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?$"
 )
 
 #: A URL's user and password, the part a credential rides in before the host.
@@ -171,6 +173,61 @@ def forge_kind(root: Path) -> str:
     return str((contract.get("forge") or {}).get("kind", ""))
 
 
+@dataclass(frozen=True)
+class ForkContext:
+    """Whether *root* is a contributor fork checkout, and where its remotes point.
+
+    A checkout is a fork when ``origin``'s owner differs from the workspace
+    contract's ``[forge] owner``. When an ``upstream`` remote is configured,
+    base comparisons and integrations read ``upstream/<base>``; otherwise they
+    fall back to ``origin/<base>`` while pull requests still target the
+    canonical repository from ``[forge]``.
+
+    Attributes:
+        is_fork: Whether ``origin`` points at a different owner than ``[forge] owner``.
+        fork_owner: The owner of ``origin`` when ``is_fork`` is true; ``""`` otherwise.
+        upstream_owner: The canonical owner from ``[forge] owner``; ``""`` when absent.
+        base_remote: The remote holding the target base branch: ``"upstream"``
+            when ``is_fork`` and an ``upstream`` remote exists, else ``"origin"``.
+    """
+
+    is_fork: bool
+    fork_owner: str
+    upstream_owner: str
+    base_remote: str = "origin"
+
+
+def origin_owner(root: Path) -> str:
+    """The owner (or GitLab namespace) from ``origin``'s URL; ``""`` when absent."""
+    try:
+        url = git.remote_url(root)
+    except git.GitError:
+        return ""
+    match = _REMOTE_RE.search(url)
+    return match.group("owner") if match is not None else ""
+
+
+def fork_context(root: Path) -> ForkContext:
+    """Describe whether *root* is a fork checkout of ``[forge] owner``."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return ForkContext(False, "", "")
+    contract = load_contract(path)
+    upstream_owner = str((contract.get("forge") or {}).get("owner", "")).strip()
+    if not upstream_owner:
+        return ForkContext(False, "", "")
+    owner = origin_owner(root)
+    if not owner or owner.casefold() == upstream_owner.casefold():
+        return ForkContext(False, "", upstream_owner)
+    base_remote = "upstream" if git.has_remote(root, "upstream") else "origin"
+    return ForkContext(
+        is_fork=True,
+        fork_owner=owner,
+        upstream_owner=upstream_owner,
+        base_remote=base_remote,
+    )
+
+
 def pull_request_for(repo: Repository, root: Path, branch: str) -> PullRequest | None:
     """The pull request *branch* is or was the head of, or None.
 
@@ -184,7 +241,12 @@ def pull_request_for(repo: Repository, root: Path, branch: str) -> PullRequest |
     parent's. A forge that cannot be asked raises; the caller decides
     what an unanswered question means, never this function.
     """
-    pr = repo.pr.find_by_head(branch, state="all")
+    head_repo = fork_context(root).fork_owner
+    pr = (
+        repo.pr.find_by_head(branch, state="all", head_repo=head_repo)
+        if head_repo
+        else repo.pr.find_by_head(branch, state="all")
+    )
     if pr is not None:
         return pr
     sha = git.any_head(root, branch)

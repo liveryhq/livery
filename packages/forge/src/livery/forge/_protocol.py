@@ -72,9 +72,20 @@ class PullRequests(Protocol):
     and the protocol keeps one vocabulary.
     """
 
-    def open(self, head: str, base: str, title: str, body: str = "") -> PullRequest:
+    def open(
+        self,
+        head: str,
+        base: str,
+        title: str,
+        body: str = "",
+        *,
+        head_repo: str = "",
+    ) -> PullRequest:
         """Open a pull request from *head* into *base* and return it.
 
+        When *head_repo* names a fork owner/namespace different from
+        this repository's owner, opens a cross-repository pull request
+        from that fork's *head* branch into this repository's *base*.
         Raises livery.forge.ForgeError when an open pull request for
         *head* already exists; find and reuse it with
         livery.forge.PullRequests.find_by_head first.
@@ -82,14 +93,19 @@ class PullRequests(Protocol):
         ...
 
     def find_by_head(
-        self, branch: str, *, state: StateFilter = "open"
+        self,
+        branch: str,
+        *,
+        state: StateFilter = "open",
+        head_repo: str = "",
     ) -> PullRequest | None:
         """The pull request whose head branch is *branch*, or None.
 
-        Reliable for open pull requests. A merged pull request whose
-        head branch was auto-deleted may no longer carry the branch
-        name on some forges, so "None" here does not prove no such
-        pull request ever existed: find a finished one by
+        When *head_repo* is given, matches only pull requests from that
+        fork owner/namespace. Reliable for open pull requests. A merged
+        pull request whose head branch was auto-deleted may no longer
+        carry the branch name on some forges, so "None" here does not
+        prove no such pull request ever existed: find a finished one by
         livery.forge.PullRequests.find_by_head_sha instead.
         """
         ...
