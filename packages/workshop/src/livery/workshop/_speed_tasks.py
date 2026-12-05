@@ -47,8 +47,9 @@ def judge_flow(root: Path, run: RunContext) -> list[str]:
         for verdict in verdicts:
             for line in _speed.render(verdict):
                 print(line)
-        for line in _speed.apply(root, verdicts, by=f"run {run.run_id}"):
-            print(line)
+        if not run.is_fork_pr:
+            for line in _speed.apply(root, verdicts, by=f"run {run.run_id}"):
+                print(line)
     return [
         f"{v.sample.package} on {v.sample.leg}: {v.sample.seconds:.1f}s over the"
         f" limit {v.limit:.1f}s for the second run in a row"

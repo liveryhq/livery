@@ -87,7 +87,10 @@ def coverage_union() -> None:
     scope = (
         remote_snapshot(
             state_store(root),
-            fetch=(f"run/{run.run_id}/", *record_prefixes(run.head_ref)),
+            fetch=(
+                f"run/{run.run_id}/",
+                *record_prefixes("" if run.is_fork_pr else run.head_ref),
+            ),
         )
         if run is not None
         else nullcontext()

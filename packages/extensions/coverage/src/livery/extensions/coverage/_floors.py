@@ -423,8 +423,11 @@ def enforce_coverage(root: Path, packages: tuple[Package, ...]) -> dict[str, flo
             )
             continue
         if verdict.raises:
-            if run is None:
-                print("    (a CI run records the mark; this run does not)")
+            if run is None or run.is_fork_pr:
+                if run is not None:
+                    print("  fork PR: read-only mode, skipping state-store writes")
+                else:
+                    print("    (a CI run records the mark; this run does not)")
                 continue
             why = _marks.write_mark(
                 root,

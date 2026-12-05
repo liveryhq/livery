@@ -86,6 +86,9 @@ class RunContext:
             shards of two attempts apart.
         pull_request: The pull request (or merge request) number from
             the event payload; ``None`` on a push, schedule, or dispatch.
+        is_fork_pr: Whether this pull request (or merge request) comes
+            from a fork repository whose token is read-only against
+            upstream ``origin``.
     """
 
     forge: str
@@ -99,6 +102,7 @@ class RunContext:
     labels: tuple[str, ...] = ()
     attempt: str = ""
     pull_request: int | None = None
+    is_fork_pr: bool = False
 
     @property
     def shard(self) -> Shard:
@@ -246,6 +250,49 @@ def _event_labels(env: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(name.strip() for name in joined.split(",") if name.strip())
 
 
+def _event_is_fork_pr(env: Mapping[str, str], *, forge: str, event: str) -> bool:
+    """Whether *env* describes a pull/merge request from a fork repository.
+
+    GitHub and Gitea expose ``pull_request.head.repo.full_name`` and
+    ``pull_request.base.repo.full_name`` in ``GITHUB_EVENT_PATH``; a
+    deleted/null ``head.repo`` (when ``repo`` is present in ``head`` or
+    ``base``) is treated as a fork (safe read-only default). GitLab
+    exposes ``CI_MERGE_REQUEST_SOURCE_PROJECT_PATH`` and
+    ``CI_PROJECT_PATH``.
+    """
+    if event != "pull_request":
+        return False
+    if forge == "gitlab":
+        if "CI_MERGE_REQUEST_SOURCE_PROJECT_PATH" in env or "CI_PROJECT_PATH" in env:
+            source_path = (
+                env.get("CI_MERGE_REQUEST_SOURCE_PROJECT_PATH", "").strip().lower()
+            )
+            project_path = env.get("CI_PROJECT_PATH", "").strip().lower()
+            if not source_path or not project_path:
+                return True
+            return source_path != project_path
+        return False
+    payload = event_payload(env) or {}
+    pr = payload.get("pull_request")
+    if not isinstance(pr, dict):
+        return False
+    head = pr.get("head")
+    base = pr.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return False
+    if "repo" not in head and "repo" not in base:
+        return False
+    head_repo = head.get("repo")
+    base_repo = base.get("repo")
+    if not isinstance(head_repo, dict) or not isinstance(base_repo, dict):
+        return True
+    head_name = str(head_repo.get("full_name") or "").strip().lower()
+    base_name = str(base_repo.get("full_name") or "").strip().lower()
+    if not head_name or not base_name:
+        return True
+    return head_name != base_name
+
+
 #: GitLab's pipeline sources in the one event vocabulary the verbs
 #: read: a merge request pipeline is a pull request run, and an API-,
 #: trigger- or web-created pipeline is a dispatch, as the forge
@@ -271,10 +318,11 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
     env = os.environ if environ is None else environ
     if env.get("GITHUB_ACTIONS") == "true":
         forge = "gitea" if env.get("GITEA_ACTIONS") == "true" else "github"
+        event = env.get("GITHUB_EVENT_NAME", "")
         return RunContext(
             forge,
             env.get("GITHUB_RUN_ID", ""),
-            env.get("GITHUB_EVENT_NAME", ""),
+            event,
             env.get("GITHUB_REF", ""),
             _event_head_sha(env),
             _event_base_ref(env),
@@ -283,13 +331,15 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
             _event_labels(env),
             env.get("GITHUB_RUN_ATTEMPT", ""),
             _event_pull_request(env),
+            _event_is_fork_pr(env, forge=forge, event=event),
         )
     if env.get("GITLAB_CI") == "true":
         source = env.get("CI_PIPELINE_SOURCE", "")
+        event = GITLAB_EVENTS.get(source, source)
         return RunContext(
             "gitlab",
             env.get("CI_PIPELINE_ID", ""),
-            GITLAB_EVENTS.get(source, source),
+            event,
             env.get("CI_COMMIT_REF_NAME", ""),
             env.get("CI_COMMIT_SHA", ""),
             env.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", ""),
@@ -297,6 +347,7 @@ def run_context(environ: dict[str, str] | None = None) -> RunContext | None:
             env.get("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", ""),
             _event_labels(env),
             pull_request=_event_pull_request(env),
+            is_fork_pr=_event_is_fork_pr(env, forge="gitlab", event=event),
         )
     return None
 

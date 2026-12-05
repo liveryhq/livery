@@ -771,6 +771,8 @@ def collect(
     and a refused write is a line.
     """
     lines: list[str] = []
+    if run.is_fork_pr:
+        return ["  fork PR: read-only mode, skipping state-store writes"]
     leg_dirs = run_leg_dirs(root)
     halves: dict[str, dict[str, Any]] = {}
     for slug, leg_dir in leg_dirs:
@@ -902,6 +904,8 @@ def drop_halves(
     janitor's six-hour sweep is the net under every kept ref.
     """
     lines: list[str] = []
+    if run.is_fork_pr:
+        return ["  fork PR: read-only mode, skipping state-store writes"]
     store = state_store(root)
     from livery.workshop._shard import PLANS
 
