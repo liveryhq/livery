@@ -556,6 +556,20 @@ def test_observer_and_runner_internals_cover_edge_cases(
     probe = ns["_probe"]
     assert callable(probe) and probe() is True
 
+    # Exercise _is_importlib_path_cache() returning True from a synthetic frame.
+    imp_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+    exec(
+        compile(
+            "def _inner():\n    return check()\n"
+            "def _fill_cache():\n    return _inner()\n",
+            "<frozen importlib._bootstrap_external>",
+            "exec",
+        ),
+        imp_ns,
+    )
+    imp_probe = imp_ns["_fill_cache"]
+    assert callable(imp_probe) and imp_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)
@@ -620,13 +634,18 @@ def test_observer_and_runner_internals_cover_edge_cases(
     obs.audit("open", (str(repo / "pyproject.toml"), "r", 0))
     assert "00" not in obs.files
     assert "pyproject.toml" in obs.files
-    # listdir: None (cwd), empty, non-path, dedupe, outside repo, inside repo.
+    # listdir: None (cwd), empty, non-path, importlib skip, dedupe, outside, inside.
     obs.audit("os.listdir", (None,))
     obs.audit("os.listdir", ("",))
     obs.audit("os.scandir", (123,))
+    with monkeypatch.context() as mp:
+        mp.setattr(_observer, "_is_importlib_path_cache", lambda: True)
+        obs.audit("os.listdir", (str(repo / "src"),))
+    assert "src" not in obs.dirs
     obs.audit("os.listdir", (str(tmp_path),))
     obs.audit("os.listdir", (str(repo / "src"),))
     obs.audit("os.listdir", (str(repo / "src"),))
+    assert "src" in obs.dirs
     # write_alive suppresses OSError when out_dir is missing.
     _observer._ProcessObserver(repo, tmp_path / "no_such_obs_dir").write_alive()
     # popen: executable str, list argv, quoted str argv, unquoted str argv, empty,
