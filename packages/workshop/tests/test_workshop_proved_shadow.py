@@ -1251,3 +1251,82 @@ def test_rerun_shard_aligns_scope_with_passing_sibling_on_attempt_two(
     )
     assert _quality._sibling_scope(clone, other_platform) is None
     assert Shard(2, 2).count == 2
+
+
+def test_reads_files_resolves_workspace_tests_and_candidate_units_skips_inapplicable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Workspace tests resolve from ROOT_UNIT and inapplicable units stay out."""
+    from dataclasses import replace
+
+    from livery.workshop import _phases, _quality, _steps
+    from livery.workshop._influence import InputEntry, Inputs
+    from livery.workshop._packages import Package
+
+    _, clone = _bare_and_clone(tmp_path)
+    (clone / "packages" / "alpha" / "src").mkdir(parents=True)
+    (clone / "packages" / "alpha" / "src" / "a.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    (clone / "tests").mkdir(exist_ok=True)
+    (clone / "tests" / "test_root.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "add alpha and workspace tests")
+
+    alpha = Package(
+        directory=clone / "packages" / "alpha",
+        path="packages/alpha",
+        name="alpha",
+        depends=(),
+        extensions=("python",),
+    )
+    ctx = _phases.PhaseContext(root=clone, packages=(alpha,), point="gate")
+    cat = {
+        "packages/alpha": (("src/a.py", "source"),),
+        ".": (("tests/test_root.py", "test"),),
+    }
+    ctx_cat = replace(ctx, catalogue=cat)
+
+    test_rec = _steps.StepRecord(
+        step="fake",
+        phase="test",
+        run=lambda c: None,
+        scope=_steps.WORKSPACE,
+        extensions=("python",),
+        inputs=Inputs(reads=(InputEntry(category="test"),)),
+    )
+    example_rec = _steps.StepRecord(
+        step="fake",
+        phase="examples",
+        run=lambda c: None,
+        scope=_steps.WORKSPACE,
+        extensions=("python",),
+        inputs=Inputs(reads=(InputEntry(category="example"),)),
+    )
+
+    # Workspace tests resolve from ROOT_UNIT ("."), never skipped as missing.
+    assert _steps.reads_files(test_rec, ctx_cat, ("tests",)) is True
+    assert _steps.reads_files(example_rec, ctx_cat, ("tests",)) is False
+    assert _steps.reads_files(example_rec, ctx_cat, ("packages/alpha",)) is False
+
+    # _candidate_units excludes units with no matching files or disabled options.
+    records = {"test.fake": test_rec, "examples.fake": example_rec}
+    monkeypatch.setattr(_steps, "judges", lambda c: ("test.fake", "examples.fake"))
+    monkeypatch.setattr(_steps, "on_this_shard", lambda names, c: tuple(names))
+    monkeypatch.setattr(_steps, "step_for", lambda name: records[name])
+    monkeypatch.setattr(_steps, "judges_unit", lambda rec, pkg: True)
+    monkeypatch.setattr(_steps, "option_value", lambda rec, pkg, key: True)
+    monkeypatch.setattr(_phases, "set_deletions", lambda pkg: {})
+    monkeypatch.setattr(
+        "livery.workshop._packages.workspace_suite",
+        lambda root: Package(
+            directory=root / "tests",
+            path="tests",
+            name="workspace-tests",
+            depends=(),
+        ),
+    )
+    candidates = _quality._candidate_units(ctx_cat)
+    assert [(rec.name, tgt) for rec, tgt in candidates] == [("test.fake", "tests")]

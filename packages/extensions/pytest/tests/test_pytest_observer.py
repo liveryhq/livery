@@ -1112,3 +1112,40 @@ def test_run_items_ignores_tempdir_cleanup_errors(
     )
     assert [o.verdict for o in outcomes] == ["green"]
     assert seen_flags == [True]
+
+
+def test_run_items_leaves_unrecorded_item_ran_key_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unrecorded items leave an empty ran key so coverage keys by owner closure."""
+    from livery.workshop import read_ran_items
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_unrec.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    unrecorded_rs = ItemReadSet(
+        files={},
+        absent=(),
+        dirs={},
+        dists={},
+        native_tools=(),
+        unrecorded=True,
+    )
+    monkeypatch.setattr(
+        _runner,
+        "_run_one_item",
+        lambda root, item, scratch, **kw: (
+            _runner.ItemOutcome(item, 0, True, "green", "", "", unrecorded_rs, 0.05),
+            scratch / "speed.json",
+        ),
+    )
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_unrec.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert [o.verdict for o in outcomes] == ["green"]
+    assert read_ran_items(repo).ran == {"tests/test_unrec.py": ""}

@@ -1404,8 +1404,18 @@ def reads_files(
         return not ctx.files
     if ctx.catalogue is None:
         return True
+    from livery.workshop._packages import WORKSPACE_TESTS
+
     for unit in units if units is not None else _scope_units(record, ctx):
-        for relative, category in ctx.catalogue.get(unit, ()):
+        unit_files = ctx.catalogue.get(unit, ())
+        if not unit_files and unit == WORKSPACE_TESTS:
+            prefix = f"{WORKSPACE_TESTS}/"
+            unit_files = tuple(
+                item
+                for item in ctx.catalogue.get(ROOT_UNIT, ())
+                if item[0].startswith(prefix)
+            )
+        for relative, category in unit_files:
             if any(e.category == category and _reaches(e, relative) for e in entries):
                 return True
     return False

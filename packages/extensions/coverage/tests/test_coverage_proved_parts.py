@@ -1011,3 +1011,115 @@ def test_top_up_on_main_push_carries_items_from_proving_branch_on_affected_scope
         for fetch in seen_fetches
     )
     assert read_ran_items(work).skipped == {item_one: fp_one, item_two: fp_two}
+
+
+def test_top_up_carries_unrecorded_items_by_proved_owner_closure(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unrecorded items carry by owning package closure when the owner is proved."""
+    from livery.extensions.coverage._record import closure_id
+    from livery.workshop import TEST_ITEMS, ItemSelection, answer, read_ran_items
+    from livery.workshop._proved import clear_ran_items
+
+    base, item_one, item_two = _selection_on_base(work)
+    packages = (base,)
+    owner_key = closure_id(work, packages, base)
+    branch = "feat/unrec-pr"
+    pr_run = _ci_context.RunContext(
+        "gitea",
+        "7300",
+        "pull_request",
+        "refs/pull/15/merge",
+        head_ref=branch,
+        leg=UBUNTU,
+    )
+    for name in ("GITHUB_EVENT_PATH", "GITHUB_SHA", "GITHUB_REF", "GITHUB_JOB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", pr_run.run_id)
+    monkeypatch.setenv("WORKSHOP_LEG", UBUNTU)
+
+    # Seed both unrecorded items under their owning package's closure_id on the PR.
+    unit_one = stored_unit(
+        item_one,
+        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2, 3]})],
+        closure=owner_key,
+        run="7300",
+    )
+    unit_two = stored_unit(
+        item_two,
+        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 2, 4, 5, 6]})],
+        closure=owner_key,
+        run="7300",
+    )
+    assert (
+        coverage_record.put_record(
+            work,
+            pr_run,
+            leg=UBUNTU,
+            base=branch,
+            fresh={item_one: unit_one, item_two: unit_two},
+        )
+        == ""
+    )
+
+    orig_answer = answer
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda target, query: (
+            {"test.pytest": lambda _p: (item_one, item_two)}
+            if query == TEST_ITEMS
+            else orig_answer(target, query)
+        ),
+    )
+
+    main_run = _ci_context.RunContext(
+        "gitea", "7301", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: main_run)
+    # shadow_select_items reports both items as unproved (e.g. unrecorded).
+    monkeypatch.setattr(
+        "livery.workshop.shadow_select_items",
+        lambda root, items, **kw: (
+            ItemSelection(
+                selected=tuple(items),
+                skipped=(),
+                reasons=dict.fromkeys(items, "child lost observer hook"),
+            ),
+            "",
+        ),
+    )
+    calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda *a, **kw: calls.append((a, kw)),
+    )
+
+    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
+    clear_ran_items(work)
+    marker = LegScope(VERIFIED, (), UBUNTU, branch=branch)
+    # Write fm-gate.json so _proving_branch finds branch via marker.branch.
+    from livery.workshop._scope import write_marker
+
+    write_marker(work, VERIFIED, leg=UBUNTU, branch=branch)
+    assert coverage_leg.top_up(work, packages, marker) == marker
+    assert calls == []
+    assert read_ran_items(work).skipped == {item_one: owner_key, item_two: owner_key}
+
+    # Without proved_owners, _unrecorded_items still refuses unproved items.
+    units = coverage_leg.expand_units(work, packages)
+    held = coverage_leg._load_records(work, main_run, (branch, "main"))
+    missing, carried = coverage_leg._unrecorded_items(
+        work,
+        main_run,
+        units,
+        bases=(branch, "main"),
+        known_keys={},
+        held=held,
+        packages=packages,
+        proved_owners=frozenset(),
+    )
+    assert [u.path for u in missing] == [item_one, item_two]
+    assert carried == {}
