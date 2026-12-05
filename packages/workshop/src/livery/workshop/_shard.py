@@ -536,12 +536,24 @@ def shards_for_selection(
     return 1 if len(selected) <= 5 else cap
 
 
+@dataclass(frozen=True)
+class VerifiedPlan:
+    """Verified-tree metadata on ``plan/<run_id>`` when ``ci.legs`` skipped checks."""
+
+    tree: str
+    branch: str
+    run: str
+
+
 def write_shard_plan(
     root: Path,
     run_id: str,
     counts: Mapping[str, int],
     *,
     store: git.StateStore | None = None,
+    verified_tree: str = "",
+    verified_branch: str = "",
+    verified_run: str = "",
 ) -> str:
     """Write planned shard counts per platform leg onto ``plan/<run_id>``."""
     target_store = state_store(root) if store is None else store
@@ -549,10 +561,42 @@ def write_shard_plan(
         "schema": SCHEMA,
         "shards": dict(sorted(counts.items())),
     }
+    if verified_tree:
+        payload["verified_tree"] = verified_tree
+        payload["verified_branch"] = verified_branch
+        payload["verified_run"] = verified_run
     return PLANS.series(run_id).put(
         target_store,
         {PLAN_FILE: payload},
         message=f"plan: run {run_id}, {len(counts)} leg(s)",
+    )
+
+
+def read_verified_plan(
+    root: Path,
+    run_id: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[VerifiedPlan | None, str]:
+    """Read verified-tree metadata from ``plan/<run_id>``; ``(None, "")`` if absent."""
+    if not run_id:
+        return None, ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    tree = str(found.data.get("verified_tree", "") or "")
+    if not tree:
+        return None, ""
+    return (
+        VerifiedPlan(
+            tree=tree,
+            branch=str(found.data.get("verified_branch", "") or ""),
+            run=str(found.data.get("verified_run", "") or ""),
+        ),
+        "",
     )
 
 

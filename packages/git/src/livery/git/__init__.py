@@ -143,6 +143,7 @@ if TYPE_CHECKING:
     from livery.git._store import Skipped as Skipped
     from livery.git._store import StateStore as StateStore
     from livery.git._store import drop as drop
+    from livery.git._store import drop_many as drop_many
     from livery.git._store import fetch_store as fetch_store
     from livery.git._store import fetched_snapshot as fetched_snapshot
     from livery.git._store import list_refs as list_refs
@@ -198,6 +199,7 @@ __all__ = [
     "detach",
     "dirty_paths",
     "drop",
+    "drop_many",
     "fetch",
     "fetch_store",
     "fetch_tag",
@@ -320,6 +322,7 @@ _EXPORTS: dict[str, str] = {
     "detach": "livery.git._ops",
     "dirty_paths": "livery.git._ops",
     "drop": "livery.git._store",
+    "drop_many": "livery.git._store",
     "fetch": "livery.git._ops",
     "fetch_store": "livery.git._store",
     "fetch_tag": "livery.git._ops",
