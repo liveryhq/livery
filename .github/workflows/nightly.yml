@@ -96,9 +96,10 @@ jobs:
         include:
           - {os: ubuntu-latest, python: "3.14", shard: 1of2}
           - {os: ubuntu-latest, python: "3.14", shard: 2of2}
-          - {os: macos-latest, python: "3.14", shard: 1of3}
-          - {os: macos-latest, python: "3.14", shard: 2of3}
-          - {os: macos-latest, python: "3.14", shard: 3of3}
+          - {os: macos-latest, python: "3.14", shard: 1of4}
+          - {os: macos-latest, python: "3.14", shard: 2of4}
+          - {os: macos-latest, python: "3.14", shard: 3of4}
+          - {os: macos-latest, python: "3.14", shard: 4of4}
           - {os: windows-latest, python: "3.14", shard: 1of4}
           - {os: windows-latest, python: "3.14", shard: 2of4}
           - {os: windows-latest, python: "3.14", shard: 3of4}
