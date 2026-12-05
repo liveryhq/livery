@@ -874,7 +874,7 @@ def run_items(
             else collected_runs[0].read_set
         )
         assert shared_rs is not None
-        ran_fps[runs[0].item] = shared_rs.fingerprint()
+        ran_fps[runs[0].item] = "" if shared_rs.unrecorded else shared_rs.fingerprint()
         if record:
             for o in collected_runs:
                 to_record.append((o.item, o.verdict, shared_rs))

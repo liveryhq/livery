@@ -274,24 +274,47 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
 
 
 def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
-    """Every judge unit owned by this shard for *ctx*'s judged packages."""
-    from livery.workshop._packages import workspace_suite
+    """Every applicable judge unit owned by this shard for *ctx*'s judged packages."""
+    from dataclasses import replace
 
+    from livery.workshop._packages import workspace_suite
+    from livery.workshop._phases import set_deletions, step_address
+
+    if ctx.catalogue is None:
+        cat = _steps.catalogue(ctx)
+        if cat is not None:
+            ctx = replace(ctx, catalogue=cat)
     suite = workspace_suite(ctx.root) if ctx.subset is None else None
+    removed: dict[str, dict[str, tuple[str, str]]] = {}
+
+    def _applicable(record: _steps.StepRecord, package: Package) -> bool:
+        if package.path not in removed:
+            removed[package.path] = set_deletions(package)
+        if step_address(record) in removed[package.path]:
+            return False
+        if not _steps.option_value(record, package, "enabled"):
+            return False
+        return _steps.reads_files(record, ctx, (package.path,))
+
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.on_this_shard(_steps.judges(ctx), ctx):
         record = _steps.step_for(name)
         if record.scope == _steps.PACKAGE or record.extensions:
-            matched = [p for p in ctx.judged if _steps.judges_unit(record, p)]
+            matched = [
+                p
+                for p in ctx.judged
+                if _steps.judges_unit(record, p) and _applicable(record, p)
+            ]
             for package in matched:
                 units.append((record, package.path))
             if (
                 record.scope != _steps.PACKAGE
                 and suite is not None
                 and _steps.judges_unit(record, suite)
+                and _applicable(record, suite)
             ):
                 units.append((record, suite.path))
-        else:
+        elif _steps.reads_files(record, ctx, None):
             units.append((record, "."))
     return units
 

@@ -653,8 +653,11 @@ def _unrecorded_items(
     bases: tuple[str, ...],
     known_keys: Mapping[str, str],
     held: Mapping[str, Record],
+    packages: tuple[Package, ...] = (),
+    proved_owners: frozenset[str] = frozenset(),
 ) -> tuple[list[CoverageUnit], dict[str, str]]:
     """Of item *items*, return ``(missing, carried_keys)`` against *held* records."""
+    from livery.extensions.coverage._record import closure_id
     from livery.workshop import shadow_select_items
 
     resolved: dict[str, str] = dict(known_keys)
@@ -667,10 +670,16 @@ def _unrecorded_items(
             root, paths, step=step_name, run=run, bases=bases
         )
         resolved.update(selection.fingerprints)
+    owner_closures: dict[str, str] = {}
     missing: list[CoverageUnit] = []
     carried: dict[str, str] = {}
     for unit in items:
         key = resolved.get(unit.path, "")
+        if not key and unit.owner.path in proved_owners:
+            owner_path = unit.owner.path
+            if owner_path not in owner_closures:
+                owner_closures[owner_path] = closure_id(root, packages, unit.owner)
+            key = owner_closures[owner_path]
         if not key:
             print(
                 f"  coverage store: {unit.path} runs, nothing to reuse"
@@ -857,6 +866,15 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                 missing_items = list(item_candidates)
             else:
                 held = _load_records(root, run, bases)
+                proved_owners = (
+                    frozenset()
+                    if scope == "full"
+                    else frozenset(
+                        unit.owner.path
+                        for unit in item_candidates
+                        if unit.owner.path not in named
+                    )
+                )
                 missing_items, carried_keys = _unrecorded_items(
                     root,
                     run,
@@ -864,6 +882,8 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                     bases=bases,
                     known_keys=ran_state.skipped,
                     held=held,
+                    packages=packages,
+                    proved_owners=proved_owners,
                 )
                 if carried_keys:
                     record_ran_items(root, skipped=carried_keys)
