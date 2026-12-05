@@ -1330,3 +1330,94 @@ def test_reads_files_resolves_workspace_tests_and_candidate_units_skips_inapplic
     )
     candidates = _quality._candidate_units(ctx_cat)
     assert [(rec.name, tgt) for rec, tgt in candidates] == [("test.fake", "tests")]
+
+
+def test_narrowed_static_step_keeps_and_records_unproved_workspace_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Narrowed static steps keep workspace tests in subset when tests is unproved."""
+    from dataclasses import replace
+
+    from livery.workshop import _phases, _steps
+    from livery.workshop._influence import InputEntry, Inputs
+    from livery.workshop._packages import Package
+
+    _, clone = _bare_and_clone(tmp_path)
+    for name in ("alpha", "beta"):
+        (clone / "packages" / name / "src").mkdir(parents=True)
+        (clone / "packages" / name / "src" / f"{name}.py").write_text(
+            "X = 1\n", encoding="utf-8"
+        )
+    (clone / "tests").mkdir(exist_ok=True)
+    (clone / "tests" / "test_root.py").write_text(
+        "def test_ok() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "add alpha, beta, and tests")
+
+    alpha = Package(
+        directory=clone / "packages" / "alpha",
+        path="packages/alpha",
+        name="alpha",
+        depends=(),
+        extensions=("python",),
+    )
+    beta = Package(
+        directory=clone / "packages" / "beta",
+        path="packages/beta",
+        name="beta",
+        depends=(),
+        extensions=("python",),
+    )
+    suite = Package(
+        directory=clone / "tests",
+        path="tests",
+        name="workspace-tests",
+        depends=(),
+        extensions=("python",),
+    )
+    seen_subsets: list[tuple[str, ...]] = []
+
+    def _run(c: _phases.PhaseContext) -> None:
+        seen_subsets.append(tuple(p.path for p in (c.subset or ())))
+
+    lint_rec = _steps.StepRecord(
+        step="fake",
+        phase="lint",
+        run=_run,
+        scope=_steps.WORKSPACE,
+        extensions=("python",),
+        inputs=Inputs(
+            reads=(
+                InputEntry(category="source"),
+                InputEntry(category="test"),
+            )
+        ),
+    )
+    cat = {
+        "packages/alpha": (("src/alpha.py", "source"),),
+        "packages/beta": (("src/beta.py", "source"),),
+        ".": (("tests/test_root.py", "test"),),
+    }
+    ctx = replace(
+        _phases.PhaseContext(root=clone, packages=(alpha, beta), point="gate"),
+        catalogue=cat,
+    )
+    monkeypatch.setattr(_steps, "step_for", lambda name: lint_rec)
+    monkeypatch.setattr(_steps, "judges_unit", lambda rec, pkg: True)
+    monkeypatch.setattr(_steps, "option_value", lambda rec, pkg, key: True)
+    monkeypatch.setattr("livery.workshop._packages.workspace_suite", lambda root: suite)
+
+    # beta is proved; alpha and workspace tests both need to run and be recorded.
+    outcomes: list[_phases.StepOutcome] = []
+    _phases.walk_steps(
+        ctx,
+        (lint_rec,),
+        outcomes=outcomes,
+        skip_units=frozenset({"lint.fake@packages/beta"}),
+    )
+    assert seen_subsets == [("packages/alpha", "tests")]
+    assert [(o.target, o.verdict) for o in outcomes] == [
+        ("packages/alpha", "green"),
+        ("tests", "green"),
+    ]
