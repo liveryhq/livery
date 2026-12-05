@@ -1256,15 +1256,15 @@ def test_a_second_run_of_the_step_on_the_shard_adds_to_its_record(
     assert left() == ((a,), files_digest((a, b)), ("packages/one",))
 
 
-def test_every_run_of_the_step_takes_its_files_from_one_partition_of_the_workspace(
+def test_every_run_of_the_step_keeps_files_pinned_and_balances_selected_subset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     # The gate runs one member and the workspace's own tests; the top-up
-    # then runs another member and the workspace's tests again. Packed
-    # per run, the second set would split the workspace's tests apart
-    # from the first, and two shards would run one file. Packed once
-    # over every test file the workspace holds, a file has one shard
-    # whichever run of the step reaches it.
+    # then runs another member and the workspace's tests again. Previously
+    # partitioned files stay pinned to their original shard on the second run
+    # while newly added files pack cleanly across shards, so every file lands
+    # on exactly one shard without unselected workspace packages skewing the
+    # active shard balance.
     _watch(monkeypatch)
     _workspace(tmp_path, '["pytest", "python"]')
     one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
@@ -1275,7 +1275,6 @@ def test_every_run_of_the_step_takes_its_files_from_one_partition_of_the_workspa
         (tmp_path / "tests" / name).write_text("")
     w1, w2 = "tests/test_w1.py", "tests/test_w2.py"
     durations = {a: 10.0, b: 1.0, c: 1.0, w1: 5.0, w2: 5.0}
-    whole = partition((a, b, c, w1, w2), durations, 2)
     step = registry.step_for("test.pytest")
     ran: list[set[str]] = []
     digests: list[str] = []
@@ -1297,11 +1296,40 @@ def test_every_run_of_the_step_takes_its_files_from_one_partition_of_the_workspa
         assert why == "" and record is not None
         ran.append(set(record.items))
         digests.append(record.digest)
-        # Each shard runs its own slice of the one partition, and no more.
-        assert set(record.items) <= set(whole[index - 1])
     assert not ran[0] & ran[1]
     assert ran[0] | ran[1] == {a, b, c, w1, w2}
     assert digests[0] == digests[1]
+
+
+def test_narrowed_selection_packs_selected_items_without_unselected_skew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    calls = _watch(monkeypatch)
+    _workspace(tmp_path, '["pytest", "python"]')
+    one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
+    a, b = _tests_of(one, "test_a.py", "test_b.py")
+    c, d = _tests_of(two, "test_c.py", "test_d.py")
+    # Heavy unselected files in package two would push both files of package
+    # one onto the same shard if packing included all workspace files.
+    durations = {a: 50.0, b: 50.0, c: 200.0, d: 200.0}
+    step = registry.step_for("test.pytest")
+    per_shard: list[tuple[str, ...]] = []
+    for index in (1, 2):
+        calls.clear()
+        _sharded(
+            monkeypatch, durations=durations, rows=("r1.json",), leg=f"{LEG}-{index}of2"
+        )
+        (tmp_path / pytest_slice.SETS_FILE).unlink(missing_ok=True)
+        step.run(
+            PhaseContext(
+                root=tmp_path,
+                packages=(one, two),
+                subset=(one,),
+                shard=Shard(index, 2),
+            )
+        )
+        per_shard.append(_selection(calls[0])["packages/one"])
+    assert per_shard == [(a,), (b,)]
 
 
 def test_the_top_up_runs_through_the_step_and_is_sliced_by_the_same_partition(

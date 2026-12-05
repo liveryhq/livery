@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop._provenance import classify, emitted_paths
+from livery.workshop._provenance import classify, classify_many, emitted_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "packages/workshop/src/livery/workshop/content/seeds"
@@ -26,11 +26,12 @@ def _tracked() -> list[Path]:
 
 
 def test_every_tracked_file_classifies() -> None:
-    # One emission for the whole tree: classifying hundreds of paths
-    # must not render the workflows hundreds of times.
+    # One emission and one workspace provenance scan for the whole tree:
+    # classifying hundreds of paths must not re-render workflows or re-read
+    # extension fragments hundreds of times.
     emitted = emitted_paths(ROOT)
-    for path in _tracked():
-        answer = classify(ROOT, path, emitted=emitted)
+    answers = classify_many(ROOT, _tracked(), emitted=emitted)
+    for path, answer in answers.items():
         assert answer.channel and answer.source and answer.edit, path
 
 
@@ -58,8 +59,9 @@ def test_the_channels_land_where_the_workspace_knows_them() -> None:
         ): "extension-content",
     }
     emitted = emitted_paths(ROOT)
+    answers = classify_many(ROOT, (Path(p) for p in expect), emitted=emitted)
     for path, channel in expect.items():
-        assert classify(ROOT, Path(path), emitted=emitted).channel == channel, path
+        assert answers[Path(path)].channel == channel, path
 
 
 def test_the_seed_list_matches_the_project_seeds() -> None:

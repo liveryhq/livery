@@ -972,10 +972,79 @@ def test_the_head_is_the_unsplit_steps_wall_times_the_other_shards_parallelism()
             ]
         },
     }
-    # The unsplit steps: mypy 50 s, ty 4 s (the task's own wall before
-    # its step's), docrefs 16 s, 70 s in all. The other shards reached
-    # 3.0, 2.0 and 3.5: the median is 3.0, so the head is 210 s.
-    assert _metrics.first_shard_head(folded) == 210.0
+    # Without an explicit unsplit_ms trace span, concurrent unsplit wall falls
+    # back to max(longest_step, first_wall - test_wall) capped at sum(unsplit):
+    # max(50 s, 433 s - 400 s) = 50 s. The other shards reached 3.0, 2.0 and
+    # 3.5: the median is 3.0, so the head is 150 s.
+    assert _metrics.first_shard_head(folded) == 150.0
+    # When the trace recorded the merged wall-clock span of unsplit steps
+    # directly under ``unsplit_ms``, first_shard_head uses it directly.
+    assert _metrics.first_shard_head({**folded, "unsplit_ms": 25_000.0}) == 75.0
+
+
+def test_leg_row_records_concurrent_unsplit_wall_not_sequential_sum(
+    tmp_path: Path,
+) -> None:
+    # Three static steps that overlap in parallel over [0, 20 s] take 20 s wall
+    # time, not 60 s.
+    trace = tmp_path / "parallel.json"
+    trace.write_text(
+        json.dumps(
+            {
+                "traceEvents": [
+                    {
+                        "ph": "X",
+                        "cat": "task",
+                        "name": "check",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 0,
+                        "dur": 50_000_000,
+                    },
+                    {
+                        "ph": "X",
+                        "cat": "step",
+                        "name": "typecheck.mypy",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 0,
+                        "dur": 20_000_000,
+                    },
+                    {
+                        "ph": "X",
+                        "cat": "step",
+                        "name": "typecheck.basedpyright",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 1_000_000,
+                        "dur": 19_000_000,
+                    },
+                    {
+                        "ph": "X",
+                        "cat": "step",
+                        "name": "lint.ruff",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 0,
+                        "dur": 5_000_000,
+                    },
+                    {
+                        "ph": "X",
+                        "cat": "step",
+                        "name": "test.pytest",
+                        "pid": 1,
+                        "tid": 1,
+                        "ts": 20_000_000,
+                        "dur": 30_000_000,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    row, why = _metrics.leg_row(trace, job="check (ubuntu-latest, 3.14, 1of2)")
+    assert why == "" and row is not None
+    assert row["unsplit_ms"] == 20_000.0
 
 
 def test_collect_leaves_the_durations_to_the_fold_for_one_shards_row(

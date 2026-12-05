@@ -2109,6 +2109,9 @@ def shadow_select_items(
     platform: Platform | None = None,
     check_missing_dists: bool = True,
     bases: Sequence[str] | None = None,
+    file_cache: dict[str, str] | None = None,
+    dir_cache: dict[str, str] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -2151,9 +2154,11 @@ def shadow_select_items(
             ),
             why,
         )
-    file_cache: dict[str, str] = {}
-    dir_cache: dict[str, str] = {}
-    installed_dists = _installed_distributions()
+    files_memo = {} if file_cache is None else file_cache
+    dirs_memo = {} if dir_cache is None else dir_cache
+    dists_memo = (
+        _installed_distributions() if installed_dists is None else installed_dists
+    )
     selected: list[str] = []
     skipped: list[str] = []
     reasons: dict[str, str] = {}
@@ -2164,9 +2169,9 @@ def shadow_select_items(
             root,
             plat,
             exact_image=strict,
-            file_cache=file_cache,
-            dir_cache=dir_cache,
-            installed_dists=installed_dists,
+            file_cache=files_memo,
+            dir_cache=dirs_memo,
+            installed_dists=dists_memo,
             check_missing_dists=check_missing_dists,
         )
         reasons[item] = reason
