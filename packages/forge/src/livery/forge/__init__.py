@@ -68,6 +68,8 @@ if TYPE_CHECKING:
     from livery.forge._types import CombinedStatus as CombinedStatus
     from livery.forge._types import Comment as Comment
     from livery.forge._types import Conclusion as Conclusion
+    from livery.forge._types import EnvironmentConfig as EnvironmentConfig
+    from livery.forge._types import EnvironmentInfo as EnvironmentInfo
     from livery.forge._types import Issue as Issue
     from livery.forge._types import Job as Job
     from livery.forge._types import Label as Label
@@ -85,6 +87,7 @@ if TYPE_CHECKING:
     from livery.forge._types import Schedule as Schedule
     from livery.forge._types import ScheduleEvent as ScheduleEvent
     from livery.forge._types import ScheduleEventKind as ScheduleEventKind
+    from livery.forge._types import SecretInfo as SecretInfo
     from livery.forge._types import StateFilter as StateFilter
     from livery.forge._types import Step as Step
 
@@ -102,6 +105,8 @@ __all__ = [
     "CombinedStatus",
     "Comment",
     "Conclusion",
+    "EnvironmentConfig",
+    "EnvironmentInfo",
     "Forge",
     "ForgeError",
     "GiteaForge",
@@ -133,6 +138,7 @@ __all__ = [
     "ScheduleEvent",
     "ScheduleEventKind",
     "Schedules",
+    "SecretInfo",
     "SimpleRegistry",
     "StateFilter",
     "Step",
@@ -163,6 +169,8 @@ _EXPORTS: dict[str, str] = {
     "CombinedStatus": "livery.forge._types",
     "Comment": "livery.forge._types",
     "Conclusion": "livery.forge._types",
+    "EnvironmentConfig": "livery.forge._types",
+    "EnvironmentInfo": "livery.forge._types",
     "Forge": "livery.forge._protocol",
     "ForgeError": "livery.forge._errors",
     "GiteaForge": "livery.forge._gitea",
@@ -194,6 +202,7 @@ _EXPORTS: dict[str, str] = {
     "ScheduleEvent": "livery.forge._types",
     "ScheduleEventKind": "livery.forge._types",
     "Schedules": "livery.forge._protocol",
+    "SecretInfo": "livery.forge._types",
     "SimpleRegistry": "livery.forge._registry",
     "StateFilter": "livery.forge._types",
     "Step": "livery.forge._types",

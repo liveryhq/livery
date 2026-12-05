@@ -36,6 +36,22 @@ doc = "whether ci.balance --submit arms auto-merge on the pull request it opens;
 types = ["bool"]
 doc = "whether fm submit arms auto-merge when neither --armed nor WORKSHOP_AUTOMERGE decides; false when absent"
 
+[contract.root.ci.environments]
+types = ["table"]
+doc = "optional overrides for the protected deployment environment names used by privileged CI jobs (defaults: govern, bot, pypi)"
+
+[contract.root.ci.environments.bot]
+types = ["str"]
+doc = "deployment environment name holding FORGE_TOKEN for nightly runs; bot when absent"
+
+[contract.root.ci.environments.govern]
+types = ["str"]
+doc = "deployment environment name holding FORGE_ADMIN_TOKEN for governance reconciliation; govern when absent"
+
+[contract.root.ci.environments.pypi]
+types = ["str"]
+doc = "deployment environment name holding PYPI_TOKEN and OIDC trusted publishing for release runs; pypi when absent"
+
 [contract.root.ci.profile]
 types = ["bool"]
 doc = "whether every CI job pushes the trace it ran to the trace refs, for fm ci.profile to assemble a run from; false when absent, and true beside timing = false refuses"

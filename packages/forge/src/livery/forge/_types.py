@@ -19,6 +19,7 @@ Capability: TypeAlias = Literal[
     "force_cancel",
     "required_contexts",
     "ci_secrets",
+    "scoped_secrets",
     "schedule_events",
     "min_approvals",
     "dismiss_stale_reviews",
@@ -39,6 +40,11 @@ Capability: TypeAlias = Literal[
   demands sealed-box encryption the standard library cannot provide,
   and no workflow stores a secret there, because trusted publishing
   replaces tokens on GitHub.
+- ``scoped_secrets``: CI secrets can be restricted to protected
+  branches (GitHub deployment environments with
+  ``protected_branches`` policy; GitLab ``protected: true`` CI
+  variables). Gitea declines by name because Gitea Actions has
+  repository and organisation secrets only, with no branch scoping.
 - ``min_approvals``: protection can require a number of approving
   reviews (and a codeowner's), applied by
   livery.forge.Repository.configure. GitLab ties required approval
@@ -154,6 +160,52 @@ class Label:
 
 
 @dataclass(frozen=True)
+class EnvironmentConfig:
+    """Desired deployment environment settings for scoped CI secrets.
+
+    Attributes:
+        name: The environment name (such as ``govern``, ``bot``, ``pypi``).
+        protected_branches_only: True restricts deployments (and the
+            environment's secrets) to protected branches only.
+    """
+
+    name: str
+    protected_branches_only: bool = True
+
+
+@dataclass(frozen=True)
+class EnvironmentInfo:
+    """Observed deployment environment metadata on a repository.
+
+    Attributes:
+        name: The environment name.
+        protected_branches_only: True when the environment restricts
+            deployments to protected branches only.
+    """
+
+    name: str
+    protected_branches_only: bool = False
+
+
+@dataclass(frozen=True)
+class SecretInfo:
+    """Metadata for one stored CI secret (name and scoping, never value).
+
+    Attributes:
+        name: The secret or CI variable name.
+        environment: Deployment environment name when environment-scoped,
+            empty for repository/project scope.
+        protected: True when the secret is restricted to protected
+            branches (GitHub protected-branch environment or GitLab
+            ``protected: true`` CI variable).
+    """
+
+    name: str
+    environment: str = ""
+    protected: bool = False
+
+
+@dataclass(frozen=True)
 class RepoConfig:
     """The desired repository settings livery.forge.Repository.configure asserts.
 
@@ -213,6 +265,17 @@ class RepoConfig:
             operation reads a secret back. Setting this on a forge
             without the ``ci_secrets`` capability raises
             livery.forge.Unsupported.
+        environments: Deployment environments to create or update
+            (such as ``govern``, ``bot``, ``pypi``). Needs the
+            ``scoped_secrets`` capability; on GitLab, where variables
+            are scoped directly via ``protected: true``, this is a
+            no-op.
+        environment_secrets: CI secrets scoped to protected branches,
+            keyed by environment name to ``{secret_name: value}``. On
+            GitHub each secret is sealed into the named environment;
+            on GitLab each secret is stored as a ``protected: true``
+            CI variable. Needs ``scoped_secrets`` (and ``ci_secrets``
+            on GitHub for sealed-box encryption).
         variables: Plain CI variables to store, by name.
         labels: The labels the repository must offer. Labels already
             present keep their issues; labels absent from this tuple
@@ -230,6 +293,8 @@ class RepoConfig:
     require_codeowner_review: bool | None = None
     dismiss_stale_reviews: bool | None = None
     secrets: Mapping[str, str] | None = None
+    environments: tuple[EnvironmentConfig, ...] | None = None
+    environment_secrets: Mapping[str, Mapping[str, str]] | None = None
     variables: Mapping[str, str] | None = None
     labels: tuple[Label, ...] | None = None
 

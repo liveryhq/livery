@@ -211,7 +211,8 @@ def contract_config(root: Path) -> RepoConfig:
     that half rather than a refusal: governance degrades to the
     codeowners file alone, which is what the forge can honour.
     """
-    from livery.workshop._governance import governance_config
+    from livery.forge import EnvironmentConfig
+    from livery.workshop._governance import ci_environments, governance_config
     from livery.workshop._points import EVERY_RUNNER_LABEL
 
     contract = load_contract(root / "workshop.toml")
@@ -219,6 +220,7 @@ def contract_config(root: Path) -> RepoConfig:
     context = str(ci.get("required-context") or "gate")
     forge_kind = str((contract.get("forge") or {}).get("kind", ""))
     approvals = governance_config(root)
+    env_names = tuple(dict.fromkeys(ci_environments(contract).values()))
     return RepoConfig(
         squash_only=True,
         delete_branch_on_merge=True,
@@ -235,6 +237,10 @@ def contract_config(root: Path) -> RepoConfig:
         min_approvals=approvals.min_approvals,
         require_codeowner_review=approvals.require_codeowner_review,
         dismiss_stale_reviews=approvals.dismiss_stale_reviews,
+        environments=tuple(
+            EnvironmentConfig(name=name, protected_branches_only=True)
+            for name in env_names
+        ),
         # The label `submit --every-runner` sets, so a forge that
         # refuses a label it does not carry has it before any submit.
         labels=(
@@ -356,6 +362,14 @@ def assert_configuration(root: Path) -> None:
             " UI included"
         )
         config = replace(config, required_contexts=None)
+    if (
+        config.environments is not None or config.environment_secrets is not None
+    ) and not forge.supports("scoped_secrets"):
+        print(
+            "  note: this forge cannot scope CI secrets to protected"
+            " branches (capability: scoped_secrets)"
+        )
+        config = replace(config, environments=None, environment_secrets=None)
     try:
         repo.configure(config)
     except Unsupported as error:

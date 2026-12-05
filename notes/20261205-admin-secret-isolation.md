@@ -1,6 +1,6 @@
 # Admin secret isolation: preventing exfiltration by contributing developers
 
-Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 implemented 2026-12-05 (live Docker Gitea/GitLab conformance deferred because Docker daemon is not running; recorded in Open); Phases 3 to 6 not started.
+Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 merged (`98671c3f8`, live Gitea and GitLab CE conformance proven and cassettes recorded in Phase 3); Phase 3 complete (2026-12-05, live Gitea and GitLab CE conformance proven and cassettes recorded; live GitHub e2e recording stays in Open); Phases 4 to 6 not started.
 
 ## The problem
 
@@ -215,6 +215,6 @@ Each phase lands gate-green and mergeable alone. Exceptional paths and refusals 
 
 ## Open
 
-1. **Deferred live conformance (Phase 2):** Docker daemon was not running during Phase 2 execution, so `fm forge.dev.up` + live Gitea/GitLab conformance for `dismiss-stale-reviews` / `dismiss-stale-reviews-declined` remains to be run once Docker is started (unit wire tests and FakeForge conformance are green).
+1. **Deferred live GitHub conformance recording (Phases 2 and 3):** Local Gitea and GitLab CE live conformance passed and recorded cassettes (`dismiss-stale-reviews`, `dismiss-stale-reviews-declined`, `scoped-secrets`, `scoped-secrets-declined`). Live GitHub recording against the `livery-forge-e2e` account remains to be run on the e2e lane (`ReplayOpener` unit wire tests and `FakeForge` conformance are green).
 
 Fork-based contribution support (read-only fork-PR `check`/`gate` transport and fork-aware `fm submit`, needed for GitHub external contributors and Gitea CI-hosted admin secrets) is tracked in its own companion plan: `notes/20261205-fork-pr-workflow.md`.

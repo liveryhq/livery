@@ -56,6 +56,8 @@ from livery.forge._types import (
     CombinedStatus,
     Comment,
     Conclusion,
+    EnvironmentConfig,
+    EnvironmentInfo,
     Issue,
     ItemState,
     Job,
@@ -73,6 +75,7 @@ from livery.forge._types import (
     RunStatus,
     ScheduleEvent,
     ScheduleEventKind,
+    SecretInfo,
     StateFilter,
     Step,
 )
@@ -261,6 +264,7 @@ class GithubForge:
             "auto_merge",
             "force_cancel",
             "required_contexts",
+            "scoped_secrets",
             "schedule_events",
             "min_approvals",
             "dismiss_stale_reviews",
@@ -536,6 +540,16 @@ class _GithubRepository:
                     " livery-forge[github-secrets]"
                 )
             self._put_secrets(config.secrets)
+        if config.environments is not None:
+            self._ensure_environments(config.environments)
+        if config.environment_secrets is not None:
+            if importlib.util.find_spec("nacl") is None:
+                raise Unsupported(
+                    "storing CI secrets on GitHub needs sealed-box encryption"
+                    " (capability: ci_secrets): install"
+                    " livery-forge[github-secrets]"
+                )
+            self._put_environment_secrets(config.environment_secrets)
         if config.variables is not None:
             for key, value in config.variables.items():
                 exists = self._client.request(
@@ -572,6 +586,43 @@ class _GithubRepository:
                     "key_id": str(key_data["key_id"]),
                 },
             )
+
+    def _ensure_environments(self, environments: tuple[EnvironmentConfig, ...]) -> None:
+        """Create or update each deployment environment and its branch policy."""
+        for env in environments:
+            policy = (
+                {"protected_branches": True, "custom_branch_policies": False}
+                if env.protected_branches_only
+                else None
+            )
+            self._client.request(
+                f"{self._base}/environments/{quote(env.name, safe='')}",
+                method="PUT",
+                data={"deployment_branch_policy": policy},
+            )
+
+    def _put_environment_secrets(
+        self, env_secrets: Mapping[str, Mapping[str, str]]
+    ) -> None:
+        """Seal each value to its environment's public key and store it."""
+        nacl_public = importlib.import_module("nacl.public")
+        for env_name, secrets in env_secrets.items():
+            encoded_env = quote(env_name, safe="")
+            key_data = self._client.request(
+                f"{self._base}/environments/{encoded_env}/secrets/public-key"
+            )
+            public_key = nacl_public.PublicKey(base64.b64decode(str(key_data["key"])))
+            box = nacl_public.SealedBox(public_key)
+            for name, value in secrets.items():
+                sealed = box.encrypt(value.encode())
+                self._client.request(
+                    f"{self._base}/environments/{encoded_env}/secrets/{quote(name)}",
+                    method="PUT",
+                    data={
+                        "encrypted_value": base64.b64encode(sealed).decode(),
+                        "key_id": str(key_data["key_id"]),
+                    },
+                )
 
     def _protect_default_branch(self, config: RepoConfig) -> None:
         """Apply the protection half of *config* as one rule.
@@ -709,6 +760,64 @@ class _GithubRepository:
             block_on_outdated=bool(checks.get("strict")),
             block_on_rejected=bool(reviews),
             required_contexts=tuple(str(c) for c in (checks.get("contexts") or [])),
+        )
+
+    def environments(self) -> tuple[EnvironmentInfo, ...]:
+        """Deployment environments configured on this repository."""
+        data = self._client.request(f"{self._base}/environments", none_on=(403, 404))
+        if not isinstance(data, dict):
+            return ()
+        result: list[EnvironmentInfo] = []
+        for entry in data.get("environments") or []:
+            if not isinstance(entry, dict) or not entry.get("name"):
+                continue
+            policy = entry.get("deployment_branch_policy") or {}
+            result.append(
+                EnvironmentInfo(
+                    name=str(entry["name"]),
+                    protected_branches_only=bool(
+                        isinstance(policy, dict) and policy.get("protected_branches")
+                    ),
+                )
+            )
+        return tuple(result)
+
+    def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
+        """Stored CI secret names at repository scope or within *environment*."""
+        if not environment:
+            data = self._client.request(
+                f"{self._base}/actions/secrets", none_on=(403, 404)
+            )
+            if not isinstance(data, dict):
+                return ()
+            return tuple(
+                SecretInfo(name=str(item["name"]), environment="", protected=False)
+                for item in data.get("secrets") or []
+                if isinstance(item, dict) and item.get("name")
+            )
+        encoded_env = quote(environment, safe="")
+        env_data = self._client.request(
+            f"{self._base}/environments/{encoded_env}", none_on=(403, 404)
+        )
+        policy = (
+            env_data.get("deployment_branch_policy")
+            if isinstance(env_data, dict)
+            else None
+        )
+        protected = bool(isinstance(policy, dict) and policy.get("protected_branches"))
+        data = self._client.request(
+            f"{self._base}/environments/{encoded_env}/secrets", none_on=(403, 404)
+        )
+        if not isinstance(data, dict):
+            return ()
+        return tuple(
+            SecretInfo(
+                name=str(item["name"]),
+                environment=environment,
+                protected=protected,
+            )
+            for item in data.get("secrets") or []
+            if isinstance(item, dict) and item.get("name")
         )
 
     def web_url(self) -> str:

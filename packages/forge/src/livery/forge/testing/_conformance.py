@@ -31,7 +31,14 @@ from typing import Literal, Protocol, TypeAlias
 
 from livery.forge._errors import ForgeError, Unsupported
 from livery.forge._protocol import Forge, Repository
-from livery.forge._types import Annotation, Capability, Label, RepoConfig, Run
+from livery.forge._types import (
+    Annotation,
+    Capability,
+    EnvironmentConfig,
+    Label,
+    RepoConfig,
+    Run,
+)
 
 Outcome: TypeAlias = Literal["success", "failure", "hang", "skipped"]
 """What CI will do with a pushed commit.
@@ -1116,6 +1123,48 @@ def _dismiss_stale_reviews_declined(driver: ForgeDriver) -> None:
         raise AssertionError("dismiss_stale_reviews must be declined by name")
 
 
+def _scoped_secrets(driver: ForgeDriver) -> None:
+    """Scoped secrets store on protected branches and report metadata, never values."""
+    repo = driver.fresh_repo()
+    repo.configure(
+        RepoConfig(
+            environments=(
+                EnvironmentConfig(name="govern", protected_branches_only=True),
+            ),
+            environment_secrets={
+                "govern": {"CONF_SCOPED_SECRET": "secret-value-12345"}
+            },
+        )
+    )
+    scoped = repo.secret_names(environment="govern")
+    names = {item.name: item for item in scoped}
+    assert "CONF_SCOPED_SECRET" in names
+    assert names["CONF_SCOPED_SECRET"].protected is True
+    # Environments list reports protected_branches_only where modelled.
+    envs = repo.environments()
+    if envs:
+        by_name = {env.name: env for env in envs}
+        assert "govern" in by_name
+        assert by_name["govern"].protected_branches_only is True
+
+
+def _scoped_secrets_declined(driver: ForgeDriver) -> None:
+    """A forge without scoped_secrets declines by name before acting."""
+    repo = driver.fresh_repo()
+    try:
+        repo.configure(
+            RepoConfig(
+                environments=(
+                    EnvironmentConfig(name="govern", protected_branches_only=True),
+                )
+            )
+        )
+    except Unsupported as refusal:
+        assert "scoped_secrets" in str(refusal)
+    else:
+        raise AssertionError("scoped_secrets must be declined by name")
+
+
 def _issue_close(driver: ForgeDriver) -> None:
     """Close closes, is idempotent, and a missing number is refused."""
     repo = driver.fresh_repo()
@@ -1264,6 +1313,16 @@ SCENARIOS: tuple[Scenario, ...] = (
         "dismiss-stale-reviews-declined",
         _dismiss_stale_reviews_declined,
         forbids=("dismiss_stale_reviews",),
+    ),
+    Scenario(
+        "scoped-secrets",
+        _scoped_secrets,
+        requires=("scoped_secrets", "ci_secrets"),
+    ),
+    Scenario(
+        "scoped-secrets-declined",
+        _scoped_secrets_declined,
+        forbids=("scoped_secrets",),
     ),
 )
 """Every conformance scenario, in the order the groups are documented."""

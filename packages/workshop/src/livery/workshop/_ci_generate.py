@@ -135,6 +135,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     """
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
+    from livery.workshop._governance import ci_environments
     from livery.workshop._packages import discover_packages
     from livery.workshop._points import schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
@@ -163,6 +164,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "pull_request_shards": pull_request_shards,
         "selection_enabled": selection_enabled,
         "required_context": str(ci.get("required-context", "gate")),
+        "environments": ci_environments(contract),
         "python_versions": python_matrix(root),
         "gate_pythons": gate_pythons(root),
         # The outer uv, the one tool that runs before the lock can
@@ -970,14 +972,36 @@ def _pages_job(answers: dict[str, Any], point: Point, job: Job, other: Point) ->
     )
 
 
+def _verify_ref_step(point: Point) -> str:
+    """Refuse a dispatched ref that is not an ancestor of the default branch.
+
+    Runs immediately after checkout and before any tool, setup script,
+    or workspace code executes from the checked-out commit. The input
+    rides an environment variable rather than shell interpolation to
+    prevent command injection.
+    """
+    if not point.ref_input:
+        return ""
+    return (
+        "      - name: Verify ref is on default branch\n"
+        "        env:\n"
+        f"          TARGET_REF: ${{{{ inputs.{point.ref_input} }}}}\n"
+        "        run: >-\n"
+        '          git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" &&\n'
+        "          git merge-base --is-ancestor HEAD FETCH_HEAD ||\n"
+        '          (echo "refused: $TARGET_REF is not an ancestor of'
+        ' ${GITHUB_REF_NAME:-main}" >&2; exit 1)\n'
+    )
+
+
 def _grants(job: Job, *, pages: bool) -> str:
     """GitHub's grants for *job*: organisation defaults are read-only."""
     if pages:
         return _PAGES_GRANT
     lines: list[str] = []
-    if job.environment:
-        # Trusted publishing: the id token is minted for the named
-        # environment.
+    if job.publishes_index:
+        # Trusted publishing: the id token is minted for the publishing
+        # environment alone, never for govern or bot environments.
         lines.append("      id-token: write")
     if job.writes:
         lines.append("      contents: write")
@@ -1044,7 +1068,9 @@ def _actions_job(
     if forge == "github":
         lines.append(_grants(job, pages=pages))
         if job.environment:
-            lines.append(f"    environment: {job.environment}\n")
+            env_map = answers.get("environments") or {}
+            env_name = str(env_map.get(job.environment, job.environment))
+            lines.append(f"    environment: {env_name}\n")
     if job.matrix == "legs":
         gate = [str(version) for version in answers.get("gate_pythons", ["3.11"])]
         if _uses_legs_job(point, answers):
@@ -1100,6 +1126,7 @@ def _actions_job(
     lines.append(
         _checkout_step(point, job, forge=forge, inputs=answers.get("checkout_inputs"))
     )
+    lines.append(_verify_ref_step(point))
     if forge == "github":
         lines.append(_setup_uv_step(answers))
     lines.append(_collect_step(job, forge=forge, everything=everything))
@@ -1301,8 +1328,14 @@ def _gitlab_job(
     lines.append(rules)
     lines.append("  script:\n")
     if point.ref_input:
-        # The pipeline runs on the base branch; the dispatch names the
-        # commit to publish in a variable, and the wave reads it there.
+        # The pipeline runs on the base branch; verify the dispatched
+        # commit is an ancestor of HEAD before checking it out so no
+        # unreviewed branch can run in a privileged pipeline.
+        lines.append(
+            f'    - \'git merge-base --is-ancestor "${point.ref_input}" HEAD ||'
+            f' (echo "refused: ${point.ref_input} is not an ancestor of'
+            " $CI_COMMIT_REF_NAME\" >&2; exit 1)'\n"
+        )
         lines.append(f'    - git checkout --quiet "${point.ref_input}"\n')
     if job.pushes:
         lines.append("    - git fetch --tags\n")

@@ -46,6 +46,7 @@ from livery.forge._types import (
     CombinedStatus,
     Comment,
     Conclusion,
+    EnvironmentInfo,
     Issue,
     Job,
     Label,
@@ -61,6 +62,7 @@ from livery.forge._types import (
     Run,
     Schedule,
     ScheduleEvent,
+    SecretInfo,
     StateFilter,
     Step,
 )
@@ -71,6 +73,7 @@ _ALL_CAPABILITIES: tuple[Capability, ...] = (
     "force_cancel",
     "required_contexts",
     "ci_secrets",
+    "scoped_secrets",
     "schedule_events",
     "min_approvals",
     "dismiss_stale_reviews",
@@ -221,6 +224,8 @@ class _RepoState:
     require_pipeline_success: bool = False
     pages_build_type: str = ""
     secrets: dict[str, str] = field(default_factory=dict)
+    environments: dict[str, EnvironmentInfo] = field(default_factory=dict)
+    environment_secrets: dict[str, dict[str, str]] = field(default_factory=dict)
     variables: dict[str, str] = field(default_factory=dict)
     labels: dict[str, Label] = field(default_factory=dict)
     branches: dict[str, str] = field(default_factory=dict)
@@ -742,6 +747,19 @@ class _FakeRepository:
             raise Unsupported(
                 "this forge cannot store CI secrets (capability: ci_secrets)"
             )
+        if (
+            config.environments is not None or config.environment_secrets is not None
+        ) and not self._fake.supports("scoped_secrets"):
+            raise Unsupported(
+                "this forge cannot scope CI secrets to protected branches"
+                " (capability: scoped_secrets)"
+            )
+        if config.environment_secrets is not None and not self._fake.supports(
+            "ci_secrets"
+        ):
+            raise Unsupported(
+                "this forge cannot store CI secrets (capability: ci_secrets)"
+            )
         if config.default_branch is not None:
             state.default_branch = config.default_branch
             state.branches.setdefault(config.default_branch, self._fake._sha())
@@ -801,6 +819,19 @@ class _FakeRepository:
             )
         if config.secrets is not None:
             state.secrets.update(config.secrets)
+        if config.environments is not None:
+            for env in config.environments:
+                state.environments[env.name] = EnvironmentInfo(
+                    name=env.name,
+                    protected_branches_only=env.protected_branches_only,
+                )
+        if config.environment_secrets is not None:
+            for env_name, items in config.environment_secrets.items():
+                state.environments.setdefault(
+                    env_name,
+                    EnvironmentInfo(name=env_name, protected_branches_only=False),
+                )
+                state.environment_secrets.setdefault(env_name, {}).update(items)
         if config.variables is not None:
             state.variables.update(config.variables)
         if config.labels is not None:
@@ -821,6 +852,26 @@ class _FakeRepository:
         """The protection set through FakeForge.set_protection, or None."""
         state = self._fake._require_repo(self._owner, self._name)
         return state.protections.get(branch)
+
+    def environments(self) -> tuple[EnvironmentInfo, ...]:
+        """Deployment environments configured on this repository."""
+        state = self._fake._require_repo(self._owner, self._name)
+        return tuple(state.environments.values())
+
+    def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
+        """Stored CI secret names at repository scope or within *environment*."""
+        state = self._fake._require_repo(self._owner, self._name)
+        if not environment:
+            return tuple(
+                SecretInfo(name=name, environment="", protected=False)
+                for name in sorted(state.secrets)
+            )
+        env = state.environments.get(environment)
+        protected = env.protected_branches_only if env is not None else False
+        return tuple(
+            SecretInfo(name=name, environment=environment, protected=protected)
+            for name in sorted(state.environment_secrets.get(environment, ()))
+        )
 
     def web_url(self) -> str:
         """The repository's home page under the ``fake://`` scheme."""
