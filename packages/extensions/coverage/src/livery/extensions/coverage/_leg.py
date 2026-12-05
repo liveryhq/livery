@@ -891,7 +891,9 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     if not missing_pkgs and not missing_items:
         return marker
     import os
+    from collections.abc import MutableMapping
 
+    from livery.footman import current as current_footman
     from livery.workshop import NO_SELECT_VARIABLE, run_phase_over
 
     tests_by_pkg: dict[str, list[str]] = {}
@@ -908,8 +910,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     print(f"  measuring: {names} run for their lines alone{proved}")
     # Disable live per-item selection while measuring missing coverage parts so
     # an item proved green without a matching coverage part is not re-skipped.
-    prior_no_select = os.environ.get(NO_SELECT_VARIABLE)
-    os.environ[NO_SELECT_VARIABLE] = "1"
+    # Scope through footman's task ctx.env when inside a task so footman does
+    # not raise BannedNotes (environ-write).
+    ctx = current_footman()
+    env_map: MutableMapping[str, str] = ctx.env if ctx.in_task else os.environ
+    prior_no_select = env_map.get(NO_SELECT_VARIABLE)
+    env_map[NO_SELECT_VARIABLE] = "1"
     try:
         if tests_by_pkg:
             run_phase_over(
@@ -921,9 +927,9 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
             run_phase_over("test", target_pkgs)
     finally:
         if prior_no_select is None:
-            os.environ.pop(NO_SELECT_VARIABLE, None)
+            env_map.pop(NO_SELECT_VARIABLE, None)
         else:
-            os.environ[NO_SELECT_VARIABLE] = prior_no_select
+            env_map[NO_SELECT_VARIABLE] = prior_no_select
     if scope == "full":
         return marker
     if scope == "affected":

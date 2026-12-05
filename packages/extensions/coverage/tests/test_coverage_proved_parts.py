@@ -1209,3 +1209,22 @@ def test_top_up_disables_item_selection_during_measurement_and_restores_env(
     coverage_leg.top_up(work, packages, LegScope(VERIFIED, (), UBUNTU))
     assert seen_env == ["1"]
     assert os.environ.get(NO_SELECT_VARIABLE) == "custom"
+
+    # Case 3: inside a footman task context with ctx.env -> mutates ctx.env,
+    # never os.environ (avoiding footman BannedNotes environ-write).
+    from types import SimpleNamespace
+
+    task_env: dict[str, str] = {}
+    monkeypatch.setattr(
+        "livery.footman.current", lambda: SimpleNamespace(in_task=True, env=task_env)
+    )
+    seen_task_env: list[str | None] = []
+    monkeypatch.setattr(
+        "livery.workshop.run_phase_over",
+        lambda phase, units, **kwargs: seen_task_env.append(
+            task_env.get(NO_SELECT_VARIABLE)
+        ),
+    )
+    coverage_leg.top_up(work, packages, LegScope(VERIFIED, (), UBUNTU))
+    assert seen_task_env == ["1"]
+    assert NO_SELECT_VARIABLE not in task_env
