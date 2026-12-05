@@ -29,7 +29,7 @@ import os
 import platform as _platform
 import sys
 import threading
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -3193,36 +3193,37 @@ def stamp_proved_tree(
     )
 
 
-def _merge_parts_for_promotion(
-    existing: dict[str, str],
-    incoming: dict[str, str],
+def _merge_parts_entries_for_promotion(
+    existing: dict[str, bytes],
+    incoming: dict[str, bytes],
+    read_text: Callable[[bytes], str],
     *,
     stamp: str,
-) -> dict[str, str]:
-    """Merge branch ``proved-parts`` files onto ``main`` preserving kept rows and blobs.
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
     Current rows (top-level files with a single dot) in *incoming* replace
     *existing*'s current rows, demoting any replaced or removed ``main`` current
     row that carries a ``closure`` key into a kept row under
-    ``<stamp>.<closure>.<name>`` so concurrent PR runs reading ``main``'s prior
-    closure still resolve it. All blobs and kept rows from both sides are
-    retained.
+    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. All blobs,
+    kept rows, and unchanged current rows carry across by OID without ever
+    decompressing or re-hashing their bytes.
     """
     incoming_current = {
         name for name in incoming if "/" not in name and name.count(".") == 1
     }
-    merged: dict[str, str] = {}
-    for name, text in existing.items():
+    kept: dict[str, bytes] = {}
+    for name, oid in existing.items():
         if name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") != 1 or "/" in name:
-            merged[name] = text
+            kept[name] = oid
             continue
-        if name in incoming_current and incoming[name] == text:
-            merged[name] = text
+        if name in incoming_current and incoming[name] == oid:
+            kept[name] = oid
             continue
         # Replaced or removed current row: keep under <stamp>.<closure>.<name>
         # when it carries a closure so concurrent runs still find it.
         try:
-            old_data = json.loads(text)
+            old_data = json.loads(read_text(oid))
         except ValueError:
             old_data = None
         closure = (
@@ -3231,12 +3232,36 @@ def _merge_parts_for_promotion(
             else ""
         )
         if closure:
-            merged[f"{stamp}.{closure}.{name}"] = text
+            kept[f"{stamp}.{closure}.{name}"] = oid
         elif name not in incoming_current:
-            merged[name] = text
-    for name, text in incoming.items():
-        merged[name] = text
-    return merged
+            kept[name] = oid
+    for name, oid in incoming.items():
+        kept[name] = oid
+    return kept, {}
+
+
+def _merge_unit_entries_for_promotion(
+    existing: dict[str, bytes],
+    incoming: dict[str, bytes],
+    read_text: Callable[[bytes], str],
+    *,
+    keep: int = KEEP_READ_SETS,
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    """Merge branch ``proved`` unit entries onto ``main`` by blob OID."""
+    kept = dict(existing)
+    new_texts: dict[str, str] = {}
+    for name, in_oid in incoming.items():
+        ex_oid = kept.get(name)
+        if name.startswith(READS_PREFIX) or ex_oid is None or ex_oid == in_oid:
+            kept[name] = in_oid
+            continue
+        merged = merge_unit_files(
+            {name: read_text(ex_oid)},
+            {name: read_text(in_oid)},
+            keep=keep,
+        )
+        new_texts[name] = merged[name]
+    return kept, new_texts
 
 
 def promote_proved_tree_to_main(
@@ -3250,10 +3275,10 @@ def promote_proved_tree_to_main(
 
     Merges ``proved/<branch>/<leg>`` into ``proved/main/<leg>`` and every
     extension's ``proved-parts/<ext>/<branch>/<leg>`` into
-    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs*.
-    Returns ``(True, "")`` when already on ``main`` or when every ref promotes
-    cleanly; returns ``(False, reason)`` on any store read/write failure so
-    callers fail open and run checks normally.
+    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs* in one
+    OID-preserving batch push. Returns ``(True, "")`` when already on ``main``
+    or when every ref promotes cleanly; returns ``(False, reason)`` on any
+    store read/write failure so callers fail open and run checks normally.
     """
     if proved_tree.branch == MAIN:
         return True, ""
@@ -3286,54 +3311,52 @@ def promote_proved_tree_to_main(
 
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
+    def _merge_units(
+        existing: dict[str, bytes],
+        incoming: dict[str, bytes],
+        read_text: Callable[[bytes], str],
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        return _merge_unit_entries_for_promotion(
+            existing, incoming, read_text, keep=KEEP_READ_SETS
+        )
+
     def _merge_parts(
-        existing: dict[str, str], incoming: dict[str, str]
-    ) -> dict[str, str]:
-        return _merge_parts_for_promotion(existing, incoming, stamp=stamp)
+        existing: dict[str, bytes],
+        incoming: dict[str, bytes],
+        read_text: Callable[[bytes], str],
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        return _merge_parts_entries_for_promotion(
+            existing, incoming, read_text, stamp=stamp
+        )
+
+    ops: list[git.RefMerge] = [
+        git.RefMerge(
+            source=FAMILY.at(branch_slug, leg_slug).ref,
+            target=FAMILY.at(MAIN, leg_slug).ref,
+            message=(
+                f"proved: promote {branch_slug} ({proved_tree.tree[:12]})"
+                f" to main on {leg_slug}"
+            ),
+            merge=_merge_units,
+        )
+        for leg_slug in leg_slugs
+    ]
+    ops.extend(
+        git.RefMerge(
+            source=PROVED_PARTS.at(ext, branch_slug, leg_slug).ref,
+            target=PROVED_PARTS.at(ext, MAIN, leg_slug).ref,
+            message=(
+                f"proved-parts({ext}): promote {branch_slug}"
+                f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
+            ),
+            merge=_merge_parts,
+        )
+        for ext, leg_slug in matching_parts
+    )
 
     with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
-        for leg_slug in leg_slugs:
-            src_ref = FAMILY.at(branch_slug, leg_slug).ref
-            dst_ref = FAMILY.at(MAIN, leg_slug).ref
-            src = git.read(target_store, src_ref)
-            if src.failed:
-                return False, f"could not read {src_ref}: {src.reason}"
-            if src.files:
-                why = git.put(
-                    target_store,
-                    dst_ref,
-                    src.files,
-                    message=(
-                        f"proved: promote {branch_slug} ({proved_tree.tree[:12]})"
-                        f" to main on {leg_slug}"
-                    ),
-                    ci_only=True,
-                    merge=lambda existing, incoming: merge_unit_files(
-                        existing, incoming, keep=KEEP_READ_SETS
-                    ),
-                )
-                if why:
-                    return False, f"could not write {dst_ref}: {why}"
-
-        for ext, leg_slug in matching_parts:
-            src_ref = PROVED_PARTS.at(ext, branch_slug, leg_slug).ref
-            dst_ref = PROVED_PARTS.at(ext, MAIN, leg_slug).ref
-            src = git.read(target_store, src_ref)
-            if src.failed:
-                return False, f"could not read {src_ref}: {src.reason}"
-            if src.files:
-                why = git.put(
-                    target_store,
-                    dst_ref,
-                    src.files,
-                    message=(
-                        f"proved-parts({ext}): promote {branch_slug}"
-                        f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
-                    ),
-                    ci_only=True,
-                    merge=_merge_parts,
-                )
-                if why:
-                    return False, f"could not write {dst_ref}: {why}"
+        why = git.merge_refs(target_store, ops, ci_only=True)
+        if why:
+            return False, why
 
     return True, ""

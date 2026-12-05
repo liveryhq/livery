@@ -137,6 +137,7 @@ if TYPE_CHECKING:
     from livery.git._store import Fetched as Fetched
     from livery.git._store import Keyed as Keyed
     from livery.git._store import Read as Read
+    from livery.git._store import RefMerge as RefMerge
     from livery.git._store import Row as Row
     from livery.git._store import Rows as Rows
     from livery.git._store import Series as Series
@@ -147,6 +148,7 @@ if TYPE_CHECKING:
     from livery.git._store import fetch_store as fetch_store
     from livery.git._store import fetched_snapshot as fetched_snapshot
     from livery.git._store import list_refs as list_refs
+    from livery.git._store import merge_refs as merge_refs
     from livery.git._store import put as put
     from livery.git._store import read as read
     from livery.git._store import remote_snapshot as remote_snapshot
@@ -167,6 +169,7 @@ __all__ = [
     "GitError",
     "Keyed",
     "Read",
+    "RefMerge",
     "Row",
     "Rows",
     "Series",
@@ -230,6 +233,7 @@ __all__ = [
     "master_up",
     "merge_base",
     "merge_parents",
+    "merge_refs",
     "merge_tree",
     "object_id",
     "object_ids",
@@ -291,6 +295,7 @@ _EXPORTS: dict[str, str] = {
     "GitError": "livery.git._ops",
     "Keyed": "livery.git._store",
     "Read": "livery.git._store",
+    "RefMerge": "livery.git._store",
     "Row": "livery.git._store",
     "Rows": "livery.git._store",
     "Series": "livery.git._store",
@@ -353,6 +358,7 @@ _EXPORTS: dict[str, str] = {
     "master_up": "livery.git._ssh",
     "merge_base": "livery.git._ops",
     "merge_parents": "livery.git._ops",
+    "merge_refs": "livery.git._store",
     "merge_tree": "livery.git._ops",
     "object_id": "livery.git._ops",
     "object_ids": "livery.git._ops",
