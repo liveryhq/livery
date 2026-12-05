@@ -521,8 +521,8 @@ class Observation:
             )
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize this observation (excluding item read-sets) for spooling."""
-        return {
+        """Serialize this observation (including any item read-set) for spooling."""
+        out: dict[str, Any] = {
             "step": self.step,
             "target": self.target,
             "verdict": self.verdict,
@@ -535,6 +535,9 @@ class Observation:
             "trigger": self.trigger,
             "when": self.when,
         }
+        if self.read_set is not None:
+            out["read_set"] = self.read_set.to_dict()
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Observation:
@@ -544,6 +547,10 @@ class Observation:
             Platform.from_dict(raw_plat)
             if isinstance(raw_plat, Mapping)
             else Platform(os="", image="", python="")
+        )
+        raw_rs = data.get("read_set")
+        read_set = (
+            ItemReadSet.from_dict(raw_rs) if isinstance(raw_rs, Mapping) else None
         )
         return cls(
             step=str(data.get("step", "")),
@@ -557,6 +564,7 @@ class Observation:
             attempt=str(data.get("attempt", "")),
             trigger=str(data.get("trigger", "")),
             when=str(data.get("when", "")),
+            read_set=read_set,
         )
 
 
@@ -1023,6 +1031,65 @@ def write_observations(
     )
 
 
+def spool_proved_observations(
+    root: Path,
+    observations: Sequence[Observation],
+    *,
+    base: str,
+    leg: str,
+    matched_branches: Sequence[str] = (),
+    platform: Platform | None = None,
+    exact_image: bool = True,
+) -> None:
+    """Merge *observations* into ``LEG_SPOOL / PROVED_SHARDED_FILE`` for gate flush.
+
+    Keeps ``check`` legs read-only by carrying proved observations in the
+    ephemeral leg artifact so the ``gate`` job flushes them once.
+    """
+    if not observations and not matched_branches:
+        return
+    from livery.workshop._metrics import LEG_SPOOL, leave_leg_file
+
+    spool_path = root / LEG_SPOOL / PROVED_SHARDED_FILE
+    collected: list[dict[str, Any]] = []
+    branches: set[str] = set(matched_branches)
+    stored_platform: dict[str, str] | None = (
+        platform.to_dict() if platform is not None else None
+    )
+    stored_exact = exact_image
+    if spool_path.is_file():
+        try:
+            existing = json.loads(spool_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            existing = {}
+        if isinstance(existing, dict):
+            if isinstance(existing.get("observations"), list):
+                for raw in existing["observations"]:
+                    if isinstance(raw, dict):
+                        collected.append(raw)
+            if isinstance(existing.get("matched_branches"), list):
+                branches.update(str(b) for b in existing["matched_branches"] if b)
+            if stored_platform is None and isinstance(existing.get("platform"), dict):
+                stored_platform = {
+                    str(k): str(v) for k, v in existing["platform"].items()
+                }
+            if "exact_image" in existing:
+                stored_exact = bool(existing["exact_image"]) and exact_image
+    for obs in observations:
+        collected.append(obs.to_dict())
+    payload: dict[str, Any] = {
+        "base": base,
+        "leg": leg,
+        "observations": collected,
+    }
+    if branches:
+        payload["matched_branches"] = sorted(branches)
+        payload["exact_image"] = stored_exact
+        if stored_platform is not None:
+            payload["platform"] = stored_platform
+    leave_leg_file(root, PROVED_SHARDED_FILE, payload)
+
+
 def record_item_observations(
     root: Path,
     step: str,
@@ -1034,9 +1101,12 @@ def record_item_observations(
     """Write per-item verdicts and read-sets for *step* to the proved store.
 
     *results* is a sequence of ``(item_path, verdict, read_set)`` tuples.
-    Inside CI writes to ``proved/<base>/<leg>``; when *local* is true
-    writes to ``proved-local``. Outside CI with ``local=False``, writes
-    nothing and returns ``""``.
+    Inside CI gate/merge ``check`` legs (without an explicit *store*),
+    spools observations into the leg bundle so ``check`` stays read-only
+    and ``gate`` flushes them once. Otherwise writes to
+    ``proved/<base>/<leg>`` in CI or ``proved-local`` when *local* is
+    true. Outside CI with ``local=False``, writes nothing and returns
+    ``""``.
     """
     if not results:
         return ""
@@ -1068,6 +1138,14 @@ def record_item_observations(
     ]
     if local or run is None:
         return write_observations(root, observations, local=True, store=store)
+    if store is None and trigger in ("gate", "merge"):
+        spool_proved_observations(
+            root,
+            observations,
+            base=leg_base(run),
+            leg=leg_key(run),
+        )
+        return ""
     return write_observations(
         root,
         observations,

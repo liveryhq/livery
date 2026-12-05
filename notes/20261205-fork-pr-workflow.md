@@ -1,6 +1,6 @@
 # Fork pull request workflow: read-only CI gate and fork-aware submission
 
-Status: approved 2026-12-05. Separate companion plan to `notes/20261205-admin-secret-isolation.md`. Recommended sequence: complete `notes/20261205-admin-secret-isolation.md` first, then execute this plan.
+Status: Phase 1 complete 2026-12-05 (ephemeral `check -> gate` artifact transport via `.workshop/run-legs/`, `retention-days: 1` / `expire_in: 1 day`, `if: always()` / `when: always`, `include-hidden-files: true`, `check` `writes=True` removed, `RUNS` ref writes retired); Phases 2-5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
 
 ## The problem
 

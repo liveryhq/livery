@@ -27,9 +27,9 @@ jobs:
         env:
           LEGS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:every-runner') && '{"os":["ubuntu-latest"],"python":["3.13","3.14"]}' || '{"os":["ubuntu-latest","windows-latest"],"python":["3.13","3.14"]}' }}
         run: echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"
-  # The check legs: each runs the gate, and its row rides its per-run ref
-  # on the state store, in one write with the files its other entries
-  # left, for the gate job. The scoped gate measures from the proved tree
+  # The check legs: each runs the gate read-only and uploads its timing
+  # row and spooled leg files as an ephemeral artifact for the gate job,
+  # even when a leg is red. The scoped gate measures from the proved tree
   # nearest the checkout's, an earlier push's merge rebuilt from its two
   # commits among them, or from the merge base with the pull request's
   # base branch; each needs history a shallow clone lacks.
@@ -51,6 +51,15 @@ jobs:
         run: >-
           fm ci.run --point=gate --job=check
           --os="${{ matrix.os }}" --python="${{ matrix.python }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: run-legs-${{ matrix.os }}-${{ matrix.python }}
+          path: |
+            .workshop/run-legs
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
   # The one required context. Branch protection points here, so the matrix
   # can grow or shrink without touching repository settings. Its entries
   # run the judges the extensions add, collect the run's timing rows, ask
@@ -68,6 +77,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: run-legs*
+          path: .workshop/run-legs
+          merge-multiple: true
       - name: Enter the workspace
         run: bash setup.sh github
       - name: Verdict

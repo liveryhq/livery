@@ -685,39 +685,35 @@ def folders(
 
 
 def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
-    """Every check leg's coverage file on *run*'s per-run refs; the legs, or the reason.
+    """Every check leg's coverage file collected under ``.workshop/run-legs/``.
 
-    The reason is set when the refs could not be listed. A ref that
-    carries no readable coverage file is a leg whose ``why`` names
-    it: a leg that died before its parts, or a file that is not a
-    row; the caller decides, and a missing put is red there.
+    A leg directory that carries no readable coverage file is returned
+    as a ``Leg`` whose ``why`` names the leg and file so the union
+    refuses an incomplete or malformed run loudly.
     """
-    from livery.workshop import RUNS
+    from livery.workshop import RUN_LEGS, read_leg_json, run_leg_dirs
 
-    keys = RUNS.listed(state_store(root), run.run_id)
-    if keys is None:
-        return [], f"{RUNS.prefix}{run.run_id}/*: the remote could not be listed"
+    del run
     legs: list[Leg] = []
-    for key in keys:
-        series = RUNS.at(*key)
-        found, why = series.row(state_store(root), RUN_FILE)
+    for slug, leg_dir in run_leg_dirs(root):
+        found, why = read_leg_json(leg_dir, RUN_FILE)
         if why:
-            legs.append(Leg(key[-1], "", "", (), {}, why=f"{series.ref}: {why}"))
+            legs.append(Leg(slug, "", "", (), {}, why=why))
             continue
         if found is None:
             legs.append(
                 Leg(
-                    key[-1],
+                    slug,
                     "",
                     "",
                     (),
                     {},
-                    why=f"{series.ref} carries no {RUN_FILE}",
+                    why=f"{RUN_LEGS}/{slug} carries no {RUN_FILE}",
                 )
             )
             continue
-        raw_units = found.data.get("units")
-        raw_facts = found.data.get("facts")
+        raw_units = found.get("units")
+        raw_facts = found.get("facts")
         facts = raw_facts if isinstance(raw_facts, dict) else {}
         units: dict[str, Unit] = {}
         if isinstance(raw_units, dict):
@@ -725,7 +721,7 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
                 unit, _why = _parse_unit(raw, path=str(path), facts=facts)
                 if unit is not None:
                     units[unit.path] = unit
-        raw_item_keys = found.data.get("item-keys")
+        raw_item_keys = found.get("item-keys")
         item_keys = (
             {str(k): str(v) for k, v in raw_item_keys.items()}
             if isinstance(raw_item_keys, dict)
@@ -733,10 +729,10 @@ def run_legs(root: Path, run: RunContext) -> tuple[list[Leg], str]:
         )
         legs.append(
             Leg(
-                key[-1],
-                str(found.data.get("leg", "") or ""),
-                str(found.data.get("scope", "") or ""),
-                tuple(str(item) for item in found.data.get("packages", []) or []),
+                slug,
+                str(found.get("leg", "") or ""),
+                str(found.get("scope", "") or ""),
+                tuple(str(item) for item in found.get("packages", []) or []),
                 units,
                 item_keys=item_keys,
             )

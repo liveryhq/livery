@@ -306,6 +306,19 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
         serial=True,
     )
     assert failures1 == []
+    # Bundle the leg artifact and run gate's fold_run to flush spooled proved rows.
+    from livery.workshop import _fold, _metrics
+
+    monkeypatch.setattr("livery.workshop._fold.state_store", lambda root: store)
+    _lines, put_why = _metrics.put_leg(
+        repo,
+        run1,
+        job="check (ubuntu-latest, 3.14)",
+        label=run1.leg,
+        trace=repo / "none.json",
+    )
+    assert put_why == ""
+    _fold.fold_run(repo, run1, folders={})
     # Clean scheduled audit on unchanged tree records zero escapes.
     clean_audit = _runner.run_items(
         repo,

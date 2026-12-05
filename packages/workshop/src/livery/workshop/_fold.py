@@ -58,7 +58,15 @@ import livery.footman as footman
 from livery import git
 from livery.footman import fail
 from livery.workshop._ci_context import RunContext, state_store
-from livery.workshop._metrics import ROW_FILE, RUNS, SLOWEST
+from livery.workshop._metrics import (
+    ROW_FILE,
+    RUN_LEGS,
+    SLOWEST,
+    drop_leg_dir,
+    read_all_leg_files,
+    run_leg_dirs,
+    write_leg_bundle,
+)
 from livery.workshop._queries import FOLDERS, Folder, QueryError, answer
 from livery.workshop._shard import (
     ONE,
@@ -141,44 +149,40 @@ def _seconds(item: Mapping[str, Any]) -> float:
     return -float(held) if isinstance(held, int | float) else 0.0
 
 
-def _read_ref(store: git.StateStore, key: tuple[str, ...]) -> _Ref:
-    """The ref of *key*, its row, its other files and the shard record the row carries.
+def _read_leg(slug: str, leg_dir: Path) -> _Ref:
+    """One collected leg directory, its row, its other files, and its shard record.
 
     Raises:
-        Failed: When the ref cannot be read: a fold proves nothing from
-            a ref it cannot read.
+        Failed: When any JSON file in *leg_dir* cannot be parsed or is
+            not a JSON object, naming the leg and file.
     """
-    series = RUNS.at(*key)
-    found = series.rows(store)
-    if found.failed:
-        fail(
-            f"{series.ref}: {found.reason}; the fold proves nothing from a ref it"
-            " cannot read"
-        )
+    rows, skipped, error = read_all_leg_files(leg_dir)
+    if error:
+        fail(f"{error}; the fold proves nothing from a malformed leg artifact")
     from livery.workshop._proved import PROVED_SHARDED_FILE
 
-    rows = {row.name: row.data for row in found.rows}
+    ref_name = f"{RUN_LEGS}/{slug}"
     row = rows.pop(ROW_FILE, None)
     deferred_proved = rows.pop(PROVED_SHARDED_FILE, None)
-    label = key[-1]
+    label = slug
     marker: ShardMarker | None = None
     why = ""
     if row is not None:
         scope = row.get("scope")
         own = str(scope.get("leg") or "") if isinstance(scope, Mapping) else ""
-        label = own or leg_label(str(row.get("job", ""))) or key[-1]
+        label = own or leg_label(str(row.get("job", ""))) or slug
         shard = row.get("shard")
         if shard is not None and not (isinstance(shard, dict) and "shards" in shard):
-            marker, why = parse_marker(shard, source=f"{series.ref}'s shard record")
+            marker, why = parse_marker(shard, source=f"{ref_name}'s shard record")
     return _Ref(
-        key,
-        series.ref,
+        (slug,),
+        ref_name,
         label,
         row,
         rows,
         marker,
         why,
-        tuple(skipped.name for skipped in found.skipped),
+        skipped,
         deferred_proved=deferred_proved
         if isinstance(deferred_proved, Mapping)
         else None,
@@ -258,22 +262,15 @@ def fold_run(
                     " nothing to fold"
                 )
                 return
-    keys = RUNS.listed(store, run.run_id)
-    if keys is None:
-        fail(
-            f"{RUNS.prefix}{run.run_id}/*: the remote could not be listed; the fold"
-            " proves nothing from refs it cannot read"
-        )
-
-    refs = [_read_ref(store, key) for key in keys]
+    refs = [_read_leg(slug, leg_dir) for slug, leg_dir in run_leg_dirs(root)]
     expected = expected_shards(root, run)
     planned_counts: dict[str, int] = {}
     if (root / "workshop.toml").is_file() and run.run_id:
         planned, plan_why = read_shard_plan(root, run.run_id)
         if not plan_why and planned is not None:
             planned_counts = dict(planned)
-    # Grouped by the platform's slug, since a ref without a row has no
-    # label but its key, which is one; named by the matrix's spelling
+    # Grouped by the platform's slug, since a leg without a row has no
+    # label but its directory slug; named by the matrix's spelling
     # or the first row's.
     groups: dict[str, list[_Ref]] = defaultdict(list)
     names: dict[str, str] = {git.slug(platform): platform for platform in expected}
@@ -294,6 +291,8 @@ def fold_run(
         shards = [ref for ref in held if ref.sharded]
         wanted = expected.get(platform, ())
         if not shards and not wanted and not any(ref.folded for ref in held):
+            # Flush proved observations spooled by unsharded check legs.
+            _flush_deferred_proved(root, store, held)
             continue
         folded += 1
         _fold_platform(
@@ -314,12 +313,13 @@ def fold_run(
 def _flush_deferred_proved(
     root: Path, store: git.StateStore, chosen: Sequence[_Ref]
 ) -> None:
-    """Publish spooled shardable-step proved rows once every shard succeeded."""
+    """Publish spooled proved observations once collected in the gate job."""
     from livery.workshop import _proved
 
-    by_target: dict[
-        tuple[str, str], dict[tuple[str, str, str], _proved.Observation]
-    ] = {}
+    by_target: dict[tuple[str, str], list[_proved.Observation]] = {}
+    branches_by_target: dict[tuple[str, str], set[str]] = {}
+    platform_by_target: dict[tuple[str, str], _proved.Platform | None] = {}
+    exact_by_target: dict[tuple[str, str], bool] = {}
     for ref in chosen:
         payload = ref.deferred_proved
         if not payload:
@@ -329,7 +329,8 @@ def _flush_deferred_proved(
         raw_obs = payload.get("observations")
         if not base or not leg or not isinstance(raw_obs, list):
             continue
-        bucket = by_target.setdefault((base, leg), {})
+        target = (base, leg)
+        bucket = by_target.setdefault(target, [])
         for item in raw_obs:
             if not isinstance(item, Mapping):
                 continue
@@ -337,14 +338,38 @@ def _flush_deferred_proved(
                 obs = _proved.Observation.from_dict(item)
             except ValueError:
                 continue
-            bucket[(obs.step, obs.target, obs.fingerprint)] = obs
-    for (base, leg), obs_map in sorted(by_target.items()):
-        observations = list(obs_map.values())
-        if not observations:
+            bucket.append(obs)
+        raw_branches = payload.get("matched_branches")
+        if isinstance(raw_branches, list):
+            branches_by_target.setdefault(target, set()).update(
+                str(b) for b in raw_branches if b
+            )
+        raw_plat = payload.get("platform")
+        if isinstance(raw_plat, Mapping) and target not in platform_by_target:
+            platform_by_target[target] = _proved.Platform.from_dict(raw_plat)
+        if "exact_image" in payload:
+            exact_by_target[target] = exact_by_target.get(target, True) and bool(
+                payload["exact_image"]
+            )
+    for target, observations in sorted(by_target.items()):
+        base, leg = target
+        branches = sorted(branches_by_target.get(target, ()))
+        if not observations and not branches:
             continue
-        why = _proved.write_observations(
-            root, observations, base=base, leg=leg, store=store
-        )
+        if base == _proved.MAIN and branches:
+            why = _proved.copy_branch_rows_to_main(
+                root,
+                observations=observations,
+                leg=leg,
+                matched_branches=branches,
+                platform=platform_by_target.get(target),
+                exact_image=exact_by_target.get(target, True),
+                store=store,
+            )
+        else:
+            why = _proved.write_observations(
+                root, observations, base=base, leg=leg, store=store
+            )
         if why:
             print(f"  fold: proved flush ({base}/{leg}) failed ({why})")
         else:
@@ -378,14 +403,15 @@ def _fold_platform(
     already = [ref for ref in whole if ref.folded]
     stray = [ref for ref in whole if not ref.folded]
     # A rerun via `fm ci.legs` can scale a platform down from N shards to 1
-    # unsharded leg; drop the stale shard refs from the earlier attempt and
-    # keep the unsharded leg ref.
+    # unsharded leg; drop the stale shard dirs from the earlier attempt and
+    # keep the unsharded leg dir.
     if planned_count == 1 and stray and shards and not wanted:
         for ref in shards:
-            _drop(store, ref.ref)
+            drop_leg_dir(root, ref.key[-1])
+        _flush_deferred_proved(root, store, stray)
         print(
             f"  fold: {platform}: planned as 1 shard; dropped {len(shards)} stale"
-            " shard ref(s) from an earlier attempt"
+            " shard artifact(s) from an earlier attempt"
         )
         return
     if stray and (shards or wanted):
@@ -401,19 +427,19 @@ def _fold_platform(
     if not shards:
         fail(
             f"{platform}: the matrix splits it into {len(wanted)} shards"
-            f" ({', '.join(wanted)}) and none left a ref; a shard that did not"
+            f" ({', '.join(wanted)}) and none left an artifact; a shard that did not"
             " write proves nothing"
         )
     if already and all(_leftover(already[0], ref) for ref in shards):
         for ref in shards:
-            _drop(store, ref.ref)
+            drop_leg_dir(root, ref.key[-1])
         print(
             f"  fold: {platform}: already folded, {_recorded_count(already[0])}"
-            f" shard(s); {len(shards)} ref(s) a failed drop left behind dropped"
+            f" shard(s); {len(shards)} artifact(s) left behind dropped"
         )
         return
     # A rerun via `fm ci.legs` can change the shard count between attempts
-    # (for example 3 -> 2). Drop shard refs belonging to an older plan count
+    # (for example 3 -> 2). Drop shard dirs belonging to an older plan count
     # instead of folding two attempts together.
     stale_plan: list[_Ref] = []
     if wanted:
@@ -429,19 +455,10 @@ def _fold_platform(
     chosen, items, whole_set, unpartitioned = _prove(platform, shards, wanted)
     row = _folded_row(platform, chosen, shards)
     folded_files = _fold_files(platform, chosen, folders)
-    why = RUNS.series(run.run_id, platform).put(
-        store,
-        {ROW_FILE: row, **folded_files},
-        message=f"fold: {platform} of run {run.run_id}, {len(shards)} shard(s)",
-    )
-    if why:
-        fail(
-            f"{platform}: the folded ref could not be put ({why}); the shards' refs"
-            " stay for the next run of the fold"
-        )
+    write_leg_bundle(root, platform, {ROW_FILE: row, **folded_files})
     _flush_deferred_proved(root, store, chosen)
     for ref in (*shards, *stale_plan):
-        _drop(store, ref.ref)
+        drop_leg_dir(root, ref.key[-1])
     print(
         f"  fold: {platform}: {len(shards)} shard(s) folded, {len(items)} item(s) ran"
     )
@@ -480,12 +497,6 @@ def _leftover(folded: _Ref, ref: _Ref) -> bool:
         if isinstance(item, dict)
     }
     return bool(ref.stamp) and stamps.get(ref.label) == ref.stamp
-
-
-def _drop(store: git.StateStore, ref: str) -> None:
-    gone = git.drop(store, ref)
-    if gone:
-        print(f"  fold: {ref}: not dropped ({gone}); the next fold drops it")
 
 
 def _scope_of(row: Mapping[str, Any]) -> tuple[str, tuple[str, ...], str]:

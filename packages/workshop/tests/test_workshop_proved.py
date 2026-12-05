@@ -231,6 +231,23 @@ def test_a_skipped_step_writes_skipped_not_green(
     finally:
         _steps.restore(state)
 
+    # Check legs spool proved observations into .workshop/leg/ so check needs
+    # no write permission; ci.leg bundles them and gate's fold_run flushes them.
+    from livery.workshop import _fold, _metrics
+
+    _lines, why = _metrics.put_leg(
+        clone,
+        run,
+        job="check (ubuntu-latest, 3.14)",
+        label=run.leg,
+        trace=clone / "none.json",
+    )
+    assert why == ""
+    monkeypatch.setattr(
+        "livery.workshop._fold.state_store", lambda root: _ci_store(root)
+    )
+    _fold.fold_run(clone, run, folders={})
+
     rows, why = _proved.read_unit_rows(
         clone,
         base="main",

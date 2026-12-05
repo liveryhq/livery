@@ -421,31 +421,28 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 
-    # Simulate the 3 unsharded check legs writing their per-run refs.
+    # Simulate the 3 unsharded check legs writing their leg artifact bundles.
     for os_label, leg, _runner_os, _dists in platforms:
         display = f"check ({os_label}, 3.14)"
-        assert (
-            _metrics.RUNS.series("701", leg).put(
-                store,
-                {
-                    _metrics.ROW_FILE: {
-                        "job": display,
-                        "total_ms": 12000.0,
-                        "tasks": {"check/test.pytest": 8000.0},
-                        "task_steps": {},
-                        "waits_ms": {},
-                        "packages": {"alpha": {"tests_ms": 5000.0, "tests": 5}},
-                        "items": {
-                            f"packages/alpha/tests/test_{i:02d}.py": 1.0
-                            for i in range(1, 6)
-                        },
-                        "slowest": [],
-                        "scope": {"scope": "affected", "packages": ["packages/alpha"]},
-                    }
-                },
-                message=f"leg {leg}",
-            )
-            == ""
+        _metrics.write_leg_bundle(
+            work,
+            leg,
+            {
+                _metrics.ROW_FILE: {
+                    "job": display,
+                    "total_ms": 12000.0,
+                    "tasks": {"check/test.pytest": 8000.0},
+                    "task_steps": {},
+                    "waits_ms": {},
+                    "packages": {"alpha": {"tests_ms": 5000.0, "tests": 5}},
+                    "items": {
+                        f"packages/alpha/tests/test_{i:02d}.py": 1.0
+                        for i in range(1, 6)
+                    },
+                    "slowest": [],
+                    "scope": {"scope": "affected", "packages": ["packages/alpha"]},
+                }
+            },
         )
 
     # Gate job's fold reads plan/701 and accepts 1 shard per platform without refusing.
@@ -553,30 +550,27 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
         suites=("packages/alpha",),
         attempt="1",
     )
-    assert (
-        _metrics.RUNS.series("702", "check-windows-latest-3.14-1of2").put(
-            store,
-            {
-                _metrics.ROW_FILE: {
-                    "job": "check (windows-latest, 3.14, 1of2)",
-                    "total_ms": 5000.0,
-                    "tasks": {},
-                    "task_steps": {},
-                    "waits_ms": {},
-                    "packages": {},
-                    "items": {items[0]: 2.0},
-                    "slowest": [],
-                    "scope": {
-                        "scope": "affected",
-                        "packages": ["packages/alpha"],
-                        "leg": "check-windows-latest-3.14-1of2",
-                    },
-                    "shard": _shard.marker_fields(marker1),
-                }
-            },
-            message="shard 1of2",
-        )
-        == ""
+    _metrics.write_leg_bundle(
+        work,
+        "check-windows-latest-3.14-1of2",
+        {
+            _metrics.ROW_FILE: {
+                "job": "check (windows-latest, 3.14, 1of2)",
+                "total_ms": 5000.0,
+                "tasks": {},
+                "task_steps": {},
+                "waits_ms": {},
+                "packages": {},
+                "items": {items[0]: 2.0},
+                "slowest": [],
+                "scope": {
+                    "scope": "affected",
+                    "packages": ["packages/alpha"],
+                    "leg": "check-windows-latest-3.14-1of2",
+                },
+                "shard": _shard.marker_fields(marker1),
+            }
+        },
     )
     with pytest.raises(footman.Failed, match=r"check-windows-latest-3\.14-2of2"):
         _fold.fold_run(work, run, folders={})
@@ -591,38 +585,36 @@ def test_fold_uses_planned_shard_count_and_refuses_missing_planned_shard(
         suites=("packages/alpha",),
         attempt="1",
     )
-    assert (
-        _metrics.RUNS.series("702", "check-windows-latest-3.14-2of2").put(
-            store,
-            {
-                _metrics.ROW_FILE: {
-                    "job": "check (windows-latest, 3.14, 2of2)",
-                    "total_ms": 5000.0,
-                    "tasks": {},
-                    "task_steps": {},
-                    "waits_ms": {},
-                    "packages": {},
-                    "items": {items[1]: 2.0},
-                    "slowest": [],
-                    "scope": {
-                        "scope": "affected",
-                        "packages": ["packages/alpha"],
-                        "leg": "check-windows-latest-3.14-2of2",
-                    },
-                    "shard": _shard.marker_fields(marker2),
-                }
-            },
-            message="shard 2of2",
-        )
-        == ""
+    _metrics.write_leg_bundle(
+        work,
+        "check-windows-latest-3.14-2of2",
+        {
+            _metrics.ROW_FILE: {
+                "job": "check (windows-latest, 3.14, 2of2)",
+                "total_ms": 5000.0,
+                "tasks": {},
+                "task_steps": {},
+                "waits_ms": {},
+                "packages": {},
+                "items": {items[1]: 2.0},
+                "slowest": [],
+                "scope": {
+                    "scope": "affected",
+                    "packages": ["packages/alpha"],
+                    "leg": "check-windows-latest-3.14-2of2",
+                },
+                "shard": _shard.marker_fields(marker2),
+            }
+        },
     )
     _fold.fold_run(work, run, folders={})
-    folded_row, why = _metrics.RUNS.series("702", "check-windows-latest-3.14").row(
-        store, _metrics.ROW_FILE
+    folded_row, why = _metrics.read_leg_json(
+        work / _metrics.RUN_LEGS / git.slug("check-windows-latest-3.14"),
+        _metrics.ROW_FILE,
     )
     assert why == ""
     assert folded_row is not None
-    assert len(folded_row.data["shard"]["shards"]) == 2
+    assert len(folded_row["shard"]["shards"]) == 2
 
 
 def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(

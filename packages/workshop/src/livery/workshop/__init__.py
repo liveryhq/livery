@@ -217,9 +217,12 @@ if TYPE_CHECKING:
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
     from livery.workshop._lifecycle import build_release as build_release
+    from livery.workshop._metrics import RUN_LEGS as RUN_LEGS
     from livery.workshop._metrics import RUNS as RUNS
     from livery.workshop._metrics import leave_leg_file as leave_leg_file
     from livery.workshop._metrics import leave_section as leave_section
+    from livery.workshop._metrics import read_leg_json as read_leg_json
+    from livery.workshop._metrics import run_leg_dirs as run_leg_dirs
     from livery.workshop._packages import WORKSPACE_TESTS as WORKSPACE_TESTS
     from livery.workshop._packages import Edge as Edge
     from livery.workshop._packages import Neighbours as Neighbours
@@ -372,6 +375,7 @@ __all__ = [
     "PUBLIC_MODULES",
     "REQUIREMENTS",
     "RUNS",
+    "RUN_LEGS",
     "SPEED_FILE_VARIABLE",
     "TEST_ITEMS",
     "VERSION_FILES",
@@ -452,6 +456,7 @@ __all__ = [
     "python_matrix",
     "read_contract",
     "read_durations",
+    "read_leg_json",
     "read_proved_part",
     "read_ran_items",
     "read_shard",
@@ -464,6 +469,7 @@ __all__ = [
     "release_notes",
     "release_tag",
     "run_batched",
+    "run_leg_dirs",
     "run_phase",
     "run_phase_over",
     "scoped_files",
@@ -526,7 +532,10 @@ _EXPORTS: dict[str, str] = {
     "package_directories": "livery.workshop._pytest_common",
     "SpeedMark": "livery.workshop._speed",
     "speed_marks": "livery.workshop._speed",
+    "RUN_LEGS": "livery.workshop._metrics",
     "RUNS": "livery.workshop._metrics",
+    "read_leg_json": "livery.workshop._metrics",
+    "run_leg_dirs": "livery.workshop._metrics",
     "WORKSPACE_TESTS": "livery.workshop._packages",
     "Category": "livery.workshop._categories",
     "LegScope": "livery.workshop._scope",

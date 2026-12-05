@@ -244,6 +244,17 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             return
         base = _proved.leg_base(run)
         leg = _proved.leg_key(run)
+        if trigger in ("gate", "merge"):
+            spooled_all = [*immediate, *deferred]
+            if spooled_all:
+                _proved.spool_proved_observations(
+                    ctx.root, spooled_all, base=base, leg=leg
+                )
+                print(
+                    f"  proved: spooled {len(spooled_all)} unit(s) for gate on"
+                    f" {_proved.FAMILY.name}/{base}/{leg}"
+                )
+            return
         if immediate:
             why = _proved.write_observations(ctx.root, immediate, base=base, leg=leg)
             if why:
@@ -254,17 +265,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
                     f" {_proved.FAMILY.name}/{base}/{leg}"
                 )
         if deferred:
-            from livery.workshop._metrics import leave_leg_file
-
-            leave_leg_file(
-                ctx.root,
-                _proved.PROVED_SHARDED_FILE,
-                {
-                    "base": base,
-                    "leg": leg,
-                    "observations": [obs.to_dict() for obs in deferred],
-                },
-            )
+            _proved.spool_proved_observations(ctx.root, deferred, base=base, leg=leg)
             print(
                 f"  proved: spooled {len(deferred)} sharded unit(s) for fold on"
                 f" {_proved.FAMILY.name}/{base}/{leg}"
@@ -367,67 +368,38 @@ def _proved_decision(
 
 
 def _sibling_scope(root: Path, run: RunContext) -> Any:
-    """Read a passing sibling shard's scope from *run*'s per-run refs, if any."""
-    from collections.abc import Mapping
-
+    """Read a passing sibling shard's scope on attempt > 1 when present locally."""
     from livery import git
-    from livery.workshop import _scope
-    from livery.workshop._ci_context import state_store
-    from livery.workshop._metrics import ROW_FILE, RUNS
-    from livery.workshop._shard import ONE, platform_leg, shard_of
+    from livery.workshop import _metrics, _scope
+    from livery.workshop._shard import platform_leg
 
-    if not run.run_id or not run.leg or run.attempt in ("", "1"):
+    if not run.run_id or not run.leg or run.shard.count <= 1:
         return None
-    own_platform = platform_leg(run.leg)
+    if not run.attempt.isdigit() or int(run.attempt) <= 1:
+        return None
     own_slug = git.slug(run.leg)
-    platform_slug = git.slug(own_platform)
-    store = state_store(root)
-    try:
-        with git.remote_snapshot(store, fetch=(f"{RUNS.prefix}{run.run_id}/",)):
-            keys = RUNS.listed(store, run.run_id)
-            if not keys:
-                return None
-            for key in sorted(keys):
-                if key[-1] in (own_slug, platform_slug):
-                    continue
-                if platform_leg(key[-1]) != platform_slug:
-                    continue
-                found, why = RUNS.at(*key).row(store, ROW_FILE)
-                if why or found is None:
-                    continue
-                shard_data = found.data.get("shard")
-                if isinstance(shard_data, Mapping) and "shards" in shard_data:
-                    continue
-                scope_data = found.data.get("scope")
-                if not isinstance(scope_data, Mapping):
-                    continue
-                leg_label = str(scope_data.get("leg") or "")
-                if leg_label:
-                    if platform_leg(leg_label) != own_platform:
-                        continue
-                    try:
-                        if shard_of(leg_label) == ONE:
-                            continue
-                    except ValueError:
-                        continue
-                scope_name = str(scope_data.get("scope") or "")
-                if scope_name not in _scope.KNOWN:
-                    continue
-                raw_pkgs = scope_data.get("packages") or []
-                pkgs = (
-                    tuple(str(p) for p in raw_pkgs)
-                    if isinstance(raw_pkgs, list)
-                    else ()
-                )
-                return _scope.LegScope(
-                    scope=scope_name,
-                    packages=pkgs,
-                    leg=run.leg,
-                    base_tree=str(scope_data.get("base_tree") or ""),
-                    branch=str(scope_data.get("branch") or ""),
-                )
-    except Exception:
-        return None
+    own_platform = git.slug(platform_leg(run.leg))
+    for slug, leg_dir in _metrics.run_leg_dirs(root):
+        if slug == own_slug or git.slug(platform_leg(slug)) != own_platform:
+            continue
+        row, why = _metrics.read_leg_json(leg_dir, _metrics.ROW_FILE)
+        if why or row is None:
+            continue
+        raw_scope = row.get("scope")
+        if not isinstance(raw_scope, Mapping):
+            continue
+        kind = str(raw_scope.get("scope", "") or "")
+        if not kind:
+            continue
+        raw_pkgs = raw_scope.get("packages") or ()
+        packages = tuple(str(p) for p in raw_pkgs) if isinstance(raw_pkgs, list) else ()
+        return _scope.LegScope(
+            kind,
+            packages,
+            leg=str(raw_scope.get("leg", "") or slug),
+            base_tree=str(raw_scope.get("base_tree", "") or ""),
+            branch=str(raw_scope.get("branch", "") or ""),
+        )
     return None
 
 
@@ -893,22 +865,20 @@ def _run_check(
                         ),
                         "",
                     )
-                    copy_why = _proved.copy_branch_rows_to_main(
+                    _proved.spool_proved_observations(
                         root_for_ci,
-                        observations=decision.copied,
+                        decision.copied,
+                        base=_proved.MAIN,
                         leg=_proved.leg_key(run),
                         matched_branches=decision.matched_branches,
                         platform=plat,
                         exact_image=shard == ONE,
                     )
-                    if copy_why:
-                        print(f"  proved: copy to main failed ({copy_why})")
-                    else:
-                        print(
-                            f"  proved: copied {len(decision.copied)} unit(s) from"
-                            f" branch record onto {_proved.FAMILY.name}/{_proved.MAIN}/"
-                            f"{_proved.leg_key(run)}"
-                        )
+                    print(
+                        f"  proved: spooled {len(decision.copied)} unit(s) from"
+                        f" branch record for {_proved.FAMILY.name}/{_proved.MAIN}/"
+                        f"{_proved.leg_key(run)}"
+                    )
                 proved_units = decision.proved
                 running_units = decision.running
             else:
