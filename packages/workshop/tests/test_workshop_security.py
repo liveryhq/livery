@@ -138,6 +138,10 @@ def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None
         "        env:\n"
         "          RUNG_CUSTOM: ${{ secrets.CUSTOM }}\n",
     )
+    ci_text = ci_text.replace(
+        "  check:\n",
+        "  check:\n    permissions:\n      contents: write\n",
+    )
     ci_path.write_text(ci_text, encoding="utf-8")
 
     rel_path = root / ".github" / "workflows" / "release.yml"
@@ -150,6 +154,7 @@ def test_workflow_secret_wiring_and_unisolated_jobs_fail(tmp_path: Path) -> None
     found_msgs = [f.found for f in findings if f.found]
     assert any("wires .repo.env keys via secrets.*" in m for m in found_msgs)
     assert any("PR-reachable job 'check'" in m and "CUSTOM" in m for m in found_msgs)
+    assert any("requests contents: write" in m for m in found_msgs)
     assert any("govern job" in m and "not isolated" in m for m in found_msgs)
     assert any("lacks inputs.ref ancestry verification" in m for m in found_msgs)
 
@@ -278,7 +283,11 @@ def test_live_gitea_warns_about_unscoped_actions_secrets(tmp_path: Path) -> None
     findings = live_security_findings(root, fake, repo)
     assert [f for f in findings if f.found] == []
     assert any(
-        "gitea:" in f.what and "fork-only" in f.what and "FORGE_ADMIN_TOKEN" in f.what
+        "gitea:" in f.what
+        and "fork-only" in f.what
+        and "read-only CI" in f.what
+        and "FORGE_ADMIN_TOKEN" in f.what
+        and "workflow.configure" in f.what
         for f in findings
     )
 

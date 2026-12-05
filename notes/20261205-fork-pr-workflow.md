@@ -1,6 +1,6 @@
 # Fork pull request workflow: read-only CI gate and fork-aware submission
 
-Status: Phases 1-4 complete 2026-12-05 (Phase 1: PR #2018 ephemeral `check -> gate` artifact transport; Phase 2: PR #2021 read-only fork-PR mode; Phase 3: PR #2024 `Forge.fork_repo` and live Gitea 1.28 / GitLab CE 18.9 fork-PR CI conformance; Phase 4: `head_repo` on `PullRequests.open`/`find_by_head`, live Gitea 1.28 / GitLab CE 18.9 fork PR/MR creation and lookup, and fork-aware `fm submit`); Phase 5 pending. Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
+Status: Complete 2026-12-05 (Phase 1: PR #2018 ephemeral `check -> gate` artifact transport; Phase 2: PR #2021 read-only fork-PR mode; Phase 3: PR #2024 `Forge.fork_repo` and live Gitea 1.28 / GitLab CE 18.9 fork-PR CI conformance; Phase 4: PR #2027 `head_repo` on `PullRequests.open`/`find_by_head`, live Gitea 1.28 / GitLab CE 18.9 fork PR/MR creation and lookup, and fork-aware `fm submit`; Phase 5: `fm security.check` Gitea fork-PR guidance, read-only `check` job guard, and fork contributor documentation). Companion plan to `notes/20261205-admin-secret-isolation.md` (complete).
 
 ## The problem
 
