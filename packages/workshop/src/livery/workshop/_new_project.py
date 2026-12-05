@@ -562,6 +562,11 @@ def _finish(
         "  done: merge the setup PR to prove the gate; the repository"
         " is protected and live"
     )
+    print(
+        "  secrets: place CI tokens in protected scopes with"
+        f" `{footman.prog()} workflow.secret.set <NAME>` and verify with"
+        f" `{footman.prog()} security.check`"
+    )
 
 
 def _add_extension(root: Path, extension: str) -> None:

@@ -319,3 +319,14 @@ def uv_cache(**facts: Any) -> list[Finding]:
             prune_uv_cache,
         )
     ]
+
+
+def security(**facts: Any) -> list[Finding]:
+    """The security doctor: CODEOWNERS boundary, isolated jobs, and secret scopes."""
+    from livery.workshop._security import security_findings
+
+    del facts
+    root = workspace_root()
+    if root is None:
+        return [Finding("security: no workspace here, not checked")]
+    return security_findings(root)

@@ -77,6 +77,7 @@ dev = ["pyyaml>=6.0.3", "types-pyyaml"]
 "livery.workshop.host" = "livery.workshop._doctor:host"
 "livery.workshop.uv-cache" = "livery.workshop._doctor:uv_cache"
 "livery.workshop.ssh" = "livery.workshop._doctor:ssh"
+"livery.workshop.security" = "livery.workshop._doctor:security"
 
 # The workshop's test guard: footman's pytest plugin enters it around
 # every test, so what an extension mount writes goes back after each.
