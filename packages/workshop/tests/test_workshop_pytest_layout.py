@@ -102,7 +102,6 @@ def test_pytest_session_loads_no_workshop_cycle_modules(
         "    )\n"
         "    allowed = {\n"
         "        'livery.workshop',\n"
-        "        'livery.workshop._examples',\n"
         "        'livery.workshop._pytest_common',\n"
         "        'livery.workshop._pytest_console',\n"
         "        'livery.workshop._pytest_examples',\n"
@@ -117,6 +116,32 @@ def test_pytest_session_loads_no_workshop_cycle_modules(
     monkeypatch.setenv("LIVERY_PYTEST", "1")
     result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q")
     result.assert_outcomes(passed=1)
+
+
+def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running a single package's test file only checks that package's layout."""
+    _workspace(pytester.path, "alpha", "beta")
+    (pytester.path / "packages" / "alpha" / "tests" / "test_ok.py").write_text(
+        "def test_ok(): pass\n"
+    )
+    # Offending helper in an unrelated package must not pull beta into alpha's run.
+    (pytester.path / "packages" / "beta" / "tests" / "helper.py").write_text("X = 1\n")
+    (pytester.path / "packages" / "beta" / "tests" / "test_beta.py").write_text(
+        "def test_beta(): pass\n"
+    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    scoped = pytester.runpytest(
+        "-p", "no:cacheprovider", "packages/alpha/tests/test_ok.py"
+    )
+    scoped.assert_outcomes(passed=1)
+    # Targeting beta directly still catches beta's offending helper.
+    beta = pytester.runpytest(
+        "-p", "no:cacheprovider", "packages/beta/tests/test_beta.py"
+    )
+    assert beta.ret == pytest.ExitCode.USAGE_ERROR
+    beta.stderr.fnmatch_lines(["*helper.py: rename to beta_helper.py*"])
 
 
 def test_cycle_breaking_imports_stay_absent() -> None:

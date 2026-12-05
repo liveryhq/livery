@@ -254,6 +254,28 @@ def _is_pytest_config_search() -> bool:
     return False
 
 
+def _is_importlib_path_cache() -> bool:
+    """Whether the current call stack is importlib's ``FileFinder._fill_cache``.
+
+    Python's import machinery lists every ``sys.path`` / ``pythonpath`` entry
+    when populating ``FileFinder`` caches. Recording those misses would place
+    every workspace ``src/`` and ``tests/`` directory in every test item's
+    ``dirs`` read-set so adding or deleting any file anywhere invalidates all
+    items. Actual imported files are still recorded by ``_on_open`` and
+    ``flush()``, and explicit ``os.listdir`` / ``os.scandir`` calls from test
+    or production code are still recorded.
+    """
+    frame: FrameType | None = sys._getframe(2)
+    depth = 0
+    while frame is not None and depth < 6:
+        code = frame.f_code
+        if code.co_name == "_fill_cache" and "importlib._bootstrap" in code.co_filename:
+            return True
+        frame = frame.f_back
+        depth += 1
+    return False
+
+
 def _matches_python_basename(name: str) -> bool:
     """Whether *name* matches a Python interpreter executable basename."""
     low = name.lower().removesuffix(".exe")
@@ -417,6 +439,8 @@ class _ProcessObserver:
             return
         text = os.fsdecode(raw_path)
         if not text:
+            return
+        if _is_importlib_path_cache():
             return
         key = text if os.path.isabs(text) else f"{os.getcwd()}\0{text}"
         if key in self._seen_dir:

@@ -177,11 +177,11 @@ def _point_directories_away(config: pytest.Config) -> None:
     """
     import os
 
-    from livery.footman import scratch_dir
-
     unset = [name for name in _variables() if not os.environ.get(name)]
     if not unset:
         return
+    from livery.footman import scratch_dir
+
     home = scratch_dir("test-session")
     for name in unset:
         target = home / name.lower()
@@ -394,11 +394,15 @@ def _fresh_entry_point_scan() -> Iterator[None]:
     distribution on its path, or fakes a scan, must see its own and
     leave nothing for the next.
     """
-    from livery.footman import _entries
+    import sys
 
-    _entries.rescan_entry_points()
+    entries = sys.modules.get("livery.footman._entries")
+    if entries is not None:
+        entries.rescan_entry_points()
     yield
-    _entries.rescan_entry_points()
+    entries = sys.modules.get("livery.footman._entries")
+    if entries is not None:
+        entries.rescan_entry_points()
 
 
 def _source(task: Any) -> str:
@@ -437,11 +441,16 @@ def _from_tests(group: Any) -> bool:
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Remember the registry the session started with."""
-    from livery.footman import root_group
+    import sys
 
+    reg = sys.modules.get("livery.footman._registry")
+    if reg is None:
+        session.stash[_BASELINE] = (frozenset(), frozenset())
+        return
+    root = reg.root
     session.stash[_BASELINE] = (
-        frozenset(root_group.tasks),
-        frozenset(root_group.groups),
+        frozenset(root.tasks),
+        frozenset(root.groups),
     )
 
 
@@ -454,10 +463,13 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     before the first test. Its functions stay importable and callable;
     only the registry forgets them.
     """
-    from livery.footman import root_group
+    import sys
 
+    reg = sys.modules.get("livery.footman._registry")
+    if reg is None:
+        return
     tasks0, groups0 = session.stash.get(_BASELINE, (frozenset(), frozenset()))
-    root = root_group
+    root = reg.root
     for name in [
         n for n, t in root.tasks.items() if n not in tasks0 and not _from_a_test(t)
     ]:
@@ -471,11 +483,21 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 @pytest.fixture(autouse=True)
 def _global_registry_stays() -> Iterator[None]:
     """Fail a test that leaves tasks in the global registry, and restore it."""
-    from livery.footman import root_group
+    import sys
 
-    root = root_group
-    tasks, groups = dict(root.tasks), dict(root.groups)
-    yield
+    reg = sys.modules.get("livery.footman._registry")
+    if reg is None:
+        tasks: dict[str, Any] = {}
+        groups: dict[str, Any] = {}
+        yield
+        reg = sys.modules.get("livery.footman._registry")
+        if reg is None:
+            return
+        root = reg.root
+    else:
+        root = reg.root
+        tasks, groups = dict(root.tasks), dict(root.groups)
+        yield
     # A production module imported inside the test registers its surface
     # the same way it does at collection: dropped, silently. Only what a
     # test file itself registered and left is the test's fault.
@@ -535,15 +557,16 @@ def pytest_runtest_protocol(
     """
     import sys
 
-    import livery.footman as footman
-
-    before = set(vars(footman))
+    footman = sys.modules.get("livery.footman")
+    before = set(vars(footman)) if footman is not None else set()
     try:
         return (yield)
     finally:
-        for name in set(vars(footman)) - before:
-            if f"livery.footman.{name}" not in sys.modules:
-                delattr(footman, name)
+        footman = sys.modules.get("livery.footman")
+        if footman is not None:
+            for name in set(vars(footman)) - before:
+                if f"livery.footman.{name}" not in sys.modules:
+                    delattr(footman, name)
 
 
 #: Values the interpreter may share between unrelated names, so that a

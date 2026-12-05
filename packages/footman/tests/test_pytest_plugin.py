@@ -895,3 +895,31 @@ def test_fixtures_asking_for_monkeypatch_sort_after_the_environment_restore() ->
     assert "_environment_stays" in fixtures
     assert "pytest_runtest_teardown" not in fixtures
     assert [name for name in asking if name < "_environment_stays"] == []
+
+
+def test_unrelated_session_with_redirected_dirs_does_not_load_footman_runtime(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When FOOTMAN_*_DIR are already set, non-footman tests skip core runtime imports."""
+    for suffix in ("DATA_DIR", "CACHE_DIR", "CONFIG_DIR"):
+        target = tmp_path / suffix.lower()
+        target.mkdir(exist_ok=True)
+        monkeypatch.setenv(f"FOOTMAN_{suffix}", str(target))
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    pytester.makepyfile(
+        """
+        import sys
+
+        def test_no_eager_runtime_modules():
+            unwanted = (
+                "livery.footman._context",
+                "livery.footman._gc",
+                "livery.footman._globals",
+                "livery.footman._registry",
+            )
+            loaded = [name for name in unwanted if name in sys.modules]
+            assert loaded == [], f"eagerly loaded footman runtime: {loaded}"
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q")
+    result.assert_outcomes(passed=1)

@@ -23,13 +23,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from livery.workshop import is_example
-
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 #: The marker every example item carries, for a conftest's hooks.
 MARKER = "example"
+
+
+def _could_be_example(path: Path) -> bool:
+    """Cheap pre-filter so non-example tests never import ``_examples``."""
+    return "examples" in path.parts and "docs" in path.parts
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -43,6 +46,10 @@ def pytest_collect_file(
     file_path: Path, parent: pytest.Collector
 ) -> pytest.Collector | None:
     """Collect an example file; every other file is another collector's."""
+    if not _could_be_example(file_path):
+        return None
+    from livery.workshop._examples import is_example
+
     if not is_example(file_path):
         return None
     return ExampleFile.from_parent(parent, path=file_path)
@@ -62,6 +69,10 @@ def pytest_pycollect_makemodule(
     a reader how to test a tasks file then runs the workspace's own
     gate from inside it. The example stays this plugin's, run whole.
     """
+    if not _could_be_example(module_path):
+        return None
+    from livery.workshop._examples import is_example
+
     if not is_example(module_path):
         return None
     return Withheld.from_parent(parent, path=module_path)
