@@ -167,6 +167,86 @@ def test_gitlab_sections_cannot_absorb_a_later_plain_entry() -> None:
     )
     rendered = _gitlab().codeowners(adverse)
     lines = rendered.content.splitlines()
-    assert lines[0] == "/packages/b/ @bob"  # plain, before any section
-    assert lines[1] == "[owners-1][2]"
-    assert lines[2] == "/packages/a/ @alice"
+    assert lines[0] == "# approvals: 2"
+    assert lines[1] == "/packages/b/ @bob"  # plain, before any section
+    assert lines[2] == "[owners-1][2]"
+    assert lines[3] == "/packages/a/ @alice"
+
+
+def test_approvals_header_changes_for_every_count_across_forges() -> None:
+    # Lowering approvals from 1 to 0 must change the rendered file on
+    # every forge so drift checking forces review of the change.
+    for forge in (_github(), _gitea(), _gitlab(), FakeForge()):
+        one = forge.codeowners(
+            (CodeownersEntry(path="/packages/a/", owners=("alice",), min_approvals=1),)
+        )
+        zero = forge.codeowners(
+            (CodeownersEntry(path="/packages/a/", owners=("alice",), min_approvals=0),)
+        )
+        assert one.content.splitlines()[0] == "# approvals: 1"
+        assert zero.content.splitlines()[0] == "# approvals: 0"
+        assert one.content != zero.content
+
+
+def test_named_sections_render_cleanly_across_forges() -> None:
+    entries = (
+        CodeownersEntry(path="/packages/workshop/", owners=("bob",), min_approvals=1),
+        CodeownersEntry(
+            path="/workshop.toml",
+            owners=("alice",),
+            min_approvals=2,
+            section="governance",
+        ),
+        CodeownersEntry(
+            path="/packages/workshop/",
+            owners=("alice",),
+            min_approvals=2,
+            section="governance",
+        ),
+    )
+    for forge in (_github(), _gitea(), FakeForge()):
+        lines = forge.codeowners(entries).content.splitlines()
+        assert lines[0] == "# approvals: 2"
+        assert lines.index("/packages/workshop/ @bob") < lines.index("# governance")
+        assert lines.index("# governance") < lines.index("/packages/workshop/ @alice")
+
+    # GitLab groups named section entries under one additive heading
+    # whose syntax distinguishes 0 (optional), 1, and N approvals.
+    gitlab_two = _gitlab().codeowners(entries).content.splitlines()
+    assert gitlab_two == [
+        "# approvals: 2",
+        "/packages/workshop/ @bob",
+        "[governance][2]",
+        "/workshop.toml @alice",
+        "/packages/workshop/ @alice",
+    ]
+    gitlab_one = (
+        _gitlab()
+        .codeowners(
+            (
+                CodeownersEntry(
+                    path="/workshop.toml",
+                    owners=("alice",),
+                    min_approvals=1,
+                    section="governance",
+                ),
+            )
+        )
+        .content.splitlines()
+    )
+    assert gitlab_one == ["# approvals: 1", "[governance]", "/workshop.toml @alice"]
+    gitlab_zero = (
+        _gitlab()
+        .codeowners(
+            (
+                CodeownersEntry(
+                    path="/workshop.toml",
+                    owners=("alice",),
+                    min_approvals=0,
+                    section="governance",
+                ),
+            )
+        )
+        .content.splitlines()
+    )
+    assert gitlab_zero == ["# approvals: 0", "^[governance]", "/workshop.toml @alice"]

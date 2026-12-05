@@ -549,11 +549,18 @@ class CodeownersEntry:
             sections express a per-path count in the file itself;
             the other forges approximate through protection and say
             so in the rendering's notes.
+        section: Optional logical section name (such as ``governance``).
+            GitLab renders entries with the same non-empty section
+            under one named ``[section]`` heading so they apply
+            additively alongside earlier rules; GitHub and Gitea emit
+            a ``# <section>`` comment header and rely on entry order
+            (last-match-wins).
     """
 
     path: str
     owners: tuple[str, ...]
     min_approvals: int = 0
+    section: str = ""
 
 
 @dataclass(frozen=True)

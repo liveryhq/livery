@@ -596,16 +596,16 @@ def agent_delta(root: Path, cwd: Path, environ: dict[str, str]) -> EnvDelta:
 
 
 def rung_file(environ: dict[str, str]) -> Path | None:
-    """Write the secrets the entry step carries into the shared slot's file.
+    """Write the CI variables the entry step carries into the shared slot's file.
 
-    The rendered entry step hands each declared key's CI secret to the
-    emission as ``RUNG_<KEY>``. The non-empty ones land in
-    ``repo-shared.env`` under the runner's temp, readable by its owner
-    alone, and the cascade reads that file as the shared slot
+    The rendered entry step hands each declared key's non-secret CI
+    variable to the emission as ``RUNG_<KEY>``. The non-empty ones land
+    in ``repo-shared.env`` under the runner's temp, readable by its
+    owner alone, and the cascade reads that file as the shared slot
     (``WORKSHOP_SHARED_ENV_FILE``): the precedence of a machine's
-    shared file, gone with the runner. An absent secret arrives empty
+    shared file, gone with the runner. An absent variable arrives empty
     and writes nothing, so it cannot mask a committed value; a job
-    whose secrets all arrive empty still points the slot at the empty
+    whose variables all arrive empty still points the slot at the empty
     file, so a self-hosted runner's own shared file is never read.
 
     Returns:
@@ -614,7 +614,7 @@ def rung_file(environ: dict[str, str]) -> Path | None:
     Raises:
         Failed: on a step carrying keys whose runner names no
             ``RUNNER_TEMP`` directory, since the file is the job's own;
-            or on a secret with a line break, which one line of an env
+            or on a value with a line break, which one line of an env
             file cannot hold.
     """
     carried = {

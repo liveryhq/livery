@@ -139,13 +139,13 @@ def test_every_forge_kind_emits_the_entry_script(tmp_path: Path) -> None:
         assert ".workshop-sync-receipt" in script
 
 
-def test_the_entry_step_carries_the_secrets_beside_the_matrix_python(
+def test_the_entry_step_carries_the_vars_beside_the_matrix_python(
     tmp_path: Path,
 ) -> None:
-    # The emission the entry runs materialises the secrets into the
-    # shared slot before it reads the cascade, so the secrets are the
-    # entry step's own environment, under one env: block with the
-    # matrix leg's interpreter.
+    # The emission the entry runs materialises the non-secret Actions
+    # variables into the shared slot before it reads the cascade, under
+    # one env: block with the matrix leg's interpreter, never reading
+    # secrets.*.
     from livery.workshop._ci_generate import generate
 
     root = _contract_root(tmp_path, "gitea")
@@ -156,7 +156,8 @@ def test_the_entry_step_carries_the_secrets_beside_the_matrix_python(
     step = gate[entry:run]
     assert step.count("env:") == 1
     assert "UV_PYTHON: ${{ matrix.python }}" in step
-    assert "RUNG_SOME_KEY: ${{ secrets.SOME_KEY }}" in step
+    assert "RUNG_SOME_KEY: ${{ vars.SOME_KEY }}" in step
+    assert "${{ secrets.SOME_KEY }}" not in step
 
 
 def test_the_matrix_leg_selects_its_interpreter_through_the_entry(

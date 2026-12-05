@@ -332,9 +332,17 @@ class FakeForge:
 
     def codeowners(self, entries: tuple[CodeownersEntry, ...]) -> Codeowners:
         """The fake's dialect: a root ``CODEOWNERS``, GitHub-shaped."""
-        lines = []
+        if not entries:
+            return Codeowners(path="CODEOWNERS", content="", notes=())
+        highest = max(entry.min_approvals for entry in entries)
+        lines = [f"# approvals: {highest}"]
         notes = []
+        current_section = ""
         for entry in entries:
+            if entry.section != current_section:
+                current_section = entry.section
+                if current_section:
+                    lines.append(f"# {current_section}")
             owners = " ".join(f"@{name}" for name in entry.owners)
             lines.append(f"{entry.path} {owners}")
             if entry.min_approvals > 1:
@@ -345,7 +353,7 @@ class FakeForge:
                 )
         return Codeowners(
             path="CODEOWNERS",
-            content="\n".join(lines) + "\n" if lines else "",
+            content="\n".join(lines) + "\n",
             notes=tuple(notes),
         )
 
