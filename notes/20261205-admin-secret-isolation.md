@@ -1,6 +1,6 @@
 # Admin secret isolation: preventing exfiltration by contributing developers
 
-Status: approved 2026-12-05. Phase 1 complete (2026-12-05); Phases 2 to 6 not started.
+Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 implemented 2026-12-05 (live Docker Gitea/GitLab conformance deferred because Docker daemon is not running; recorded in Open); Phases 3 to 6 not started.
 
 ## The problem
 
@@ -215,4 +215,6 @@ Each phase lands gate-green and mergeable alone. Exceptional paths and refusals 
 
 ## Open
 
-None blocking Phases 1 to 6. Fork-based contribution support (read-only fork-PR `check`/`gate` transport and fork-aware `fm submit`, needed for GitHub external contributors and Gitea CI-hosted admin secrets) is tracked in its own companion plan: `notes/20261205-fork-pr-workflow.md`.
+1. **Deferred live conformance (Phase 2):** Docker daemon was not running during Phase 2 execution, so `fm forge.dev.up` + live Gitea/GitLab conformance for `dismiss-stale-reviews` / `dismiss-stale-reviews-declined` remains to be run once Docker is started (unit wire tests and FakeForge conformance are green).
+
+Fork-based contribution support (read-only fork-PR `check`/`gate` transport and fork-aware `fm submit`, needed for GitHub external contributors and Gitea CI-hosted admin secrets) is tracked in its own companion plan: `notes/20261205-fork-pr-workflow.md`.

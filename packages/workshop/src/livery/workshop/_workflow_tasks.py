@@ -234,6 +234,7 @@ def contract_config(root: Path) -> RepoConfig:
         require_pipeline_success=True,
         min_approvals=approvals.min_approvals,
         require_codeowner_review=approvals.require_codeowner_review,
+        dismiss_stale_reviews=approvals.dismiss_stale_reviews,
         # The label `submit --every-runner` sets, so a forge that
         # refuses a label it does not carry has it before any submit.
         labels=(
@@ -330,7 +331,20 @@ def assert_configuration(root: Path) -> None:
             " (capability: min_approvals); the codeowners file still"
             " names the reviewers"
         )
-        config = replace(config, min_approvals=None, require_codeowner_review=None)
+        config = replace(
+            config,
+            min_approvals=None,
+            require_codeowner_review=None,
+            dismiss_stale_reviews=None,
+        )
+    if config.dismiss_stale_reviews is not None and not forge.supports(
+        "dismiss_stale_reviews"
+    ):
+        print(
+            "  note: this instance cannot dismiss stale approving reviews"
+            " (capability: dismiss_stale_reviews)"
+        )
+        config = replace(config, dismiss_stale_reviews=None)
     if config.required_contexts is not None and not forge.supports("required_contexts"):
         # GitLab: protection cannot name check contexts, and the
         # pipeline-success block carries the same truth there, the

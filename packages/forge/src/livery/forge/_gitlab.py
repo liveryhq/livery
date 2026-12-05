@@ -255,7 +255,7 @@ class GitlabForge:
         cancels a run harder than plain cancel, and no tier's
         protection names check contexts.
         """
-        if capability == "min_approvals":
+        if capability in ("min_approvals", "dismiss_stale_reviews"):
             return self._probe_min_approvals()
         return capability in (
             "auto_merge",
@@ -601,18 +601,32 @@ class _GitlabRepository:
 
     def configure(self, config: RepoConfig) -> None:
         """Assert the stated settings; every step probes before acting."""
-        if config.min_approvals is not None or (
-            config.require_codeowner_review is not None
+        if (
+            config.min_approvals is not None
+            or config.require_codeowner_review is not None
+            or config.dismiss_stale_reviews is not None
         ):
             # Refused before anything else applies: assert nothing
             # you will refuse, and the verb stays idempotent for a
             # caller that probes supports() first.
-            if not self._forge.supports("min_approvals"):
+            if (
+                config.min_approvals is not None
+                or config.require_codeowner_review is not None
+            ) and not self._forge.supports("min_approvals"):
                 raise Unsupported(
                     "this instance cannot require approving reviews"
                     " (capability: min_approvals): GitLab licence-gates"
                     " approval rules, and this server's licence does not"
                     " grant them"
+                )
+            if config.dismiss_stale_reviews is not None and not self._forge.supports(
+                "dismiss_stale_reviews"
+            ):
+                raise Unsupported(
+                    "this instance cannot dismiss stale approving reviews"
+                    " (capability: dismiss_stale_reviews): GitLab"
+                    " licence-gates approval settings, and this server's"
+                    " licence does not grant them"
                 )
             self._configure_approvals(config)
         patch: dict[str, Any] = {}
@@ -707,6 +721,17 @@ class _GitlabRepository:
                     method="PATCH",
                     data={"code_owner_approval_required": wanted},
                 )
+        if config.dismiss_stale_reviews is not None:
+            current = (
+                self._client.request(f"{self._base}/approvals", none_on=(404,)) or {}
+            )
+            wanted = config.dismiss_stale_reviews
+            if bool(current.get("reset_approvals_on_push")) != wanted:
+                self._client.request(
+                    f"{self._base}/approvals",
+                    method="POST",
+                    data={"reset_approvals_on_push": wanted},
+                )
 
     def _put_variable(self, key: str, value: str, *, masked: bool) -> None:
         """Create or update one CI variable; masked when the rules allow.
@@ -796,17 +821,22 @@ class _GitlabRepository:
         )
         if record is None:
             return None
-        rules = (
-            self._client.request(f"{self._base}/approval_rules", none_on=(403, 404))
-            or []
-        )
+        rules = self._client.request(f"{self._base}/approval_rules", none_on=(403, 404))
+        dismiss = False
+        if rules is not None:
+            approvals_cfg = (
+                self._client.request(f"{self._base}/approvals", none_on=(403, 404))
+                or {}
+            )
+            dismiss = bool(approvals_cfg.get("reset_approvals_on_push"))
         return Protection(
             required_approvals=max(
-                (int(rule.get("approvals_required") or 0) for rule in rules),
+                (int(rule.get("approvals_required") or 0) for rule in (rules or [])),
                 default=0,
             ),
             require_codeowner_review=bool(record.get("code_owner_approval_required"))
             or None,
+            dismiss_stale_reviews=dismiss,
             block_on_outdated=False,
             block_on_rejected=False,
             required_contexts=(),

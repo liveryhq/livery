@@ -225,6 +225,7 @@ def governance_config(root: Path) -> RepoConfig:
     return RepoConfig(
         min_approvals=highest,
         require_codeowner_review=highest > 0,
+        dismiss_stale_reviews=highest > 0,
     )
 
 

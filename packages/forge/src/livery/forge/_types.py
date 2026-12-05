@@ -21,6 +21,7 @@ Capability: TypeAlias = Literal[
     "ci_secrets",
     "schedule_events",
     "min_approvals",
+    "dismiss_stale_reviews",
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
@@ -43,6 +44,11 @@ Capability: TypeAlias = Literal[
   livery.forge.Repository.configure. GitLab ties required approval
   rules to paid tiers, so its backend declines; the decline is what
   keeps a one-assignee, one-approver policy honest there.
+- ``dismiss_stale_reviews``: pushing a new commit to a pull request
+  invalidates existing approving reviews, applied by
+  livery.forge.Repository.configure and read back on
+  livery.forge.Protection. GitLab ties ``reset_approvals_on_push`` to
+  paid tiers, so unlicensed instances decline by name.
 - ``schedule_events``: the merge-scheduling history of a pull request
   can be read back (livery.forge.PullRequests.schedule_events).
   GitLab's backend declines: its system notes carry no reliable
@@ -187,6 +193,10 @@ class RepoConfig:
             blocking on official review requests, which the
             codeowners file feeds; the read side answers through the
             same field.
+        dismiss_stale_reviews: True dismisses existing approving
+            reviews whenever a new commit is pushed to the pull
+            request branch. Needs the ``dismiss_stale_reviews``
+            capability.
         protected_tag_patterns: Tag name patterns (glob) whose
             tags, once created, cannot be deleted or re-pointed by
             an ordinary push. Who may create them follows each
@@ -218,6 +228,7 @@ class RepoConfig:
     require_pipeline_success: bool | None = None
     min_approvals: int | None = None
     require_codeowner_review: bool | None = None
+    dismiss_stale_reviews: bool | None = None
     secrets: Mapping[str, str] | None = None
     variables: Mapping[str, str] | None = None
     labels: tuple[Label, ...] | None = None
@@ -594,6 +605,9 @@ class Protection:
             0 when none.
         require_codeowner_review: True when a codeowner's approval is
             required; None when the forge cannot say.
+        dismiss_stale_reviews: True when pushing a new commit
+            invalidates prior approving reviews; False when disabled
+            or not expressed by the forge.
         block_on_outdated: True when a head behind its base may not
             merge.
         block_on_rejected: True when a requested-changes review blocks
@@ -603,6 +617,7 @@ class Protection:
 
     required_approvals: int = 0
     require_codeowner_review: bool | None = None
+    dismiss_stale_reviews: bool = False
     block_on_outdated: bool = False
     block_on_rejected: bool = False
     required_contexts: tuple[str, ...] = ()

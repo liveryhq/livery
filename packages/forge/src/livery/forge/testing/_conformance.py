@@ -1084,6 +1084,38 @@ def _approvals_declined(driver: ForgeDriver) -> None:
         raise AssertionError("min_approvals must be declined by name")
 
 
+def _dismiss_stale_reviews(driver: ForgeDriver) -> None:
+    """Enabling dismiss_stale_reviews applies, reads back, and survives later writes."""
+    repo = driver.fresh_repo()
+    branch = _default_branch(driver, repo)
+    repo.configure(
+        RepoConfig(
+            min_approvals=1,
+            require_codeowner_review=True,
+            dismiss_stale_reviews=True,
+        )
+    )
+    protection = repo.protection(branch)
+    assert protection is not None
+    assert protection.dismiss_stale_reviews is True
+    # A subsequent configure that omits dismiss_stale_reviews preserves it.
+    repo.configure(RepoConfig(min_approvals=1))
+    protection = repo.protection(branch)
+    assert protection is not None
+    assert protection.dismiss_stale_reviews is True
+
+
+def _dismiss_stale_reviews_declined(driver: ForgeDriver) -> None:
+    """A forge without the capability declines dismiss_stale_reviews by name."""
+    repo = driver.fresh_repo()
+    try:
+        repo.configure(RepoConfig(dismiss_stale_reviews=True))
+    except Unsupported as refusal:
+        assert "dismiss_stale_reviews" in str(refusal)
+    else:
+        raise AssertionError("dismiss_stale_reviews must be declined by name")
+
+
 def _issue_close(driver: ForgeDriver) -> None:
     """Close closes, is idempotent, and a missing number is refused."""
     repo = driver.fresh_repo()
@@ -1223,5 +1255,15 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("governance-listings", _governance_listings),
     Scenario("configure-approvals", _configure_approvals, requires=("min_approvals",)),
     Scenario("approvals-declined", _approvals_declined, forbids=("min_approvals",)),
+    Scenario(
+        "dismiss-stale-reviews",
+        _dismiss_stale_reviews,
+        requires=("dismiss_stale_reviews",),
+    ),
+    Scenario(
+        "dismiss-stale-reviews-declined",
+        _dismiss_stale_reviews_declined,
+        forbids=("dismiss_stale_reviews",),
+    ),
 )
 """Every conformance scenario, in the order the groups are documented."""

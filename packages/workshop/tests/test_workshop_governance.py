@@ -236,16 +236,19 @@ def test_the_config_takes_the_highest_declared_count(tmp_path: Path) -> None:
     config = governance_config(root)
     assert config.min_approvals == 2  # the root guard's, over core's 0
     assert config.require_codeowner_review is True
+    assert config.dismiss_stale_reviews is True
 
     # A workspace whose declarations all sit at zero documents
-    # ownership without gating: no codeowner requirement either, or
-    # a forge that forbids self-approval deadlocks a solo repo.
+    # ownership without gating: no codeowner requirement or stale-review
+    # dismissal either, or a forge that forbids self-approval deadlocks
+    # a solo repo.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text().replace("approvals = 2", "approvals = 0")
     )
     config = governance_config(root)
     assert config.min_approvals == 0
     assert config.require_codeowner_review is False
+    assert config.dismiss_stale_reviews is False
 
 
 def test_the_rendered_file_is_the_forges_dialect(tmp_path: Path) -> None:
