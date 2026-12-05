@@ -1,6 +1,6 @@
 # Admin secret isolation: preventing exfiltration by contributing developers
 
-Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 merged (`98671c3f8`, live Gitea and GitLab CE conformance proven and cassettes recorded in Phase 3); Phase 3 merged (`f4ff1bec0`, live Gitea and GitLab CE conformance proven and cassettes recorded; live GitHub e2e recording stays in Open); Phase 4 merged (`1e64b32d8`; isolated `govern` and split `build` -> `dists` -> isolated `publish`, live `fm ci.e2e` loop stays in Open); Phase 5 complete (2026-12-05; `fm security.check`, `fm doctor` security section, and `fm workflow.secret.set`); Phase 6 not started.
+Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 merged (`98671c3f8`, live Gitea and GitLab CE conformance proven and cassettes recorded in Phase 3); Phase 3 merged (`f4ff1bec0`, live Gitea and GitLab CE conformance proven and cassettes recorded; live GitHub e2e recording stays in Open); Phase 4 merged (`1e64b32d8`; isolated `govern` and split `build` -> `dists` -> isolated `publish`, live `fm ci.e2e` loop stays in Open); Phase 5 merged (`fca515509`; `fm security.check`, `fm doctor` security section, and `fm workflow.secret.set`); Phase 6 complete (2026-12-05; `packages/workshop/docs/security.md` and `docs/security.md`, wired into nav and `fm docs.build` verified).
 
 ## The problem
 

@@ -9,7 +9,8 @@ workflows, and their decision records.
 
 The gate is `fm check`: format, lint, typecheck, and tests in
 parallel. CI runs the same command. Nothing on the merge path waits on
-anything outside the repository.
+anything outside the repository. See [Security](security.md) for the
+credential isolation model and `fm security.check`.
 
 Layout: one package per `packages/<name>/`, discovered by its
 `workshop.toml`. Dependencies point only downward, enforced by the
