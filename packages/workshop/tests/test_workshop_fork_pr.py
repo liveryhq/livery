@@ -195,6 +195,24 @@ def test_gitlab_fork_mr_detection_and_safe_default() -> None:
     )
     assert deleted_gl is not None and deleted_gl.is_fork_pr is True
 
+    # Live GitLab CE runs fork MR pipelines inside the fork project so
+    # CI_PROJECT_PATH equals CI_MERGE_REQUEST_SOURCE_PROJECT_PATH while
+    # CI_MERGE_REQUEST_PROJECT_PATH holds the upstream target project.
+    fork_in_fork_gl = run_context(
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_ID": "504",
+            "CI_PIPELINE_SOURCE": "merge_request_event",
+            "CI_COMMIT_REF_NAME": "feat/fork",
+            "CI_COMMIT_SHA": "1" * 40,
+            "CI_MERGE_REQUEST_IID": "24",
+            "CI_PROJECT_PATH": "contrib/livery",
+            "CI_MERGE_REQUEST_SOURCE_PROJECT_PATH": "contrib/livery",
+            "CI_MERGE_REQUEST_PROJECT_PATH": "liveryhq/livery",
+        }
+    )
+    assert fork_in_fork_gl is not None and fork_in_fork_gl.is_fork_pr is True
+
 
 # --- Read-only isolation: zero git push / state-store writes on fork PR ------
 

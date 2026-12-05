@@ -263,14 +263,19 @@ def _event_is_fork_pr(env: Mapping[str, str], *, forge: str, event: str) -> bool
     if event != "pull_request":
         return False
     if forge == "gitlab":
-        if "CI_MERGE_REQUEST_SOURCE_PROJECT_PATH" in env or "CI_PROJECT_PATH" in env:
+        target_key = (
+            "CI_MERGE_REQUEST_PROJECT_PATH"
+            if "CI_MERGE_REQUEST_PROJECT_PATH" in env
+            else "CI_PROJECT_PATH"
+        )
+        if "CI_MERGE_REQUEST_SOURCE_PROJECT_PATH" in env or target_key in env:
             source_path = (
                 env.get("CI_MERGE_REQUEST_SOURCE_PROJECT_PATH", "").strip().lower()
             )
-            project_path = env.get("CI_PROJECT_PATH", "").strip().lower()
-            if not source_path or not project_path:
+            target_path = env.get(target_key, "").strip().lower()
+            if not source_path or not target_path:
                 return True
-            return source_path != project_path
+            return source_path != target_path
         return False
     payload = event_payload(env) or {}
     pr = payload.get("pull_request")

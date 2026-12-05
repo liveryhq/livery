@@ -439,6 +439,28 @@ class FakeForge:
         """Delete the repository; a repository already gone is success."""
         self._repos.pop((owner, name), None)
 
+    def fork_repo(self, owner: str, name: str, *, into: str = "") -> Repository:
+        """Fork *owner*/*name* into the authenticated user or *into* namespace."""
+        source = self._require_repo(owner, name)
+        target_owner = into or self._user
+        if (target_owner, name) in self._repos:
+            raise ForgeError(
+                f"repository {target_owner}/{name} already exists",
+                status=409,
+                method="POST",
+                endpoint=f"/repos/{owner}/{name}/forks",
+            )
+        forked = _RepoState(
+            owner=target_owner,
+            name=name,
+            default_branch=source.default_branch,
+            private=source.private,
+            description=source.description,
+            branches=dict(source.branches),
+        )
+        self._repos[(target_owner, name)] = forked
+        return self.repository(target_owner, name)
+
     # -- the driver half ---------------------------------------------------
 
     def push(
