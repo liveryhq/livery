@@ -394,6 +394,22 @@ class GithubForge:
             f"/repos/{quote(owner)}/{quote(name)}", method="DELETE", none_on=(404,)
         )
 
+    def fork_repo(self, owner: str, name: str, *, into: str = "") -> Repository:
+        """Fork *owner*/*name* into the token's user or *into* organisation."""
+        body: dict[str, Any] = {}
+        if into and into != self.whoami():
+            body["organization"] = into
+        data = self._client.request(
+            f"/repos/{quote(owner)}/{quote(name)}/forks",
+            method="POST",
+            data=body,
+        )
+        fork_owner = str(
+            (data.get("owner") or {}).get("login") or into or self.whoami()
+        )
+        fork_name = str(data.get("name") or name)
+        return self.repository(fork_owner, fork_name)
+
     def graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
         """One GraphQL call; errors raise with GitHub's words verbatim.
 

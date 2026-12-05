@@ -875,6 +875,15 @@ class Forge(Protocol):
         """
         ...
 
+    def fork_repo(self, owner: str, name: str, *, into: str = "") -> Repository:
+        """Fork *owner*/*name* into the authenticated user (or *into* org/group).
+
+        Returns the view onto the forked repository. Raises
+        livery.forge.ForgeError when the source does not exist or the
+        fork already exists.
+        """
+        ...
+
 
 class Registry(Protocol):
     """One package index, apart from the forge.

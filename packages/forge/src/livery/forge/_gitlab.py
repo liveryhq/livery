@@ -526,6 +526,35 @@ class GitlabForge:
                 return
             raise
 
+    def fork_repo(self, owner: str, name: str, *, into: str = "") -> Repository:
+        """Fork *owner*/*name* into the token's user or *into* namespace path.
+
+        GitLab imports the fork asynchronously; waits briefly until
+        import completes so callers can push branches immediately.
+        """
+        body: dict[str, Any] = {}
+        if into:
+            body["namespace_path"] = into
+        data = self._client.request(
+            f"/projects/{_path(owner, name)}/fork",
+            method="POST",
+            data=body,
+        )
+        ns = data.get("namespace") or {}
+        fork_owner = str(ns.get("full_path") or into or self.whoami())
+        fork_name = str(data.get("path") or name)
+        deadline = time.monotonic() + 30.0
+        status = str(data.get("import_status") or "")
+        while status in ("scheduled", "started") and time.monotonic() < deadline:
+            time.sleep(0.5)
+            polled = self._client.request(
+                f"/projects/{_path(fork_owner, fork_name)}", none_on=(404,)
+            )
+            if polled is None:
+                break
+            status = str(polled.get("import_status") or "")
+        return self.repository(fork_owner, fork_name)
+
 
 #: How long a new project's default branch protection may take to appear
 #: before the create stops waiting for it, and how often it looks.
