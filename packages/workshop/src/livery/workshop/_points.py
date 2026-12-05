@@ -298,6 +298,7 @@ DECLARED: tuple[Point, ...] = (
                 "govern",
                 fetch="2",
                 token="admin",
+                environment="govern",
                 note=(
                     "The repository settings reconciled when the merge"
                     " changed a contract or the owners file. The commit's own"
@@ -333,6 +334,7 @@ DECLARED: tuple[Point, ...] = (
                 token="repository",
                 writes=True,
                 pushes=True,
+                environment="bot",
                 note=(
                     "A verification checks the tree out at a release tag. A pull"
                     " request a scheduled task opens with the job token starts"

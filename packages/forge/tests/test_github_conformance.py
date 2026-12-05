@@ -53,7 +53,7 @@ def _run_live(scenario: Scenario) -> None:
         scrub_fields=("runners_token", "temp_clone_token"),
         # Sealed-box payloads carry an ephemeral key: never the same
         # bytes twice, matched by method and URL alone.
-        volatile_bodies=("/actions/secrets/",),
+        volatile_bodies=("/actions/secrets/", "/environments/"),
     )
     driver = GithubConformanceDriver(
         scenario.name,

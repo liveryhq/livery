@@ -21,6 +21,24 @@ from livery.forge import Codeowners, CodeownersEntry, Forge, RepoConfig
 from livery.workshop._contract import load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
 
+#: Default deployment environment names for privileged CI jobs.
+DEFAULT_ENVIRONMENTS: dict[str, str] = {
+    "govern": "govern",
+    "bot": "bot",
+    "pypi": "pypi",
+}
+
+
+def ci_environments(contract: dict[str, Any]) -> dict[str, str]:
+    """Resolved deployment environment names from ``[ci.environments]``."""
+    ci = contract.get("ci") or {}
+    overrides = ci.get("environments") or {}
+    resolved = dict(DEFAULT_ENVIRONMENTS)
+    for role, default in DEFAULT_ENVIRONMENTS.items():
+        value = str(overrides.get(role) or "").strip()
+        resolved[role] = value or default
+    return resolved
+
 
 def _owners_table(contract: dict[str, Any]) -> dict[str, Any]:
     return dict(contract.get("owners") or {})

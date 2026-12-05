@@ -46,6 +46,7 @@ from livery.forge._types import (
     CodeownersEntry,
     CombinedStatus,
     Comment,
+    EnvironmentInfo,
     Issue,
     Job,
     Protection,
@@ -59,6 +60,7 @@ from livery.forge._types import (
     Run,
     Schedule,
     ScheduleEvent,
+    SecretInfo,
     StateFilter,
 )
 
@@ -677,6 +679,24 @@ class Repository(Protocol):
         as its inert value. Reading protection may need an
         administrating token on some forges; a refusal raises
         livery.forge.ForgeError for the caller to degrade on.
+        """
+        ...
+
+    def environments(self) -> tuple[EnvironmentInfo, ...]:
+        """Deployment environments configured on the repository.
+
+        Empty when none exist or when the forge does not model
+        deployment environments (GitLab, Gitea).
+        """
+        ...
+
+    def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
+        """Stored CI secret names and protection metadata, never values.
+
+        With *environment* empty, lists repository- or project-scoped
+        secrets (on GitLab, all project CI variables with their
+        ``protected`` flag). With *environment* named, lists the secrets
+        scoped to that environment (on GitLab, protected variables).
         """
         ...
 

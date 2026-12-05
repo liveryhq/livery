@@ -648,9 +648,10 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     assert jobs["docs"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
     assert jobs["gate"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
     publish_script = jobs["publish"]["script"]
-    assert publish_script[0] == 'git checkout --quiet "$ref"'
-    assert publish_script[1] == "git fetch --tags"
-    assert "GITLAB_PUSH_TOKEN" in publish_script[2]
+    assert 'git merge-base --is-ancestor "$ref" HEAD' in publish_script[0]
+    assert publish_script[1] == 'git checkout --quiet "$ref"'
+    assert publish_script[2] == "git fetch --tags"
+    assert "GITLAB_PUSH_TOKEN" in publish_script[3]
     assert jobs["publish"]["rules"] == [
         {"if": "$CI_COMMIT_TAG", "when": "never"},
         {"if": '$FORGE_WORKFLOW == "release.yml"'},

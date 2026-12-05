@@ -52,6 +52,7 @@ from livery.forge._types import (
     CombinedStatus,
     Comment,
     Conclusion,
+    EnvironmentInfo,
     Issue,
     ItemState,
     Job,
@@ -69,6 +70,7 @@ from livery.forge._types import (
     Schedule,
     ScheduleEvent,
     ScheduleEventKind,
+    SecretInfo,
     StateFilter,
 )
 
@@ -260,6 +262,7 @@ class GitlabForge:
         return capability in (
             "auto_merge",
             "ci_secrets",
+            "scoped_secrets",
             "schedule_events",
             "pipeline_schedules",
         )
@@ -658,6 +661,12 @@ class _GitlabRepository:
         if config.secrets is not None:
             for key, value in config.secrets.items():
                 self._put_variable(key, value, masked=_maskable(value))
+        if config.environment_secrets is not None:
+            for items in config.environment_secrets.values():
+                for key, value in items.items():
+                    self._put_variable(
+                        key, value, masked=_maskable(value), protected=True
+                    )
         if config.variables is not None:
             for key, value in config.variables.items():
                 self._put_variable(key, value, masked=False)
@@ -733,7 +742,14 @@ class _GitlabRepository:
                     data={"reset_approvals_on_push": wanted},
                 )
 
-    def _put_variable(self, key: str, value: str, *, masked: bool) -> None:
+    def _put_variable(
+        self,
+        key: str,
+        value: str,
+        *,
+        masked: bool,
+        protected: bool | None = None,
+    ) -> None:
         """Create or update one CI variable; masked when the rules allow.
 
         A secret whose value fails GitLab's masking rules is stored
@@ -743,7 +759,9 @@ class _GitlabRepository:
         exists = self._client.request(
             f"{self._base}/variables/{quote(key, safe='')}", none_on=(404,)
         )
-        body = {"key": key, "value": value, "masked": masked}
+        body: dict[str, object] = {"key": key, "value": value, "masked": masked}
+        if protected is not None:
+            body["protected"] = protected
         if exists is None:
             self._client.request(f"{self._base}/variables", method="POST", data=body)
         else:
@@ -841,6 +859,31 @@ class _GitlabRepository:
             block_on_rejected=False,
             required_contexts=(),
         )
+
+    def environments(self) -> tuple[EnvironmentInfo, ...]:
+        """GitLab scopes secrets via ``protected: true`` variables, not environments."""
+        return ()
+
+    def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
+        """Project CI variable names and their ``protected`` flags, never values."""
+        rows = (
+            self._client.request(
+                f"{self._base}/variables?per_page=100", none_on=(403, 404)
+            )
+            or []
+        )
+        found = [
+            SecretInfo(
+                name=str(row["key"]),
+                environment="",
+                protected=bool(row.get("protected")),
+            )
+            for row in rows
+            if isinstance(row, dict) and row.get("key")
+        ]
+        if environment:
+            return tuple(item for item in found if item.protected)
+        return tuple(found)
 
     def web_url(self) -> str:
         """The project's home page; string building, nothing on the wire."""

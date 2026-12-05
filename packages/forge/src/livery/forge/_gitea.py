@@ -46,6 +46,7 @@ from livery.forge._types import (
     CombinedStatus,
     Comment,
     Conclusion,
+    EnvironmentInfo,
     Issue,
     ItemState,
     Job,
@@ -63,6 +64,7 @@ from livery.forge._types import (
     RunStatus,
     ScheduleEvent,
     ScheduleEventKind,
+    SecretInfo,
     StateFilter,
     Step,
 )
@@ -485,6 +487,12 @@ class _GiteaRepository:
 
     def configure(self, config: RepoConfig) -> None:
         """Assert the stated settings; every step probes before acting."""
+        if config.environments is not None or config.environment_secrets is not None:
+            raise Unsupported(
+                "Gitea Actions has repository and organisation secrets only,"
+                " with no branch-scoped environments"
+                " (capability: scoped_secrets)"
+            )
         patch: dict[str, Any] = {}
         if config.default_branch is not None:
             patch["default_branch"] = config.default_branch
@@ -636,6 +644,24 @@ class _GiteaRepository:
             required_contexts=tuple(
                 str(c) for c in (data.get("status_check_contexts") or [])
             ),
+        )
+
+    def environments(self) -> tuple[EnvironmentInfo, ...]:
+        """Gitea Actions has no deployment environments."""
+        return ()
+
+    def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
+        """Repository Actions secret names; empty for any named environment."""
+        if environment:
+            return ()
+        rows = (
+            self._client.request(f"{self._base}/actions/secrets", none_on=(403, 404))
+            or []
+        )
+        return tuple(
+            SecretInfo(name=str(row["name"]), environment="", protected=False)
+            for row in rows
+            if isinstance(row, dict) and row.get("name")
         )
 
     def web_url(self) -> str:

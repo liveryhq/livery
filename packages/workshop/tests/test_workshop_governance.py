@@ -849,6 +849,140 @@ def test_no_secret_rides_the_entry_without_declared_keys(tmp_path: Path) -> None
         assert "RUNG_" not in content
 
 
+def test_privileged_jobs_use_default_and_overridden_environments_without_extra_oidc(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._ci_generate import generate
+    from livery.workshop._workflow_tasks import contract_config
+
+    root = _contract_root(tmp_path, "github")
+    files = generate(root)
+    govern_block = files[".github/workflows/ci.yml"].split("\n  govern:\n", 1)[1]
+    assert "    environment: govern\n" in govern_block
+    assert "id-token: write" not in govern_block
+
+    nightly_block = (
+        files[".github/workflows/nightly.yml"]
+        .split("\n  nightly:\n", 1)[1]
+        .split("\n  suite:\n", 1)[0]
+    )
+    assert "    environment: bot\n" in nightly_block
+    assert "id-token: write" not in nightly_block
+
+    release_block = files[".github/workflows/release.yml"]
+    assert "    environment: pypi\n" in release_block
+    assert "      id-token: write\n" in release_block
+
+    cfg = contract_config(root)
+    assert cfg.environments is not None
+    assert [(e.name, e.protected_branches_only) for e in cfg.environments] == [
+        ("govern", True),
+        ("bot", True),
+        ("pypi", True),
+    ]
+
+    # Custom overrides under [ci.environments] flow into both YAML and configure.
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text()
+        + '\n[ci.environments]\ngovern = "sec-admin"\nbot = "sec-bot"\n'
+        'pypi = "sec-pypi"\n'
+    )
+    files = generate(root)
+    assert "    environment: sec-admin\n" in files[".github/workflows/ci.yml"]
+    assert "    environment: sec-bot\n" in files[".github/workflows/nightly.yml"]
+    assert "    environment: sec-pypi\n" in files[".github/workflows/release.yml"]
+    cfg = contract_config(root)
+    assert cfg.environments is not None
+    assert [e.name for e in cfg.environments] == ["sec-admin", "sec-bot", "sec-pypi"]
+
+
+def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._ci_generate import generate
+
+    root = _contract_root(tmp_path, "github")
+    release = generate(root)[".github/workflows/release.yml"]
+    checkout = release.index("actions/checkout")
+    verify = release.index("- name: Verify ref is on default branch")
+    enter = release.index("- name: Enter the workspace")
+    assert checkout < verify < enter
+    assert "TARGET_REF: ${{ inputs.ref }}" in release
+    assert "git merge-base --is-ancestor HEAD FETCH_HEAD" in release
+
+    # GitLab verifies ancestry before checking out the dispatched ref too.
+    gitlab_root = _contract_root(tmp_path, "gitlab")
+    gitlab_ci = generate(gitlab_root)[".gitlab-ci.yml"]
+    gl_verify = gitlab_ci.index('git merge-base --is-ancestor "$ref" HEAD')
+    gl_checkout = gitlab_ci.index('git checkout --quiet "$ref"')
+    assert gl_verify < gl_checkout
+
+    # Execute the exact ancestry check command against a real git repo:
+    # a commit on main passes; an unmerged feature-branch commit fails exit 1.
+    bare = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "clone", str(bare), str(work)], check=True, capture_output=True
+    )
+    _git(work, "config", "user.name", "Test")
+    _git(work, "config", "user.email", "test@example.com")
+    _git(work, "checkout", "-b", "main")
+    (work / "a.txt").write_text("v1\n")
+    _git(work, "add", "a.txt")
+    _git(work, "commit", "-m", "init")
+    main_v1 = _git(work, "rev-parse", "HEAD").strip()
+    (work / "a.txt").write_text("v2\n")
+    _git(work, "commit", "-am", "v2")
+    _git(work, "push", "-u", "origin", "main")
+
+    _git(work, "checkout", "-b", "evil-branch", main_v1)
+    (work / "evil.txt").write_text("evil\n")
+    _git(work, "add", "evil.txt")
+    _git(work, "commit", "-m", "evil")
+    evil_sha = _git(work, "rev-parse", "HEAD").strip()
+    _git(work, "push", "origin", "evil-branch")
+
+    cmd = (
+        'git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" && '
+        "git merge-base --is-ancestor HEAD FETCH_HEAD || "
+        '(echo "refused: $TARGET_REF is not an ancestor of '
+        '${GITHUB_REF_NAME:-main}" >&2; exit 1)'
+    )
+    # Non-ancestor feature branch commit must be refused.
+    _git(work, "checkout", "--detach", evil_sha)
+    bad = subprocess.run(
+        ["bash", "-c", cmd],
+        cwd=work,
+        env={
+            "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+            "GITHUB_REF_NAME": "main",
+            "TARGET_REF": evil_sha,
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode == 1
+    assert "refused:" in bad.stderr
+
+    # Ancestor commit on main must pass.
+    _git(work, "checkout", "--detach", main_v1)
+    good = subprocess.run(
+        ["bash", "-c", cmd],
+        cwd=work,
+        env={
+            "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+            "GITHUB_REF_NAME": "main",
+            "TARGET_REF": main_v1,
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert good.returncode == 0
+
+
 def test_every_action_a_rendered_file_uses_is_pinned_to_a_commit(
     tmp_path: Path,
 ) -> None:

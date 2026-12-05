@@ -53,6 +53,7 @@ jobs:
     needs: [due]
     permissions:
       contents: write
+    environment: bot
     strategy:
       fail-fast: false
       matrix:

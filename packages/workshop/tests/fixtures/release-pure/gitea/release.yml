@@ -33,6 +33,13 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           token: ${{ secrets.FORGE_TOKEN }}
+      - name: Verify ref is on default branch
+        env:
+          TARGET_REF: ${{ inputs.ref }}
+        run: >-
+          git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" &&
+          git merge-base --is-ancestor HEAD FETCH_HEAD ||
+          (echo "refused: $TARGET_REF is not an ancestor of ${GITHUB_REF_NAME:-main}" >&2; exit 1)
       - name: Enter the workspace
         run: bash setup.sh github
       - name: Pin the driver
