@@ -20,7 +20,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -397,29 +397,57 @@ def tree_files(
     return files, tuple(sorted(paths))
 
 
-def root_commit(
+def tree_entries(repo: Repo, sha: bytes) -> dict[str, bytes]:
+    """Map every blob path in the tree *sha* names to its 40-byte hex OID.
+
+    Walks only tree objects; no blob is read or decompressed.
+    """
+    entries: dict[str, bytes] = {}
+    stack: list[tuple[str, Tree]] = [("", tree_at(repo, sha))]
+    while stack:
+        prefix, tree = stack.pop()
+        for name, mode, child in tree.iteritems():
+            path = f"{prefix}{name.decode('utf-8', 'replace')}"
+            if stat.S_ISDIR(mode):
+                stack.append((path + "/", tree_at(repo, child)))
+                continue
+            entries[path] = bytes(child)
+    return entries
+
+
+def read_blob(repo: Repo, oid: bytes) -> bytes:
+    """The raw bytes of the blob *oid* in *repo*."""
+    obj = repo[ObjectID(oid)]
+    if not isinstance(obj, Blob):
+        raise Unresolved(f"{oid.decode('ascii', 'replace')[:12]} is not a blob")
+    return obj.data
+
+
+def root_commit_from_entries(
     repo: Repo,
-    files: dict[str, bytes],
+    entries: Mapping[str, bytes],
+    new_files: Mapping[str, bytes],
     message: str,
     *,
     identity: tuple[str, str],
     when: datetime,
 ) -> bytes:
-    """Write a root commit holding *files* and return its sha; nothing else moves.
+    """Write a root commit reusing existing blob OIDs in *entries* plus *new_files*.
 
-    Every object is written loose, as git writes a small commit: a
-    pack written per commit would be walked against the pack list
-    on its way in (dulwich 1.2.17, ``_complete_pack``), and a pack
-    that git's own background ``gc --auto`` removed between the
-    listing and the walk raises there, where the loose path lists
-    nothing. Git packs the loose objects at its own pace, after the
-    refs that reach them are in place.
+    Paths in *new_files* write new `Blob` objects (overriding any same path in
+    *entries*); paths only in *entries* link their existing blob OIDs directly
+    into the tree without reading, re-hashing, or rewriting those blobs.
     """
     objects: list[Blob | Tree | Commit] = []
-    trees: dict[str, Tree] = {"": Tree()}
-    for path in sorted(files):
-        blob = Blob.from_string(files[path])
+    oids: dict[str, ObjectID] = {
+        path: ObjectID(oid) for path, oid in entries.items() if path not in new_files
+    }
+    for path in sorted(new_files):
+        blob = Blob.from_string(new_files[path])
         objects.append(blob)
+        oids[path] = blob.id
+    trees: dict[str, Tree] = {"": Tree()}
+    for path in sorted(oids):
         directory, _, name = path.rpartition("/")
         parts = directory.split("/") if directory else []
         for depth in range(len(parts)):
@@ -427,7 +455,7 @@ def root_commit(
             child = "/".join(parts[: depth + 1])
             trees.setdefault(child, Tree())
             trees[parent].add(parts[depth].encode(), 0o040000, trees[child].id)
-        trees[directory].add(name.encode(), 0o100644, blob.id)
+        trees[directory].add(name.encode(), 0o100644, oids[path])
     # A parent tree's id depends on its children's: write the deepest first,
     # re-adding each child's entry so the parent carries the final id.
     for directory in sorted(trees, key=lambda d: d.count("/"), reverse=True):
@@ -449,6 +477,29 @@ def root_commit(
         if obj.id not in store:
             store.add_object(obj)
     return commit.id
+
+
+def root_commit(
+    repo: Repo,
+    files: dict[str, bytes],
+    message: str,
+    *,
+    identity: tuple[str, str],
+    when: datetime,
+) -> bytes:
+    """Write a root commit holding *files* and return its sha; nothing else moves.
+
+    Every object is written loose, as git writes a small commit: a
+    pack written per commit would be walked against the pack list
+    on its way in (dulwich 1.2.17, ``_complete_pack``), and a pack
+    that git's own background ``gc --auto`` removed between the
+    listing and the walk raises there, where the loose path lists
+    nothing. Git packs the loose objects at its own pace, after the
+    refs that reach them are in place.
+    """
+    return root_commit_from_entries(
+        repo, {}, files, message, identity=identity, when=when
+    )
 
 
 def set_ref(repo: Repo, ref: bytes, new: bytes, old: bytes | None) -> bool:

@@ -578,3 +578,253 @@ def test_drop_many_batches_and_falls_back_on_error(
     _git(work, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
     failed = git.drop_many(store, [f"{git.NAMESPACE}plan/a", f"{git.NAMESPACE}plan/b"])
     assert all("delete refused" in why for why in failed.values())
+
+
+def test_merge_refs_reuses_unchanged_blobs_in_one_push_and_handles_errors(
+    repos: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin, work = repos
+    other = _clone(tmp_path, "other", origin)
+    store = _store(work)
+    other_store = _store(other)
+
+    # Empty ops is a no-op.
+    assert git.merge_refs(store, []) == ""
+
+    src1 = f"{git.NAMESPACE}proved/branch/leg1"
+    dst1 = f"{git.NAMESPACE}proved/main/leg1"
+    src2 = f"{git.NAMESPACE}proved/branch/leg2"
+    dst2 = f"{git.NAMESPACE}proved/main/leg2"
+    missing_src = f"{git.NAMESPACE}proved/branch/missing"
+
+    # Seed main and branch with shared unchanged blobs + one colliding file.
+    assert (
+        git.put(
+            store,
+            dst1,
+            {"blobs/big": "untouched-main", "shared.json": "v1", "only_main.json": "m"},
+            message="seed main 1",
+        )
+        == ""
+    )
+    assert (
+        git.put(
+            store,
+            src1,
+            {
+                "blobs/new": "untouched-branch",
+                "shared.json": "v2",
+                "only_branch.json": "b",
+            },
+            message="seed branch 1",
+        )
+        == ""
+    )
+    assert (
+        git.put(
+            store,
+            src2,
+            {"blobs/two": "branch-two", "row.json": "r2"},
+            message="seed branch 2",
+        )
+        == ""
+    )
+
+    # Refusals: bad target namespace, ci_only, offline snapshot.
+    def noop_merge(
+        ex: dict[str, bytes], inc: dict[str, bytes], _read: Any
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        return ex | inc, {}
+
+    assert git.merge_refs(
+        store, [git.RefMerge(src1, "refs/heads/main", "bad", noop_merge)]
+    ).startswith("refusing refs/heads/main")
+    assert "only a CI run" in git.merge_refs(
+        store, [git.RefMerge(src1, dst1, "ci", noop_merge)], ci_only=True
+    )
+    assert git.fetch_store(store, series=("metrics",)).why == ""
+    # Local target inside offline fetched_snapshot is allowed.
+    lsrc_off = f"{git.LOCAL_NAMESPACE}off-src"
+    ldst_off = f"{git.LOCAL_NAMESPACE}off-dst"
+    assert git.put(store, lsrc_off, {"ok.json": "1"}, message="off-local") == ""
+    with git.fetched_snapshot(store):
+        assert "writes nothing to origin" in git.merge_refs(
+            store, [git.RefMerge(src1, dst1, "off", noop_merge)]
+        )
+        assert (
+            git.merge_refs(
+                store, [git.RefMerge(lsrc_off, ldst_off, "off-ok", noop_merge)]
+            )
+            == ""
+        )
+
+    def combine(
+        existing: dict[str, bytes],
+        incoming: dict[str, bytes],
+        read_text: Any,
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        kept = dict(existing)
+        new_texts: dict[str, str] = {}
+        for name, in_oid in incoming.items():
+            ex_oid = kept.get(name)
+            if ex_oid is None or ex_oid == in_oid:
+                kept[name] = in_oid
+            else:
+                new_texts[name] = f"{read_text(ex_oid)}+{read_text(in_oid)}"
+        return kept, new_texts
+
+    # Track object reads and git spawns across a 2-ref batch merge inside one snapshot.
+    with git.remote_snapshot(store, fetch=("proved/",)):
+        # Capture unchanged blob ids before merging.
+        with _objects.opened(work) as repo:
+            dst1_sha = git.read(store, dst1).sha
+            src1_sha = git.read(store, src1).sha
+            assert dst1_sha and src1_sha
+            dst1_entries = _objects.tree_entries(repo, dst1_sha.encode())
+            src1_entries = _objects.tree_entries(repo, src1_sha.encode())
+            # Also exercise read_blob on a non-blob (commit OID).
+            with pytest.raises(_objects.Unresolved, match="is not a blob"):
+                _objects.read_blob(repo, dst1_sha.encode())
+
+        asked = _object_reads(monkeypatch)
+        with counting_spawns() as spawns:
+            why = git.merge_refs(
+                store,
+                [
+                    git.RefMerge(src1, dst1, "merge 1", combine),
+                    git.RefMerge(src2, dst2, "merge 2", combine),
+                    git.RefMerge(
+                        missing_src, f"{git.NAMESPACE}proved/main/m", "miss", combine
+                    ),
+                ],
+            )
+        assert why == ""
+        # Both remote refs moved in a single git push.
+        pushes = [cmd for cmd in spawns if "push" in cmd]
+        assert len(pushes) == 1
+        # Unchanged blobs were never read/decompressed.
+        assert dst1_entries["blobs/big"].decode() not in asked
+        assert src1_entries["blobs/new"].decode() not in asked
+
+        # Re-merging identical trees is a no-op (zero pushes).
+        with counting_spawns() as spawns2:
+            assert (
+                git.merge_refs(store, [git.RefMerge(src2, dst2, "noop 2", noop_merge)])
+                == ""
+            )
+        assert [cmd for cmd in spawns2 if "push" in cmd] == []
+
+    assert read_files(store, dst1) == {
+        "blobs/big": "untouched-main",
+        "blobs/new": "untouched-branch",
+        "only_main.json": "m",
+        "only_branch.json": "b",
+        "shared.json": "v1+v2",
+    }
+    assert read_files(store, dst2) == {"blobs/two": "branch-two", "row.json": "r2"}
+
+    # Missing source alone returns "" cleanly.
+    assert (
+        git.merge_refs(store, [git.RefMerge(missing_src, dst1, "absent", noop_merge)])
+        == ""
+    )
+
+    # Local ref merge + local CAS retry + local OSError.
+    lsrc = f"{git.LOCAL_NAMESPACE}merge-src"
+    ldst = f"{git.LOCAL_NAMESPACE}merge-dst"
+    assert git.put(store, lsrc, {"a.json": "1"}, message="lsrc") == ""
+    real_set = _objects.set_ref
+    flaked = {"once": False}
+
+    def flaky_set(repo: Any, ref: bytes, new: bytes, old: bytes | None) -> bool:
+        if not flaked["once"]:
+            flaked["once"] = True
+            return False
+        return real_set(repo, ref, new, old)
+
+    monkeypatch.setattr(_objects, "set_ref", flaky_set)
+    assert git.merge_refs(store, [git.RefMerge(lsrc, ldst, "local", noop_merge)]) == ""
+    assert read_files(store, ldst) == {"a.json": "1"}
+
+    # Local OSError on set_ref.
+    assert git.put(store, lsrc, {"b.json": "2"}, message="lsrc2") == ""
+    monkeypatch.setattr(
+        _objects, "set_ref", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("lock"))
+    )
+    assert "update refused: lock" in git.merge_refs(
+        store, [git.RefMerge(lsrc, ldst, "local-err", noop_merge)]
+    )
+    monkeypatch.setattr(_objects, "set_ref", real_set)
+
+    # Stale lease retry on remote batch push, and gave-up when attempts exhausted.
+    assert git.put(store, src2, {"extra.json": "x"}, message="src2 extra") == ""
+    real_push = store_module._git
+    raced = {"done": False}
+
+    def race_once(root: Path, *args: str) -> Any:
+        if "push" in args and not raced["done"]:
+            raced["done"] = True
+            assert (
+                git.put(other_store, dst2, {"concurrent.json": "c"}, message="race")
+                == ""
+            )
+        return real_push(root, *args)
+
+    monkeypatch.setattr(store_module, "_git", race_once)
+    with git.remote_snapshot(store, fetch=("proved/",)):
+        assert (
+            git.merge_refs(store, [git.RefMerge(src2, dst2, "raced", noop_merge)]) == ""
+        )
+    after_race = read_files(store, dst2)
+    assert after_race is not None
+    assert "concurrent.json" in after_race
+    assert "extra.json" in after_race
+
+    # Exhausted attempts when push keeps returning stale.
+    from types import SimpleNamespace
+
+    assert git.put(store, src2, {"extra2.json": "x2"}, message="src2 extra2") == ""
+    stale_fake = SimpleNamespace(code=1, stdout="", stderr="! [rejected] stale info")
+    monkeypatch.setattr(
+        store_module,
+        "_git",
+        lambda root, *args: stale_fake if "push" in args else real_push(root, *args),
+    )
+    assert "gave up" in git.merge_refs(
+        store, [git.RefMerge(src2, dst2, "stale", noop_merge)], attempts=1
+    )
+
+    # Non-stale push refusal.
+    bad_fake = SimpleNamespace(code=1, stdout="", stderr="fatal: remote error")
+    monkeypatch.setattr(
+        store_module,
+        "_git",
+        lambda root, *args: bad_fake if "push" in args else real_push(root, *args),
+    )
+    assert "push refused: fatal: remote error" in git.merge_refs(
+        store, [git.RefMerge(src2, dst2, "err", noop_merge)], attempts=1
+    )
+    monkeypatch.setattr(store_module, "_git", real_push)
+
+    # Empty source tree is skipped cleanly.
+    monkeypatch.setattr(_objects, "tree_entries", lambda _repo, _sha: {})
+    assert git.merge_refs(store, [git.RefMerge(src2, dst2, "empty", noop_merge)]) == ""
+    # Commit write failure (OSError inside repo open).
+    monkeypatch.setattr(
+        _objects,
+        "tree_entries",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    assert "the commit could not be written: disk full" in git.merge_refs(
+        store, [git.RefMerge(src2, dst2, "disk", noop_merge)]
+    )
+    monkeypatch.undo()
+
+    # Unreadable source and unreadable target fail open cleanly.
+    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    assert "could not read" in git.merge_refs(
+        store, [git.RefMerge(src1, dst1, "badsrc", noop_merge)]
+    )
+    assert "refusing to write" in git.merge_refs(
+        store, [git.RefMerge(lsrc, dst1, "baddst", noop_merge)]
+    )

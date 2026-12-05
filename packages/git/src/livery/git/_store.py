@@ -1183,6 +1183,43 @@ def _ref_exists(store: StateStore, ref: str) -> tuple[bool | None, str]:
     return bool(probe.stdout.strip()), ""
 
 
+def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
+    """Resolve *ref* to ``(commit_sha, failed, reason)`` without reading any blobs."""
+    if ref.startswith((LOCAL_NAMESPACE, FETCHED_NAMESPACE)):
+        try:
+            with _objects.opened(store.root) as repo:
+                held = _objects.ref_value(repo, ref.encode())
+        except _objects.NotGitRepository:
+            return None, True, _no_repository(store)
+        if held is None:
+            return None, False, ""
+        return held.decode(), False, ""
+    snapshot = _snapshot(store)
+    if snapshot is not None:
+        if snapshot.refs is None:
+            return (
+                None,
+                True,
+                f"the remote could not be listed: {snapshot.reason}",
+            )
+        if not _in_mirror(snapshot, ref):
+            return None, True, _outside_mirror(store, snapshot, ref)
+        listed = snapshot.refs.get(ref)
+        if listed is None:
+            return None, False, ""
+        sha, why = _reachable(store, snapshot, ref, listed)
+        if why:
+            return listed, True, why
+        return sha, False, ""
+    fetched = _git(store.root, "fetch", "--quiet", "origin", ref)
+    if fetched.code != 0:
+        exists, why = _ref_exists(store, ref)
+        if exists is False:
+            return None, False, ""
+        return None, True, why or _words(fetched)
+    return _fetch_head(store), False, ""
+
+
 def read(
     store: StateStore, ref: str, *, only: Callable[[str], bool] | None = None
 ) -> Read:
@@ -1201,44 +1238,10 @@ def read(
     words. With *only*, the files whose names it accepts are read and
     the rest are named in ``names`` alone, never read.
     """
-    if ref.startswith((LOCAL_NAMESPACE, FETCHED_NAMESPACE)):
-        try:
-            with _objects.opened(store.root) as repo:
-                held = _objects.ref_value(repo, ref.encode())
-        except _objects.NotGitRepository:
-            return Read(None, None, failed=True, reason=_no_repository(store))
-        if held is None:
-            return Read(None, None, failed=False)
-        return _tree_files(store, held.decode(), only)
-    snapshot = _snapshot(store)
-    if snapshot is not None:
-        if snapshot.refs is None:
-            return Read(
-                None,
-                None,
-                failed=True,
-                reason=f"the remote could not be listed: {snapshot.reason}",
-            )
-        if not _in_mirror(snapshot, ref):
-            return Read(
-                None, None, failed=True, reason=_outside_mirror(store, snapshot, ref)
-            )
-        listed = snapshot.refs.get(ref)
-        if listed is None:
-            return Read(None, None, failed=False)
-        sha, why = _reachable(store, snapshot, ref, listed)
-        if why:
-            return Read(None, listed, failed=True, reason=why)
-        if sha is None:
-            return Read(None, None, failed=False)
-        return _tree_files(store, sha, only)
-    fetched = _git(store.root, "fetch", "--quiet", "origin", ref)
-    if fetched.code != 0:
-        exists, why = _ref_exists(store, ref)
-        if exists is False:
-            return Read(None, None, failed=False)
-        return Read(None, None, failed=True, reason=why or _words(fetched))
-    return _tree_files(store, _fetch_head(store), only)
+    sha, failed, reason = _resolve_sha(store, ref)
+    if failed or sha is None:
+        return Read(None, sha, failed=failed, reason=reason)
+    return _tree_files(store, sha, only)
 
 
 def _fetch_head(store: StateStore) -> str:
@@ -1480,6 +1483,183 @@ def put(
         _record_published_write(store, snapshot, ref, commit)
         return ""
     return f"gave up on {ref} after {attempts} attempts: another writer kept moving it"
+
+
+#: Combine existing and incoming blob-OID maps into ``(kept_oids, new_text_files)``.
+EntryMerge = Callable[
+    [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
+    tuple[dict[str, bytes], dict[str, str]],
+]
+
+
+@dataclass(frozen=True)
+class RefMerge:
+    """One tree-level ref merge for `merge_refs`.
+
+    Attributes:
+        source: Ref whose tree entries supply incoming files.
+        target: Ref whose tree is updated in place (CAS-protected).
+        message: Commit message (``[skip ci]`` is appended).
+        merge: Callback receiving ``(existing_oids, incoming_oids, read_text)``
+            and returning ``(kept_oids, new_text_files)``. Unchanged blobs are
+            carried by OID without reading, decoding, or re-hashing their bytes.
+    """
+
+    source: str
+    target: str
+    message: str
+    merge: EntryMerge
+
+
+def merge_refs(
+    store: StateStore,
+    ops: Sequence[RefMerge],
+    *,
+    ci_only: bool = False,
+    attempts: int = ATTEMPTS,
+) -> str:
+    """Merge tree entries from each op's ``source`` into its ``target`` in one batch.
+
+    Unchanged blobs are carried across by git OID without reading, decoding, or
+    re-hashing their bytes. Remote targets are pushed together in a single
+    compare-and-swap ``git push`` with per-ref ``--force-with-lease``; on a
+    stale lease the batch relists and retries up to *attempts* times.
+    """
+    if not ops:
+        return ""
+    for op in ops:
+        if not op.target.startswith((NAMESPACE, LOCAL_NAMESPACE, TRACE_NAMESPACE)):
+            return (
+                f"refusing {op.target}: the state store writes only under {NAMESPACE},"
+                f" {LOCAL_NAMESPACE} and {TRACE_NAMESPACE}"
+            )
+    if ci_only and not store.in_ci:
+        return (
+            f"refusing {ops[0].target}: only a CI run writes this series;"
+            " local runs read"
+        )
+    opened = _snapshot(store)
+    if opened is not None and opened.offline:
+        for op in ops:
+            if not op.target.startswith(LOCAL_NAMESPACE):
+                return (
+                    f"refusing {op.target}: this block reads origin's store as last"
+                    " fetched and writes nothing to origin"
+                )
+
+    pending = list(ops)
+    for _ in range(attempts):
+        resolved: list[tuple[RefMerge, str, str | None]] = []
+        for op in pending:
+            src_sha, src_failed, src_reason = _resolve_sha(store, op.source)
+            if src_failed:
+                return f"could not read {op.source}: {src_reason}"
+            if src_sha is None:
+                continue
+            dst_sha, dst_failed, dst_reason = _resolve_sha(store, op.target)
+            if dst_failed:
+                return (
+                    f"refusing to write {op.target}: its current state could not be"
+                    f" read ({dst_reason}), and a write from an unread state"
+                    " would erase what it holds"
+                )
+            resolved.append((op, src_sha, dst_sha))
+        if not resolved:
+            return ""
+
+        built_local: list[tuple[RefMerge, str, str | None]] = []
+        built_remote: list[tuple[RefMerge, str, str | None]] = []
+        when = _committer_moment()
+        try:
+            with _objects.opened(store.root) as repo:
+
+                def _read_text(oid: bytes) -> str:
+                    return _objects.read_blob(repo, oid).decode("utf-8")
+
+                last_commit: bytes | None = None
+                for op, src_sha, dst_sha in resolved:
+                    src_entries = _objects.tree_entries(repo, src_sha.encode())
+                    if not src_entries:
+                        continue
+                    dst_entries = (
+                        _objects.tree_entries(repo, dst_sha.encode())
+                        if dst_sha is not None
+                        else {}
+                    )
+                    kept_oids, new_texts = op.merge(
+                        dst_entries, src_entries, _read_text
+                    )
+                    if not new_texts and kept_oids == dst_entries:
+                        continue
+                    commit_bytes = _objects.root_commit_from_entries(
+                        repo,
+                        kept_oids,
+                        {
+                            path: text.encode("utf-8")
+                            for path, text in new_texts.items()
+                        },
+                        f"{op.message} [skip ci]",
+                        identity=store.identity,
+                        when=when,
+                    )
+                    last_commit = commit_bytes
+                    item = (op, commit_bytes.decode(), dst_sha)
+                    if op.target.startswith(LOCAL_NAMESPACE):
+                        built_local.append(item)
+                    else:
+                        built_remote.append(item)
+                if last_commit is not None:
+                    _objects.point(repo, IMPORT_REF.encode(), last_commit)
+        except (
+            _objects.NotGitRepository,
+            _objects.Unresolved,
+            KeyError,
+            OSError,
+        ) as error:
+            return f"the commit could not be written: {error}"
+
+        retry: list[RefMerge] = []
+        if built_local:
+            try:
+                with _objects.opened(store.root) as repo:
+                    for op, commit, old_sha in built_local:
+                        moved = _objects.set_ref(
+                            repo,
+                            op.target.encode(),
+                            commit.encode(),
+                            old_sha.encode() if old_sha else None,
+                        )
+                        if not moved:
+                            retry.append(op)
+            except OSError as error:
+                return f"update refused: {error}"
+
+        if built_remote:
+            leases = [
+                f"--force-with-lease={op.target}:{old_sha or ''}"
+                for op, _commit, old_sha in built_remote
+            ]
+            refspecs = [f"{commit}:{op.target}" for op, commit, _old in built_remote]
+            pushed = _git(store.root, "push", "--quiet", *leases, "origin", *refspecs)
+            snapshot = _snapshot(store)
+            if pushed.code != 0:
+                if _stale(pushed):
+                    if snapshot is not None:
+                        _relist(store, snapshot)
+                    retry.extend(op for op, _commit, _old in built_remote)
+                else:
+                    return f"push refused: {_words(pushed)}"
+            else:
+                for op, commit, _old in built_remote:
+                    _record_published_write(store, snapshot, op.target, commit)
+
+        if not retry:
+            return ""
+        pending = retry
+    return (
+        f"gave up on {pending[0].target} after {attempts} attempts:"
+        " another writer kept moving it"
+    )
 
 
 def _trim(files: dict[str, str], window: int, order: Order | None) -> dict[str, str]:
