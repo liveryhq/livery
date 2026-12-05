@@ -21,6 +21,38 @@ on:
         default: ""
 
 jobs:
+  # Build the release's distributions in an unprivileged job with no
+  # publishing credentials, record their SHA-256 digests, and hand them to
+  # the isolated publish job as an artifact.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Verify ref is on default branch
+        env:
+          TARGET_REF: ${{ inputs.ref }}
+        run: >-
+          git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" &&
+          git merge-base --is-ancestor HEAD FETCH_HEAD ||
+          (echo "refused: $TARGET_REF is not an ancestor of ${GITHUB_REF_NAME:-main}" >&2; exit 1)
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - name: Pin the driver
+        run: fm release.driver --workshop="${{ inputs.workshop }}"
+      - name: Build release distributions
+        run: fm ci.run --point=release --job=build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dists
+          path: |
+            packages/*/dist/*
+            packages/*/*/dist/*
+            packages/.release-dists.json
+          if-no-files-found: ignore
+          retention-days: 1
   # Every platform's wheels, built before the wave: the matrix feeds the
   # publish job through artifacts, so one release ships the complete set.
   wheels:
@@ -54,12 +86,13 @@ jobs:
             packages/*/dist/*
             packages/*/*/dist/*
           if-no-files-found: ignore
-  # The wave: publish the ref, cut the receipt tags after the index
-  # confirms each member. The receipt push carries the repository's token
-  # where there is one: the job token may not push a ref whose commit
-  # carries a workflow file that differs from the tip's.
+  # The wave: verify prebuilt distributions in isolation, publish the ref,
+  # and cut the receipt tags after the index confirms each member. The
+  # receipt push carries the repository's token where there is one: the
+  # job token may not push a ref whose commit carries a workflow file that
+  # differs from the tip's.
   publish:
-    needs: [wheels]
+    needs: [build, wheels]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -76,15 +109,53 @@ jobs:
           (echo "refused: $TARGET_REF is not an ancestor of ${GITHUB_REF_NAME:-main}" >&2; exit 1)
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: dists*
+          path: packages
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
           pattern: wheels*
           path: packages
           merge-multiple: true
-      - name: Enter the workspace
-        run: bash setup.sh github
-      - name: Pin the driver
-        run: fm release.driver --workshop="${{ inputs.workshop }}"
       - name: Publish the wave
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
           UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
-        run: fm ci.run --point=release --job=publish
+          TARGET_REF: ${{ inputs.ref }}
+          WORKSHOP_DRIVER: ${{ inputs.workshop }}
+        run: |
+          python3 -I - <<'EOF'
+          import os, pathlib, subprocess, sys, tomllib
+          mod = 'livery.workshop._publish_entry'
+          extra = []
+          pin = os.environ.get('WORKSHOP_DRIVER', '').strip() if True else ''
+          cmd = ['uv', 'run', '--isolated', '--no-project']
+          if pin:
+              cmd += ['--with', f'livery-workshop=={pin}']
+          else:
+              pkgs = [p for p in tomllib.loads(pathlib.Path('uv.lock').read_text('utf-8')).get('package', []) if isinstance(p, dict)]
+              by = {p['name']: p for p in pkgs if 'name' in p}
+              drv = by.get('livery-workshop')
+              if drv is None:
+                  sys.exit('uv.lock names no livery-workshop entry')
+              src = drv.get('source') or {}
+              if 'editable' in src:
+                  seen, order = set(), []
+                  def walk(n):
+                      if n in seen: return
+                      seen.add(n)
+                      e = by.get(n)
+                      if not e or 'editable' not in (e.get('source') or {}): return
+                      for d in e.get('dependencies') or ():
+                          if isinstance(d, dict) and 'name' in d: walk(d['name'])
+                      order.append(e['source']['editable'])
+                  walk('livery-workshop')
+                  for p in order: cmd += ['--with', f'./{p}']
+              else:
+                  reg = str(src.get('registry') or '').strip()
+                  if reg and reg.rstrip('/') != 'https://pypi.org/simple':
+                      cmd += ['--extra-index-url', reg]
+                  cmd += ['--with', f'livery-workshop=={drv["version"]}']
+          cmd += ['--', 'python3', '-I', '-m', mod] + extra
+          sys.exit(subprocess.call(cmd))
+          EOF

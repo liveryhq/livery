@@ -94,8 +94,42 @@ govern:
       when: never
     - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
   script:
-    - source setup.sh gitlab
-    - fm ci.run --point=merge --job=govern
+    - |
+      python3 -I - <<'EOF'
+      import os, pathlib, subprocess, sys, tomllib
+      mod = 'livery.workshop._govern_entry'
+      extra = ['--if-changed']
+      pin = os.environ.get('', '').strip() if False else ''
+      cmd = ['uv', 'run', '--isolated', '--no-project']
+      if pin:
+          cmd += ['--with', f'livery-workshop=={pin}']
+      else:
+          pkgs = [p for p in tomllib.loads(pathlib.Path('uv.lock').read_text('utf-8')).get('package', []) if isinstance(p, dict)]
+          by = {p['name']: p for p in pkgs if 'name' in p}
+          drv = by.get('livery-workshop')
+          if drv is None:
+              sys.exit('uv.lock names no livery-workshop entry')
+          src = drv.get('source') or {}
+          if 'editable' in src:
+              seen, order = set(), []
+              def walk(n):
+                  if n in seen: return
+                  seen.add(n)
+                  e = by.get(n)
+                  if not e or 'editable' not in (e.get('source') or {}): return
+                  for d in e.get('dependencies') or ():
+                      if isinstance(d, dict) and 'name' in d: walk(d['name'])
+                  order.append(e['source']['editable'])
+              walk('livery-workshop')
+              for p in order: cmd += ['--with', f'./{p}']
+          else:
+              reg = str(src.get('registry') or '').strip()
+              if reg and reg.rstrip('/') != 'https://pypi.org/simple':
+                  cmd += ['--extra-index-url', reg]
+              cmd += ['--with', f'livery-workshop=={drv["version"]}']
+      cmd += ['--', 'python3', '-I', '-m', mod] + extra
+      sys.exit(subprocess.call(cmd))
+      EOF
 
 # A verification checks the tree out at a release tag. A pull request a
 # scheduled task opens with the job token starts no workflow and cannot
@@ -136,6 +170,28 @@ suite:
     - source setup.sh gitlab
     - fm ci.run --point=nightly --job=suite --os="ubuntu-latest" --python="3.13"
 
+# Build the release's distributions in an unprivileged job with no
+# publishing credentials, record their SHA-256 digests, and hand them to
+# the isolated publish job as an artifact.
+build:
+  stage: release
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: '$FORGE_WORKFLOW == "release.yml"'
+  script:
+    - 'git merge-base --is-ancestor "$ref" HEAD || (echo "refused: $ref is not an ancestor of $CI_COMMIT_REF_NAME" >&2; exit 1)'
+    - git checkout --quiet "$ref"
+    - source setup.sh gitlab
+    - fm release.driver --workshop="$workshop"
+    - fm ci.run --point=release --job=build
+  artifacts:
+    paths: ["packages/*/dist/*", "packages/*/*/dist/*", "packages/.release-dists.json"]
+    expire_in: 1 day
+
 # Every platform's wheels, built before the wave: the matrix feeds the
 # publish job through artifacts, so one release ships the complete set.
 wheels:
@@ -156,14 +212,15 @@ wheels:
   artifacts:
     paths: ["packages/*/dist/*", "packages/*/*/dist/*"]
 
-# The wave: publish the ref, cut the receipt tags after the index confirms
-# each member. The receipt push carries the repository's token where there
-# is one: the job token may not push a ref whose commit carries a workflow
-# file that differs from the tip's.
+# The wave: verify prebuilt distributions in isolation, publish the ref,
+# and cut the receipt tags after the index confirms each member. The
+# receipt push carries the repository's token where there is one: the job
+# token may not push a ref whose commit carries a workflow file that
+# differs from the tip's.
 publish:
   stage: release
   image: ghcr.io/astral-sh/uv:python3.13-bookworm
-  needs: [wheels]
+  needs: [build, wheels]
   variables:
     GIT_DEPTH: "0"
   rules:
@@ -175,7 +232,40 @@ publish:
     - git checkout --quiet "$ref"
     - git fetch --tags
     - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
-    - source setup.sh gitlab
-    - fm release.driver --workshop="$workshop"
-    - fm ci.run --point=release --job=publish
+    - |
+      python3 -I - <<'EOF'
+      import os, pathlib, subprocess, sys, tomllib
+      mod = 'livery.workshop._publish_entry'
+      extra = []
+      pin = os.environ.get('workshop', '').strip() if True else ''
+      cmd = ['uv', 'run', '--isolated', '--no-project']
+      if pin:
+          cmd += ['--with', f'livery-workshop=={pin}']
+      else:
+          pkgs = [p for p in tomllib.loads(pathlib.Path('uv.lock').read_text('utf-8')).get('package', []) if isinstance(p, dict)]
+          by = {p['name']: p for p in pkgs if 'name' in p}
+          drv = by.get('livery-workshop')
+          if drv is None:
+              sys.exit('uv.lock names no livery-workshop entry')
+          src = drv.get('source') or {}
+          if 'editable' in src:
+              seen, order = set(), []
+              def walk(n):
+                  if n in seen: return
+                  seen.add(n)
+                  e = by.get(n)
+                  if not e or 'editable' not in (e.get('source') or {}): return
+                  for d in e.get('dependencies') or ():
+                      if isinstance(d, dict) and 'name' in d: walk(d['name'])
+                  order.append(e['source']['editable'])
+              walk('livery-workshop')
+              for p in order: cmd += ['--with', f'./{p}']
+          else:
+              reg = str(src.get('registry') or '').strip()
+              if reg and reg.rstrip('/') != 'https://pypi.org/simple':
+                  cmd += ['--extra-index-url', reg]
+              cmd += ['--with', f'livery-workshop=={drv["version"]}']
+      cmd += ['--', 'python3', '-I', '-m', mod] + extra
+      sys.exit(subprocess.call(cmd))
+      EOF
 

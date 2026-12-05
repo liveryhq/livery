@@ -1703,6 +1703,21 @@ def workflow_release_check_fresh(
     print(f"  fresh: {base} has not moved under {', '.join(paths)} since {mined[:12]}")
 
 
+@release_group.task(name="build", hidden=True)
+def workflow_release_build(
+    ref: Annotated[str, doc("the release squash; empty means HEAD")] = "",
+) -> None:
+    """Build non-job-built release members and record their SHA-256 digests."""
+    from livery.workshop._extensions import workspace_root
+    from livery.workshop._publish import build_release_dists
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    manifest = build_release_dists(root, ref=ref)
+    print(f"  built release distributions and wrote {manifest.relative_to(root)}")
+
+
 @release_group.task(name="publish", hidden=True)
 def workflow_release_publish(
     ref: Annotated[str, doc("the release squash; empty means HEAD")] = "",

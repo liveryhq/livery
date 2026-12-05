@@ -105,8 +105,8 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     # Gitea's container seam publishes from the gate job itself.
     pages = ["pages"] if kind == "github" else []
     assert list(jobs) == ["legs", "check", "docs", "gate", "govern", *pages]
-    # The one call per job, its point and its job; the pages deploy
-    # calls nothing.
+    # The one call per job, its point and its job; the isolated govern
+    # job runs python3 -I directly and the pages deploy calls nothing.
     assert {name: _calls(job) for name, job in jobs.items()} == {
         "legs": [],
         "check": [
@@ -115,9 +115,13 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         ],
         "docs": ["ci.run --point=gate --job=docs"],
         "gate": ["ci.run --point=gate --job=gate"],
-        "govern": ["ci.run --point=merge --job=govern"],
+        "govern": [],
         **{name: [] for name in pages},
     }
+    govern_runs = "\n".join(str(s.get("run", "")) for s in jobs["govern"]["steps"])
+    assert "python3 -I" in govern_runs
+    assert "livery.workshop._govern_entry" in govern_runs
+    assert "setup.sh" not in govern_runs
     # The needs and the only conditions: event filters and the
     # verdict job's always().
     assert {name: job.get("needs", []) for name, job in jobs.items()} == {
@@ -428,18 +432,38 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     assert inputs["ref"]["required"] is True
     assert inputs["workshop"]["required"] is False
     assert inputs["workshop"]["default"] == ""
-    # A pure workspace that is not a home: the publish job alone, no
-    # wheels job, no templates job.
+    # A pure workspace that is not a home: unprivileged build followed
+    # by isolated publish, no wheels job, no templates job.
     jobs = doc["jobs"]
-    assert list(jobs) == ["publish"]
-    publish = jobs["publish"]
-    assert "needs" not in publish and "if" not in publish
-    # One call, through ci.run, at the ref the dispatch named; the
-    # driver pin before it decides for itself.
-    assert _calls(publish) == [
+    assert list(jobs) == ["build", "publish"]
+    build = jobs["build"]
+    assert "needs" not in build and "if" not in build
+    assert "environment" not in build and "permissions" not in build
+    assert _secrets(build) == set()
+    assert _calls(build) == [
         'release.driver --workshop="${{ inputs.workshop }}"',
-        "ci.run --point=release --job=publish",
+        "ci.run --point=release --job=build",
     ]
+    build_upload = next(
+        step["with"]
+        for step in build["steps"]
+        if "upload-artifact" in str(step.get("uses", ""))
+    )
+    assert build_upload["name"] == "dists"
+    assert build_upload["path"] == (
+        "packages/*/dist/*\npackages/*/*/dist/*\npackages/.release-dists.json\n"
+    )
+    assert build_upload["retention-days"] == 1
+
+    publish = jobs["publish"]
+    assert publish["needs"] == ["build"] and "if" not in publish
+    # Isolated Tier 1 publish: no setup.sh, no fm ci.run, launches
+    # livery.workshop._publish_entry directly under python3 -I.
+    assert _calls(publish) == []
+    publish_runs = "\n".join(str(s.get("run", "")) for s in publish["steps"])
+    assert "python3 -I" in publish_runs
+    assert "livery.workshop._publish_entry" in publish_runs
+    assert "setup.sh" not in publish_runs
     assert not [step for step in publish["steps"] if "if" in step]
     checkout = next(
         step["with"]
@@ -458,10 +482,16 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
         assert checkout["token"] == "${{ secrets.FORGE_TOKEN }}"
         assert "permissions" not in publish and "environment" not in publish
         assert _secrets(publish) == {"FORGE_TOKEN", "UV_PUBLISH_TOKEN", "GITHUB_TOKEN"}
-    # No package holds nanobind, so no job of the run builds wheels for
-    # the wave and the publish job collects nothing.
+    # Pure workspace: publish downloads dists from build, no wheels.
+    downloads = [
+        step["with"]
+        for step in publish["steps"]
+        if "download-artifact" in str(step.get("uses", ""))
+    ]
+    assert downloads == [
+        {"pattern": "dists*", "path": "packages", "merge-multiple": True}
+    ]
     uses = [str(step.get("uses", "")) for step in publish["steps"]]
-    assert not any("download-artifact" in u for u in uses)
     assert not any("upload-artifact" in u for u in uses)
 
 
@@ -480,7 +510,7 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
     text = generate(root)[".github/workflows/release.yml"]
     jobs = _doc(text)["jobs"]
-    assert list(jobs) == ["wheels", "publish"]
+    assert list(jobs) == ["build", "wheels", "publish"]
     wheels = jobs["wheels"]
     assert wheels["strategy"]["matrix"] == {"os": ["ubuntu-latest", "macos-latest"]}
     assert _calls(wheels) == [
@@ -496,19 +526,26 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     # A forge glob stops at a slash: a package in a group directory is
     # one level deeper.
     assert upload["path"] == "packages/*/dist/*\npackages/*/*/dist/*\n"
-    # The publish job waits for every leg and collects each one's artifact
-    # into the packages' directories before the wave.
-    assert jobs["publish"]["needs"] == ["wheels"]
-    download = next(
+    # The publish job waits for build and every wheels leg and collects
+    # each artifact into the packages' directories before the wave.
+    assert jobs["publish"]["needs"] == ["build", "wheels"]
+    downloads = [
         step["with"]
         for step in jobs["publish"]["steps"]
         if "download-artifact" in str(step.get("uses", ""))
-    )
-    assert download == {
-        "pattern": "wheels*",
-        "path": "packages",
-        "merge-multiple": True,
-    }
+    ]
+    assert downloads == [
+        {
+            "pattern": "dists*",
+            "path": "packages",
+            "merge-multiple": True,
+        },
+        {
+            "pattern": "wheels*",
+            "path": "packages",
+            "merge-multiple": True,
+        },
+    ]
     # The wave spells no --prebuilt: it decides from the collected dist.
     assert "--prebuilt" not in text
 
@@ -569,6 +606,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "govern",
         "nightly",
         "suite",
+        "build",
         "publish",
     ]
     scripts = {
@@ -583,17 +621,22 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "docs": [f"{prog} ci.run --point=gate --job=docs"],
         "gate": [f"{prog} ci.run --point=gate --job=gate"],
         "pages": [],
-        "govern": [f"{prog} ci.run --point=merge --job=govern"],
+        "govern": [],
         "nightly": [f'{prog} ci.run --point=nightly --job=nightly --python="3.13"'],
         "suite": [
             f'{prog} ci.run --point=nightly --job=suite --os="ubuntu-latest"'
             ' --python="3.13"'
         ],
-        "publish": [
+        "build": [
             f'{prog} release.driver --workshop="$workshop"',
-            f"{prog} ci.run --point=release --job=publish",
+            f"{prog} ci.run --point=release --job=build",
         ],
+        "publish": [],
     }
+    assert any("livery.workshop._govern_entry" in s for s in jobs["govern"]["script"])
+    assert not any("setup.sh" in s for s in jobs["govern"]["script"])
+    assert any("livery.workshop._publish_entry" in s for s in jobs["publish"]["script"])
+    assert not any("setup.sh" in s for s in jobs["publish"]["script"])
     assert {name: job["stage"] for name, job in jobs.items()} == {
         "check": "check",
         "docs": "check",
@@ -602,6 +645,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "govern": "release",
         "nightly": "check",
         "suite": "check",
+        "build": "release",
         "publish": "release",
     }
     assert jobs["gate"]["needs"] == ["check", "docs"]

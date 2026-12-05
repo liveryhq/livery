@@ -717,45 +717,46 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     github = generate(_contract_root(tmp_path, "github"))
     # GitHub folds governance into ci.yml's merge point like gitea:
-    # the govern job runs on the push alone, and the admin secret is
-    # mounted there and nowhere else, in no other file either.
+    # the govern job runs on the push alone, isolated under python3 -I
+    # without setup.sh, and the admin secret is mounted there and
+    # nowhere else, in no other file either.
     assert ".github/workflows/governance.yml" not in github
     ci = github[".github/workflows/ci.yml"]
     gov = ci.split("  govern:")[1].split("  dispatch:")[0]
-    assert "setup.sh github" in gov
-    assert "fm ci.run --point=merge --job=govern" in gov
-    assert "uv run" not in gov
+    assert "setup.sh" not in gov
+    assert "python3 -I" in gov
+    assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     for path, content in github.items():
         assert "FORGE_ADMIN_TOKEN" not in content.replace(gov, ""), path
 
     gitea = generate(_contract_root(tmp_path, "gitea", runners=["host-linux"]))
     # The gitea lane folds governance into ci.yml's merge point: the
-    # govern job runs on the push alone, and the admin secret is
-    # mounted there and nowhere else.
+    # govern job runs on the push alone, isolated under python3 -I, and
+    # the admin secret is mounted there and nowhere else.
     assert ".gitea/workflows/governance.yml" not in gitea
     ci = gitea[".gitea/workflows/ci.yml"]
     gov = ci.split("  govern:")[1]
-    assert "fm ci.run --point=merge --job=govern" in gov
+    assert "setup.sh" not in gov
+    assert "python3 -I" in gov
+    assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     assert "FORGE_ADMIN_TOKEN" not in ci.split("  govern:")[0]
     # act_runner host mode: no setup actions, on the configured
-    # runner label; the entry script installs uv itself where the
-    # host has none.
-    assert "setup.sh github" in gov
+    # runner label.
     assert "runs-on: host-linux" in gov
     assert "setup-uv" not in gov
 
     gitlab = generate(_contract_root(tmp_path, "gitlab", floor="3.12"))
     # GitLab's govern job is the merge point's, like the other two
-    # forges: the verb classifies its own commit. Without an image the
-    # job lands on the runner default, where uv does not exist.
-    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\ndispatch:")[0]
+    # forges: isolated under python3 -I without setup.sh, on the uv
+    # image where both python3 and uv exist.
+    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nnightly:")[0]
     assert "image: ghcr.io/astral-sh/uv:python3.12-bookworm" in section
-    assert "source setup.sh" in section
-    assert "fm ci.run --point=merge --job=govern" in section
+    assert "setup.sh" not in section
+    assert "python3 -I" in section
+    assert "livery.workshop._govern_entry" in section
     assert "FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN" in section
-    assert "uv run" not in section
     assert "governance-apply" not in gitlab[".gitlab-ci.yml"]
 
 

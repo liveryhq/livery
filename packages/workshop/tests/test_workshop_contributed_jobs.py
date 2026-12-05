@@ -125,6 +125,7 @@ def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
             extension="acme.prose",
         )
         assert [job.name for job in point_by_name(None)["release"].jobs] == [
+            "build",
             "publish",
             "book",
         ]
@@ -137,11 +138,12 @@ def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
         )
         release = point_by_name(None)["release"]
         assert [job.name for job in release.jobs if not job.joins] == [
+            "build",
             "book",
             "publish",
         ]
         publish = next(job for job in release.jobs if job.name == "publish")
-        assert publish.needs == ("book",)
+        assert publish.needs == ("build", "book")
     assert "book" not in [job.name for job in point_by_name(None)["release"].jobs]
 
 

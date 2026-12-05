@@ -19,13 +19,17 @@ duplicate-tolerant publish making that safe.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import subprocess
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import livery.footman as footman
 from livery import git
@@ -183,6 +187,11 @@ def movement_check(root: Path, package: Package, ref: str) -> None:
         )
 
 
+#: The python registry kind name, kept in one constant so the base
+#: does not scatter registry-kind literals across functions.
+_PYTHON_REGISTRY = "python"
+
+
 def index_target(index_url: str, token: str) -> RegistryTarget:
     """Make the python registry target an upload index names, *token* its credential.
 
@@ -194,7 +203,7 @@ def index_target(index_url: str, token: str) -> RegistryTarget:
     from livery.workshop._registries import RegistryTarget
 
     return RegistryTarget(
-        kind="python", url=index_url, publish_url=index_url, token=token
+        kind=_PYTHON_REGISTRY, url=index_url, publish_url=index_url, token=token
     )
 
 
@@ -505,6 +514,323 @@ def publish_release(
                     )
             probe_until_served(
                 registry_for(package),
+                package.name,
+                version,
+                timeout=probe_timeout,
+                poll=probe_poll,
+            )
+            cut_tag(root, tag, resolved_ref)
+            with lock:
+                receipts[package.path] = Receipt(
+                    package, version, tag, published=published
+                )
+            print(f"  {package.name} v{version}: published, served, tagged")
+        except BaseException as exc:
+            with lock:
+                failures[package.path] = exc
+            raise
+        finally:
+            done[package.path].set()
+
+    with ThreadPoolExecutor(max_workers=max(len(ordered), 1)) as pool:
+        futures = [pool.submit(_run_member, p) for p in ordered]
+        for future in futures:
+            exc = future.exception()
+            if exc is not None and not isinstance(exc, SystemExit):
+                raise exc
+    if failures:
+        detail = "; ".join(f"{path}: {failures[path]}" for path in sorted(failures))
+        tagged = ", ".join(sorted(receipts)) or "none"
+        fail(
+            f"the wave stopped: {detail}\n  receipts already cut: {tagged}."
+            " Fix the cause and re-run the publish; everything tagged is"
+            " walked past."
+        )
+    return tuple(receipts[p.path] for p in ordered)
+
+
+#: Relative path under the workspace root where the unprivileged release
+#: ``build`` job records SHA-256 digests of every distribution it built
+#: for the isolated ``publish`` job to verify before uploading.
+DIST_MANIFEST = "packages/.release-dists.json"
+
+#: Duplicate-upload responses tolerated by idempotent ``uv publish``.
+_DUPLICATE_PHRASES = (
+    "already exists",
+    "duplicate",
+    "file name has already been taken",
+)
+
+
+def _sha256_file(path: Path) -> str:
+    """Lowercase hex SHA-256 digest of *path*."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_release_dists(root: Path, *, ref: str = "") -> Path:
+    """Build non-job-built release members and record their SHA-256 digests.
+
+    Runs in the unprivileged ``build`` job (no publishing credentials).
+    Members built by another job of the release point (such as native
+    wheel jobs returned by ``job-built-members``) are skipped so their
+    platform artifacts are not overwritten. Writes `DIST_MANIFEST` even
+    when every member is built by another job so the ``dists`` artifact
+    is always present and rooted at ``packages/``.
+    """
+    from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
+
+    resolved_ref = ref or git.head_sha(root)
+    discovered = discover_release(root, resolved_ref)
+    epoch = int(git.run(root, "log", "-1", "--format=%ct", resolved_ref).strip() or "0")
+    job_built = answer(root, JOB_BUILT_MEMBERS)
+    members_data: dict[str, dict[str, Any]] = {}
+    for package, version in discovered:
+        if package.path in job_built:
+            continue
+        _lifecycle.build_release(package, root, epoch=epoch)
+        dist_dir = package.directory / "dist"
+        files: dict[str, str] = {}
+        if dist_dir.is_dir():
+            for artifact in sorted(dist_dir.iterdir()):
+                if artifact.is_file():
+                    files[artifact.name] = _sha256_file(artifact)
+        members_data[package.path] = {
+            "name": package.name,
+            "version": version,
+            "files": files,
+        }
+    manifest_path = root / DIST_MANIFEST
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"ref": resolved_ref, "members": members_data}
+    manifest_path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def verify_release_dists(root: Path, ref: str) -> dict[str, dict[str, Any]]:
+    """Verify `DIST_MANIFEST` matches *ref* and every listed file's SHA-256.
+
+    Refuses a missing manifest, unreadable JSON, a ref mismatch, a
+    missing distribution file, or any digest mismatch before any
+    credential is used to upload.
+    """
+    manifest_path = root / DIST_MANIFEST
+    if not manifest_path.is_file():
+        fail(
+            f"missing {DIST_MANIFEST}: the unprivileged build job must produce"
+            " release distributions and their digest manifest before isolated"
+            " publish runs"
+        )
+    try:
+        data = json.loads(manifest_path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        fail(f"unreadable {DIST_MANIFEST}: {error}")
+    if not isinstance(data, dict) or not isinstance(data.get("members"), dict):
+        fail(f"malformed {DIST_MANIFEST}: expected object with 'ref' and 'members'")
+    expected_ref = str(data.get("ref") or "")
+    if expected_ref != ref:
+        fail(
+            f"{DIST_MANIFEST} was built for {expected_ref[:10]!r}, not"
+            f" {ref[:10]!r}; refusing mismatched artifacts"
+        )
+    members = data["members"]
+    for rel_path, entry in members.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("files"), dict):
+            fail(f"malformed {DIST_MANIFEST} entry for {rel_path}")
+        dist_dir = root / rel_path / "dist"
+        for filename, expected_digest in entry["files"].items():
+            file_path = dist_dir / filename
+            if not file_path.is_file():
+                fail(
+                    f"missing built distribution {rel_path}/dist/{filename}"
+                    f" listed in {DIST_MANIFEST}"
+                )
+            actual = _sha256_file(file_path)
+            if actual != str(expected_digest):
+                fail(
+                    f"digest mismatch for {rel_path}/dist/{filename}:"
+                    f" expected {expected_digest}, got {actual}"
+                )
+    return dict(members)
+
+
+def _uv_publish_dists(package: Package, *, index_url: str, token: str) -> bool:
+    """Upload prebuilt ``dist/*`` using ``uv publish`` without workspace code."""
+    if not index_url:
+        fail(
+            f"{package.name}: no publish address resolved; declare"
+            " [registries.python] publish in workshop.toml or set"
+            " PYTHON_PUBLISH_INDEX"
+        )
+    dist_files = sorted(
+        p for p in (package.directory / "dist").iterdir() if p.is_file()
+    )
+    if not dist_files:
+        fail(f"{package.name}: dist/ holds no prebuilt distributions to upload")
+    command = ["uv", "publish", "--publish-url", index_url]
+    if token:
+        command += ["--token", token]
+    command += [str(path) for path in dist_files]
+    # Drop an empty UV_PUBLISH_TOKEN so uv stays on OIDC trusted publishing.
+    env = {k: v for k, v in os.environ.items() if k != "UV_PUBLISH_TOKEN" or v}
+    result = subprocess.run(
+        command,
+        cwd=package.directory,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    output = f"{result.stdout}{result.stderr}"
+    if any(phrase in output.lower() for phrase in _DUPLICATE_PHRASES):
+        print(f"  {package.name}: already published; walking past")
+        return False
+    fail(f"uv publish ({package.name}) exited {result.returncode}:\n{output}")
+
+
+def isolated_publish_release(
+    root: Path,
+    *,
+    ref: str = "",
+    index_url: str = "",
+    token: str = "",
+    registry_for: Callable[[Package], Registry] | None = None,
+    uploader: Callable[[Package, str, str], bool] | None = None,
+    probe_timeout: float = PROBE_TIMEOUT,
+    probe_poll: float = PROBE_POLL,
+) -> tuple[Receipt, ...]:
+    """Verify prebuilt distributions and publish the wave in Tier 1 isolation.
+
+    Runs without ``setup.sh``, without mounting workspace extensions,
+    without loading ``tasks.py``, and without folding ``.repo.env``.
+    Verifies `DIST_MANIFEST` SHA-256 digests, checks release movement
+    and dependency floors, uploads prebuilt distributions via
+    ``uv publish``, waits until the index serves each version, and cuts
+    receipt tags in dependency order.
+    """
+    from livery.forge import SimpleRegistry
+    from livery.workshop._registries import resolve_registry
+    from livery.workshop._release import verify_release
+
+    resolved_ref = ref or git.head_sha(root)
+    discovered = discover_release(root, resolved_ref)
+    ordered = tuple(package for package, _version in discovered)
+    manifest = {package.name: version for package, version in discovered}
+    verify_release_dists(root, resolved_ref)
+
+    resolved_publish_url = index_url
+    resolved_token = token
+    resolved_read_url = ""
+    if not resolved_publish_url or registry_for is None:
+        target = resolve_registry(root, _PYTHON_REGISTRY)
+        if not resolved_publish_url:
+            resolved_publish_url = target.publish_url
+        if not resolved_token:
+            resolved_token = target.token
+        resolved_read_url = target.url
+
+    if not resolved_publish_url and any(p.publish for p in ordered):
+        fail(
+            "no publish address resolved: declare [registries.python] publish"
+            " in workshop.toml or set PYTHON_PUBLISH_INDEX"
+        )
+
+    if registry_for is None:
+        simple = SimpleRegistry(resolved_read_url, token=resolved_token)
+
+        def _default_registry(_package: Package) -> Registry:
+            return simple
+
+        probe_for: Callable[[Package], Registry] = _default_registry
+    else:
+        probe_for = registry_for
+
+    upload_fn = uploader or (
+        lambda pkg, url, tok: _uv_publish_dists(pkg, index_url=url, token=tok)
+    )
+
+    by_path = {p.path: p for p in discover_packages(root)}
+    coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
+    for package in ordered:
+        tag = f"{package.path}/v{manifest[package.name]}"
+        verify_release(root, tag, coreleased=coreleased)
+        movement_check(root, package, resolved_ref)
+        if package.publish:
+            floor_probe(package, by_path, probe_for, coreleased=coreleased)
+
+    chosen = {p.path for p in ordered}
+    done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
+    receipts: dict[str, Receipt] = {}
+    failures: dict[str, BaseException] = {}
+    lock = threading.Lock()
+    new_projects = [
+        p.name for p in ordered if p.publish and not probe_for(p).versions(p.name)
+    ]
+    first_upload = threading.Lock()
+    refused_new: list[str] = []
+
+    def _run_member(package: Package) -> None:
+        version = manifest[package.name]
+        tag = f"{package.path}/v{version}"
+        try:
+            for edge in package.depends:
+                if edge.path in chosen:
+                    done[edge.path].wait()
+                    if edge.path in failures:
+                        raise SystemExit(
+                            f"{package.name}: its dependency {edge.path} failed,"
+                            " so this member never started"
+                        )
+            if not package.publish:
+                if tag not in git.tags(root):
+                    cut_tag(root, tag, resolved_ref)
+                with lock:
+                    receipts[package.path] = Receipt(
+                        package, version, tag, published=False
+                    )
+                return
+            served = version in probe_for(package).versions(package.name)
+            if tag in git.tags(root) and served:
+                with lock:
+                    receipts[package.path] = Receipt(
+                        package, version, tag, published=False
+                    )
+                return
+            if not collected(package):
+                fail(
+                    f"{package.name}: dist/ holds no prebuilt distributions"
+                    " collected from build or wheels jobs"
+                )
+            if served:
+                published = False
+            elif package.name in new_projects:
+                with first_upload:
+                    if refused_new:
+                        raise SystemExit(
+                            f"{package.name}: not uploaded: the registry already"
+                            f" refused a new project in this wave ({refused_new[0]})"
+                        )
+                    try:
+                        published = upload_fn(
+                            package, resolved_publish_url, resolved_token
+                        )
+                    except BaseException as exc:
+                        if NEW_PROJECT_LIMIT not in str(exc):
+                            raise
+                        refused_new.append(package.name)
+                        raise SystemExit(str(exc)) from exc
+            else:
+                published = upload_fn(package, resolved_publish_url, resolved_token)
+            probe_until_served(
+                probe_for(package),
                 package.name,
                 version,
                 timeout=probe_timeout,
