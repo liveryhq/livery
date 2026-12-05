@@ -3,7 +3,9 @@
 The devkit: what every repository in the livery ecosystem runs. A
 repository depends on the workshop, and footman mounts it through its
 project rung: the rendered `tasks.py` mounts nothing, and every verb
-below arrives through that dependency.
+below arrives through that dependency. For credential isolation,
+`CODEOWNERS` boundaries, and `fm security.check`, see
+[Security](security.md).
 
 ## The extension model
 

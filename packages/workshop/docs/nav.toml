@@ -8,6 +8,7 @@ nav = [
     { "Development patterns" = "development-patterns.md" },
     { "Releases" = "releases.md" },
     { "CI profiles" = "ci-profiles.md" },
+    { "Security" = "security.md" },
     # nav:begin tasks
     # nav:end tasks
 ]
