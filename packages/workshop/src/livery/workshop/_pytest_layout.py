@@ -49,7 +49,7 @@ def offenders(root: Path) -> list[tuple[Path, str]]:
     a group directory carries the group's name too
     (``extensions_widgets_``).
     """
-    from livery.workshop._pytest_common import package_directories
+    from livery.workshop import package_directories
 
     return _offenders_in(root, package_directories(root))
 

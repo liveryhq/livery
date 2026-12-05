@@ -48,7 +48,7 @@ def pytest_collect_file(
     """Collect an example file; every other file is another collector's."""
     if not _could_be_example(file_path):
         return None
-    from livery.workshop._examples import is_example
+    from livery.workshop import is_example
 
     if not is_example(file_path):
         return None
@@ -71,7 +71,7 @@ def pytest_pycollect_makemodule(
     """
     if not _could_be_example(module_path):
         return None
-    from livery.workshop._examples import is_example
+    from livery.workshop import is_example
 
     if not is_example(module_path):
         return None
