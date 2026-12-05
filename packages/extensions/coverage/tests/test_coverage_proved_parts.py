@@ -1174,3 +1174,38 @@ def test_combine_union_skips_when_plan_verified_head_tree(
     monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: stale_run)
     with pytest.raises(Failed, match="no check leg left its parts"):
         coverage_union.combine_union(work, packages)
+
+
+def test_top_up_disables_item_selection_during_measurement_and_restores_env(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_test_step: _steps.StepRecord,
+) -> None:
+    """top_up sets NO_SELECT_VARIABLE while measuring missing parts and restores it."""
+    import os
+
+    from livery.workshop import NO_SELECT_VARIABLE
+
+    packages = _packages(work)
+    run = _ci_context.RunContext("gitea", "9101", "push", "refs/heads/main", leg=UBUNTU)
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: run)
+
+    seen_env: list[str | None] = []
+
+    def fake_run_phase_over(phase: str, units: Any, **kwargs: Any) -> None:
+        seen_env.append(os.environ.get(NO_SELECT_VARIABLE))
+
+    monkeypatch.setattr("livery.workshop.run_phase_over", fake_run_phase_over)
+
+    # Case 1: variable initially unset -> set to "1" during run, then removed.
+    monkeypatch.delenv(NO_SELECT_VARIABLE, raising=False)
+    coverage_leg.top_up(work, packages, LegScope(VERIFIED, (), UBUNTU))
+    assert seen_env == ["1"]
+    assert NO_SELECT_VARIABLE not in os.environ
+
+    # Case 2: variable already set -> restored to its prior value afterwards.
+    seen_env.clear()
+    monkeypatch.setenv(NO_SELECT_VARIABLE, "custom")
+    coverage_leg.top_up(work, packages, LegScope(VERIFIED, (), UBUNTU))
+    assert seen_env == ["1"]
+    assert os.environ.get(NO_SELECT_VARIABLE) == "custom"

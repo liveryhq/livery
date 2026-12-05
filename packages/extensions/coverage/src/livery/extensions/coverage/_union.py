@@ -10,6 +10,7 @@ branch's record or main's.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,7 +25,7 @@ from livery.footman import fail
 
 if TYPE_CHECKING:
     from livery.extensions.coverage._format import Part
-    from livery.extensions.coverage._record import Record, Unit
+    from livery.extensions.coverage._record import Leg, Record, Unit
     from livery.workshop import Package, RunContext
 
 
@@ -174,6 +175,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     keys = unit_keys(root, packages, pkg_units) if pkg_units else {}
     valid_paths = {cu.path for cu in units}
     bases, target = _record_bases(root, run)
+    ordered_legs = sorted(legs, key=lambda item: item.key)
+    preloaded = _preload_records(root, ordered_legs, bases, target)
     # Every unit the union merges, with where its parts came from.
     merged: list[tuple[Unit, str]] = []
     reused = 0
@@ -187,7 +190,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             dict[str, Unit],
         ]
     ] = []
-    for leg in sorted(legs, key=lambda item: item.key):
+    for leg in ordered_legs:
         if leg.why:
             fail(
                 f"leg {leg.key}: {leg.why}; the leg died before its parts, or"
@@ -230,7 +233,9 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 " verified, or measured"
             )
         pending = [unit for unit in units if unit.path not in leg.units]
-        held: dict[str, Record] = {}
+        held: dict[str, Record] = {
+            base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
+        }
         carried: dict[str, tuple[str, Unit]] = {}
         legacy_carried: set[str] = set()
         for suite in pending:
@@ -520,6 +525,45 @@ def _numbered_like(
         for path, unit in record.units.items():
             found.setdefault(path, unit)
     return found
+
+
+def _preload_records(
+    root: Path,
+    legs: list[Leg],
+    bases: tuple[str, ...],
+    target: str,
+) -> dict[tuple[str, str], Record]:
+    """Pre-read every leg's coverage records concurrently from the local snapshot.
+
+    Fetches any missing prefixes once on the calling thread, then parses the
+    per-platform JSON trees in parallel across worker threads. Only active when
+    more than one leg is present so single-leg runs pay no thread-pool overhead.
+    """
+    from livery.extensions.coverage._record import EXTENSION, recorded
+    from livery.workshop import proved_parts_prefixes, state_store
+
+    labels = [leg.label for leg in legs if leg.label and not leg.why]
+    if len(labels) <= 1:
+        return {}
+    wanted_bases = tuple(dict.fromkeys((*bases, *([target] if target else ()))))
+    pairs = [(base, label) for label in labels for base in wanted_bases]
+    with (
+        git.remote_snapshot(
+            state_store(root), fetch=proved_parts_prefixes(EXTENSION, wanted_bases)
+        ),
+        ThreadPoolExecutor(max_workers=min(len(pairs), 6)) as pool,
+    ):
+        loaded = list(
+            pool.map(
+                lambda pair: recorded(root, leg=pair[1], base=pair[0]),
+                pairs,
+            )
+        )
+    return {
+        pair: rec
+        for pair, rec in zip(pairs, loaded, strict=True)
+        if not rec.failed and not rec.skipped
+    }
 
 
 def _read_record(root: Path, held: dict[str, Record], base: str, label: str) -> Record:

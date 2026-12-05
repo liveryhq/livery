@@ -515,20 +515,24 @@ def sweep_store(root: Path | None, *, dry_run: bool, now: datetime) -> list[str]
     """Bound every declared series of the state store in the run's scope; the lines."""
     from contextlib import nullcontext
 
-    from livery.git import WHOLE, remote_snapshot
+    from livery.git import remote_snapshot
     from livery.git import sweep as sweep_series
     from livery.workshop._ci_context import run_context, state_store
+    from livery.workshop._proved import sweep_proved_store
     from livery.workshop._series import declared
 
     if root is None:
         return ["state store: no checkout here; nothing swept"]
     remote = run_context() is not None
-    # The remote sweep reads every series: one listing and one fetch.
-    scope = remote_snapshot(state_store(root), fetch=WHOLE) if remote else nullcontext()
+    # One listing of the remote namespace; each sweep fetches only the refs it
+    # actually inspects instead of pulling every proved-parts blob upfront.
+    scope = remote_snapshot(state_store(root)) if remote else nullcontext()
     with scope:
         lines = sweep_series(
             state_store(root), declared(root), remote=remote, dry_run=dry_run, now=now
         )
+        if remote:
+            lines += sweep_proved_store(root, dry_run=dry_run, now=now)
     return [f"state store: {line.strip()}" for line in lines]
 
 

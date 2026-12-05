@@ -889,7 +889,9 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                     record_ran_items(root, skipped=carried_keys)
     if not missing_pkgs and not missing_items:
         return marker
-    from livery.workshop import run_phase_over
+    import os
+
+    from livery.workshop import NO_SELECT_VARIABLE, run_phase_over
 
     tests_by_pkg: dict[str, list[str]] = {}
     for unit in missing_items:
@@ -903,14 +905,24 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     )
     proved = "; the gate is proved" if scope == "verified" else ""
     print(f"  measuring: {names} run for their lines alone{proved}")
-    if tests_by_pkg:
-        run_phase_over(
-            "test",
-            target_pkgs,
-            tests={path: tuple(items) for path, items in tests_by_pkg.items()},
-        )
-    else:
-        run_phase_over("test", target_pkgs)
+    # Disable live per-item selection while measuring missing coverage parts so
+    # an item proved green without a matching coverage part is not re-skipped.
+    prior_no_select = os.environ.get(NO_SELECT_VARIABLE)
+    os.environ[NO_SELECT_VARIABLE] = "1"
+    try:
+        if tests_by_pkg:
+            run_phase_over(
+                "test",
+                target_pkgs,
+                tests={path: tuple(items) for path, items in tests_by_pkg.items()},
+            )
+        else:
+            run_phase_over("test", target_pkgs)
+    finally:
+        if prior_no_select is None:
+            os.environ.pop(NO_SELECT_VARIABLE, None)
+        else:
+            os.environ[NO_SELECT_VARIABLE] = prior_no_select
     if scope == "full":
         return marker
     if scope == "affected":

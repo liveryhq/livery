@@ -381,8 +381,7 @@ def _fold_platform(
     # unsharded leg; drop the stale shard refs from the earlier attempt and
     # keep the unsharded leg ref.
     if planned_count == 1 and stray and shards and not wanted:
-        for ref in shards:
-            _drop(store, ref.ref)
+        _drop_many(store, [ref.ref for ref in shards])
         print(
             f"  fold: {platform}: planned as 1 shard; dropped {len(shards)} stale"
             " shard ref(s) from an earlier attempt"
@@ -405,8 +404,7 @@ def _fold_platform(
             " write proves nothing"
         )
     if already and all(_leftover(already[0], ref) for ref in shards):
-        for ref in shards:
-            _drop(store, ref.ref)
+        _drop_many(store, [ref.ref for ref in shards])
         print(
             f"  fold: {platform}: already folded, {_recorded_count(already[0])}"
             f" shard(s); {len(shards)} ref(s) a failed drop left behind dropped"
@@ -440,8 +438,7 @@ def _fold_platform(
             " stay for the next run of the fold"
         )
     _flush_deferred_proved(root, store, chosen)
-    for ref in (*shards, *stale_plan):
-        _drop(store, ref.ref)
+    _drop_many(store, [ref.ref for ref in (*shards, *stale_plan)])
     print(
         f"  fold: {platform}: {len(shards)} shard(s) folded, {len(items)} item(s) ran"
     )
@@ -482,10 +479,12 @@ def _leftover(folded: _Ref, ref: _Ref) -> bool:
     return bool(ref.stamp) and stamps.get(ref.label) == ref.stamp
 
 
-def _drop(store: git.StateStore, ref: str) -> None:
-    gone = git.drop(store, ref)
-    if gone:
-        print(f"  fold: {ref}: not dropped ({gone}); the next fold drops it")
+def _drop_many(store: git.StateStore, refs: Sequence[str]) -> None:
+    if not refs:
+        return
+    for ref, gone in git.drop_many(store, refs).items():
+        if gone:
+            print(f"  fold: {ref}: not dropped ({gone}); the next fold drops it")
 
 
 def _scope_of(row: Mapping[str, Any]) -> tuple[str, tuple[str, ...], str]:
