@@ -597,14 +597,15 @@ def test_a_fold_that_died_before_its_drops_is_rerun_as_its_own_recovery(
     work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _first, second = _two_shards(work)
-    real = git.drop
+    real = git.drop_many
 
-    def refusing(store: git.StateStore, ref: str) -> str:
-        return (
-            "delete refused: the remote hung up" if ref == second else real(store, ref)
-        )
+    def refusing(store: git.StateStore, refs: list[str]) -> dict[str, str]:
+        out = real(store, [ref for ref in refs if ref != second])
+        if second in refs:
+            out[second] = "delete refused: the remote hung up"
+        return out
 
-    monkeypatch.setattr(git, "drop", refusing)
+    monkeypatch.setattr(git, "drop_many", refusing)
     _fold.fold_run(work, RUN, folders=FOLDERS)
     out = capsys.readouterr().out
     assert f"  fold: {second}: not dropped (delete refused: the remote hung up)" in out
@@ -612,7 +613,7 @@ def test_a_fold_that_died_before_its_drops_is_rerun_as_its_own_recovery(
     assert _refs(work) == {second, folded}
     # The next run knows the leftover by the stamp it recorded, drops
     # it, and proves nothing again.
-    monkeypatch.setattr(git, "drop", real)
+    monkeypatch.setattr(git, "drop_many", real)
     _fold.fold_run(work, RUN, folders=FOLDERS)
     assert capsys.readouterr().out == (
         f"  fold: {WINDOWS}: already folded, 2 shard(s); 1 ref(s) a failed drop"

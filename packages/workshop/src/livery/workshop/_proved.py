@@ -3193,12 +3193,34 @@ def stamp_proved_tree(
     )
 
 
+#: How long a kept ``proved-parts`` row stays before promotion/janitor drops it.
+PARTS_KEPT_FOR = timedelta(days=1)
+
+#: UTC timestamp format at the start of a kept ``proved-parts`` filename.
+_PARTS_KEPT_STAMP = "%Y%m%dT%H%M%SZ"
+
+
+def _is_expired_kept_part(name: str, now: datetime) -> bool:
+    """Whether *name* is a kept ``proved-parts`` row older than `PARTS_KEPT_FOR`."""
+    if "/" in name or name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") <= 1:
+        return False
+    pieces = name.removesuffix(".json").split(".")
+    if len(pieces) != 3:
+        return True
+    try:
+        when = datetime.strptime(pieces[0], _PARTS_KEPT_STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    return now - when > PARTS_KEPT_FOR
+
+
 def _merge_parts_entries_for_promotion(
     existing: dict[str, bytes],
     incoming: dict[str, bytes],
     read_text: Callable[[bytes], str],
     *,
     stamp: str,
+    now: datetime | None = None,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
@@ -3206,16 +3228,19 @@ def _merge_parts_entries_for_promotion(
     *existing*'s current rows, demoting any replaced or removed ``main`` current
     row that carries a ``closure`` key into a kept row under
     ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. All blobs,
-    kept rows, and unchanged current rows carry across by OID without ever
-    decompressing or re-hashing their bytes.
+    live kept rows, and unchanged current rows carry across by OID without ever
+    decompressing or re-hashing their bytes; kept rows older than
+    `PARTS_KEPT_FOR` are dropped.
     """
+    moment = now or datetime.now(UTC)
     incoming_current = {
         name for name in incoming if "/" not in name and name.count(".") == 1
     }
     kept: dict[str, bytes] = {}
     for name, oid in existing.items():
         if name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") != 1 or "/" in name:
-            kept[name] = oid
+            if not _is_expired_kept_part(name, moment):
+                kept[name] = oid
             continue
         if name in incoming_current and incoming[name] == oid:
             kept[name] = oid
@@ -3236,8 +3261,107 @@ def _merge_parts_entries_for_promotion(
         elif name not in incoming_current:
             kept[name] = oid
     for name, oid in incoming.items():
-        kept[name] = oid
+        if not _is_expired_kept_part(name, moment):
+            kept[name] = oid
     return kept, {}
+
+
+def sweep_proved_store(
+    root: Path,
+    *,
+    dry_run: bool = False,
+    now: datetime | None = None,
+    store: git.StateStore | None = None,
+) -> list[str]:
+    """Prune unreferenced ``reads/`` blobs and expired ``proved-parts`` kept rows.
+
+    Runs inside the janitor's remote snapshot. Each ``proved/<base>/<leg>`` ref
+    reads only its unit rows (never decompressing ``reads/`` blobs) and drops
+    any ``reads/<digest>.json`` blob no live row's entries reference. Each
+    ``proved-parts/<ext>/<base>/<leg>`` ref inspects filenames alone and drops
+    kept rows older than `PARTS_KEPT_FOR`. All rewrites land in a single
+    OID-preserving `git.merge_refs` batch push.
+    """
+    from livery.workshop._ci_context import state_store
+
+    moment = now or datetime.now(UTC)
+    target_store = state_store(root) if store is None else store
+    verb = "would drop" if dry_run else "dropped"
+    lines: list[str] = []
+    ops: list[git.RefMerge] = []
+
+    def _make_drop(
+        drop_set: frozenset[str],
+    ) -> Callable[
+        [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
+        tuple[dict[str, bytes], dict[str, str]],
+    ]:
+        def _drop_entries(
+            existing: dict[str, bytes],
+            _incoming: dict[str, bytes],
+            _read: Callable[[bytes], str],
+        ) -> tuple[dict[str, bytes], dict[str, str]]:
+            return {k: v for k, v in existing.items() if k not in drop_set}, {}
+
+        return _drop_entries
+
+    proved_keys = FAMILY.listed(target_store)
+    for key in proved_keys or ():
+        series = FAMILY.at(*key)
+        found = series.rows(
+            target_store, only=lambda name: not name.startswith(READS_PREFIX)
+        )
+        if found.failed or found.skipped:
+            continue
+        referenced = {
+            read_set_blob_name(entry.read_set)
+            for raw in found.rows
+            for entry in UnitRow.from_dict(raw.data).entries
+            if entry.read_set
+        }
+        orphans = frozenset(
+            name
+            for name in found.unread
+            if name.startswith(READS_PREFIX) and name not in referenced
+        )
+        if orphans:
+            lines.append(
+                f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
+            )
+            ops.append(
+                git.RefMerge(
+                    source=series.ref,
+                    target=series.ref,
+                    message=f"proved: prune {len(orphans)} unreferenced read-set(s)",
+                    merge=_make_drop(orphans),
+                )
+            )
+
+    parts_keys = PROVED_PARTS.listed(target_store)
+    for key in parts_keys or ():
+        series = PROVED_PARTS.at(*key)
+        found = series.rows(target_store, only=lambda _name: False)
+        if found.failed:
+            continue
+        expired = frozenset(
+            name for name in found.unread if _is_expired_kept_part(name, moment)
+        )
+        if expired:
+            lines.append(f"  {series.ref}: {verb} {len(expired)} expired kept part(s)")
+            ops.append(
+                git.RefMerge(
+                    source=series.ref,
+                    target=series.ref,
+                    message=f"proved-parts: prune {len(expired)} expired kept row(s)",
+                    merge=_make_drop(expired),
+                )
+            )
+
+    if ops and not dry_run:
+        why = git.merge_refs(target_store, ops, ci_only=True)
+        if why:
+            lines.append(f"  proved sweep: {why}")
+    return lines
 
 
 def _merge_unit_entries_for_promotion(
