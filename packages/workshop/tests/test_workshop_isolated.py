@@ -134,6 +134,36 @@ def test_isolated_govern_refuses_forge_token_fallback_in_ci(
         run_govern(root, if_changed=False, in_ci=True)
 
 
+def test_isolated_govern_tolerates_uninstalled_extension_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated govern loads contracts unjudged so uninstalled extension tables pass."""
+    from livery.workshop._contract import load_contract
+
+    root = tmp_path / "ws"
+    _init_repo(root)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["uninstalled-ext"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        "[uninstalled-ext]\nflag = true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-token")
+
+    seen: list[dict[str, object]] = []
+
+    def fake_assert_configuration(ws: Path) -> None:
+        seen.append(load_contract(ws / "workshop.toml"))
+
+    monkeypatch.setattr(
+        "livery.workshop._govern_entry.assert_configuration", fake_assert_configuration
+    )
+
+    run_govern(root, if_changed=False, in_ci=True)
+    assert len(seen) == 1
+    assert seen[0]["uninstalled-ext"] == {"flag": True}
+
+
 def test_isolated_govern_never_imports_tasks_py_or_folds_repo_env(
     tmp_path: Path,
 ) -> None:
