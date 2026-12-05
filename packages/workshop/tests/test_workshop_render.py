@@ -178,19 +178,28 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     assert depth["docs"].get("fetch-tags") is True
     for name in pages:
         assert not [s for s in jobs[name]["steps"] if "checkout" in str(s)], name
-    # A leg's trace leaves through the verb that ran the leg. The one
-    # artifact the gate workflow uploads is the built site, from the
-    # docs job on a push alone, and the gate job collects it on a push
-    # alone, into the directory the site was built in.
+    # Each check leg uploads its ephemeral run-legs bundle (even when red,
+    # 1-day retention), and docs uploads the built site on a push; gate
+    # downloads run-legs always and site on a push.
     uploads = [
         (name, step)
         for name, job in jobs.items()
         for step in job["steps"]
         if "upload-artifact" in str(step.get("uses", ""))
     ]
-    assert [(n, s["if"], s["with"]["name"], s["with"]["path"]) for n, s in uploads] == [
-        ("docs", "github.event_name == 'push'", "site", "site\n")
+    assert [
+        (n, s.get("if", ""), s["with"]["name"], s["with"]["path"]) for n, s in uploads
+    ] == [
+        (
+            "check",
+            "always()",
+            "run-legs-${{ matrix.os }}-${{ matrix.python }}",
+            ".workshop/run-legs\n",
+        ),
+        ("docs", "github.event_name == 'push'", "site", "site\n"),
     ]
+    assert uploads[0][1]["with"]["retention-days"] == 1
+    assert uploads[0][1]["with"]["include-hidden-files"] is True
     downloads = [
         (name, step)
         for name, job in jobs.items()
@@ -198,10 +207,15 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         if "download-artifact" in str(step.get("uses", ""))
     ]
     assert [
-        (n, s["if"], s["with"]["pattern"], s["with"]["path"]) for n, s in downloads
-    ] == [("gate", "github.event_name == 'push'", "site*", "site")]
-    # A red docs job on main leaves no site; the verdict still runs.
+        (n, s.get("if", ""), s["with"]["pattern"], s["with"]["path"])
+        for n, s in downloads
+    ] == [
+        ("gate", "", "run-legs*", ".workshop/run-legs"),
+        ("gate", "github.event_name == 'push'", "site*", "site"),
+    ]
+    # Both downloads tolerate missing artifacts so the verdict still runs.
     assert downloads[0][1]["continue-on-error"] is True
+    assert downloads[1][1]["continue-on-error"] is True
 
 
 def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
@@ -214,7 +228,7 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     # dispatches it after its verdict; the workflow token answers 403
     # without it, and the wave never starts.
     jobs = _doc(generate(_root(tmp_path, "github"))[".github/workflows/ci.yml"])["jobs"]
-    assert jobs["check"]["permissions"] == {"contents": "write"}
+    assert "permissions" not in jobs["check"]
     assert jobs["gate"]["permissions"] == {"contents": "write", "actions": "write"}
     # The pages seam: the gate job uploads the site it collected and
     # refreshed, on a push alone, and the pages job deploys it with
@@ -704,21 +718,26 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
 
     # The job token cannot push: every job that writes the store or
     # pushes rewrites origin with the push token before its call, the
-    # nightly for its profile trace among them, and no other job does.
+    # nightly for its profile trace among them; check runs read-only and
+    # hands leg data to gate as an ephemeral artifact.
     def rewrites(name: str) -> bool:
         return any("GITLAB_PUSH_TOKEN" in line for line in jobs[name]["script"])
 
     assert {name for name in jobs if rewrites(name)} == {
-        "check",
         "gate",
         "nightly",
         "suite",
         "publish",
     }
-    assert jobs["check"]["script"][0].startswith("git remote set-url origin")
+    assert jobs["check"]["artifacts"] == {
+        "paths": [".workshop/run-legs"],
+        "when": "always",
+        "expire_in": "1 day",
+    }
+    assert jobs["gate"]["script"][0].startswith("git remote set-url origin")
     # The address is the server's own protocol, host and port: an
     # instance off 443 is unreachable at a bare https host.
-    assert jobs["check"]["script"][0] == (
+    assert jobs["gate"]["script"][0] == (
         'git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:'
         "${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/"
         '${CI_PROJECT_PATH}.git"'
@@ -1058,3 +1077,56 @@ def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix
     # The verdict waits on the check job as before, and nothing else moved.
     assert "check" in jobs["gate"]["needs"]
     assert "parallel" not in jobs["gate"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_check_uploads_ephemeral_run_legs_artifact_without_write_permission(
+    tmp_path: Path, kind: str
+) -> None:
+    root = _root_sharded(
+        tmp_path,
+        kind,
+        'shards = { "macos-latest" = 2 }\n'
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+    )
+    jobs = _doc(generate(root)[f".{kind}/workflows/ci.yml"])["jobs"]
+    check = jobs["check"]
+    assert "permissions" not in check
+    uploads = [
+        step for step in check["steps"] if "upload-artifact" in str(step.get("uses"))
+    ]
+    assert len(uploads) == 1
+    upload = uploads[0]
+    assert upload["if"] == "always()"
+    assert upload["with"] == {
+        "name": "run-legs-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.shard }}",
+        "path": ".workshop/run-legs\n",
+        "if-no-files-found": "ignore",
+        "include-hidden-files": True,
+        "retention-days": 1,
+    }
+    downloads = [
+        step
+        for step in jobs["gate"]["steps"]
+        if "download-artifact" in str(step.get("uses"))
+        and step.get("with", {}).get("pattern") == "run-legs*"
+    ]
+    assert len(downloads) == 1
+    assert downloads[0]["continue-on-error"] is True
+    assert downloads[0]["with"] == {
+        "pattern": "run-legs*",
+        "path": ".workshop/run-legs",
+        "merge-multiple": True,
+    }
+
+
+def test_gitlab_check_uploads_run_legs_always_with_one_day_expiry(
+    tmp_path: Path,
+) -> None:
+    root = _root_sharded(tmp_path, "gitlab", 'shards = { "ubuntu-latest" = 2 }\n')
+    jobs = _doc(generate(root)[".gitlab-ci.yml"])
+    assert jobs["check"]["artifacts"] == {
+        "paths": [".workshop/run-legs"],
+        "when": "always",
+        "expire_in": "1 day",
+    }

@@ -133,13 +133,12 @@ def _put(
     row: Mapping[str, Any] | None,
     **files: Mapping[str, Any],
 ) -> str:
-    """Put *row* and *files* on *label*'s per-run ref; its ref."""
-    series = _metrics.RUNS.series(RUN.run_id, label)
+    """Write *row* and *files* into *label*'s leg artifact dir; its display name."""
     rows: dict[str, Mapping[str, Any]] = dict(files)
     if row is not None:
         rows[_metrics.ROW_FILE] = row
-    assert series.put(state_store(work), rows, message="a shard's write") == ""
-    return series.ref
+    leg_dir = _metrics.write_leg_bundle(work, label, rows)
+    return f"{_metrics.RUN_LEGS}/{leg_dir.name}"
 
 
 def _coverage(leg: str, units: Mapping[str, list[str]]) -> dict[str, Any]:
@@ -199,16 +198,18 @@ def _two_shards(
     return first, other
 
 
+def _leg_ref(label: str) -> str:
+    return f"{_metrics.RUN_LEGS}/{git.slug(label)}"
+
+
 def _refs(work: Path) -> set[str]:
-    listed = git.list_refs(state_store(work), git.RUN_PREFIX)
-    assert listed is not None
-    return set(listed)
+    return {f"{_metrics.RUN_LEGS}/{slug}" for slug, _dir in _metrics.run_leg_dirs(work)}
 
 
 def _clear(work: Path) -> None:
-    """Drop every per-run ref: a put keeps the files a ref already holds."""
-    for ref in _refs(work):
-        assert git.drop(state_store(work), ref) == ""
+    """Remove every collected leg artifact directory under ``.workshop/run-legs/``."""
+    for slug, _dir in _metrics.run_leg_dirs(work):
+        _metrics.drop_leg_dir(work, slug)
 
 
 def _contract(work: Path, shards: str) -> None:
@@ -223,9 +224,28 @@ def _contract(work: Path, shards: str) -> None:
 # --- the refusals first -----------------------------------------------------
 
 
-def test_an_unlistable_remote_refuses_naming_it(work: Path, tmp_path: Path) -> None:
-    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-    with pytest.raises(_FAILURES, match="the remote could not be listed; the fold"):
+def test_malformed_leg_artifact_refuses_naming_leg_and_file(work: Path) -> None:
+    # Malformed row.json in a collected leg directory refuses naming leg and file.
+    bad_dir = work / _metrics.RUN_LEGS / git.slug(WIN1)
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    (bad_dir / _metrics.ROW_FILE).write_text("{not-json", encoding="utf-8")
+    with pytest.raises(
+        _FAILURES,
+        match=rf"{re.escape(_metrics.RUN_LEGS)}/{re.escape(git.slug(WIN1))}/row\.json",
+    ):
+        _fold.fold_run(work, RUN, folders=FOLDERS)
+
+    # Malformed spool JSON (coverage.json) refuses naming leg and file.
+    _clear(work)
+    _put(work, WIN1, _row(WIN1, marker=_marker("1of2", FILES[:1])))
+    (bad_dir / "coverage.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(
+        _FAILURES,
+        match=(
+            rf"{re.escape(_metrics.RUN_LEGS)}/"
+            rf"{re.escape(git.slug(WIN1))}/coverage\.json"
+        ),
+    ):
         _fold.fold_run(work, RUN, folders=FOLDERS)
 
 
@@ -238,7 +258,7 @@ def test_a_shard_the_matrix_produces_that_left_no_ref_refuses_naming_it(
     with pytest.raises(
         _FAILURES,
         match=rf"{WINDOWS}: the matrix splits it into 2 shards \({WIN1}, {WIN2}\)"
-        " and none left a ref",
+        " and none left an artifact",
     ):
         _fold.fold_run(work, RUN, folders=FOLDERS)
     # One did: the other is named, and nothing is assumed from it.
@@ -247,12 +267,8 @@ def test_a_shard_the_matrix_produces_that_left_no_ref_refuses_naming_it(
         _FAILURES, match=rf"{WINDOWS}: {WIN2} left no ref \(1 of 2 shards did: {WIN1}\)"
     ):
         _fold.fold_run(work, RUN, folders=FOLDERS)
-    # The refs it did read are untouched: the shards' refs stay until
-    # the folded ref is put.
-    assert _refs(work) == {
-        _metrics.run_ref(RUN, UBUNTU),
-        _metrics.run_ref(RUN, WIN1),
-    }
+    # The artifacts it did read are untouched: the shards stay until folded.
+    assert _refs(work) == {_leg_ref(UBUNTU), _leg_ref(WIN1)}
 
 
 def test_without_a_matrix_the_records_count_names_the_missing_shard(
@@ -437,7 +453,7 @@ def test_shards_of_one_attempt_refuse_as_before_and_of_two_attempts_fold_alike(
     assert capsys.readouterr().out == (
         f"  fold: {WINDOWS}: 2 shard(s) folded, 3 item(s) ran\n"
     )
-    assert _refs(work) == {_metrics.run_ref(RUN, WINDOWS)}
+    assert _refs(work) == {_leg_ref(WINDOWS)}
 
 
 def test_an_item_in_two_shards_or_in_none_refuses(work: Path) -> None:
@@ -489,7 +505,7 @@ def test_a_file_nobody_folds_one_shard_lacks_or_a_folder_refuses_is_red_by_name(
     ):
         _fold.fold_run(work, RUN, folders={"coverage.json": refusing})
     # Every refusal left the shards' refs where they were.
-    assert _refs(work) == {_metrics.run_ref(RUN, WIN1), _metrics.run_ref(RUN, WIN2)}
+    assert _refs(work) == {_leg_ref(WIN1), _leg_ref(WIN2)}
 
 
 def test_a_shard_that_fell_open_beside_one_that_sliced_refuses(work: Path) -> None:
@@ -519,16 +535,17 @@ def test_a_shard_that_fell_open_beside_one_that_sliced_refuses(work: Path) -> No
 def test_nothing_sharded_folds_nothing_and_says_so(
     work: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    ref = _put(work, UBUNTU, _row(UBUNTU, sums={"a": (10.0, 1)}))
-    before = read_files(state_store(work), ref)
+    _put(work, UBUNTU, _row(UBUNTU, sums={"a": (10.0, 1)}))
+    leg_dir = work / _metrics.RUN_LEGS / git.slug(UBUNTU)
+    before = (leg_dir / _metrics.ROW_FILE).read_text("utf-8")
     _fold.fold_run(work, RUN, folders={})
     assert (
         capsys.readouterr().out
         == "  fold: no check leg ran as shards; nothing to fold\n"
     )
-    assert read_files(state_store(work), ref) == before
+    assert (leg_dir / _metrics.ROW_FILE).read_text("utf-8") == before
     # An empty run says the same.
-    assert git.drop(state_store(work), ref) == ""
+    _clear(work)
     _fold.fold_run(work, RUN, folders={})
     assert "nothing to fold" in capsys.readouterr().out
 
@@ -539,37 +556,41 @@ def test_nothing_sharded_folds_nothing_and_says_so(
 def test_the_fold_sums_the_shards_rows_folds_their_files_and_drops_their_refs(
     work: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    first, second = _two_shards(work)
+    _first, _second = _two_shards(work)
     stamps = {
-        label: git.read(state_store(work), ref).files
-        for label, ref in ((WIN1, first), (WIN2, second))
+        label: json.loads(
+            (work / _metrics.RUN_LEGS / git.slug(label) / _metrics.ROW_FILE).read_text(
+                "utf-8"
+            )
+        )["when"]
+        for label in (WIN1, WIN2)
     }
     ubuntu = _put(work, UBUNTU, _row(UBUNTU, sums={"a": (10.0, 1)}))
     _fold.fold_run(work, RUN, folders=FOLDERS)
     out = capsys.readouterr().out
     assert out == f"  fold: {WINDOWS}: 2 shard(s) folded, 3 item(s) ran\n"
-    folded = _metrics.RUNS.series(RUN.run_id, WINDOWS)
-    assert _refs(work) == {ubuntu, folded.ref}
-    row, why = folded.row(state_store(work), _metrics.ROW_FILE)
+    folded_dir = work / _metrics.RUN_LEGS / git.slug(WINDOWS)
+    assert _refs(work) == {ubuntu, _leg_ref(WINDOWS)}
+    row, why = _metrics.read_leg_json(folded_dir, _metrics.ROW_FILE)
     assert why == "" and row is not None
     # The platform's own display name and label; the first shard's
     # tasks and wall; every shard's sums added and items merged; the
     # slowest tests of every shard, slowest first.
-    assert row.data["job"] == DISPLAY[WINDOWS]
-    assert row.data["scope"] == {
+    assert row["job"] == DISPLAY[WINDOWS]
+    assert row["scope"] == {
         "scope": "full",
         "packages": [],
         "leg": WINDOWS,
         "base_tree": "",
     }
-    assert row.data["total_ms"] == 100.0 and row.data["tasks"] == {"check": 100.0}
-    assert row.data["packages"] == {
+    assert row["total_ms"] == 100.0 and row["tasks"] == {"check": 100.0}
+    assert row["packages"] == {
         "a": {"tests_ms": 1500.0, "tests": 5},
         "b": {"tests_ms": 200.0, "tests": 1},
     }
-    assert row.data["items"] == {FILES[0]: 1.0, FILES[1]: 0.3, FILES[2]: 0.2}
-    assert row.data["slowest"] == [{"test": "t2", "s": 1.5}, {"test": "t1", "s": 0.9}]
-    shard = row.data["shard"]
+    assert row["items"] == {FILES[0]: 1.0, FILES[1]: 0.3, FILES[2]: 0.2}
+    assert row["slowest"] == [{"test": "t2", "s": 1.5}, {"test": "t1", "s": 0.9}]
+    shard = row["shard"]
     assert shard["count"] == 2 and shard["digest"] == SET
     assert shard["rows"] == ["r1.json"] and shard["before"] == BEFORE
     assert shard["suites"] == list(SUITES)
@@ -579,48 +600,44 @@ def test_the_fold_sums_the_shards_rows_folds_their_files_and_drops_their_refs(
     assert [item["items"] for item in listed] == [1, 2]
     assert [item["total_ms"] for item in listed] == [100.0, 70.0]
     for item in listed:
-        held = stamps[item["leg"]]
-        assert held is not None
-        assert item["when"] == json.loads(held[_metrics.ROW_FILE])["when"]
+        assert item["when"] == stamps[item["leg"]]
     # The coverage file folded by the folder, in shard order.
-    coverage, why = folded.row(state_store(work), "coverage.json")
+    coverage, why = _metrics.read_leg_json(folded_dir, "coverage.json")
     assert why == "" and coverage is not None
-    assert coverage.data["leg"] == WINDOWS
-    assert coverage.data["units"] == {"packages/a": ["a1", "a2"], "tests": ["c2"]}
+    assert coverage["leg"] == WINDOWS
+    assert coverage["units"] == {"packages/a": ["a1", "a2"], "tests": ["c2"]}
     # Run again: the fold is its own recovery, and finds its work done.
     _fold.fold_run(work, RUN, folders=FOLDERS)
     assert capsys.readouterr().out == f"  fold: {WINDOWS}: already folded, 2 shard(s)\n"
-    assert _refs(work) == {ubuntu, folded.ref}
+    assert _refs(work) == {ubuntu, _leg_ref(WINDOWS)}
 
 
 def test_a_fold_that_died_before_its_drops_is_rerun_as_its_own_recovery(
     work: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _first, second = _two_shards(work)
-    real = git.drop_many
+    real = _metrics.drop_leg_dir
+    second_slug = git.slug(WIN2)
 
-    def refusing(store: git.StateStore, refs: list[str]) -> dict[str, str]:
-        out = real(store, [ref for ref in refs if ref != second])
-        if second in refs:
-            out[second] = "delete refused: the remote hung up"
-        return out
+    def skipping(root: Path, slug: str) -> None:
+        if slug != second_slug:
+            real(root, slug)
 
-    monkeypatch.setattr(git, "drop_many", refusing)
+    monkeypatch.setattr(_fold, "drop_leg_dir", skipping)
     _fold.fold_run(work, RUN, folders=FOLDERS)
-    out = capsys.readouterr().out
-    assert f"  fold: {second}: not dropped (delete refused: the remote hung up)" in out
-    folded = _metrics.RUNS.series(RUN.run_id, WINDOWS).ref
+    capsys.readouterr()
+    folded = _leg_ref(WINDOWS)
     assert _refs(work) == {second, folded}
     # The next run knows the leftover by the stamp it recorded, drops
     # it, and proves nothing again.
-    monkeypatch.setattr(git, "drop_many", real)
+    monkeypatch.setattr(_fold, "drop_leg_dir", real)
     _fold.fold_run(work, RUN, folders=FOLDERS)
     assert capsys.readouterr().out == (
-        f"  fold: {WINDOWS}: already folded, 2 shard(s); 1 ref(s) a failed drop"
-        " left behind dropped\n"
+        f"  fold: {WINDOWS}: already folded, 2 shard(s); 1 artifact(s) left"
+        " behind dropped\n"
     )
     assert _refs(work) == {folded}
-    # A shard written anew beside the folded ref is a new run of the
+    # A shard written anew beside the folded dir is a new run of the
     # leg, not a leftover: the fold proves again, and one shard alone
     # proves nothing.
     _put(work, WIN2, _row(WIN2, marker=_marker("2of2", FILES[1:])))
@@ -660,13 +677,11 @@ def test_shards_that_each_fell_open_to_the_whole_set_fold_as_the_first(
         f"  fold: {WINDOWS}: each shard ran the whole set as one shard of one;"
         f" {WIN1} stands for the platform\n"
     )
-    folded = _metrics.RUNS.series(RUN.run_id, WINDOWS)
-    row, _ = folded.row(state_store(work), _metrics.ROW_FILE)
-    assert row is not None and row.data["packages"] == {
-        "a": {"tests_ms": 9.0, "tests": 3}
-    }
-    coverage, _ = folded.row(state_store(work), "coverage.json")
-    assert coverage is not None and coverage.data["units"] == {"packages/a": ["a1"]}
+    folded_dir = work / _metrics.RUN_LEGS / git.slug(WINDOWS)
+    row, _ = _metrics.read_leg_json(folded_dir, _metrics.ROW_FILE)
+    assert row is not None and row["packages"] == {"a": {"tests_ms": 9.0, "tests": 3}}
+    coverage, _ = _metrics.read_leg_json(folded_dir, "coverage.json")
+    assert coverage is not None and coverage["units"] == {"packages/a": ["a1"]}
 
 
 def test_the_matrix_s_sharded_platform_folds_and_the_folded_ref_counts_as_present(
@@ -777,8 +792,8 @@ def test_the_collect_joins_the_folded_row_with_the_first_shard_and_writes_the_du
     assert found.rows[0].data["items"] == {FILES[0]: 2.0}
     # A red shard keeps the refs for the forge's re-run; green drops them.
     assert _refs(work) == {
-        _metrics.run_ref(RUN, WINDOWS),
-        _metrics.run_ref(RUN, UBUNTU),
+        _leg_ref(WINDOWS),
+        _leg_ref(UBUNTU),
     }
 
 
@@ -874,9 +889,9 @@ def test_the_stamp_and_the_speed_judge_read_the_platform_leg_past_the_shards_row
     lines = _metrics.collect(work, repo, RUN, sha="d" * 40)
     # The folded platform row, its two shards' forge rows and ubuntu's.
     assert f"  {_metrics.SERIES.ref}: run {RUN.run_id} recorded, 4 job(s)" in lines
-    # The drop, the gate job's last entry, takes the folded ref too.
+    # Ephemeral leg artifacts expire automatically; drop_halves reports no ref to drop.
     lines = _metrics.drop_halves(work, repo, RUN, sha="d" * 40, job="gate", writers=())
-    assert f"  {_metrics.run_ref(RUN, WINDOWS)}: dropped" in lines
+    assert f"  run {RUN.run_id}: no per-run ref to drop" in lines
     # The speed judge samples the platform leg with the shards' sums.
     verdicts, why_not = _speed.judge_run(work, RUN)
     assert why_not == []
@@ -921,22 +936,20 @@ def test_shards_none_of_which_partitioned_fold_on_their_scopes_and_files_alone(
         f"  fold: {WINDOWS}: no shard partitioned items (verified); folded"
         " without a partition\n"
     )
-    folded = _metrics.RUNS.series(RUN.run_id, WINDOWS)
-    assert _refs(work) == {folded.ref}
-    row, why = folded.row(state_store(work), _metrics.ROW_FILE)
+    folded_dir = work / _metrics.RUN_LEGS / git.slug(WINDOWS)
+    assert _refs(work) == {_leg_ref(WINDOWS)}
+    row, why = _metrics.read_leg_json(folded_dir, _metrics.ROW_FILE)
     assert why == "" and row is not None
-    assert row.data["job"] == DISPLAY[WINDOWS]
-    assert (
-        row.data["scope"]["leg"] == WINDOWS and row.data["scope"]["scope"] == "verified"
-    )
-    assert row.data["items"] == {} and row.data["total_ms"] == 100.0
-    shard = row.data["shard"]
+    assert row["job"] == DISPLAY[WINDOWS]
+    assert row["scope"]["leg"] == WINDOWS and row["scope"]["scope"] == "verified"
+    assert row["items"] == {} and row["total_ms"] == 100.0
+    shard = row["shard"]
     assert shard["count"] == 2 and shard["digest"] == "" and shard["suites"] == []
     assert shard["rows"] == [] and shard["before"] == ""
     assert [item["leg"] for item in shard["shards"]] == [WIN1, WIN2]
-    coverage, why = folded.row(state_store(work), "coverage.json")
+    coverage, why = _metrics.read_leg_json(folded_dir, "coverage.json")
     assert why == "" and coverage is not None
-    assert coverage.data["leg"] == WINDOWS and coverage.data["units"] == {}
+    assert coverage["leg"] == WINDOWS and coverage["units"] == {}
     repo = _forge(
         [
             (DISPLAY[WIN1], "success", "2026-10-17T10:00:10Z"),
@@ -1022,7 +1035,7 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
     out = capsys.readouterr().out
     assert f"  fold: {WINDOWS}: 2 shard(s) folded, 3 item(s) ran" in out
     assert f"flushed 1 proved sharded unit(s) to proved/main/{git.slug(WINDOWS)}" in out
-    assert _refs(work) == {_metrics.run_ref(RUN, WINDOWS)}
+    assert _refs(work) == {_leg_ref(WINDOWS)}
     rows, why = _proved.read_unit_rows(
         work, base=_proved.MAIN, leg=git.slug(WINDOWS), store=state_store(work)
     )
@@ -1034,5 +1047,8 @@ def test_rerun_changing_shard_count_drops_stale_plan_refs_and_flushes_proved(
     _put(work, WINDOWS, _row(WINDOWS, sums={"a": (10.0, 1)}))
     assert write_shard_plan(work, RUN.run_id, {WINDOWS: 1}) == ""
     _fold.fold_run(work, RUN, folders=FOLDERS)
-    assert "planned as 1 shard; dropped 1 stale shard ref(s)" in capsys.readouterr().out
-    assert _refs(work) == {_metrics.run_ref(RUN, WINDOWS)}
+    assert (
+        "planned as 1 shard; dropped 1 stale shard artifact(s)"
+        in capsys.readouterr().out
+    )
+    assert _refs(work) == {_leg_ref(WINDOWS)}

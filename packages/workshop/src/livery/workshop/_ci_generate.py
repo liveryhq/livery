@@ -319,11 +319,14 @@ def _if_line(condition: str) -> str:
 
 
 def _artifact_root(everything: tuple[Point, ...], name: str) -> str:
-    """The directory a collected artifact *name* unpacks into: its publisher's paths' root."""
+    """The directory a collected artifact *name* unpacks into: its static root."""
     for point in everything:
         for job in point.jobs:
             if job.publishes == name and job.paths:
-                return job.paths[0].split("/", 1)[0]
+                first = job.paths[0]
+                if not any(ch in first for ch in ("*", "?", "[")):
+                    return first.rstrip("/") or "."
+                return first.split("/", 1)[0]
     return "."
 
 
@@ -916,14 +919,15 @@ def _collect_step(
 
     *condition* is the event condition of the point that added the
     collect to a job of another point, empty on the job's own. A
-    collect added that way never stops the job: the artifact is
-    missing when its publisher was red, and the job's own entries,
-    the verdict among them, still judge the run and say so.
+    collect on an ``always`` job or under a condition never stops the
+    job: the artifact may be missing when every publisher was skipped
+    or died before uploading, and the job's own entries, the verdict
+    among them, still judge the run and say so.
     """
     if not job.collects:
         return ""
     action = ACTIONS[forge]["download"]
-    tolerant = "        continue-on-error: true\n" if condition else ""
+    tolerant = "        continue-on-error: true\n" if (condition or job.always) else ""
     return (
         f"      - uses: {action}\n" + _if_line(condition) + tolerant + "        with:\n"
         f"          pattern: {job.collects}*\n"
@@ -932,10 +936,40 @@ def _collect_step(
     )
 
 
+def _artifact_name(job: Job, *, matrix: str, sharded: bool) -> str:
+    """Unique artifact name for *job* under its *matrix* axes."""
+    if matrix == "legs":
+        suffix = "-${{ matrix.os }}-${{ matrix.python }}"
+        if sharded:
+            suffix += "-${{ matrix.shard }}"
+        return job.publishes + suffix
+    if matrix == "pythons":
+        return job.publishes + "-${{ matrix.python }}"
+    if matrix == "declared":
+        return job.publishes + "-${{ matrix.os }}-${{ matrix.python }}"
+    if matrix:
+        return job.publishes + "-${{ matrix.os }}"
+    return job.publishes
+
+
+def _has_hidden_path(paths: Sequence[str]) -> bool:
+    """Whether any segment of *paths* starts with a dot (hidden file or dir)."""
+    return any(
+        part.startswith(".") and part not in (".", "..")
+        for path in paths
+        for part in path.split("/")
+    )
+
+
 def _publish_step(
-    job: Job, *, forge: str, matrix: bool = False, condition: str = ""
+    job: Job,
+    *,
+    forge: str,
+    matrix: str = "",
+    sharded: bool = False,
+    condition: str = "",
 ) -> str:
-    """The artifact *job* publishes, its paths as declared, the leg's name on a *matrix*.
+    """The artifact *job* publishes, its paths as declared, leg-named on a *matrix*.
 
     *condition* is the event condition of the point that added the
     publish to a job of another point, empty on the job's own.
@@ -943,14 +977,25 @@ def _publish_step(
     if not job.publishes:
         return ""
     action = ACTIONS[forge]["upload"]
-    name = job.publishes + ("-${{ matrix.os }}" if matrix else "")
-    retention = "          retention-days: 1\n" if job.publishes == "dists" else ""
+    name = _artifact_name(job, matrix=matrix, sharded=sharded)
+    effective_if = condition
+    if job.upload_always:
+        effective_if = f"always() && ({condition})" if condition else "always()"
+    hidden = (
+        "          include-hidden-files: true\n" if _has_hidden_path(job.paths) else ""
+    )
+    retention = (
+        f"          retention-days: {job.retention_days}\n"
+        if job.retention_days
+        else ""
+    )
     return (
-        f"      - uses: {action}\n" + _if_line(condition) + "        with:\n"
+        f"      - uses: {action}\n" + _if_line(effective_if) + "        with:\n"
         f"          name: {name}\n"
         "          path: |\n"
         + "".join(f"            {path}\n" for path in job.paths)
         + "          if-no-files-found: ignore\n"
+        + hidden
         + retention
     )
 
@@ -1214,20 +1259,25 @@ def _actions_job(
     lines.append(_driver_step(prog, point, forge=forge))
     lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
     lines.append(_call_env(job, forge=forge))
+    sharded = job.matrix == "legs" and _carries_shards(answers)
     lines.append(
         _call_step(
             prog,
             point,
             job,
-            shard=job.matrix == "legs" and _carries_shards(answers),
+            shard=sharded,
         )
     )
-    lines.append(_publish_step(job, forge=forge, matrix=bool(job.matrix)))
+    lines.append(_publish_step(job, forge=forge, matrix=job.matrix, sharded=sharded))
     for other, joined in joins:
         condition = _condition(point, other)
         lines.append(
             _publish_step(
-                joined, forge=forge, matrix=bool(job.matrix), condition=condition
+                joined,
+                forge=forge,
+                matrix=job.matrix,
+                sharded=sharded,
+                condition=condition,
             )
         )
         if forge == "github" and _seam(answers, other, joined) == "pages":
@@ -1455,8 +1505,12 @@ def _gitlab_job(
     if paths:
         spelled = ", ".join(f'"{path}"' for path in paths)
         lines.append(f"  artifacts:\n    paths: [{spelled}]\n")
-        if joined_paths or job.publishes == "dists":
-            lines.append("    expire_in: 1 day\n")
+        if job.upload_always:
+            lines.append("    when: always\n")
+        retention = job.retention_days or (1 if joined_paths else 0)
+        if retention:
+            unit = "day" if retention == 1 else "days"
+            lines.append(f"    expire_in: {retention} {unit}\n")
     return "".join(lines) + "\n"
 
 

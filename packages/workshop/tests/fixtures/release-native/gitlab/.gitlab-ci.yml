@@ -29,12 +29,12 @@ workflow:
 
 stages: [check, release]
 
-# The check legs: each runs the gate, and its row rides its per-run ref on
-# the state store, in one write with the files its other entries left, for
-# the gate job. The scoped gate measures from the proved tree nearest the
-# checkout's, an earlier push's merge rebuilt from its two commits among
-# them, or from the merge base with the pull request's base branch; each
-# needs history a shallow clone lacks.
+# The check legs: each runs the gate read-only and uploads its timing row
+# and spooled leg files as an ephemeral artifact for the gate job, even
+# when a leg is red. The scoped gate measures from the proved tree nearest
+# the checkout's, an earlier push's merge rebuilt from its two commits
+# among them, or from the merge base with the pull request's base branch;
+# each needs history a shallow clone lacks.
 check:
   stage: check
   image: ghcr.io/astral-sh/uv:python3.13-bookworm
@@ -47,9 +47,12 @@ check:
     - if: '$FORGE_WORKFLOW == "ci.yml"'
     - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
   script:
-    - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
     - source setup.sh gitlab
     - fm ci.run --point=gate --job=check --os="ubuntu-latest" --python="3.13"
+  artifacts:
+    paths: [".workshop/run-legs"]
+    when: always
+    expire_in: 1 day
 
 # The one required context. Branch protection points here, so the matrix
 # can grow or shrink without touching repository settings. Its entries run

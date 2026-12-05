@@ -248,9 +248,9 @@ def test_the_default_brand_emits_fm(tmp_path: Path) -> None:
 
 
 def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
-    # A leg's trace leaves through the verb that runs the leg, pushed
-    # to a channel of its own, so the job is one line calling one verb
-    # on both lanes and no step carries a trace out as an artifact.
+    # A leg's raw profile trace is never uploaded as an artifact; the leg
+    # runs one verb and uploads only its ephemeral run-legs bundle (even
+    # when red, 1-day retention) for the gate job.
     import yaml
 
     from livery.workshop._ci_generate import generate
@@ -267,11 +267,14 @@ def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
         spelled = "fm ci.run --point=gate --job=check"
         gates = [step for step in steps if spelled in step.get("run", "")]
         assert len(gates) == 1, kind
-        assert steps.index(gates[0]) == len(steps) - 1, kind  # and it is the last
         uploads = [
             step for step in steps if "upload-artifact" in str(step.get("uses", ""))
         ]
-        assert uploads == [], kind
+        assert len(uploads) == 1, kind
+        assert uploads[0]["if"] == "always()", kind
+        assert uploads[0]["with"]["path"] == ".workshop/run-legs\n", kind
+        assert uploads[0]["with"]["retention-days"] == 1, kind
+        assert steps.index(gates[0]) == len(steps) - 2, kind
 
 
 def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
@@ -440,28 +443,31 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         not in generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
     )
     assert not [s for s in check["steps"] if "ci.metrics.leg" in s.get("run", "")]
-    # The leg's measured suites ride its per-run ref on the state
-    # store and its trace goes to the traces' own channel: the leg
-    # carries nothing out as an artifact.
-    assert not [s for s in check["steps"] if "artifact" in s.get("uses", "")]
+    # The leg uploads its ephemeral run-legs bundle (even when red,
+    # 1-day retention) so check runs read-only without contents: write.
+    check_artifacts = [s for s in check["steps"] if "artifact" in s.get("uses", "")]
+    assert len(check_artifacts) == 1
+    assert check_artifacts[0]["if"] == "always()"
+    assert check_artifacts[0]["with"]["path"] == ".workshop/run-legs\n"
+    assert check_artifacts[0]["with"]["retention-days"] == 1
     gate = jobs["gate"]
     assert gate["needs"] == ["check", "docs"]
     # The stamp composes a narrowed run with its base tree's record,
     # which needs the merge base a shallow clone lacks.
     assert gate["steps"][0]["with"]["fetch-depth"] == 0
     names = [step.get("name", "") for step in gate["steps"]]
-    # The gate job's artifact steps are the site's alone, on the push:
-    # the built site collected, and handed to the pages deploy.
+    # The gate job collects run-legs always, and collects/uploads site on push.
     carried = [s for s in gate["steps"] if "artifact" in s.get("uses", "")]
-    assert carried and all(s["if"] == "github.event_name == 'push'" for s in carried)
+    assert len(carried) == 3
+    assert carried[0]["with"]["pattern"] == "run-legs*"
+    assert carried[0]["continue-on-error"] is True
+    assert all(s["if"] == "github.event_name == 'push'" for s in carried[1:])
     verdict = gate["steps"][names.index("Verdict")]
     assert verdict["run"] == "fm ci.run --point=gate --job=gate"
     assert verdict["env"] == {"FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
-    # Organisation defaults are read-only; the pushes to the store's
-    # namespace need the grant declared on both writers.
-    assert check["permissions"] == {"contents": "write"}
-    # The gate job also dispatches the wave after its verdict, which
-    # needs the actions grant.
+    # Check runs least-privilege without contents: write; gate holds
+    # contents: write and actions: write.
+    assert "permissions" not in check
     assert gate["permissions"] == {"contents": "write", "actions": "write"}
     docs_runs = [s for s in jobs["docs"]["steps"] if "run" in s]
     assert docs_runs[-1]["run"] == "fm ci.run --point=gate --job=docs"
@@ -942,15 +948,16 @@ def test_the_gitea_lane_meters_its_legs_and_unions_them_in_the_gate_job(
     check = workflow["jobs"]["check"]["steps"]
     run = next(step for step in check if step.get("name") == "Check")
     assert "env" not in run  # the test runner arms the meter, never the shell
-    # No artifact carries coverage or a trace: the leg's measured
-    # suites ride its per-run ref, its trace rides the traces' own
-    # channel, and the gate job reads both from the store.
-    assert not [step for step in check if "artifact" in step.get("uses", "")]
+    # The leg uploads its ephemeral run-legs bundle (1-day retention, always).
+    uploads = [step for step in check if "artifact" in step.get("uses", "")]
+    assert len(uploads) == 1
+    assert uploads[0]["with"]["path"] == ".workshop/run-legs\n"
     gate = workflow["jobs"]["gate"]["steps"]
-    # The one artifact the gate job touches is the built site, on the push.
+    # The gate job collects run-legs always, and site on push.
     carried = [step for step in gate if "artifact" in step.get("uses", "")]
-    assert [(s["if"], s["with"]["pattern"]) for s in carried] == [
-        ("github.event_name == 'push'", "site*")
+    assert [(s.get("if", ""), s["with"]["pattern"]) for s in carried] == [
+        ("", "run-legs*"),
+        ("github.event_name == 'push'", "site*"),
     ]
     # The union is a gate entry, never a YAML line: the shell stays plumbing.
     assert "coverage combine" not in generate(root)[".gitea/workflows/ci.yml"]

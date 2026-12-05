@@ -651,7 +651,7 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
     from livery.workshop._ci_context import LEG_VARIABLE, state_store
     from livery.workshop._ci_tasks import leg_flow
     from livery.workshop._extensions import declaration, register_jobs
-    from livery.workshop._metrics import ROW_FILE, RUNS
+    from livery.workshop._metrics import ROW_FILE, RUN_LEGS
     from livery.workshop._scope import FULL, write_marker
     from workshop_docs_declared import jobs_restored
 
@@ -696,10 +696,10 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
             root, "gate", "check", os_label="ubuntu-latest", python="3.14", spawn=spawn
         )
         assert spawned == ["check", "ci.leg"]
-        # The leg's one write carries its row alone.
-        series = RUNS.series("7", "check-ubuntu-latest-3.14")
-        held = git.read(state_store(root), series.ref).files
-        assert held is not None and set(held) == {ROW_FILE}
+        # The leg's artifact bundle carries its row alone; zero RUNS refs pushed.
+        leg_dir = root / RUN_LEGS / git.slug("check-ubuntu-latest-3.14")
+        assert {p.name for p in leg_dir.glob("*.json")} == {ROW_FILE}
+        assert git.list_refs(state_store(root), git.RUN_PREFIX) == {}
         # The gate job runs no union, and every entry green is a green job.
         spawned.clear()
         _points.run_point(root, "gate", "gate", spawn=spawn)
@@ -1643,7 +1643,7 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
     from livery.workshop import _traces
     from livery.workshop._ci_context import LEG_VARIABLE, state_store
     from livery.workshop._ci_tasks import leg_flow
-    from livery.workshop._metrics import ROW_FILE, RUNS
+    from livery.workshop._metrics import ROW_FILE, RUN_LEGS
     from livery.workshop._scope import FULL, write_marker
 
     root = seeds("pushed", pushed) / "work"
@@ -1677,10 +1677,10 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
     )
     # Every entry ran under a trace of its own.
     assert flags and all(flag.startswith("--profile=") for flag in flags)
-    # The leg's row is on its per-run ref, read from the gate's trace.
-    ref = RUNS.series("7", "check-ubuntu-latest-3.14").ref
-    held = git.read(state_store(root), ref).files
-    assert held is not None and ROW_FILE in held
+    # The leg's row is written to its local leg artifact bundle.
+    leg_dir = root / RUN_LEGS / git.slug("check-ubuntu-latest-3.14")
+    assert (leg_dir / ROW_FILE).is_file()
+    assert git.list_refs(state_store(root), git.RUN_PREFIX) == {}
     # And no trace left the runner.
     assert git.list_refs(state_store(root), _traces.TRACES.prefix) == {}
     assert "pushed" not in capsys.readouterr().out

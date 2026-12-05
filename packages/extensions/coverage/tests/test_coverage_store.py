@@ -222,7 +222,8 @@ def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
     work: Path, tmp_path: Path
 ) -> None:
     from extensions_coverage_workspace import counting_spawns
-    from livery.workshop._metrics import ROW_FILE, RUNS, put_leg
+    from livery.workshop import RUN_LEGS, read_leg_json
+    from livery.workshop._metrics import ROW_FILE, put_leg
 
     why = coverage_record.leave_run(
         work, RUN, leg=LEG, scope="full", packages=(), units={}
@@ -234,34 +235,32 @@ def test_a_legs_timing_row_rides_the_one_write_of_its_per_run_ref(
     with counting_spawns() as spawned:
         _lines, why = put_leg(work, RUN, job="check (a, b)", label=LEG, trace=trace)
     assert why == ""
-    assert spawned["git push"] == 1
-    series = RUNS.series(RUN.run_id, LEG)
-    row, why = series.row(state_store(work), ROW_FILE)
-    assert why == "" and row is not None and row.data["total_ms"] == 12.0
-    lines, why = series.row(state_store(work), coverage_record.RUN_FILE)
-    assert why == "" and lines is not None and lines.data["scope"] == "full"
+    assert spawned["git push"] == 0
+    leg_dir = work / RUN_LEGS / git.slug(LEG)
+    row, why = read_leg_json(leg_dir, ROW_FILE)
+    assert why == "" and row is not None and row["total_ms"] == 12.0
+    lines, why = read_leg_json(leg_dir, coverage_record.RUN_FILE)
+    assert why == "" and lines is not None and lines["scope"] == "full"
 
 
 def test_the_drop_takes_the_legs_measured_lines_with_its_half(
     work: Path, tmp_path: Path
 ) -> None:
-    # The gate job's collect leaves a leg's per-run ref for its last
-    # entry, the drop, which takes it once every leg is green; the
-    # suites the leg measured go with it.
+    # The leg writes both row.json and coverage.json into its local leg
+    # artifact directory; collect reads them without deleting them, and
+    # drop_leg_dir removes the bundle.
     from livery.forge.testing import FakeForge
+    from livery.workshop import RUN_LEGS
     from livery.workshop._metrics import (
         ROW_FILE,
         collect,
-        drop_halves,
+        drop_leg_dir,
         put_leg,
-        run_ref,
     )
 
     fake = FakeForge()
     fake.create_repo("owner", "repo")
     repo = fake.repository("owner", "repo")
-    # The drop asks the forge for the run's jobs; a run the forge does
-    # not list keeps the refs, so the fake has one for this sha.
     fake.push("owner", "repo", "main", sha="b" * 40)
     why = coverage_record.leave_run(
         work, RUN, leg=LEG, scope="verified", packages=(), units={}
@@ -272,15 +271,18 @@ def test_the_drop_takes_the_legs_measured_lines_with_its_half(
     trace.write_text(json.dumps({"traceEvents": [{**task, "ts": 0, "dur": 12000}]}))
     _lines, why = put_leg(work, RUN, job="check (a, b)", label=LEG, trace=trace)
     assert why == ""
-    ref = run_ref(RUN, LEG)
-    held = read_files(state_store(work), ref)
-    assert held is not None
-    assert set(held) == {ROW_FILE, coverage_record.RUN_FILE}
+    leg_dir = work / RUN_LEGS / git.slug(LEG)
+    assert {p.name for p in leg_dir.glob("*.json")} == {
+        ROW_FILE,
+        coverage_record.RUN_FILE,
+    }
     collect(work, repo, RUN, sha="b" * 40)
-    assert read_files(state_store(work), ref) == held
-    lines = drop_halves(work, repo, RUN, sha="b" * 40, job="gate", writers=())
-    assert f"  {ref}: dropped" in lines
-    assert read_files(state_store(work), ref) is None
+    assert {p.name for p in leg_dir.glob("*.json")} == {
+        ROW_FILE,
+        coverage_record.RUN_FILE,
+    }
+    drop_leg_dir(work, git.slug(LEG))
+    assert not leg_dir.exists()
     assert coverage_record.run_legs(work, RUN) == ([], "")
 
 
@@ -435,8 +437,9 @@ def test_an_absent_record_is_no_units_and_an_unreachable_store_names_its_reason(
     _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
     held = coverage_record.recorded(work, leg=LEG)
     assert held.failed and "could not be read" in held.reason and held.units == {}
-    legs, why = coverage_record.run_legs(work, RUN)
-    assert legs == [] and why.endswith("the remote could not be listed")
+    # run_legs reads collected local leg artifacts, so an unreachable
+    # remote does not fail it.
+    assert coverage_record.run_legs(work, RUN) == ([], "")
 
 
 def test_a_shards_label_reads_its_platforms_record(work: Path) -> None:
@@ -578,20 +581,23 @@ def test_a_row_that_is_not_a_unit_is_skipped_named_and_stale(work: Path) -> None
 def test_a_per_run_ref_without_the_file_or_with_a_foreign_one_is_named(
     work: Path,
 ) -> None:
-    from livery.workshop._metrics import ROW_FILE, RUNS
+    from livery.workshop import RUN_LEGS
+    from livery.workshop._metrics import ROW_FILE, write_leg_bundle
 
-    half = RUNS.series(RUN.run_id, LEG)
-    assert (
-        half.put(state_store(work), {ROW_FILE: {"job": "check"}}, message="half") == ""
-    )
+    slug = git.slug(LEG)
+    leg_dir = write_leg_bundle(work, LEG, {ROW_FILE: {"job": "check"}})
     legs, why = coverage_record.run_legs(work, RUN)
     assert why == "" and len(legs) == 1
-    assert legs[0].key == git.slug(LEG) and legs[0].units == {}
-    assert legs[0].why == f"{half.ref} carries no {coverage_record.RUN_FILE}"
-    foreign = {coverage_record.RUN_FILE: json.dumps({"schema": 99})}
-    assert git.put(state_store(work), half.ref, foreign, message="foreign") == ""
+    assert legs[0].key == slug and legs[0].units == {}
+    assert legs[0].why == f"{RUN_LEGS}/{slug} carries no {coverage_record.RUN_FILE}"
+    (leg_dir / coverage_record.RUN_FILE).write_text(
+        json.dumps({"schema": 99}), encoding="utf-8"
+    )
     legs, _why = coverage_record.run_legs(work, RUN)
-    assert legs[0].why.startswith(half.ref) and "this reader speaks" in legs[0].why
+    assert (
+        legs[0].why.startswith(f"{RUN_LEGS}/{slug}/{coverage_record.RUN_FILE}")
+        and "schema 99" in legs[0].why
+    )
 
 
 def test_the_closure_id_refuses_a_directory_head_lacks(work: Path) -> None:
@@ -695,9 +701,8 @@ def test_a_legs_lines_ride_its_per_run_ref_and_go_with_it(work: Path) -> None:
         work, RUN, job="check (a)", label=LEG, trace=work / "none.json"
     )
     assert why == ""
-    ref = _metrics.run_ref(RUN, LEG)
-    held = git.read(state_store(work), ref).files
-    assert held is not None and set(held) == {coverage_record.RUN_FILE}
+    leg_dir = work / _metrics.RUN_LEGS / git.slug(LEG)
+    assert {p.name for p in leg_dir.glob("*.json")} == {coverage_record.RUN_FILE}
     legs, why = coverage_record.run_legs(work, RUN)
     assert why == "" and len(legs) == 1
     leg = legs[0]
@@ -710,10 +715,7 @@ def test_a_legs_lines_ride_its_per_run_ref_and_go_with_it(work: Path) -> None:
     )
     assert leg.units == {"packages/base": unit}
     assert unit.files == ("packages/base/src/base/mod.py",)
-    # Another run's refs are another run's; the lines go with the ref.
-    other = _ci_context.RunContext("gitea", "9", "push", "refs/heads/main", leg=LEG)
-    assert coverage_record.run_legs(work, other) == ([], "")
-    assert git.drop(state_store(work), ref) == ""
+    _metrics.drop_leg_dir(work, git.slug(LEG))
     assert coverage_record.run_legs(work, RUN) == ([], "")
 
 
@@ -1135,15 +1137,11 @@ def test_a_closure_holds_a_package_two_dependants_share_once(tmp_path: Path) -> 
 def test_a_legs_file_without_a_units_table_or_with_a_row_that_is_no_unit_holds_none(
     work: Path,
 ) -> None:
-    from livery.workshop._metrics import RUNS
+    from livery.workshop._metrics import write_leg_bundle
 
-    half = RUNS.series(RUN.run_id, LEG)
     for units in (["packages/base"], {"packages/base": {"unit": "packages/base"}}):
         row = {"leg": LEG, "scope": "full", "units": units}
-        assert (
-            half.put(state_store(work), {coverage_record.RUN_FILE: row}, message="x")
-            == ""
-        )
+        write_leg_bundle(work, LEG, {coverage_record.RUN_FILE: row})
         legs, why = coverage_record.run_legs(work, RUN)
         assert why == ""
         assert [(leg.label, leg.scope, leg.units, leg.why) for leg in legs] == [

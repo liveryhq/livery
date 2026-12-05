@@ -141,6 +141,11 @@ class Job:
         publishes: The artifact the job uploads, ``""`` for none.
         paths: The paths the uploaded artifact carries, as the forge
             globs them; ``()`` for a job that publishes none.
+        upload_always: Whether the artifact upload runs even when a
+            previous step failed (``if: always()`` / ``when: always``),
+            so red legs still hand diagnostic rows to downstream jobs.
+        retention_days: Days the forge retains the uploaded artifact
+            before automatic expiry; ``0`` uses the forge default.
         collects: The artifact the job downloads first, ``""`` for none.
         environment: The named deployment environment the job runs in,
             ``""`` for none.
@@ -183,6 +188,8 @@ class Job:
     deploy: Callable[[Path], str] | None = None
     publishes: str = ""
     paths: tuple[str, ...] = ()
+    upload_always: bool = False
+    retention_days: int = 0
     collects: str = ""
     environment: str = ""
     isolated: str = ""
@@ -257,16 +264,19 @@ DECLARED: tuple[Point, ...] = (
                 "check",
                 matrix="legs",
                 fetch="full",
-                writes=True,
+                publishes="run-legs",
+                paths=(".workshop/run-legs",),
+                upload_always=True,
+                retention_days=1,
                 note=(
-                    "The check legs: each runs the gate, and its row rides"
-                    " its per-run ref on the state store, in one write with"
-                    " the files its other entries left, for the gate job."
-                    " The scoped gate measures from"
-                    " the proved tree nearest the checkout's, an earlier"
-                    " push's merge rebuilt from its two commits among them,"
-                    " or from the merge base with the pull request's base"
-                    " branch; each needs history a shallow clone lacks."
+                    "The check legs: each runs the gate read-only and uploads"
+                    " its timing row and spooled leg files as an ephemeral"
+                    " artifact for the gate job, even when a leg is red. The"
+                    " scoped gate measures from the proved tree nearest the"
+                    " checkout's, an earlier push's merge rebuilt from its two"
+                    " commits among them, or from the merge base with the pull"
+                    " request's base branch; each needs history a shallow clone"
+                    " lacks."
                 ),
             ),
             Job(
@@ -276,6 +286,7 @@ DECLARED: tuple[Point, ...] = (
                 fetch="full",
                 token="job",
                 writes=True,
+                collects="run-legs",
                 dispatches=True,
                 step="Verdict",
                 note=(
@@ -399,6 +410,7 @@ DECLARED: tuple[Point, ...] = (
                     "packages/*/*/dist/*",
                     "packages/.release-dists.json",
                 ),
+                retention_days=1,
                 step="Build release distributions",
                 note=(
                     "Build the release's distributions in an unprivileged job"

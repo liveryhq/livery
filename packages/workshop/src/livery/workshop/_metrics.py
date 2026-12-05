@@ -38,6 +38,7 @@ import json
 import math
 import os
 import re
+import shutil
 import statistics
 from collections import defaultdict
 from collections.abc import Mapping
@@ -82,10 +83,14 @@ RUNS: git.Keyed = git.Keyed(
 #: The leg's own file on its per-run ref: the task half of its row.
 ROW_FILE = "row.json"
 
-#: Where a check leg's entries leave the files its one write puts on
-#: its per-run ref beside the row, one JSON object per file, each put
+#: Where a check leg's entries leave the files its one write puts in
+#: its leg bundle beside the row, one JSON object per file, each put
 #: under its own name.
 LEG_SPOOL = ".workshop/leg"
+
+#: Directory holding one subdirectory per check leg (``<slug(label)>/``)
+#: for ephemeral ``check -> gate`` workflow artifact transport.
+RUN_LEGS = ".workshop/run-legs"
 
 #: Where the gate job's entries leave the sections the run's file
 #: carries beside the timings, one file per section, named after it:
@@ -103,6 +108,100 @@ GATE_STEPS = re.compile(r"^check/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
 #: The test phase's steps, the ones the shards split, start with this.
 #: Every other gate step is unsplit: it runs whole on the first shard.
 TEST_PHASE = "check/test."
+
+
+def write_leg_bundle(
+    root: Path, label: str, files: Mapping[str, Mapping[str, Any]]
+) -> Path:
+    """Write *label*'s leg files into ``.workshop/run-legs/<slug>/``.
+
+    Replaces any prior files for *label* so reruns never mix stale
+    artifacts. Stamps ``when`` and ``schema`` on each JSON object when
+    absent so readers see the same metadata the store series stamped.
+    """
+    slug = git.slug(label)
+    leg_dir = root / RUN_LEGS / slug
+    if leg_dir.exists():
+        shutil.rmtree(leg_dir)
+    leg_dir.mkdir(parents=True, exist_ok=True)
+    stamped_at = datetime.now(UTC).isoformat()
+    for filename, payload in sorted(files.items()):
+        body = dict(payload)
+        body.setdefault("schema", SCHEMA)
+        body.setdefault("when", stamped_at)
+        (leg_dir / filename).write_text(
+            json.dumps(body, sort_keys=True), encoding="utf-8"
+        )
+    return leg_dir
+
+
+def run_leg_dirs(root: Path) -> list[tuple[str, Path]]:
+    """Every collected leg directory under ``.workshop/run-legs/``, sorted by slug."""
+    base = root / RUN_LEGS
+    if not base.is_dir():
+        return []
+    return sorted((entry.name, entry) for entry in base.iterdir() if entry.is_dir())
+
+
+def read_leg_json(
+    leg_dir: Path,
+    filename: str,
+    *,
+    expected_schema: int | None = SCHEMA,
+) -> tuple[dict[str, Any] | None, str]:
+    """Read *filename* from *leg_dir* as a JSON object; ``(None, '')`` if absent.
+
+    Returns a non-empty error string naming the leg and file if the file
+    exists but cannot be read, does not parse as JSON, is not a JSON
+    object, or carries a schema other than *expected_schema*.
+    """
+    path = leg_dir / filename
+    if not path.is_file():
+        return None, ""
+    rel = f"{RUN_LEGS}/{leg_dir.name}/{filename}"
+    try:
+        loaded = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as error:
+        return None, f"{rel} does not parse ({error})"
+    if not isinstance(loaded, dict):
+        return None, f"{rel} is not a JSON object"
+    if expected_schema is not None and loaded.get("schema") != expected_schema:
+        return (
+            None,
+            f"{rel}: schema {loaded.get('schema')!r}, expected {expected_schema}",
+        )
+    return loaded, ""
+
+
+def read_all_leg_files(
+    leg_dir: Path,
+) -> tuple[dict[str, dict[str, Any]], tuple[str, ...], str]:
+    """Read every ``*.json`` file in *leg_dir*; returns ``(rows, skipped, error)``.
+
+    Any non-JSON file is reported in *skipped*; any malformed ``*.json``
+    file returns an error string naming the leg and file.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    skipped: list[str] = []
+    for entry in sorted(leg_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        if entry.suffix != ".json":
+            skipped.append(entry.name)
+            continue
+        loaded, why = read_leg_json(leg_dir, entry.name)
+        if why:
+            return {}, tuple(skipped), why
+        if loaded is not None:
+            rows[entry.name] = loaded
+    return rows, tuple(skipped), ""
+
+
+def drop_leg_dir(root: Path, slug: str) -> None:
+    """Remove one collected leg directory under ``.workshop/run-legs/``."""
+    target = root / RUN_LEGS / slug
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
 
 
 def run_ref(run: RunContext, leg: str) -> str:
@@ -485,12 +584,14 @@ def put_leg(
     files.update(spooled)
     if not files:
         return lines, ""
-    why = RUNS.series(run.run_id, label).put(
-        state_store(root), files, message=f"metrics: {job} of run {run.run_id}"
+    from livery.workshop._ci_context import run_context
+
+    if run_context() is None:
+        return lines, f"only a CI run writes {RUN_LEGS}/{git.slug(label)}"
+    leg_dir = write_leg_bundle(root, label, files)
+    lines.append(
+        f"  {label}: {', '.join(sorted(files))} written to {RUN_LEGS}/{leg_dir.name}"
     )
-    if why:
-        return lines, why
-    lines.append(f"  {label}: {', '.join(sorted(files))} on run {run.run_id}'s ref")
     return lines, ""
 
 
@@ -670,23 +771,17 @@ def collect(
     and a refused write is a line.
     """
     lines: list[str] = []
-    keys = RUNS.listed(state_store(root), run.run_id)
-    if keys is None:
-        return [
-            f"  {RUNS.prefix}{run.run_id}/*: the remote could not be listed;"
-            " nothing collected"
-        ]
+    leg_dirs = run_leg_dirs(root)
     halves: dict[str, dict[str, Any]] = {}
-    for key in keys:
-        series = RUNS.series(*key)
-        found, why = series.row(state_store(root), ROW_FILE)
+    for slug, leg_dir in leg_dirs:
+        found, why = read_leg_json(leg_dir, ROW_FILE)
         if why:
-            lines.append(f"  {series.ref}: {why}; skipped")
+            lines.append(f"  {why}; skipped")
             continue
         if found is None:
-            lines.append(f"  {series.ref}: empty; skipped")
+            lines.append(f"  {RUN_LEGS}/{slug}: no {ROW_FILE}; skipped")
             continue
-        halves[str(found.data.get("job", key[-1]))] = found.data
+        halves[str(found.get("job", slug))] = found
     head = run.head_sha or sha
     forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
     resolved_verdict = _run_verdict(jobs, verdict)
@@ -807,10 +902,14 @@ def drop_halves(
     janitor's six-hour sweep is the net under every kept ref.
     """
     lines: list[str] = []
-    keys = RUNS.listed(state_store(root), run.run_id)
-    if keys is None:
-        return [f"  {RUNS.prefix}{run.run_id}/*: the remote could not be listed; kept"]
-    if not keys:
+    store = state_store(root)
+    from livery.workshop._shard import PLANS
+
+    plan_keys = PLANS.listed(store)
+    refs_to_drop: list[str] = []
+    if plan_keys and (git.slug(run.run_id),) in plan_keys:
+        refs_to_drop.append(PLANS.series(run.run_id).ref)
+    if not refs_to_drop:
         return [f"  run {run.run_id}: no per-run ref to drop"]
     forge_run, jobs, looked = _forge_jobs(repo, run, sha=sha)
     lines.extend(looked)
@@ -834,13 +933,6 @@ def drop_halves(
             "  the per-run refs stay: " + ", ".join(dict.fromkeys([*red, *waiting]))
         )
         return lines
-    store = state_store(root)
-    refs_to_drop = [RUNS.series(*key).ref for key in sorted(keys)]
-    from livery.workshop._shard import PLANS
-
-    plan_keys = PLANS.listed(store)
-    if plan_keys and (git.slug(run.run_id),) in plan_keys:
-        refs_to_drop.append(PLANS.series(run.run_id).ref)
     dropped = git.drop_many(store, refs_to_drop)
     for ref in refs_to_drop:
         gone = dropped.get(ref, "")

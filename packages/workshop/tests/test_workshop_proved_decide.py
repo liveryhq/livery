@@ -449,12 +449,27 @@ def test_ci_main_push_copies_branch_rows_and_item_blobs_and_skips_gate(
         attempt="1",
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     _quality.check()
     out = capsys.readouterr().out
     assert executed == []
-    assert "copied 7 unit(s) from branch record onto proved/main/" in out
+    assert "spooled 7 unit(s) from branch record for proved/main/" in out
     assert "skipping the gate" in out
     assert _scope.leg_scope(clone).scope == _scope.VERIFIED
+
+    # Bundle the leg artifact and run gate's fold_run to flush the spooled rows to main.
+    from livery.workshop import _fold, _metrics
+
+    _lines, why = _metrics.put_leg(
+        clone,
+        main_run,
+        job="check (ubuntu-latest, 3.14)",
+        label=leg_label,
+        trace=clone / "none.json",
+    )
+    assert why == ""
+    monkeypatch.setattr("livery.workshop._fold.state_store", lambda root: store)
+    _fold.fold_run(clone, main_run, folders={})
 
     # Verify proved/main/<leg> now has the copied unit rows AND item read-set blob.
     main_rows, why = _proved.read_unit_rows(

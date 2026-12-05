@@ -1127,24 +1127,21 @@ def test_rerun_shard_aligns_scope_with_passing_sibling_on_attempt_two(
     sib_leg = "check-macos-latest-3.14-1of2"
     own_leg = "check-macos-latest-3.14-2of2"
     # Passing sibling 1of2 from attempt 1 ran affected packages/a.
-    assert (
-        _metrics.RUNS.series(run_id, sib_leg).put(
-            store,
-            {
-                _metrics.ROW_FILE: {
-                    "job": "check (macos-latest, 3.14, 1of2)",
-                    "scope": {
-                        "scope": _scope.AFFECTED,
-                        "packages": ["packages/a"],
-                        "leg": sib_leg,
-                        "branch": "feat/proving",
-                    },
-                    "shard": {"shard": "1of2"},
-                }
-            },
-            message="seed passing sibling",
-        )
-        == ""
+    _metrics.write_leg_bundle(
+        clone,
+        sib_leg,
+        {
+            _metrics.ROW_FILE: {
+                "job": "check (macos-latest, 3.14, 1of2)",
+                "scope": {
+                    "scope": _scope.AFFECTED,
+                    "packages": ["packages/a"],
+                    "leg": sib_leg,
+                    "branch": "feat/proving",
+                },
+                "shard": {"shard": "1of2"},
+            }
+        },
     )
 
     attempt1 = RunContext(

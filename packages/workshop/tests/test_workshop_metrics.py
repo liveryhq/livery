@@ -201,16 +201,13 @@ def test_a_leg_whose_files_cannot_be_put_is_red(
     with pytest.raises(_FAILURES, match=r"row\.json is the leg's own row"):
         leg_flow(work, job=JOB, trace=trace)
     (spool / _metrics.ROW_FILE).unlink()
-    # A write the store refuses is red, naming the store's reason.
+    # Outside CI, put_leg refuses to write leg artifacts.
     _metrics.leave_leg_file(work, "coverage.json", {"scope": "full"})
-    origin = _git(work, "remote", "get-url", "origin").strip()
-    _git(work, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-    with pytest.raises(
-        _FAILURES, match=r"the leg's row could not be put on its per-run ref \("
-    ):
-        leg_flow(work, job=JOB, trace=trace)
-    _git(work, "remote", "set-url", "origin", origin)
-    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
+    for env_name in ("GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
+        monkeypatch.delenv(env_name, raising=False)
+    _lines, why = _metrics.put_leg(work, RUN, job=JOB, label="check-a", trace=trace)
+    assert "only a CI run writes" in why
+    assert _metrics.run_leg_dirs(work) == []
 
 
 def test_the_leg_row_reads_tasks_waits_and_packages(tmp_path: Path) -> None:
@@ -448,10 +445,10 @@ def test_the_shard_record_rides_the_row_and_one_shard_of_one_carries_none(
 
     trace = _trace(tmp_path / "t.json", tasks={"check": 100.0})
     assert _metrics.put_leg(work, RUN, job=JOB, label="check-a", trace=trace)[1] == ""
-    row, why = _metrics.RUNS.series(RUN.run_id, "check-a").row(
-        state_store(work), _metrics.ROW_FILE
+    row, why = _metrics.read_leg_json(
+        work / _metrics.RUN_LEGS / git.slug("check-a"), _metrics.ROW_FILE
     )
-    assert why == "" and row is not None and "shard" not in row.data
+    assert why == "" and row is not None and "shard" not in row
     before = datetime(2026, 10, 17, 9, 30, tzinfo=UTC)
     _shard.leave_shard(
         work,
@@ -464,11 +461,11 @@ def test_the_shard_record_rides_the_row_and_one_shard_of_one_carries_none(
     )
     label = "check-a-2of4"
     assert _metrics.put_leg(work, RUN, job=JOB, label=label, trace=trace)[1] == ""
-    row, why = _metrics.RUNS.series(RUN.run_id, label).row(
-        state_store(work), _metrics.ROW_FILE
+    row, why = _metrics.read_leg_json(
+        work / _metrics.RUN_LEGS / git.slug(label), _metrics.ROW_FILE
     )
     assert why == "" and row is not None
-    assert row.data["shard"] == {
+    assert row["shard"] == {
         "shard": "2of4",
         "digest": "ab" * 32,
         "items": ["b.py", "a.py"],
@@ -501,24 +498,18 @@ def test_collect_skips_a_row_of_another_schema_and_names_it(work: Path) -> None:
     fake = FakeForge()
     fake.create_repo("owner", "repo")
     repo = fake.repository("owner", "repo")
-    ref = _metrics.run_ref(RUN, "check-a")
-    assert (
-        git.put(
-            state_store(work),
-            ref,
-            {_metrics.ROW_FILE: json.dumps({"schema": 99, "job": JOB})},
-            message="m",
-        )
-        == ""
+    leg_dir = work / _metrics.RUN_LEGS / "check-a"
+    leg_dir.mkdir(parents=True)
+    (leg_dir / _metrics.ROW_FILE).write_text(
+        json.dumps({"schema": 99, "job": JOB}), encoding="utf-8"
     )
     lines = _metrics.collect(work, repo, RUN, sha="a" * 40)
     assert (
-        f"  {ref}: {_metrics.ROW_FILE}: schema 99, this reader speaks"
-        f" {_metrics.SCHEMA}; skipped"
+        f"  {_metrics.RUN_LEGS}/check-a/{_metrics.ROW_FILE}: schema 99,"
+        f" expected {_metrics.SCHEMA}; skipped"
     ) in lines
     assert lines[-1] == f"  run {RUN.run_id}: no leg left a row; nothing collected"
-    # The skipped half is kept: nothing landed, so nothing is dropped.
-    assert read_files(state_store(work), ref) is not None
+    assert (leg_dir / _metrics.ROW_FILE).is_file()
 
 
 def test_collect_names_a_job_the_forge_does_not_know(
@@ -537,9 +528,9 @@ def test_collect_names_a_job_the_forge_does_not_know(
     entry = json.loads(rows[_metrics.run_file(RUN.run_id)])
     assert entry["jobs"][JOB]["tasks"] == {"check": 100.0}
     assert "wall_ms" not in entry["jobs"][JOB]
-    # The half stays for the drop, the job's last entry: a collect
-    # never takes what a re-run or a sibling's collect still reads.
-    assert git.list_refs(state_store(work), git.RUN_PREFIX) != {}
+    # The collected leg artifact directory stays on disk after collect.
+    assert _metrics.run_leg_dirs(work) != []
+    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
 
 
 def test_the_drop_keeps_the_halves_while_a_completed_job_is_red(
@@ -599,21 +590,29 @@ def test_the_drop_keeps_the_halves_while_a_completed_job_is_red(
     class _Repo:
         checks = _Checks()
 
+    from livery.workshop._shard import PLANS
+
     trace = _trace(tmp_path / "t.json", tasks={"check": 100.0})
     assert (
         _metrics.put_leg(work, run, job="check (a)", label="check-a", trace=trace)[1]
         == ""
     )
-    ref = _metrics.run_ref(run, "check-a")
+    plan_ref = PLANS.series(run.run_id).ref
+    assert (
+        PLANS.series(run.run_id).put(
+            state_store(work), {"plan.json": {"count": 1}}, message="plan"
+        )
+        == ""
+    )
     repo = cast(Repository, cast(Any, _Repo()))
     lines = _metrics.collect(work, repo, run, sha=sha)
     assert f"  {_metrics.SERIES.ref}: run 78 recorded, 5 job(s)" in lines
-    assert read_files(state_store(work), ref) is not None
+    assert read_files(state_store(work), plan_ref) is not None
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="gate", writers=("check",)
     )
     assert lines == ["  the per-run refs stay: docs: failure"]
-    assert read_files(state_store(work), ref) is not None
+    assert read_files(state_store(work), plan_ref) is not None
 
 
 def test_the_drop_waits_for_a_sibling_writer_and_takes_the_halves_when_last(
@@ -658,26 +657,34 @@ def test_the_drop_waits_for_a_sibling_writer_and_takes_the_halves_when_last(
     class _Repo:
         checks = _Checks()
 
+    from livery.workshop._shard import PLANS
+
     repo = cast(Repository, cast(Any, _Repo()))
     for label in ("nightly-3.13", "nightly-3.14"):
         trace = _trace(tmp_path / f"{label}.json", tasks={"check": 100.0})
         job = f"nightly ({label.split('-')[1]})"
         assert _metrics.put_leg(work, run, job=job, label=label, trace=trace)[1] == ""
+    plan_ref = PLANS.series(run.run_id).ref
+    assert (
+        PLANS.series(run.run_id).put(
+            state_store(work), {"plan.json": {"count": 1}}, message="plan"
+        )
+        == ""
+    )
     # The first job to finish: its sibling still runs, so nothing goes.
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="nightly (3.13)", writers=("nightly",)
     )
     assert lines == ["  the per-run refs stay: nightly (3.14): running"]
-    refs = git.list_refs(state_store(work), git.RUN_PREFIX)
-    assert refs is not None and len(refs) == 2
+    assert read_files(state_store(work), plan_ref) is not None
     # The last: its sibling is green and the queued deploy writes no
-    # half, so both refs go.
+    # half, so the plan ref goes.
     state["done"] = True
     lines = _metrics.drop_halves(
         work, repo, run, sha=sha, job="nightly (3.14)", writers=("nightly",)
     )
-    assert [line.split(": ")[-1] for line in lines] == ["dropped", "dropped"]
-    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
+    assert lines == [f"  {plan_ref}: dropped"]
+    assert read_files(state_store(work), plan_ref) is None
 
 
 def test_a_gate_re_run_after_a_red_first_attempt_still_finds_the_legs_parts(
@@ -692,14 +699,16 @@ def test_a_gate_re_run_after_a_red_first_attempt_still_finds_the_legs_parts(
     trace = _trace(tmp_path / "t.json", tasks={"check": 100.0})
     _metrics.leave_leg_file(work, "coverage.json", {"scope": "full", "units": {}})
     assert _metrics.put_leg(work, RUN, job=JOB, label="check-a", trace=trace)[1] == ""
-    ref = _metrics.run_ref(RUN, "check-a")
+    leg_dir = work / _metrics.RUN_LEGS / git.slug("check-a")
     first = _metrics.collect(work, repo, RUN, sha="b" * 40)
     assert f"  {_metrics.SERIES.ref}: run {RUN.run_id} recorded, 1 job(s)" in first
-    kept = read_files(state_store(work), ref)
-    assert kept is not None and set(kept) == {_metrics.ROW_FILE, "coverage.json"}
+    kept = {p.name: p.read_text("utf-8") for p in sorted(leg_dir.glob("*.json"))}
+    assert set(kept) == {_metrics.ROW_FILE, "coverage.json"}
     second = _metrics.collect(work, repo, RUN, sha="b" * 40)
     assert f"  {_metrics.SERIES.ref}: run {RUN.run_id} recorded, 1 job(s)" in second
-    assert read_files(state_store(work), ref) == kept
+    assert {
+        p.name: p.read_text("utf-8") for p in sorted(leg_dir.glob("*.json"))
+    } == kept
 
 
 def test_collect_joins_the_forge_times_and_keeps_the_halves_for_the_drop(
@@ -730,10 +739,19 @@ def test_collect_joins_the_forge_times_and_keeps_the_halves_for_the_drop(
         tasks={"check": 4100.0},
         steps=[{"name": "test.pytest", "tid": 1, "ts": 1500.0, "dur": 2_000_000}],
     )
+    from livery.workshop._shard import PLANS
+
     assert _metrics.put_leg(work, run, job="gate", label="gate", trace=trace)[1] == ""
+    plan_ref = PLANS.series(run.run_id).ref
+    assert (
+        PLANS.series(run.run_id).put(
+            state_store(work), {"plan.json": {"count": 1}}, message="plan"
+        )
+        == ""
+    )
     lines = _metrics.collect(work, repo, run, sha=sha)
     assert f"  {_metrics.SERIES.ref}: run {run.run_id} recorded, 1 job(s)" in lines
-    assert git.read(state_store(work), _metrics.run_ref(run, "gate")).files is not None
+    assert (work / _metrics.RUN_LEGS / "gate" / _metrics.ROW_FILE).is_file()
     rows = git.read(state_store(work), _metrics.SERIES.ref).files
     assert rows is not None
     entry = json.loads(rows[_metrics.run_file(run.run_id)])
@@ -749,10 +767,10 @@ def test_collect_joins_the_forge_times_and_keeps_the_halves_for_the_drop(
     # among them.
     assert job["task_steps"] == {"check/test.pytest": 2000.0}
     assert entry["created_at"] == "2026-09-09T00:49:13Z"
-    # The drop, with nothing waiting and nothing red, takes the half.
+    # The drop, with nothing waiting and nothing red, takes the plan ref.
     lines = _metrics.drop_halves(work, repo, run, sha=sha, job="gate", writers=())
-    assert f"  {_metrics.run_ref(run, 'gate')}: dropped" in lines
-    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
+    assert f"  {plan_ref}: dropped" in lines
+    assert read_files(state_store(work), plan_ref) is None
 
 
 def test_collect_records_every_job_and_the_runs_wall(
@@ -1421,16 +1439,28 @@ def test_the_record_puts_the_jobs_half_from_its_box_collects_and_drops_when_last
                 }
             )
         )
+    from livery.workshop._shard import PLANS
+
+    plan_ref = PLANS.series(RUN.run_id).ref
+    assert (
+        PLANS.series(RUN.run_id).put(
+            state_store(work), {"plan.json": {"count": 1}}, message="plan"
+        )
+        == ""
+    )
     monkeypatch.setenv("WORKSHOP_LEG", "nightly-3.14")
     monkeypatch.setenv("FM_PROFILE_DIR", str(box))
     _ci_tasks.record_flow(work, repo, point="nightly", job="nightly (3.14)")
     out = capsys.readouterr().out
-    assert f"  nightly-3.14: {_metrics.ROW_FILE} on run {RUN.run_id}'s ref" in out
+    assert (
+        f"  nightly-3.14: {_metrics.ROW_FILE} written to"
+        f" {_metrics.RUN_LEGS}/{git.slug('nightly-3.14')}" in out
+    )
     assert f"  {_metrics.SERIES.ref}: run {RUN.run_id} recorded, 2 job(s)" in out
     # The forge still lists this job as running when its last entry
     # runs; it is left out of the question, and the sibling is green.
-    assert [line for line in out.splitlines() if "dropped" in line]
-    assert git.list_refs(state_store(work), git.RUN_PREFIX) == {}
+    assert f"  {plan_ref}: dropped" in out
+    assert read_files(state_store(work), plan_ref) is None
     rows = git.read(state_store(work), _metrics.SERIES.ref).files
     assert rows is not None
     entry = json.loads(rows[_metrics.run_file(RUN.run_id)])
@@ -1460,10 +1490,19 @@ def test_the_collect_and_the_drop_fail_open_when_the_forge_refuses_the_question(
     class _Repo:
         checks = _Checks()
 
+    from livery.workshop._shard import PLANS
+
     repo = cast(Repository, cast(Any, _Repo()))
     trace = _trace(tmp_path / "t.json", tasks={"nanobind.wheels": 16000.0})
     assert (
         _metrics.put_leg(work, RUN, job="wheels", label="wheels", trace=trace)[1] == ""
+    )
+    plan_ref = PLANS.series(RUN.run_id).ref
+    assert (
+        PLANS.series(RUN.run_id).put(
+            state_store(work), {"plan.json": {"count": 1}}, message="plan"
+        )
+        == ""
     )
     lines = _metrics.collect(work, repo, RUN, sha="b" * 40)
     assert any(
@@ -1480,9 +1519,7 @@ def test_the_collect_and_the_drop_fail_open_when_the_forge_refuses_the_question(
     assert (
         lines[-1] == f"  run {RUN.run_id}: the forge's jobs are unknown; the refs stay"
     )
-    assert (
-        git.read(state_store(work), _metrics.run_ref(RUN, "wheels")).files is not None
-    )
+    assert read_files(state_store(work), plan_ref) is not None
 
 
 # --- a platform's shards in the rendering ------------------------------------

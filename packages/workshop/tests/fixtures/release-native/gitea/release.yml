@@ -52,6 +52,7 @@ jobs:
             packages/*/*/dist/*
             packages/.release-dists.json
           if-no-files-found: ignore
+          include-hidden-files: true
           retention-days: 1
   # Every platform's wheels, built before the wave: the matrix feeds the
   # publish job through artifacts, so one release ships the complete set.

@@ -230,6 +230,20 @@ def test_flaky_test_fails_one_in_two_and_is_caught_in_its_pr(
     assert "flaky: tests/test_flaky_half.py passed 3/5 repeats, failed 2/5" in out
     assert failures == ["tests/test_flaky_half.py (flaky: 3/5 green)"]
 
+    # Bundle the leg artifact and run gate's fold_run to flush spooled proved rows.
+    from livery.workshop import _fold, _metrics
+
+    monkeypatch.setattr("livery.workshop._fold.state_store", lambda root: store)
+    _lines, put_why = _metrics.put_leg(
+        repo,
+        pr_run,
+        job="check (ubuntu-latest, 3.14)",
+        label=pr_run.leg,
+        trace=repo / "none.json",
+    )
+    assert put_why == ""
+    _fold.fold_run(repo, pr_run, folders={})
+
     # The proved store now flags the item flaky and refuses to skip it.
     sel, why = shadow_select_items(
         repo, [item], step="test.pytest", run=pr_run, store=store

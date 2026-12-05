@@ -60,6 +60,7 @@ jobs:
             packages/*/*/dist/*
             packages/.release-dists.json
           if-no-files-found: ignore
+          include-hidden-files: true
           retention-days: 1
   # The wave: verify prebuilt distributions in isolation, publish the ref,
   # and cut the receipt tags after the index confirms each member. The
