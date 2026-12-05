@@ -952,12 +952,17 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
         '${GITHUB_REF_NAME:-main}" >&2; exit 1)'
     )
     # Non-ancestor feature branch commit must be refused.
+    import os
+    import shutil
+
+    bash = shutil.which("bash")
+    assert bash is not None
     _git(work, "checkout", "--detach", evil_sha)
     bad = subprocess.run(
-        ["bash", "-c", cmd],
+        [bash, "-c", cmd],
         cwd=work,
         env={
-            "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+            **os.environ,
             "GITHUB_REF_NAME": "main",
             "TARGET_REF": evil_sha,
         },
@@ -970,10 +975,10 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     # Ancestor commit on main must pass.
     _git(work, "checkout", "--detach", main_v1)
     good = subprocess.run(
-        ["bash", "-c", cmd],
+        [bash, "-c", cmd],
         cwd=work,
         env={
-            "PATH": "/usr/bin:/bin:/opt/homebrew/bin",
+            **os.environ,
             "GITHUB_REF_NAME": "main",
             "TARGET_REF": main_v1,
         },
