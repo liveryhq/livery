@@ -556,6 +556,20 @@ def test_observer_and_runner_internals_cover_edge_cases(
     probe = ns["_probe"]
     assert callable(probe) and probe() is True
 
+    # Exercise _is_importlib_path_cache() returning True from a synthetic frame.
+    imp_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+    exec(
+        compile(
+            "def _inner():\n    return check()\n"
+            "def _fill_cache():\n    return _inner()\n",
+            "<frozen importlib._bootstrap_external>",
+            "exec",
+        ),
+        imp_ns,
+    )
+    imp_probe = imp_ns["_fill_cache"]
+    assert callable(imp_probe) and imp_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)
@@ -620,13 +634,18 @@ def test_observer_and_runner_internals_cover_edge_cases(
     obs.audit("open", (str(repo / "pyproject.toml"), "r", 0))
     assert "00" not in obs.files
     assert "pyproject.toml" in obs.files
-    # listdir: None (cwd), empty, non-path, dedupe, outside repo, inside repo.
+    # listdir: None (cwd), empty, non-path, importlib skip, dedupe, outside, inside.
     obs.audit("os.listdir", (None,))
     obs.audit("os.listdir", ("",))
     obs.audit("os.scandir", (123,))
+    with monkeypatch.context() as mp:
+        mp.setattr(_observer, "_is_importlib_path_cache", lambda: True)
+        obs.audit("os.listdir", (str(repo / "src"),))
+    assert "src" not in obs.dirs
     obs.audit("os.listdir", (str(tmp_path),))
     obs.audit("os.listdir", (str(repo / "src"),))
     obs.audit("os.listdir", (str(repo / "src"),))
+    assert "src" in obs.dirs
     # write_alive suppresses OSError when out_dir is missing.
     _observer._ProcessObserver(repo, tmp_path / "no_such_obs_dir").write_alive()
     # popen: executable str, list argv, quoted str argv, unquoted str argv, empty,
@@ -1149,3 +1168,50 @@ def test_run_items_leaves_unrecorded_item_ran_key_empty(
     )
     assert [o.verdict for o in outcomes] == ["green"]
     assert read_ran_items(repo).ran == {"tests/test_unrec.py": ""}
+
+
+def test_observer_ignores_importlib_filefinder_path_probes_but_keeps_explicit_listdir(
+    tmp_path: Path,
+) -> None:
+    """FileFinder._fill_cache probes on unrelated sys.path dirs stay out of dirs."""
+    repo = tmp_path / "repo"
+    (repo / "packages" / "alpha" / "src").mkdir(parents=True)
+    (repo / "packages" / "beta" / "src").mkdir(parents=True)
+    (repo / "packages" / "gamma" / "src").mkdir(parents=True)
+    (repo / "packages" / "alpha" / "src" / "alpha_probe_mod.py").write_text(
+        "VALUE = 42\n", encoding="utf-8"
+    )
+    (repo / "packages" / "beta" / "src" / "beta_unused.py").write_text(
+        "X = 1\n", encoding="utf-8"
+    )
+    (repo / "packages" / "gamma" / "src" / "gamma_data.txt").write_text(
+        "ok\n", encoding="utf-8"
+    )
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_probe.py").write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "def test_import_and_explicit_listdir():\n"
+        "    root = Path.cwd()\n"
+        "    for pkg in ('beta', 'gamma', 'alpha'):\n"
+        "        sys.path.insert(0, str(root / 'packages' / pkg / 'src'))\n"
+        "    import alpha_probe_mod\n"
+        "    assert alpha_probe_mod.VALUE == 42\n"
+        "    # Explicit os.listdir on gamma must still be recorded even after\n"
+        "    # FileFinder probed gamma during the import above.\n"
+        "    gamma = root / 'packages' / 'gamma' / 'src'\n"
+        "    assert 'gamma_data.txt' in os.listdir(gamma)\n",
+        encoding="utf-8",
+    )
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_probe.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert len(outcomes) == 1 and outcomes[0].verdict == "green"
+    rs = outcomes[0].read_set
+    assert rs is not None and not rs.unrecorded
+    assert "packages/alpha/src/alpha_probe_mod.py" in rs.files
+    assert "packages/beta/src" not in rs.dirs
+    assert "packages/gamma/src" in rs.dirs
