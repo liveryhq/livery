@@ -138,6 +138,18 @@ def test_observer_and_runner_internals_cover_edge_cases(
     imp_probe = imp_ns["_fill_cache"]
     assert callable(imp_probe) and imp_probe() is True
 
+    meta_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+    exec(
+        compile(
+            "def _inner():\n    return check()\ndef children():\n    return _inner()\n",
+            "/usr/lib/python3.14/importlib/metadata/__init__.py",
+            "exec",
+        ),
+        meta_ns,
+    )
+    meta_probe = meta_ns["children"]
+    assert callable(meta_probe) and meta_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)
