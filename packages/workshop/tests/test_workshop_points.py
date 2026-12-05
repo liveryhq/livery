@@ -767,10 +767,16 @@ def test_the_builtin_jobs_of_each_point(tmp_path: Path) -> None:
             last=True,
         ),
     )
-    # The release's job is declared; a point's own name is a job of it
-    # too, green and empty until the contract attaches a task. A
-    # workspace whose packages hold no nanobind has no wheels job.
-    assert _points.jobs_of(root, "release") == ("publish",)
+    # The release's jobs are declared (unprivileged build followed by
+    # isolated publish); a point's own name is a job of it too, green
+    # and empty until the contract attaches a task. A workspace whose
+    # packages hold no nanobind has no wheels job.
+    assert _points.jobs_of(root, "release") == ("build", "publish")
+    assert [e.task for e in _points.entries_for(root, "release", "build")] == [
+        "workflow.release.build",
+        "ci.metrics.record",
+    ]
+    assert _points.entries_for(root, "release", "build")[0].args == ("--ref={ref}",)
     # The wave's verbs are the release's entries, at the dispatched ref,
     # and the job records its row last.
     assert [e.task for e in _points.entries_for(root, "release", "publish")] == [
@@ -794,7 +800,7 @@ def test_a_nanobind_roots_release_builds_its_wheels_then_publishes(
         'wheel-platforms = ["ubuntu-latest"]\n'
     )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-native"\n')
-    assert _points.jobs_of(root, "release") == ("wheels", "publish")
+    assert _points.jobs_of(root, "release") == ("build", "wheels", "publish")
     # The wheels job builds this platform's wheels with nanobind's verb,
     # at the release squash its checkout is, then records its row.
     assert _points.entries_for(root, "release", "wheels") == (
@@ -807,13 +813,13 @@ def test_a_nanobind_roots_release_builds_its_wheels_then_publishes(
             last=True,
         ),
     )
-    # The publish job waits for the wheels job and collects its artifact.
+    # The publish job waits for build and the wheels job and collects their artifacts.
     publish = next(
         job
         for job in _points.point_by_name(root)["release"].jobs
         if job.name == "publish" and not job.joins
     )
-    assert publish.needs == ("wheels",)
+    assert publish.needs == ("build", "wheels")
 
 
 def test_a_declared_entry_joins_its_point(tmp_path: Path) -> None:
@@ -1733,6 +1739,7 @@ def test_every_job_of_a_point_without_a_verdict_job_ends_with_the_record(
         ("nightly", "nightly"): ("--point=nightly", "--job={display}"),
         ("nightly", "suite"): ("--point=nightly", "--job={display}"),
         ("nightly", "audit"): ("--point=nightly", "--job={display}"),
+        ("release", "build"): ("--point=release", "--job={display}"),
         ("release", "publish"): ("--point=release", "--job={display}"),
     }
     assert all(entry.last for entry in _points.recording(root, _points.schedule(root)))
@@ -1751,7 +1758,7 @@ def test_half_writers_are_the_legs_of_a_verdict_point_and_every_recording_job(
     # The merge point inherits the gate's legs.
     assert _points.half_writers(root, "merge") == ("check",)
     assert _points.half_writers(root, "nightly") == ("nightly", "suite")
-    assert _points.half_writers(root, "release") == ("publish",)
+    assert _points.half_writers(root, "release") == ("build", "publish")
 
 
 def test_run_point_forwards_forge_token_as_gh_token_on_github_alone(

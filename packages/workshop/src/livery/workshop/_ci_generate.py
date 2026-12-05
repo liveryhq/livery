@@ -770,6 +770,51 @@ def _call_step(prog: str, point: Point, job: Job, *, shard: bool = False) -> str
     return f"        run: {call}\n"
 
 
+def _isolated_env(point: Point, job: Job, *, forge: str) -> str:
+    """Environment block for an isolated Tier 1 job (never loads .repo.env)."""
+    lines: list[str] = []
+    if job.token == "job":
+        lines.append("FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}")
+    elif job.token == "repository":
+        lines.append("FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}")
+    elif job.token == "secret":
+        lines.append("FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}")
+    elif job.token == "admin":
+        lines.append("FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}")
+    if job.publishes_index:
+        secret = "PYPI_TOKEN" if forge == "github" else "UV_PUBLISH_TOKEN"
+        lines.append(f"UV_PUBLISH_TOKEN: ${{{{ secrets.{secret} }}}}")
+    if point.ref_input:
+        lines.append(f"TARGET_REF: ${{{{ inputs.{point.ref_input} }}}}")
+    if any(item.name == "workshop" for item in point.inputs):
+        lines.append("WORKSHOP_DRIVER: ${{ inputs.workshop }}")
+    if not lines:
+        return ""
+    return "        env:\n" + "".join(f"          {line}\n" for line in lines)
+
+
+def _isolated_args(job: Job) -> tuple[str, ...]:
+    """CLI flags passed to an isolated Tier 1 entry module."""
+    if job.name == "govern":
+        return ("--if-changed",)
+    return ()
+
+
+def _isolated_run_block(
+    point: Point, job: Job, *, indent: str, workshop_env: str
+) -> str:
+    """Herdoc ``python3 -I`` bootstrapper launching *job.isolated* cleanly."""
+    from livery.workshop._isolated import isolated_shell_launcher
+
+    script = isolated_shell_launcher(
+        job.isolated,
+        _isolated_args(job),
+        workshop_env=workshop_env,
+    )
+    body = "".join(f"{indent}{line}\n" for line in script.splitlines())
+    return f"{indent}python3 -I - <<'EOF'\n{body}{indent}EOF\n"
+
+
 def _call_env(job: Job, *, forge: str) -> str:
     """What the call sees: the credential, the index token, the deploy key's ssh."""
     lines: list[str] = []
@@ -899,12 +944,14 @@ def _publish_step(
         return ""
     action = ACTIONS[forge]["upload"]
     name = job.publishes + ("-${{ matrix.os }}" if matrix else "")
+    retention = "          retention-days: 1\n" if job.publishes == "dists" else ""
     return (
         f"      - uses: {action}\n" + _if_line(condition) + "        with:\n"
         f"          name: {name}\n"
         "          path: |\n"
         + "".join(f"            {path}\n" for path in job.paths)
         + "          if-no-files-found: ignore\n"
+        + retention
     )
 
 
@@ -1139,6 +1186,21 @@ def _actions_job(
                 condition=_condition(point, other),
             )
         )
+    if job.isolated:
+        workshop_env = (
+            "WORKSHOP_DRIVER"
+            if any(item.name == "workshop" for item in point.inputs)
+            else ""
+        )
+        lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
+        lines.append(_isolated_env(point, job, forge=forge))
+        lines.append("        run: |\n")
+        lines.append(
+            _isolated_run_block(
+                point, job, indent="          ", workshop_env=workshop_env
+            )
+        )
+        return "".join(lines)
     lines.append(_installs_step(_installs(answers, point, job, joins)))
     if forge == "github":
         lines.append(_store_cache_step())
@@ -1349,6 +1411,15 @@ def _gitlab_job(
             "${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/"
             '${CI_PROJECT_PATH}.git"\n'
         )
+    if job.isolated:
+        workshop_env = (
+            "workshop" if any(item.name == "workshop" for item in point.inputs) else ""
+        )
+        lines.append("    - |\n")
+        lines.append(
+            _isolated_run_block(point, job, indent="      ", workshop_env=workshop_env)
+        )
+        return "".join(lines) + "\n"
     if packages:
         # Root in the container image: no sudo.
         lines.append(f"    - apt-get update -q && apt-get install -y -q {packages}\n")
@@ -1384,7 +1455,7 @@ def _gitlab_job(
     if paths:
         spelled = ", ".join(f'"{path}"' for path in paths)
         lines.append(f"  artifacts:\n    paths: [{spelled}]\n")
-        if joined_paths:
+        if joined_paths or job.publishes == "dists":
             lines.append("    expire_in: 1 day\n")
     return "".join(lines) + "\n"
 

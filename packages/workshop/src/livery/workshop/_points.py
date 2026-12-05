@@ -144,6 +144,11 @@ class Job:
         collects: The artifact the job downloads first, ``""`` for none.
         environment: The named deployment environment the job runs in,
             ``""`` for none.
+        isolated: Module path of an isolated Tier 1 entry point (such
+            as ``livery.workshop._govern_entry``) that runs via
+            ``uv run --isolated --no-project`` under ``python3 -I``
+            without entering the workspace, loading ``tasks.py``, or
+            folding ``.repo.env``; ``""`` for normal workspace jobs.
         dispatches: Whether the job starts another workflow through the
             forge's API, which GitHub's workflow token may do only with
             the ``actions: write`` grant.
@@ -180,6 +185,7 @@ class Job:
     paths: tuple[str, ...] = ()
     collects: str = ""
     environment: str = ""
+    isolated: str = ""
     dispatches: bool = False
     inputs: Inputs | None = None
     step: str = ""
@@ -299,6 +305,7 @@ DECLARED: tuple[Point, ...] = (
                 fetch="2",
                 token="admin",
                 environment="govern",
+                isolated="livery.workshop._govern_entry",
                 note=(
                     "The repository settings reconciled when the merge"
                     " changed a contract or the owners file. The commit's own"
@@ -384,20 +391,41 @@ DECLARED: tuple[Point, ...] = (
         ),
         jobs=(
             Job(
+                "build",
+                fetch="full",
+                publishes="dists",
+                paths=(
+                    "packages/*/dist/*",
+                    "packages/*/*/dist/*",
+                    "packages/.release-dists.json",
+                ),
+                step="Build release distributions",
+                note=(
+                    "Build the release's distributions in an unprivileged job"
+                    " with no publishing credentials, record their SHA-256"
+                    " digests, and hand them to the isolated publish job as an"
+                    " artifact."
+                ),
+            ),
+            Job(
                 "publish",
+                needs=("build",),
+                collects="dists",
                 fetch="full",
                 token="repository",
                 writes=True,
                 pushes=True,
                 publishes_index=True,
                 environment="pypi",
+                isolated="livery.workshop._publish_entry",
                 step="Publish the wave",
                 note=(
-                    "The wave: publish the ref, cut the receipt tags after"
-                    " the index confirms each member. The receipt push"
-                    " carries the repository's token where there is one: the"
-                    " job token may not push a ref whose commit carries a"
-                    " workflow file that differs from the tip's."
+                    "The wave: verify prebuilt distributions in isolation,"
+                    " publish the ref, and cut the receipt tags after the index"
+                    " confirms each member. The receipt push carries the"
+                    " repository's token where there is one: the job token may"
+                    " not push a ref whose commit carries a workflow file that"
+                    " differs from the tip's."
                 ),
             ),
         ),
@@ -1548,6 +1576,9 @@ BUILTIN: tuple[Entry, ...] = (
     Entry("nightly", "nightly", "doctor", ("--fix",), if_changed=True),
     Entry("nightly", "nightly", "check", if_changed=True),
     Entry("nightly", "suite", "check", sharded=True, if_changed=True),
+    # The unprivileged build job builds pure distributions and writes
+    # their SHA-256 manifest before the isolated publish job runs.
+    Entry("release", "build", "workflow.release.build", ("--ref={ref}",)),
     # The wave, at the squash the dispatch names: the publish that cuts
     # the receipts. The verb decides for itself what the ref holds, and
     # whether a job of the run already built its wheels.

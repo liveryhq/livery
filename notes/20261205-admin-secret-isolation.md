@@ -1,6 +1,6 @@
 # Admin secret isolation: preventing exfiltration by contributing developers
 
-Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 merged (`98671c3f8`, live Gitea and GitLab CE conformance proven and cassettes recorded in Phase 3); Phase 3 complete (2026-12-05, live Gitea and GitLab CE conformance proven and cassettes recorded; live GitHub e2e recording stays in Open); Phases 4 to 6 not started.
+Status: approved 2026-12-05. Phase 1 merged (`0c66d5e4a`); Phase 2 merged (`98671c3f8`, live Gitea and GitLab CE conformance proven and cassettes recorded in Phase 3); Phase 3 merged (`f4ff1bec0`, live Gitea and GitLab CE conformance proven and cassettes recorded; live GitHub e2e recording stays in Open); Phase 4 complete (2026-12-05; isolated `govern` and split `build` -> `dists` -> isolated `publish`, live `fm ci.e2e` loop stays in Open); Phases 5 and 6 not started.
 
 ## The problem
 
@@ -216,5 +216,6 @@ Each phase lands gate-green and mergeable alone. Exceptional paths and refusals 
 ## Open
 
 1. **Deferred live GitHub conformance recording (Phases 2 and 3):** Local Gitea and GitLab CE live conformance passed and recorded cassettes (`dismiss-stale-reviews`, `dismiss-stale-reviews-declined`, `scoped-secrets`, `scoped-secrets-declined`). Live GitHub recording against the `livery-forge-e2e` account remains to be run on the e2e lane (`ReplayOpener` unit wire tests and `FakeForge` conformance are green).
+2. **Deferred live `fm ci.e2e` loop (Phase 4):** Isolated `govern` and split `build` -> `dists` -> isolated `publish` are verified by unit/subprocess isolation tests (`test_workshop_isolated.py`), golden workflow pins across GitHub/Gitea/GitLab, and `fm check`; running the full dockerized `fm ci.e2e` loop (`fm forge.dev.up --with-docker`) against the new `govern` and `build -> publish` workflows remains to be run on the e2e lane.
 
 Fork-based contribution support (read-only fork-PR `check`/`gate` transport and fork-aware `fm submit`, needed for GitHub external contributors and Gitea CI-hosted admin secrets) is tracked in its own companion plan: `notes/20261205-fork-pr-workflow.md`.

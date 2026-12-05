@@ -313,10 +313,18 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     assert list(jobs) == ["check", "docs", "gate", "govern"]
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
-        # One verb per job: the entry script, then ci.run, nothing else.
+        # One verb per workspace job; isolated govern runs python3 -I directly.
         verbs = [run for run in runs if "ci.run" in run]
-        assert len(verbs) == 1, name
-        assert all("setup.sh" in run or "ci.run" in run for run in runs), (name, runs)
+        if name == "govern":
+            assert verbs == []
+            assert len(runs) == 1 and "python3 -I" in runs[0]
+            assert "livery.workshop._govern_entry" in runs[0]
+        else:
+            assert len(verbs) == 1, name
+            assert all("setup.sh" in run or "ci.run" in run for run in runs), (
+                name,
+                runs,
+            )
         # A step's only condition is the verdict's always() or the
         # push a merge-point join adds its plumbing on.
         for step in job["steps"]:
@@ -392,9 +400,18 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
         verbs = [run for run in runs if "ci.run" in run]
-        # One verb per job; the pages deploy runs no verb at all.
-        assert len(verbs) == (0 if name == "pages" else 1), name
-        assert all("setup.sh" in run or "ci.run" in run for run in runs), (name, runs)
+        # One verb per workspace job; isolated govern runs python3 -I
+        # directly and the pages deploy runs no verb at all.
+        if name == "govern":
+            assert verbs == []
+            assert len(runs) == 1 and "python3 -I" in runs[0]
+            assert "livery.workshop._govern_entry" in runs[0]
+        else:
+            assert len(verbs) == (0 if name == "pages" else 1), name
+            assert all("setup.sh" in run or "ci.run" in run for run in runs), (
+                name,
+                runs,
+            )
         assert (
             "if" not in job
             or (name == "gate" and job["if"] == "always()")

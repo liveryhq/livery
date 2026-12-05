@@ -97,14 +97,42 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           enable-cache: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/footman/toolroom
-          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
-          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
-      - name: Enter the workspace
-        run: bash setup.sh github
       - name: Govern
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
-        run: fm ci.run --point=merge --job=govern
+        run: |
+          python3 -I - <<'EOF'
+          import os, pathlib, subprocess, sys, tomllib
+          mod = 'livery.workshop._govern_entry'
+          extra = ['--if-changed']
+          pin = os.environ.get('', '').strip() if False else ''
+          cmd = ['uv', 'run', '--isolated', '--no-project']
+          if pin:
+              cmd += ['--with', f'livery-workshop=={pin}']
+          else:
+              pkgs = [p for p in tomllib.loads(pathlib.Path('uv.lock').read_text('utf-8')).get('package', []) if isinstance(p, dict)]
+              by = {p['name']: p for p in pkgs if 'name' in p}
+              drv = by.get('livery-workshop')
+              if drv is None:
+                  sys.exit('uv.lock names no livery-workshop entry')
+              src = drv.get('source') or {}
+              if 'editable' in src:
+                  seen, order = set(), []
+                  def walk(n):
+                      if n in seen: return
+                      seen.add(n)
+                      e = by.get(n)
+                      if not e or 'editable' not in (e.get('source') or {}): return
+                      for d in e.get('dependencies') or ():
+                          if isinstance(d, dict) and 'name' in d: walk(d['name'])
+                      order.append(e['source']['editable'])
+                  walk('livery-workshop')
+                  for p in order: cmd += ['--with', f'./{p}']
+              else:
+                  reg = str(src.get('registry') or '').strip()
+                  if reg and reg.rstrip('/') != 'https://pypi.org/simple':
+                      cmd += ['--extra-index-url', reg]
+                  cmd += ['--with', f'livery-workshop=={drv["version"]}']
+          cmd += ['--', 'python3', '-I', '-m', mod] + extra
+          sys.exit(subprocess.call(cmd))
+          EOF
