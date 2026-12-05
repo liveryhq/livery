@@ -3076,7 +3076,7 @@ class ProvedTree:
     """Record that a git tree hash was proved green across a set of check legs.
 
     Attributes:
-        tree: Git tree object id (``HEAD^{tree}``).
+        tree: Git tree object id (``HEAD:``).
         branch: Proved-record base key (``main`` or branch slug) that proved it.
         run: Forge run id that stamped this tree.
         sha: Commit SHA checked out by that run.
@@ -3125,9 +3125,9 @@ class ProvedTree:
 
 
 def head_tree_id(root: Path) -> str:
-    """Return the git tree object id of ``HEAD^{tree}``, or ``""`` on error."""
+    """Return the git tree object id of ``HEAD:``, or ``""`` on error."""
     try:
-        return git.run(root, "rev-parse", "HEAD^{tree}").strip()
+        return git.run(root, "rev-parse", "HEAD:").strip()
     except git.GitError:
         return ""
 
