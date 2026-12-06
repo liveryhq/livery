@@ -1119,8 +1119,8 @@ def caches_clear() -> None:
     A step's own cache directory, ``.workshop/.cache/<step>/``, goes
     whole; legacy root caches left by older checkouts (``.mypy_cache``,
     ``.ruff_cache``, ``.pytest_cache``, ``.docs-build``, ``.cache``) are
-    cleaned alongside ``dist``. Never touches ``.workshop/`` whole so
-    tracked ``.workshop/graphs/`` stays intact.
+    cleaned alongside ``dist``. Never touches checkout tool state under
+    ``.workshop/`` outside ``.workshop/.cache``.
     """
     import shutil
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -164,7 +165,7 @@ def test_an_optional_tool_absent_is_named_and_never_refused(tmp_path):
     # Written and read back, the entry keeps the word.
     path = tmp_path / "toolroom.lock"
     lock.save(path)
-    assert json.loads(path.read_text())["tools"]["tea"]["optional"] is True
+    assert tomllib.loads(path.read_text())["tools"]["tea"]["optional"] is True
     assert Lock.load(path).tools["tea"].optional
     # A required site wins: the tool is required on its hosts, and the
     # optional site's hosts join only where the version resolves.
@@ -263,11 +264,12 @@ def test_a_scoped_entry_round_trips_and_a_scope_outside_the_lock_is_refused(
     path = tmp_path / "toolroom.lock"
     lock.save(path)
     assert Lock.load(path) == lock
-    written = json.loads(path.read_text())
+    written = tomllib.loads(path.read_text())
     assert written["tools"]["tea"]["on"] == ["linux-x64"]
     assert "on" not in written["tools"]["ruff"]
-    written["tools"]["tea"]["on"] = ["linux-arm"]
-    path.write_text(json.dumps(written))
+    path.write_text(
+        path.read_text().replace('on = ["linux-x64"]', 'on = ["linux-arm"]')
+    )
     with pytest.raises(LockError, match=r"tea: `on` names a host outside the lock's"):
         Lock.load(path)
 
@@ -333,20 +335,21 @@ def test_a_host_no_eligible_version_has_refuses_naming_the_first_that_has_it(
 
 def test_a_lock_file_off_the_shape_is_refused_naming_the_file(tmp_path):
     path = tmp_path / "toolroom.lock"
-    path.write_text("{not json")
+    path.write_text("[not toml")
     with pytest.raises(LockError, match=r"toolroom\.lock: not a lock \("):
         Lock.load(path)
-    path.write_text('{"schema": 9}')
+    path.write_text("schema = 9\n")
     with pytest.raises(LockError, match=r"not a lock of schema 1"):
         Lock.load(path)
-    path.write_text('{"schema": 1, "hosts": ["plan9"], "tools": {}}')
+    path.write_text('schema = 1\nhosts = ["plan9"]\n[tools]\n')
     with pytest.raises(LockError, match=r"hosts outside the six"):
         Lock.load(path)
-    path.write_text('{"schema": 1, "hosts": [], "tools": {"ruff": {"version": 1}}}')
+    path.write_text("schema = 1\nhosts = []\n[tools.ruff]\nversion = 1\n")
     with pytest.raises(LockError, match=r"the entry for ruff is not one"):
         Lock.load(path)
     path.write_text(
-        '{"schema": 1, "hosts": [], "tools": {"ruff": {"version": "1", "hosts": {"linux-x64": "x"}}}}'
+        'schema = 1\nhosts = []\n[tools.ruff]\nversion = "1"\n'
+        '[tools.ruff.hosts]\nlinux-x64 = "x"\n'
     )
     with pytest.raises(LockError, match=r"toolroom\.lock: ruff:"):
         Lock.load(path)
@@ -440,30 +443,50 @@ def test_a_kept_entry_stands_until_upgraded_and_leaves_when_nothing_requires_it(
 
 
 def test_a_graph_off_its_shape_is_refused_naming_the_tool(tmp_path):
-    # The refusals first: a graph that is not an object, one with no
-    # file, and one whose digest is not a digest.
-    for broken in ({}, {"file": "", "digest": f"sha256:{SHA}"}, "no"):
-        with pytest.raises(LockError, match="the graph is not one"):
-            Graph.from_json(broken, where="toolroom.lock: mypy")
+    from livery.strongroom import digest_of
+
+    with pytest.raises(LockError, match="the graph is not a table"):
+        Graph.from_table("no", where="toolroom.lock: mypy")
+    with pytest.raises(LockError, match="graph format"):
+        Graph.from_table({}, where="toolroom.lock: mypy")
     with pytest.raises(LockError, match="not a full lowercase sha256 digest"):
-        Graph.from_json({"file": "mypy.txt", "digest": "sha256:xyz"}, where="w")
+        Graph.from_table(
+            {"format": "pylock", "digest": "sha256:xyz", "content": ""}, where="w"
+        )
+    with pytest.raises(LockError, match="graph content digest is"):
+        Graph.from_table(
+            {
+                "format": "pylock",
+                "digest": str(digest_of(b"expected")),
+                "content": "tampered",
+            },
+            where="toolroom.lock: mypy",
+        )
     # And through the file, where the tool is named.
     path = tmp_path / "toolroom.lock"
     path.write_text(
-        json.dumps(
-            {
-                "schema": 1,
-                "hosts": list(THREE),
-                "tools": {"mypy": {"version": "2.3.1", "hosts": {}, "graph": {}}},
-            }
-        )
+        'schema = 1\nhosts = ["linux-x64"]\n\n'
+        '[tools.mypy]\nversion = "2.3.1"\n\n'
+        "[tools.mypy.graph]\n"
+        'format = "pylock"\n'
+        f'digest = "{digest_of(b"original")}"\n'
+        'content = "tampered"\n'
     )
-    with pytest.raises(LockError, match=r"mypy: the graph is not one"):
+    with pytest.raises(LockError, match=r"mypy: graph content digest is"):
         Lock.load(path)
 
 
 def test_the_lock_round_trips_through_its_file(tmp_path):
-    graph = Graph("mypy.txt", Digest.parse(f"sha256:{SHA}"), by="uv 0.11.1")
+    from livery.strongroom import digest_of
+    from livery.toolroom.env import Home
+
+    pylock_text = 'lock-version = "1.0"\n[[packages]]\nname = "mypy"\n'
+    graph = Graph(
+        "pylock",
+        digest_of(pylock_text.encode("utf-8")),
+        pylock_text,
+        by="uv 0.13.0",
+    )
     lock = Lock(
         THREE,
         {
@@ -477,18 +500,30 @@ def test_the_lock_round_trips_through_its_file(tmp_path):
     path = tmp_path / "toolroom.lock"
     lock.save(path)
     assert Lock.load(path) == lock
-    written = json.loads(path.read_text())
+    written = tomllib.loads(path.read_text())
     assert list(written) == ["schema", "hosts", "tools"]
     assert list(written["tools"]) == ["mypy", "ruff", "tea"]  # name order
-    # A tool with no graph writes no key: a downloaded kind pins bytes
-    # already, and a delegated one locked before a graph was written
-    # installs as it did and says so.
-    assert written["tools"]["ruff"] == {"version": "0.16.4", "hosts": {}}
+    assert written["tools"]["ruff"] == {"version": "0.16.4"}
     assert written["tools"]["mypy"]["graph"] == {
-        "file": "mypy.txt",
-        "digest": f"sha256:{SHA}",
-        "by": "uv 0.11.1",
+        "format": "pylock",
+        "digest": str(graph.digest),
+        "by": "uv 0.13.0",
+        "content": pylock_text,
     }
+    # Materialising the embedded graph writes a PEP 751 filename under Home.graphs.
+    home = Home(tmp_path / "home")
+    materialised = home.materialize_graph(graph)
+    assert materialised.parent == home.graphs
+    assert materialised.name == f"pylock.{graph.digest.encoded}.toml"
+    assert materialised.read_text(encoding="utf-8") == pylock_text
+    # Special content (triple quotes / CRLF) still round-trips losslessly.
+    tricky = "line1'''\r\nline2'"
+    tricky_graph = Graph("npm-lock", digest_of(tricky.encode("utf-8")), tricky)
+    tricky_lock = Lock(THREE, {"pkg": Locked("1.0.0", graph=tricky_graph)})
+    tricky_lock.save(path)
+    assert Lock.load(path) == tricky_lock
+    npm_path = home.materialize_graph(tricky_graph)
+    assert npm_path.name == f"npm-{tricky_graph.digest.encoded}.json"
 
 
 # --- the catalogue from the index ----------------------------------------------
@@ -1031,24 +1066,23 @@ def test_the_host_allowance_rides_the_entry_and_a_lock_without_it_reads_unchange
     path = tmp_path / "toolroom.lock"
     lock.save(path)
     assert Lock.load(path) == lock
-    written = json.loads(path.read_text())
+    written = tomllib.loads(path.read_text())
     assert written["tools"]["tea"]["allow-host"] is True
     assert "allow-host" not in written["tools"]["ruff"]
-    # A lock written before the field existed reads as one without the allowance.
-    del written["tools"]["tea"]["allow-host"]
-    path.write_text(json.dumps(written))
+    # A lock written without the field reads as one without the allowance.
+    text = path.read_text()
+    path.write_text(text.replace("allow-host = true\n", ""))
     assert Lock.load(path).tools["tea"].allow_host is False
     # A value that is not true or false refuses naming the tool.
-    written["tools"]["tea"]["allow-host"] = "yes"
-    path.write_text(json.dumps(written))
+    path.write_text(text.replace("allow-host = true", 'allow-host = "yes"'))
     with pytest.raises(
         LockError, match=r"tea: `allow-host` is 'yes', not true or false"
     ):
         Lock.load(path)
     # `optional` is judged the same way, and the lock is refused by name.
-    written["tools"]["tea"]["allow-host"] = True
-    written["tools"]["tea"]["optional"] = "maybe"
-    path.write_text(json.dumps(written))
+    path.write_text(
+        text.replace("allow-host = true", 'allow-host = true\noptional = "maybe"')
+    )
     with pytest.raises(
         LockError, match=r"tea: `optional` is 'maybe', not true or false"
     ):
@@ -1550,9 +1584,12 @@ def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_c
     assert reloaded.tools["acme"].source == "records"
 
     # A non-string source in a lock file refuses clearly.
-    bad = json.loads(lock_file.read_text(encoding="utf-8"))
-    bad["tools"]["ruff"]["source"] = 42
-    lock_file.write_text(json.dumps(bad), encoding="utf-8")
+    lock_file.write_text(
+        lock_file.read_text(encoding="utf-8").replace(
+            'source = "https://index.test/tools"', "source = 42"
+        ),
+        encoding="utf-8",
+    )
     with pytest.raises(LockError, match="`source` is 42, not a string"):
         Lock.load(lock_file)
 
@@ -1574,6 +1611,55 @@ def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_c
             base_source="https://index.test/tools",
             overlay_source="records",
         )
+    # Explicit override lets the local record win without duplication.
+    overridden_cat = Catalogue.layer(
+        base,
+        colliding,
+        base_source="https://index.test/tools",
+        overlay_source="records",
+        overrides=("ruff",),
+    )
+    assert len(overridden_cat.tools) == 2
+    assert sorted(overridden_cat.tools) == ["acme", "ruff"]
+    assert overridden_cat.listed("ruff").versions == ("9.0.0",)
+    assert overridden_cat.source_of("ruff") == "records"
+    # Unused override refuses naming the missing tool.
+    with pytest.raises(
+        CatalogueError,
+        match=r"\[toolroom\] overrides names ghost, which is not in records",
+    ):
+        Catalogue.layer(
+            base,
+            colliding,
+            base_source="https://index.test/tools",
+            overlay_source="records",
+            overrides=("ruff", "ghost"),
+        )
+    # Catalogue.from_table layers configured [toolroom] records + overrides and
+    # refuses overrides without records.
+    from livery.toolroom.env import Home
+
+    home = Home(tmp_path / "home")
+    with pytest.raises(
+        CatalogueError,
+        match=r"\[toolroom\] overrides requires \[toolroom\] records",
+    ):
+        Catalogue.from_table(
+            tmp_path,
+            {"index": str(base_dir), "overrides": ["ruff"]},
+            home=home,
+        )
+    via_table = Catalogue.from_table(
+        tmp_path,
+        {
+            "index": str(base_dir),
+            "records": str(local_dir),
+            "overrides": ["ruff"],
+        },
+        home=home,
+    )
+    assert via_table.listed("ruff").versions == ("9.0.0",)
+    assert via_table.source_of("ruff") == str(local_dir)
     # Disjoint layering with explicit base_source and overlay_source overrides.
     Record(
         "solo",

@@ -1,7 +1,6 @@
 # Toolenv and standalone `toolroom` (`livery-toolroom-env`)
 
-Status: Phase 1 complete 2026-12-06 (`toolroom-store` -> `toolroom-env`,
-`toolroom-bench` -> `toolroom-registry`); Phases 2-5 pending. Replaces Phases 1-4 of
+Status: Phases 1-2 complete 2026-12-06; Phases 3-5 pending. Replaces Phases 1-4 of
 `notes/20261006-toolenv-plan.md` (updated for `main`'s `[toolroom]` table,
 `toolroom.lock`, Windows trampolines, and `packages/extensions/*`). Companion
 plan to `notes/20261206-toolroom-registry-plan.md` (the registry and supply
@@ -318,6 +317,12 @@ beside `livery-toolroom-env`, following `packages/strongroom/spec/`.
   and a supply-chain gateway can sit between client and upstream later.
 - 2026-12-06, Willem: move `toolroom.lock` to TOML (consistent with footman and
   workshop) and embed delegated tool graphs directly in `toolroom.lock`.
+- 2026-12-06, empirical verification (`uv 0.13.0`): `uv pip compile --format
+  pylock.toml --universal --quiet --no-header --no-annotate` is byte-deterministic
+  and embeds direct wheel/sdist SHA-256 hashes; `uv pip install --require-hashes`
+  verifies them strictly when the materialised file uses a PEP 751 filename
+  (`pylock.<sha256>.toml`). Adopted PEP 751 `pylock` as the `pypi` embedded
+  graph format.
 - 2026-12-06, Willem: move local private records out of workshop into
   `livery-toolroom-env` under configurable `[toolroom] records`, refuse name
   collisions by default with explicit `[toolroom] overrides`, and guard the

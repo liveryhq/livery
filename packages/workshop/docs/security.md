@@ -44,12 +44,14 @@ withhold workspace code from the process that holds the credential.
 A single list (`privileged_paths` in `livery.workshop._governance`) names
 every path guarded by root `[owners]`:
 
-- `/workshop.toml` and the forge's `CODEOWNERS` file
-  (`/.github/CODEOWNERS`, `/.gitea/CODEOWNERS`, or `/.gitlab/CODEOWNERS`)
+- `/workshop.toml`, `/toolroom.toml` (when present), and the forge's
+  `CODEOWNERS` file (`/.github/CODEOWNERS`, `/.gitea/CODEOWNERS`, or
+  `/.gitlab/CODEOWNERS`)
 - `/.github/workflows/`, `/.gitea/workflows/`, `/.gitlab-ci.yml`,
   `/.gitlab/`
 - `/setup.sh`, `/tasks.py`, `/pyproject.toml`, `/uv.lock`,
-  `/toolroom.lock`, `/records/`, `/.repo.env`
+  `/toolroom.lock`, `/.repo.env`, plus any local directory named by
+  `[toolroom] records` or `[toolroom] index`
 - When the workspace builds `livery-workshop` itself, `livery-workshop`
   and every workspace member it transitively depends on
 

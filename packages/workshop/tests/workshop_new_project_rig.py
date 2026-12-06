@@ -69,7 +69,7 @@ def birth_rig_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeFo
     def _locked(root: Path, **_flags: object) -> None:
         # A lock of the schema with nothing in it: the sync's renders read
         # it, and a file that is not a lock would refuse there.
-        (root / "toolroom.lock").write_text('{"schema": 1, "hosts": [], "tools": {}}\n')
+        (root / "toolroom.lock").write_text("schema = 1\nhosts = []\n\n[tools]\n")
 
     monkeypatch.setattr("livery.workshop._tool_tasks.sync_tools", _locked)
 

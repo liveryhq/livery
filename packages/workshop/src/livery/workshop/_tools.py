@@ -15,7 +15,7 @@ its extensions cannot know; and the project, in the root contract's
 requirements union, and `toolroom.lock` at the root holds one version
 per tool for the whole repository, the newest the catalogue lists that
 satisfies every floor and resolves on every supported host. The root
-contract's `[workspace] hosts` names those hosts, every host key when
+contract's `[toolroom] hosts` names those hosts, every host key when
 it is absent, and `[toolroom] index` names where the catalogue is read
 from: the published index by URL, a directory holding one, or the
 records that build one.
@@ -71,21 +71,16 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
-from livery.footman import Failed, fail, prog, run
+from livery.footman import Failed, fail, prog
 from livery.workshop._contract import load_contract
 from livery.workshop._packages import discover_packages
 
-WORKSPACE = "workspace"
-"""The contract table the supported hosts live under."""
-
-
 DEFAULT_HOSTS: tuple[str, ...] = ()
-"""The hosts supported when `[workspace] hosts` is absent; empty for
+"""The hosts supported when `[toolroom] hosts` is absent; empty for
 every host key, which the store names and which is read only then."""
 
 VERDICT_PHASES = ("format", "lint", "typecheck", "typecomplete", "test")
@@ -363,7 +358,7 @@ def this_host() -> str:
 def supported_hosts(root: Path) -> tuple[str, ...]:
     """The hosts the workspace supports and locks for, in host-key order.
 
-    `[workspace] hosts` names them in the requirement scope tokens:
+    `[toolroom] hosts` names them in the requirement scope tokens:
     a platform (`macos`), a host key (`linux-arm`), and either with `!`
     to remove it, a list of removals alone starting from every host.
     Absent, every host key is supported.
@@ -371,26 +366,14 @@ def supported_hosts(root: Path) -> tuple[str, ...]:
     Raises a refusal for a token that is neither a platform nor a host
     key, and for a list that is empty or leaves no host.
     """
-    from livery.toolroom.env import HOSTS, Scope, SpecError
+    from livery.toolroom.env import HOSTS, TableError, parse_hosts
 
     every = DEFAULT_HOSTS or HOSTS
-    path = root / "workshop.toml"
-    table = load_contract(path).get(WORKSPACE) if path.is_file() else None
-    declared = cast("dict[str, object]", table or {}).get("hosts")
-    if declared is None:
-        return every
-    where = "workshop.toml: [workspace] hosts"
-    tokens = cast("list[str]", declared)
-    if not tokens:
-        fail(f"{where} is empty; name the hosts, or drop the key for every host")
+    table = tools_table(root / "workshop.toml")
     try:
-        scope = Scope.parse(",".join(tokens), where=where, spelled=str(tokens))
-    except SpecError as error:
+        return parse_hosts(table, where="workshop.toml: [toolroom] hosts", every=every)
+    except TableError as error:
         fail(str(error))
-    hosts = scope.hosts(every)
-    if not hosts:
-        fail(f"{where} {tokens} leaves no host; name at least one host")
-    return hosts
 
 
 def index_source(root: Path) -> str:
@@ -407,29 +390,6 @@ def index_source(root: Path) -> str:
         return declared_source(tools_table(root / "workshop.toml"), root)
     except CatalogueError as error:
         fail(str(error))
-
-
-def _index_label(root: Path) -> str:
-    """Portable label of *root*'s primary catalogue for lock and collision messages."""
-    from livery.toolroom.env import DEFAULT_INDEX
-
-    table = tools_table(root / "workshop.toml")
-    if "index" not in table:
-        return DEFAULT_INDEX
-    declared = table["index"]
-    return declared if isinstance(declared, str) and declared else DEFAULT_INDEX
-
-
-def _local_records(root: Path, primary: str) -> Path | None:
-    """Local ``records/`` overlay when it holds records distinct from *primary*."""
-    from livery.toolroom.env import LOCAL_RECORDS, is_records
-
-    candidate = root / LOCAL_RECORDS
-    if not is_records(str(candidate)):
-        return None
-    if "://" not in primary and candidate.resolve() == Path(primary).resolve():
-        return None
-    return candidate
 
 
 def has_index(root: Path) -> bool:
@@ -537,38 +497,50 @@ def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
     """The catalogue the repository resolves against.
 
     Reads `[toolroom] index` (or the published index by default). When
-    *root* also carries a local `records/` directory holding records
-    distinct from the primary source, those records are layered over the
-    primary catalogue; any colliding tool name refuses naming both.
+    `[toolroom] records` is configured, layers those records over the
+    primary catalogue using `[toolroom] overrides`.
     """
-    from livery.toolroom.env import LOCAL_RECORDS, Catalogue, CatalogueError
-
-    primary = index_source(root)
-    label = _index_label(root)
-    base = _read_catalogue(primary, offline=offline)
-    local = _local_records(root, primary)
-    overlay = (
-        _read_catalogue(str(local), offline=offline) if local is not None else None
+    from livery.toolroom.env import (
+        Catalogue,
+        CatalogueError,
+        index_label,
+        records_source,
     )
-    key = (id(base), label, id(overlay) if overlay is not None else 0)
-    cached = _LAYERED_CATALOGUES.get(key)
+
+    table = tools_table(root / "workshop.toml")
+    primary = index_source(root)
+    label = index_label(table)
+    local = records_source(table, root)
+    overrides = tuple(
+        str(name) for name in cast("list[object]", table.get("overrides", ()))
+    )
+    base = _read_catalogue(primary, offline=offline)
+    overlay = _read_records(local) if local is not None and local.is_dir() else None
+    cache_key = (
+        id(base),
+        label,
+        id(overlay) if overlay is not None else 0,
+        str(local) if local is not None else "",
+        overrides,
+    )
+    cached = _LAYERED_CATALOGUES.get(cache_key)
     if cached is not None:
         return cached
-    tagged = base.with_source(label)
-    if overlay is None:
-        _LAYERED_CATALOGUES[key] = tagged
-        return tagged
     try:
-        layered = Catalogue.layer(
-            tagged,
-            overlay.with_source(LOCAL_RECORDS),
-            base_source=label,
-            overlay_source=LOCAL_RECORDS,
+        listing = Catalogue.from_table(
+            root,
+            table,
+            home=_home(),
+            offline=offline,
+            read_catalogue=lambda _src: base,
+            read_records=lambda _dir: (
+                overlay if overlay is not None else _read_records(_dir)
+            ),
         )
     except CatalogueError as error:
         fail(str(error))
-    _LAYERED_CATALOGUES[key] = layered
-    return layered
+    _LAYERED_CATALOGUES[cache_key] = listing
+    return listing
 
 
 #: The catalogues this process read, by source, mode and the source's
@@ -630,6 +602,19 @@ def _read_catalogue(source: str, *, offline: bool) -> Catalogue:
         listing = Catalogue.at(source, home=_home(), offline=offline)
     except CatalogueError as error:
         fail(str(error))
+    _CATALOGUES[key] = listing
+    return listing
+
+
+def _read_records(directory: Path) -> Catalogue:
+    """Read a local records directory with per-process stat caching."""
+    from livery.toolroom.env import Catalogue
+
+    key = ("records", str(directory), _source_stamp(str(directory)))
+    held = _CATALOGUES.get(key)
+    if held is not None:
+        return held
+    listing = Catalogue.of_records(directory)
     _CATALOGUES[key] = listing
     return listing
 
@@ -715,12 +700,9 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
     return False, f"the lock would move: {', '.join(moved)}"
 
 
-def _entries(lock: Lock) -> dict[str, dict[str, Any]]:
+def _entries(lock: Lock) -> dict[str, Locked]:
     """The lock's entries without their graphs: what the current check compares."""
-    return {
-        name: {key: value for key, value in entry.to_json().items() if key != "graph"}
-        for name, entry in lock.tools.items()
-    }
+    return {name: replace(entry, graph=None) for name, entry in lock.tools.items()}
 
 
 def write_lock(
@@ -794,6 +776,23 @@ def unreached_scopes(root: Path, lock: Lock) -> list[str]:
     return lines
 
 
+def _node_executable(root: Path) -> tuple[Path | None, str, str]:
+    """Materialised node executable, version, and refusal message if absent."""
+    held = tool_receipts(root).get("node")
+    if held is None:
+        return None, "", "node is not materialised here; the next lock writes it"
+    node = Path(held.tool_dir) / "bin" / exe("node")
+    if not node.is_file():
+        node = Path(held.tool_dir) / exe("node")
+    if not node.is_file():
+        return (
+            None,
+            "",
+            f"the node receipt names no executable under {held.tool_dir}",
+        )
+    return node, held.version, ""
+
+
 def resolve_graph(
     root: Path,
     name: str,
@@ -803,110 +802,34 @@ def resolve_graph(
     kind: str,
     runtime: str,
 ) -> tuple[Graph | None, str]:
-    """Resolve *package* at *version* and write its graph; the graph or why not.
-
-    A `pypi` graph is uv's universal hashed requirements, resolved
-    against the workspace's Python floor, so one file covers every
-    interpreter the workspace supports. An `npm` graph is the
-    runtime's own lockfile, resolved without installing anything.
-    Neither runs unless what resolves it is here: a checkout that has
-    not materialised its tools yet locks the version and says the
-    graph waits.
-    """
-    from livery.strongroom import digest_of
-    from livery.toolroom.env import Graph
-
-    directory = graphs_dir(root)
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / _graph_file(name, kind)
-    writer = _pypi_graph if kind == "pypi" else _npm_graph
-    by, why = writer(root, package, version, target, runtime=runtime)
-    if not by:
-        return None, why
-    return Graph(target.name, digest_of(target.read_bytes()), by=by), ""
-
-
-def _pypi_graph(
-    root: Path, package: str, version: str, target: Path, *, runtime: str
-) -> tuple[str, str]:
-    """Uv's universal hashed requirements for *package*; what resolved it."""
-    _ = runtime
-    import livery.toolroom.tools as toolroom
+    """Resolve *package* at *version* into an embedded `Graph`; the graph or why not."""
+    _ = name
+    from livery.toolroom.env import resolve_graph as env_resolve_graph
     from livery.workshop._pythons import python_floor
 
-    with tempfile.TemporaryDirectory() as scratch:
-        wanted = Path(scratch) / "in.txt"
-        wanted.write_text(f"{package}=={version}\n", encoding="utf-8")
-        done = toolroom.uv.opts(nofail=True, recorded=False)(
-            "pip",
-            "compile",
-            "--generate-hashes",
-            "--universal",
-            "--quiet",
-            # The header names the command that wrote it, the output
-            # path included, and each annotation names the input file,
-            # whose directory is new on every run: either would make two
-            # resolutions of one version differ in bytes, and the lock
-            # would churn.
-            "--no-header",
-            "--no-annotate",
-            f"--python-version={python_floor(root)}",
-            f"--output-file={target}",
-            str(wanted),
+    if kind == "pypi":
+        return env_resolve_graph(
+            package,
+            version,
+            kind="pypi",
+            python_version=python_floor(root),
+            uv_version=_tool_version(root, "uv"),
         )
-    if done.code != 0:
-        return "", f"uv could not resolve it (exit {done.code})"
-    return f"uv {_tool_version(root, 'uv')}", ""
-
-
-def _npm_graph(
-    root: Path, package: str, version: str, target: Path, *, runtime: str
-) -> tuple[str, str]:
-    """The runtime's own lockfile for *package*, resolved without installing."""
-    if runtime != "node":
-        return "", f"a graph of a {runtime} tool is not written yet"
-    held = tool_receipts(root).get("node")
-    if held is None:
-        return "", "node is not materialised here; the next lock writes it"
-    node = Path(held.tool_dir) / "bin" / exe("node")
-    if not node.is_file():
-        node = Path(held.tool_dir) / exe("node")
-    if not node.is_file():
-        return "", f"the node receipt names no executable under {held.tool_dir}"
-    from livery.toolroom.env import npm_cli
-
-    with tempfile.TemporaryDirectory() as scratch:
-        where = Path(scratch)
-        (where / "package.json").write_text(
-            json.dumps(
-                {
-                    "name": "graph",
-                    "version": "0.0.0",
-                    "dependencies": {package: version},
-                }
-            )
-            + "\n",
-            encoding="utf-8",
+    if kind == "npm":
+        if runtime != "node":
+            return None, f"a graph of a {runtime} tool is not written yet"
+        node, node_version, missing = _node_executable(root)
+        if node is None:
+            return None, missing
+        return env_resolve_graph(
+            package,
+            version,
+            kind="npm",
+            runtime=runtime,
+            node=node,
+            node_version=node_version,
         )
-        done = run(
-            [
-                str(node),
-                str(npm_cli(node)),
-                "install",
-                "--package-lock-only",
-                "--no-audit",
-                "--no-fund",
-            ],
-            cwd=where,
-            nofail=True,
-            recorded=False,
-            capture=True,
-        )
-        written = where / "package-lock.json"
-        if done.code != 0 or not written.is_file():
-            return "", f"npm could not resolve it (exit {done.code})"
-        target.write_bytes(written.read_bytes())
-    return f"node {held.version}", ""
+    return None, f"unsupported delegated graph kind {kind!r}"
 
 
 def _tool_version(root: Path, name: str) -> str:
@@ -921,55 +844,11 @@ def exe(name: str) -> str:
     return f"{name}.exe" if sys.platform == "win32" else name
 
 
-def _graph_path(root: Path, locked: Locked) -> Path | None:
-    """The graph file the lock names for this version, when it is here and whole.
-
-    A graph named but missing, or whose bytes are not the ones the
-    lock recorded, is not installed from: the tool installs the way
-    it did, and the next lock writes the graph again.
-    """
-    from livery.strongroom import digest_of
-
+def _graph_path(locked: Locked) -> Path | None:
+    """Materialise *locked*'s embedded graph under the home store, if present."""
     if locked.graph is None:
         return None
-    path = graphs_dir(root) / locked.graph.file
-    if not path.is_file() or digest_of(path.read_bytes()) != locked.graph.digest:
-        return None
-    return path
-
-
-def graphs_dir(root: Path) -> Path:
-    """Where the resolved graphs live, beside the lock."""
-    from livery.toolroom.env import GRAPHS
-
-    return root / GRAPHS
-
-
-def _graph_file(name: str, kind: str) -> str:
-    """The graph's file name for *name*: the installer's own format."""
-    return f"{name}.txt" if kind == "pypi" else f"{name}.json"
-
-
-def _kept_graph(
-    root: Path, name: str, locked: Locked, kept: Lock | None
-) -> Graph | None:
-    """The graph the lock already had for this version, when it still stands.
-
-    A graph is resolved once, when a version enters the lock, and kept
-    after: a lock names artefacts and their hashes, so an install
-    re-runs no resolution and a newer installer installs the same
-    graph. A version that moved, a graph never written, and a file
-    edited or gone since are each resolved again.
-    """
-    from livery.strongroom import digest_of
-
-    before = kept.tools.get(name) if kept is not None else None
-    if before is None or before.version != locked.version or before.graph is None:
-        return None
-    path = graphs_dir(root) / before.graph.file
-    if not path.is_file() or digest_of(path.read_bytes()) != before.graph.digest:
-        return None
-    return before.graph
+    return _home().materialize_graph(locked.graph)
 
 
 def with_graphs(
@@ -980,79 +859,35 @@ def with_graphs(
     kept: Lock | None = None,
     relock: tuple[str, ...] = (),
 ) -> tuple[Lock, list[str]]:
-    """*lock* with a graph per delegated tool, and what to say about it.
+    """*lock* with an embedded graph per delegated tool, and what to say about it."""
+    from livery.toolroom.env import with_graphs as env_with_graphs
 
-    A `pypi` tool's graph is uv's hashed requirements, a `npm` tool's
-    is its runtime's lockfile, each written under `GRAPHS` beside the
-    lock and named there by its digest; a `dotnet` tool has none, since
-    its package carries its dependencies and the version pins the
-    whole. A graph that cannot be
-    resolved now, the runtime it needs being absent on a checkout
-    that has not materialised yet, leaves the tool as it was: it
-    installs the way it did and says so, and the next lock writes it.
-
-    A tool named in *relock* is resolved again though its version
-    stands. Nothing here re-resolves on its own: a resolve is a fresh
-    answer from an index, so it moves the lock, and a lock moves when
-    a person says so, never as a side effect of installing.
-    """
-    from livery.toolroom.env import CatalogueError
-
-    directory = graphs_dir(root)
-    tools: dict[str, Locked] = {}
-    notes: list[str] = []
-    wanted: set[str] = set()
-    for name, locked in lock.tools.items():
-        try:
-            kind = listing.listed(name).kind
-        except CatalogueError:
-            tools[name] = locked
-            continue
-        if kind not in ("pypi", "npm"):
-            tools[name] = locked
-            continue
-        standing = None if name in relock else _kept_graph(root, name, locked, kept)
-        if standing is not None:
-            wanted.add(standing.file)
-            tools[name] = replace(locked, graph=standing)
-            continue
-        listed = listing.listed(name)
-        graph, why = resolve_graph(
-            root,
-            name,
-            listed.package or name,
-            locked.version,
-            kind=kind,
-            runtime=runtime_of(listed),
+    def _resolve(
+        package: str,
+        version: str,
+        *,
+        kind: str,
+        runtime: str = "",
+        **_kwargs: Any,
+    ) -> tuple[Graph | None, str]:
+        return resolve_graph(
+            root, package, package, version, kind=kind, runtime=runtime
         )
-        if graph is None:
-            notes.append(f"graphs: {name} {locked.version}: {why}")
-            tools[name] = replace(locked, graph=None)
-            continue
-        wanted.add(graph.file)
-        notes.append(f"graphs: {name} {locked.version} resolved by {graph.by}")
-        tools[name] = replace(locked, graph=graph)
-    if directory.is_dir():
-        # A graph the lock no longer names is a file nothing installs
-        # from: it goes with the tool or the version it belonged to.
-        for stale in sorted(directory.iterdir()):
-            if stale.is_file() and stale.name not in wanted:
-                stale.unlink()
-                notes.append(f"graphs: removed {stale.name}")
-    return replace(lock, tools=tools), notes
+
+    return env_with_graphs(
+        lock,
+        listing,
+        kept=kept,
+        relock=relock,
+        resolver=_resolve,
+    )
 
 
 def runtime_of(listed: Listed) -> str:
-    """The runtime a tool runs on: an `npm` tool's record's, node unless it says bun.
+    """The runtime a tool runs on: an `npm` tool's record's, node unless it says bun."""
+    from livery.toolroom.env import runtime_of as env_runtime_of
 
-    A `dotnet` tool runs on dotnet, the SDK. Empty for every other
-    kind, which runs on nothing the lock supplies.
-    """
-    if listed.kind == "npm":
-        return listed.runtime or "node"
-    if listed.kind == "dotnet":
-        return "dotnet"
-    return ""
+    return env_runtime_of(listed)
 
 
 def with_runtimes(
@@ -1484,7 +1319,7 @@ def materialise(
         # itself is where an unsupported runner can be told apart.
         reason = (
             f"this host ({host}) is not one the workspace supports;"
-            f" [workspace] hosts supports {', '.join(supported)}"
+            f" [toolroom] hosts supports {', '.join(supported)}"
         )
         if strict or os.environ.get("CI"):
             fail(reason)
@@ -1582,7 +1417,7 @@ def materialise(
                 min_version=floor,
                 runtime=listed.runtime,
                 runtime_exe=runtimes.get(runtime_of(listed)),
-                graph=_graph_path(root, locked),
+                graph=_graph_path(locked),
             )
         )
     supplied = {result.name: result for result in store.supply_many(requests)}
@@ -1725,10 +1560,10 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     the steady state of every sync; otherwise a stub already on disk
     as the source renders it is kept, so a checker's cache stands.
     """
-    from livery.toolroom.env import CatalogueError
+    from livery.toolroom.env import CatalogueError, records_source
 
     source = index_source(root)
-    local = _local_records(root, source)
+    local = records_source(tools_table(root / "workshop.toml"), root)
     lock = current_lock(root)
     locked = dict(lock.tools) if lock is not None else {}
     shutil.rmtree(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -214,7 +215,7 @@ def test_a_store_refusal_and_a_host_the_lock_lacks_refuse_naming_the_tool(
     contract = root / "workshop.toml"
     contract.write_text(
         contract.read_text().replace(
-            "[workspace]\n", '[workspace]\nhosts = ["linux", "macos", "windows"]\n', 1
+            "[toolroom]\n", '[toolroom]\nhosts = ["linux", "macos", "windows"]\n', 1
         )
     )
     with pytest.raises(Failed, match=r"tea 1\.0\.0: not locked for linux-arm"):
@@ -575,7 +576,7 @@ def test_add_declares_locks_and_writes_a_receipt_with_no_network(
     out = capsys.readouterr().out
     assert "tea 1.0.0: installed at" in out and "receipt written" in out
     assert list(tool_receipts(root)) == ["tea"]
-    lock = json.loads((root / "toolroom.lock").read_text())
+    lock = tomllib.loads((root / "toolroom.lock").read_text())
     assert list(lock["tools"]) == ["tea"]
 
 
@@ -595,7 +596,7 @@ def test_a_tool_required_on_other_hosts_alone_is_no_requirement_here(
         f'requires = ["tea", "ruff@{elsewhere}"]\n'
     )
     _tools.write_lock(root)
-    assert "ruff" in json.loads((root / "toolroom.lock").read_text())["tools"]
+    assert "ruff" in tomllib.loads((root / "toolroom.lock").read_text())["tools"]
     _tools.materialise(root)
     assert set(tool_receipts(root)) == {"tea"}
     assert _tools.drift(root) == {"tea": ""}
