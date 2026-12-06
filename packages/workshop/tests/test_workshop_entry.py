@@ -121,8 +121,13 @@ def test_no_rendered_workflow_spells_uv_run(tmp_path: Path) -> None:
         for path, content in generate(_contract_root(tmp_path, kind)).items():
             if path == "setup.sh" or path == "zensical.toml":
                 continue
-            assert "uv run" not in content, f"{kind}: {path}"
+            # Workspace jobs enter through setup.sh and call fm bare; the only
+            # permitted `uv run` in a rendered workflow is a static Tier 1
+            # isolated invocation (`uv run --isolated --no-project`).
+            scrubbed = content.replace("uv run --isolated --no-project", "")
+            assert "uv run" not in scrubbed, f"{kind}: {path}"
             assert "uv sync" not in content, f"{kind}: {path}"
+            assert "tomllib" not in content, f"{kind}: {path}"
 
 
 def test_every_forge_kind_emits_the_entry_script(tmp_path: Path) -> None:

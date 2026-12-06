@@ -35,9 +35,8 @@ MANIFESTS = ("pyproject.toml", "conanfile.py")
 #: The base's own python runtime: (module, word) to (count, reason).
 RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
     ("_ci_generate", "python"): (
-        3,
-        "the GitLab image's interpreter tag, and the leg's interpreter as the"
-        " key of the two matrix shapes the legs job holds",
+        2,
+        "the leg's interpreter as the key of the two matrix shapes",
     ),
     ("_fragments", "pyproject.toml"): (1, "the root pyproject's fragments"),
     ("_packages", "python"): (
@@ -71,11 +70,6 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
 #: part of the kinds' removal (#1614), an issue, or a phase of the
 #: destination note; or the ruling that keeps it. Only falls.
 ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_ci_generate", "conanfile.py"): (
-        1,
-        "a GitHub job's conan cache key, read from the recipes; the CI"
-        " placement review, #1534",
-    ),
     ("_e2e", "nanobind"): (
         1,
         "the loop's check that a native member's wheels were built ahead;"
@@ -240,10 +234,6 @@ def test_every_allowance_entry_states_its_reason(key: tuple[str, str]) -> None:
 #: removes it: a part of the kinds' removal (#1614), an issue, or a phase
 #: of the destination note.
 TOOL_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_ci_generate", "conan"): (
-        1,
-        "a GitHub job's conan home; the CI placement review, #1534",
-    ),
     ("_e2e", "cmake"): (
         1,
         "the loop's host allowance; phase 15 moves _e2e out of the base",

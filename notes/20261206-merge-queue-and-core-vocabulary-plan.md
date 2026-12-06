@@ -166,6 +166,8 @@ disjoint packages/modules and are designed to run in parallel across agents.
 Starts once Tracks 1A, 1B, and 1E merge.
 
 #### Track 2A (Critical path): Core Vocabulary Plan 2 (Lean) — CI model and forge CI-host split
+**Status:** Done (2026-12-06, `feat/wave-2a-ci-model`).
+
 **Deliverables:**
 - Split `livery.forge` into repository-host backends (`github`, `gitlab`,
   `gitea`) and CI-host backends (`github-actions`, `gitlab-ci`,
@@ -181,14 +183,15 @@ Starts once Tracks 1A, 1B, and 1E merge.
 - Defer `pages` extraction to Track 3B so Track 2A unblocks Slice 2 promptly.
 
 **Acceptance:**
-- `fm sync && fm drift.check && fm security.check` exits 0.
-- Rendered `.github/workflows/ci.yml` and `.github/workflows/release.yml`
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
+- [x] Rendered `.github/workflows/ci.yml` and `.github/workflows/release.yml`
   contain single-line static `uv run --isolated --no-project --with ...` calls
   with zero inline `tomllib` heredocs.
-- Adding a test isolated job pointing at an editable workspace package
+- [x] Adding a test isolated job pointing at an editable workspace package
   automatically adds that package's transitive editable closure to
   `privileged_paths(root)` and rendered `CODEOWNERS`.
-- `pytest packages/forge/tests packages/workshop/tests/test_workshop_templates.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_security.py` exits 0.
+- [x] `pytest packages/forge/tests packages/workshop/tests/test_workshop_templates.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_security.py` exits 0.
+- [x] Full `fm check` exits 0.
 
 #### Track 2B (Queue seams): Permanent extension hooks for queue and workflow
 **Deliverables:**

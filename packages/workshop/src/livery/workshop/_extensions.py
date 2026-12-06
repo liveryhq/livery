@@ -1088,12 +1088,32 @@ def register_declared(
     """
     from dataclasses import replace
 
+    from livery.workshop._points import (
+        contribute_host,
+        contribute_trigger,
+        register_credentials,
+        register_oidc,
+    )
     from livery.workshop._steps import register_step
 
     for record in additions.steps:
         if not record.enabled and record.name not in enabled:
             continue
         register_step(replace(record, extension=extension))
+    for trigger in additions.triggers:
+        contribute_trigger(trigger.point, extension=extension)
+    if additions.credentials:
+        register_credentials(
+            extension,
+            tuple(replace(cred, extension=extension) for cred in additions.credentials),
+        )
+    if additions.oidc:
+        register_oidc(
+            extension,
+            tuple(replace(aud, extension=extension) for aud in additions.oidc),
+        )
+    for host_item in additions.hosts:
+        contribute_host(replace(host_item, extension=extension))
     register_jobs(extension, additions.jobs)
     return bool(additions.steps)
 

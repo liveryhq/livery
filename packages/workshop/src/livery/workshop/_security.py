@@ -302,17 +302,33 @@ def _gitlab_job_block(text: str, job_name: str) -> str:
     return rest[: next_job.start()] if next_job else rest
 
 
+def _isolated_block_ok(block: str, module: str) -> bool:
+    """Whether rendered job *block* runs *module* via static Tier 1 isolation."""
+    return (
+        module in block
+        and "uv run --isolated --no-project" in block
+        and "python3 -I" in block
+        and "setup.sh" not in block
+        and "tomllib" not in block
+    )
+
+
 def _check_workflows(root: Path) -> list[Finding]:
     """Verify generated workflows isolate Tier 1 jobs and never wire secrets to PRs."""
+    from livery.forge import default_ci_host
+
     contract = load_contract(root / "workshop.toml")
     kind = str((contract.get("forge") or {}).get("kind", ""))
-    if not kind:
+    ci = contract.get("ci") or {}
+    host_override = str(ci.get("host") or "").strip()
+    if not kind and not host_override:
         return []
+    host_kind = host_override or default_ci_host(kind)
     envs = ci_environments(contract)
     findings: list[Finding] = []
     prog = footman.prog()
 
-    if kind == "gitlab":
+    if host_kind == "gitlab-ci":
         gitlab_file = root / ".gitlab-ci.yml"
         if not gitlab_file.is_file():
             return []
@@ -326,11 +342,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                 )
             )
         govern = _gitlab_job_block(text, "govern")
-        if govern and (
-            "livery.workshop._govern_entry" not in govern
-            or "python3 -I" not in govern
-            or "setup.sh" in govern
-        ):
+        if govern and not _isolated_block_ok(govern, "livery.workshop._govern_entry"):
             findings.append(
                 Finding(
                     "security: workflows",
@@ -348,11 +360,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                         f"run `{prog} sync` to regenerate .gitlab-ci.yml",
                     )
                 )
-            if (
-                "livery.workshop._publish_entry" not in publish
-                or "python3 -I" not in publish
-                or "setup.sh" in publish
-            ):
+            if not _isolated_block_ok(publish, "livery.workshop._publish_entry"):
                 findings.append(
                     Finding(
                         "security: workflows",
@@ -370,7 +378,8 @@ def _check_workflows(root: Path) -> list[Finding]:
             )
         return findings
 
-    wf_dir = root / f".{kind}" / "workflows"
+    actions_dir = ".github" if host_kind == "github-actions" else ".gitea"
+    wf_dir = root / actions_dir / "workflows"
     if not wf_dir.is_dir():
         return []
 
@@ -416,7 +425,7 @@ def _check_workflows(root: Path) -> list[Finding]:
         govern = _actions_job_block(ci_text, "govern")
         if govern:
             if (
-                kind == "github"
+                host_kind == "github-actions"
                 and f"    environment: {envs['govern']}\n" not in govern
             ):
                 findings.append(
@@ -427,11 +436,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
-            if (
-                "livery.workshop._govern_entry" not in govern
-                or "python3 -I" not in govern
-                or "setup.sh" in govern
-            ):
+            if not _isolated_block_ok(govern, "livery.workshop._govern_entry"):
                 findings.append(
                     Finding(
                         "security: workflows",
@@ -442,7 +447,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                 )
 
     scheduled_path = wf_dir / "scheduled.yml"
-    if scheduled_path.is_file() and kind == "github":
+    if scheduled_path.is_file() and host_kind == "github-actions":
         scheduled_text = scheduled_path.read_text("utf-8")
         scheduled_job = _actions_job_block(scheduled_text, "scheduled")
         if (
@@ -463,7 +468,10 @@ def _check_workflows(root: Path) -> list[Finding]:
         rel_text = release_path.read_text("utf-8")
         publish = _actions_job_block(rel_text, "publish")
         if publish:
-            if kind == "github" and f"    environment: {envs['pypi']}\n" not in publish:
+            if (
+                host_kind == "github-actions"
+                and f"    environment: {envs['pypi']}\n" not in publish
+            ):
                 findings.append(
                     Finding(
                         "security: workflows",
@@ -481,11 +489,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
-            if (
-                "livery.workshop._publish_entry" not in publish
-                or "python3 -I" not in publish
-                or "setup.sh" in publish
-            ):
+            if not _isolated_block_ok(publish, "livery.workshop._publish_entry"):
                 findings.append(
                     Finding(
                         "security: workflows",

@@ -101,10 +101,21 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from livery.forge import (
+        AccessLevel,
+        CIHostKind,
+        CredentialSpec,
+        OidcAudience,
+        TrustLevel,
+    )
     from livery.workshop._contract_keys import ContractKind, Declared, Type
     from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
-    from livery.workshop._points import JobContribution
+    from livery.workshop._points import (
+        HostContribution,
+        JobContribution,
+        TriggerContribution,
+    )
     from livery.workshop._queries import QuerySpec
     from livery.workshop._steps import StepRecord
     from livery.workshop._words import Words
@@ -189,6 +200,10 @@ class Additions:
 
     steps: tuple[StepRecord, ...] = ()
     jobs: tuple[JobContribution, ...] = ()
+    triggers: tuple[TriggerContribution, ...] = ()
+    credentials: tuple[CredentialSpec, ...] = ()
+    oidc: tuple[OidcAudience, ...] = ()
+    hosts: tuple[HostContribution, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -689,6 +704,11 @@ class _Reader:
             for record in records
             if record.isolated is not True
         ]
+        triggers = self.ci_triggers(data, prefix)
+        credentials, cred_oidc = self.ci_credentials(data, prefix)
+        oidc = (*cred_oidc, *self.ci_oidc(data, prefix))
+        hosts = self.ci_hosts(data, prefix)
+        extra_triggers = {item.point.name: item.point for item in triggers}
         jobs: list[JobContribution] = []
         for point, named in data.get("ci", {}).get("jobs", {}).items():
             for name, entry in named.items():
@@ -699,9 +719,247 @@ class _Reader:
                         entry,
                         (*prefix, "ci", "jobs"),
                         earlier=tuple(jobs),
+                        extra_triggers=extra_triggers,
                     )
                 )
-        return Additions(tuple(registered), tuple(jobs))
+        return Additions(
+            tuple(registered),
+            tuple(jobs),
+            triggers=triggers,
+            credentials=credentials,
+            oidc=oidc,
+            hosts=hosts,
+        )
+
+    def ci_triggers(
+        self, data: dict[str, Any], prefix: tuple[str, ...]
+    ) -> tuple[TriggerContribution, ...]:
+        """Parse ``[ci.triggers.<name>]`` declarations."""
+        from livery.forge import ConcurrencySpec, WorkflowRunFilter
+        from livery.workshop._points import (
+            DECLARED,
+            EVENT_NAMES,
+            POINT_NAME,
+            Point,
+            TriggerContribution,
+        )
+
+        builtin = {item.name for item in DECLARED}
+        found: list[TriggerContribution] = []
+        for name, table in data.get("ci", {}).get("triggers", {}).items():
+            trig_name = str(name)
+            where = (*prefix, "ci", "triggers", trig_name)
+            if trig_name in builtin:
+                raise self.refuse(
+                    where,
+                    f"{trig_name!r} is a builtin trigger and cannot be redeclared",
+                )
+            if not POINT_NAME.match(trig_name):
+                raise self.refuse(
+                    where,
+                    f"{trig_name!r} is not a valid trigger name"
+                    " (lowercase letters, digits, dashes)",
+                )
+            events = tuple(str(e) for e in table.get("events", ()))
+            if not events:
+                raise self.refuse((*where, "events"), "must list at least one event")
+            for event in events:
+                if event not in EVENT_NAMES:
+                    raise self.refuse(
+                        (*where, "events"),
+                        f"unknown event {event!r}; use one of {', '.join(EVENT_NAMES)}",
+                    )
+            wf_run: WorkflowRunFilter | None = None
+            raw_wf_run = table.get("workflow-run")
+            if isinstance(raw_wf_run, dict):
+                wf_names = tuple(str(w) for w in raw_wf_run.get("workflows", ()))
+                if not wf_names:
+                    raise self.refuse(
+                        (*where, "workflow-run", "workflows"),
+                        "must name at least one upstream workflow",
+                    )
+                wf_types = tuple(
+                    str(t)
+                    for t in (
+                        raw_wf_run.get("activities")
+                        or raw_wf_run.get("types")
+                        or ("completed",)
+                    )
+                )
+                wf_branches = tuple(str(b) for b in raw_wf_run.get("branches", ()))
+                wf_run = WorkflowRunFilter(
+                    workflows=wf_names, types=wf_types, branches=wf_branches
+                )
+            if "workflow_run" in events and wf_run is None:
+                raise self.refuse(
+                    (*where, "workflow-run"),
+                    "events includes 'workflow_run' but no [workflow-run]"
+                    " filter is declared",
+                )
+            concurrency: ConcurrencySpec | None = None
+            raw_conc = table.get("concurrency")
+            if isinstance(raw_conc, dict):
+                group_name = str(raw_conc.get("group", "")).strip()
+                if not group_name:
+                    raise self.refuse(
+                        (*where, "concurrency", "group"), "must be a non-empty string"
+                    )
+                concurrency = ConcurrencySpec(
+                    group=group_name,
+                    cancel_in_progress=bool(raw_conc.get("cancel-in-progress", False)),
+                )
+            pr_types = tuple(
+                str(t)
+                for t in (
+                    table.get("pull-request-types")
+                    or ("opened", "synchronize", "reopened", "labeled")
+                )
+            )
+            trust: TrustLevel = "untrusted" if "pull_request" in events else "trusted"
+            point = Point(
+                trig_name,
+                str(table.get("workflow", f"{trig_name}.yml")),
+                events,
+                cron=str(table.get("cron", "")),
+                trust=trust,
+                workflow_run=wf_run,
+                pull_request_types=pr_types,
+                concurrency=concurrency,
+                note=str(table.get("note", "")),
+            )
+            found.append(TriggerContribution(point, extension=self.extension))
+        return tuple(found)
+
+    def ci_credentials(
+        self, data: dict[str, Any], prefix: tuple[str, ...]
+    ) -> tuple[tuple[CredentialSpec, ...], tuple[OidcAudience, ...]]:
+        """Parse ``[credentials.<name>]`` declarations."""
+        from livery.forge import CredentialSpec, OidcAudience
+        from livery.workshop._points import ACCESS_LEVELS
+
+        creds: list[CredentialSpec] = []
+        oidcs: list[OidcAudience] = []
+        for name, table in data.get("credentials", {}).items():
+            cred_name = str(name)
+            where = (*prefix, "credentials", cred_name)
+            access = str(table.get("access", "write"))
+            if access not in ACCESS_LEVELS:
+                raise self.refuse(
+                    (*where, "access"),
+                    f"access {access!r} must be one of {', '.join(ACCESS_LEVELS)}",
+                )
+            if access == "minimal":
+                raise self.refuse(
+                    (*where, "access"),
+                    "credentials cannot bind to 'minimal' access;"
+                    " use 'write' or 'admin'",
+                )
+            creds.append(
+                CredentialSpec(
+                    name=cred_name,
+                    access=cast("AccessLevel", access),
+                    reads_as=str(table.get("reads-as", "")),
+                    secret=str(table.get("secret", "")),
+                    optional=bool(table.get("optional", False)),
+                    doc=str(table.get("doc", "")),
+                    create=str(table.get("create", "")),
+                    extension=self.extension,
+                )
+            )
+            audience = str(table.get("audience", "")).strip()
+            oidc_var = str(table.get("oidc-reads-as", "")).strip()
+            if audience:
+                if not oidc_var:
+                    raise self.refuse(
+                        (*where, "oidc-reads-as"),
+                        "must name the environment variable when audience is set",
+                    )
+                oidcs.append(
+                    OidcAudience(
+                        audience=audience,
+                        reads_as=oidc_var,
+                        extension=self.extension,
+                    )
+                )
+        return tuple(creds), tuple(oidcs)
+
+    def ci_oidc(
+        self, data: dict[str, Any], prefix: tuple[str, ...]
+    ) -> tuple[OidcAudience, ...]:
+        """Parse ``[ci.oidc.<name>]`` declarations."""
+        from livery.forge import OidcAudience
+
+        oidcs: list[OidcAudience] = []
+        for name, table in data.get("ci", {}).get("oidc", {}).items():
+            where = (*prefix, "ci", "oidc", str(name))
+            audience = str(table.get("audience", "")).strip()
+            reads_as = str(table.get("reads-as", "")).strip()
+            if not audience:
+                raise self.refuse((*where, "audience"), "must be a non-empty string")
+            if not reads_as:
+                raise self.refuse((*where, "reads-as"), "must be a non-empty string")
+            oidcs.append(
+                OidcAudience(
+                    audience=audience, reads_as=reads_as, extension=self.extension
+                )
+            )
+        return tuple(oidcs)
+
+    def ci_hosts(
+        self, data: dict[str, Any], prefix: tuple[str, ...]
+    ) -> tuple[HostContribution, ...]:
+        """Parse ``[ci.hosts.<host>.<access>]`` declarations."""
+        from livery.forge import DEFAULT_CI_HOSTS, HostStepSpec
+        from livery.workshop._points import ACCESS_LEVELS, HostContribution
+
+        valid_hosts = set(DEFAULT_CI_HOSTS.values())
+        found: list[HostContribution] = []
+        for host_name, by_access in data.get("ci", {}).get("hosts", {}).items():
+            host = str(host_name)
+            if host not in valid_hosts:
+                allowed_hosts = ", ".join(sorted(valid_hosts))
+                raise self.refuse(
+                    (*prefix, "ci", "hosts", host),
+                    f"unknown CI host {host!r}; use one of {allowed_hosts}",
+                )
+            for access_name, table in by_access.items():
+                access = str(access_name)
+                where = (*prefix, "ci", "hosts", host, access)
+                if access not in ACCESS_LEVELS:
+                    allowed_access = ", ".join(ACCESS_LEVELS)
+                    raise self.refuse(
+                        where,
+                        f"unknown access {access!r}; use one of {allowed_access}",
+                    )
+                raw_perms = table.get("permissions") or {}
+                perms = tuple((str(k), str(v)) for k, v in raw_perms.items())
+                steps: list[HostStepSpec] = []
+                for step_tbl in table.get("steps") or ():
+                    raw_with = step_tbl.get("with") or {}
+                    raw_env = step_tbl.get("env") or {}
+                    steps.append(
+                        HostStepSpec(
+                            step_id=str(step_tbl.get("id", "")),
+                            name=str(step_tbl.get("name", "")),
+                            uses=str(step_tbl.get("uses", "")),
+                            run=str(step_tbl.get("run", "")),
+                            if_condition=str(step_tbl.get("if", "")),
+                            with_inputs=tuple(
+                                (str(k), str(v)) for k, v in raw_with.items()
+                            ),
+                            env=tuple((str(k), str(v)) for k, v in raw_env.items()),
+                        )
+                    )
+                found.append(
+                    HostContribution(
+                        host=host,
+                        access=access,
+                        permissions=perms,
+                        steps=tuple(steps),
+                        extension=self.extension,
+                    )
+                )
+        return tuple(found)
 
     def job(
         self,
@@ -711,24 +969,16 @@ class _Reader:
         prefix: tuple[str, ...],
         *,
         earlier: tuple[JobContribution, ...] = (),
+        extra_triggers: dict[str, Any] | None = None,
     ) -> JobContribution:
-        """The job *entry* adds to the builtin *point*, its functions resolved.
-
-        A table naming a job the point already has, declared,
-        inherited, contributed, or declared *earlier* in this file,
-        joins that job: its entries and plumbing become the job's on
-        this point. A join that ``gates`` refuses, since the verdict's
-        needs are the job's own. A join's ``needs`` join the needs of a
-        job the point has of its own; on a job the point inherits they
-        refuse, since that job's needs are the point's it inherits
-        from, whose runs never have the joining point's jobs. A job
-        naming ``labels`` fans out to one leg per runner label the
-        function names (a ``runners`` matrix). ``judges`` names the
-        tasks that judge the run before the verdict, on a join of a
-        point's own verdict job alone; on any other job they refuse
-        ([livery.workshop._points.judges_refusal][]).
-        """
+        """The job *entry* adds to *point*, its functions resolved."""
+        from livery.forge import (
+            DEFAULT_CI_HOSTS,
+            ConcurrencySpec,
+            OidcAudience,
+        )
         from livery.workshop._points import (
+            ACCESS_LEVELS,
             DECLARED,
             Entry,
             Job,
@@ -736,17 +986,21 @@ class _Reader:
             contributed_jobs,
             judges_refusal,
             point_has_job,
+            verify_access,
         )
 
         where = (*prefix, point, name)
-        builtin = {declared.name: declared for declared in DECLARED}
-        if point not in builtin:
+        known_points = {declared.name: declared for declared in DECLARED}
+        if extra_triggers:
+            known_points.update(extra_triggers)
+        if point not in known_points:
             raise self.refuse(
                 where,
                 f"names the point {point!r}, which is not builtin; a job joins"
-                f" one of {', '.join(builtin)}",
+                f" one of {', '.join(known_points)}",
             )
-        lineage = (point, builtin[point].inherits)
+        target_point = known_points[point]
+        lineage = (point, target_point.inherits)
         joins = point_has_job(point, name) or any(
             item.point in lineage and item.job.name == name for item in earlier
         )
@@ -758,7 +1012,7 @@ class _Reader:
                 f"joins the {point} point's {name} job and gates; a join adds"
                 " entries and plumbing, and the verdict's needs stay the job's own",
             )
-        own = {job.name for job in builtin[point].jobs}
+        own = {job.name for job in target_point.jobs}
         own |= {item.job.name for item in contributed_jobs(point)}
         own |= {
             item.job.name
@@ -766,13 +1020,61 @@ class _Reader:
             if item.point == point and not item.job.joins
         }
         if joins and "needs" in entry and name not in own:
-            parent = builtin[point].inherits
+            parent = target_point.inherits
             raise self.refuse(
                 (*where, "needs"),
                 f"joins the {name} job the {point} point inherits from the"
                 f" {parent} point; that job waits for the {parent} point's jobs"
                 " alone, so a join of it names no needs",
             )
+        raw_access = str(entry.get("access", "minimal"))
+        if raw_access not in ACCESS_LEVELS:
+            raise self.refuse(
+                (*where, "access"),
+                f"access {raw_access!r} must be one of {', '.join(ACCESS_LEVELS)}",
+            )
+        oidc_list: list[OidcAudience] = []
+        for oidc_tbl in entry.get("oidc") or ():
+            oidc_list.append(
+                OidcAudience(
+                    audience=str(oidc_tbl.get("audience", "")),
+                    reads_as=str(oidc_tbl.get("reads-as", "")),
+                    extension=self.extension,
+                )
+            )
+        try:
+            access = verify_access(
+                point,
+                raw_access,
+                where=".".join(where),
+                trust=target_point.trust,
+                has_oidc=bool(oidc_list),
+            )
+        except Exception as err:
+            raise self.refuse((*where, "access"), str(err)) from err
+
+        valid_hosts = set(DEFAULT_CI_HOSTS.values())
+        hosts_raw = tuple(str(h) for h in entry.get("hosts", ()))
+        for host in hosts_raw:
+            if host not in valid_hosts:
+                allowed_hosts = ", ".join(sorted(valid_hosts))
+                raise self.refuse(
+                    (*where, "hosts"),
+                    f"unknown CI host {host!r}; use one of {allowed_hosts}",
+                )
+        concurrency: ConcurrencySpec | None = None
+        raw_conc = entry.get("concurrency")
+        if isinstance(raw_conc, dict):
+            group_name = str(raw_conc.get("group", "")).strip()
+            if not group_name:
+                raise self.refuse(
+                    (*where, "concurrency", "group"), "must be a non-empty string"
+                )
+            concurrency = ConcurrencySpec(
+                group=group_name,
+                cancel_in_progress=bool(raw_conc.get("cancel-in-progress", False)),
+            )
+
         labels = (
             self.reference(entry["labels"], (*where, "labels"))
             if "labels" in entry
@@ -784,7 +1086,10 @@ class _Reader:
             labels=labels,
             needs=tuple(str(need) for need in entry.get("needs", ())),
             fetch=str(entry.get("fetch", "")),
+            access=access,
             token=str(entry.get("token", "")),
+            writes=bool(entry.get("writes", False)),
+            pushes=bool(entry.get("pushes", False)),
             installs=self.reference(entry["installs"], (*where, "installs"))
             if "installs" in entry
             else None,
@@ -796,9 +1101,16 @@ class _Reader:
             publishes=str(entry.get("publishes", "")),
             paths=tuple(str(path) for path in entry.get("paths", ())),
             collects=str(entry.get("collects", "")),
+            environment=str(entry.get("environment", "")),
+            isolated=str(entry.get("isolated", "")),
+            isolated_args=tuple(str(a) for a in entry.get("isolated-args", ())),
+            isolated_package=str(entry.get("isolated-package", "")),
             inputs=self.inputs(entry["inputs"], (*where, "inputs"))
             if "inputs" in entry
             else None,
+            oidc_audiences=tuple(oidc_list),
+            concurrency=concurrency,
+            hosts=cast("tuple[CIHostKind, ...]", hosts_raw),
             note=str(entry.get("note", "")),
             joins=joins,
         )
@@ -806,11 +1118,18 @@ class _Reader:
             point,
             job,
             entries=tuple(
-                Entry(point, name, str(task), source=self.extension)
+                Entry(point, name, str(task), source=self.extension, access=access)
                 for task in entry.get("entries", ())
             )
             + tuple(
-                Entry(point, name, str(task), source=self.extension, judges=True)
+                Entry(
+                    point,
+                    name,
+                    str(task),
+                    source=self.extension,
+                    judges=True,
+                    access=access,
+                )
                 for task in entry.get("judges", ())
             ),
             gates=bool(entry.get("gates", False)),

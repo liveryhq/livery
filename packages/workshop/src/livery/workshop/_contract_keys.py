@@ -108,7 +108,7 @@ def _parsed(path: Path) -> dict[str, Any]:
 #: templates it declares, each of which names the extensions it needs in
 #: its own ``extensions``; and the environment variables it needs, which
 #: do not depend on what else is listed.
-_UNMIRRORED = ("extension", "for", "contract", "templates", "env")
+_UNMIRRORED = ("extension", "for", "contract", "templates", "env", "credentials")
 
 
 @functools.cache
