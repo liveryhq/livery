@@ -418,6 +418,12 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         assert (
             "if" not in job
             or (name == "gate" and job["if"] == "always()")
+            or (
+                name == "pages"
+                and job["if"]
+                == "always() && needs.gate.result == 'success'"
+                " && github.event_name == 'push'"
+            )
             or job["if"] == "github.event_name == 'push'"
         ), name
         for step in job["steps"]:
@@ -475,8 +481,11 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     # has them: the admin secret in govern and nowhere else, the
     # pages grant and environment on the pages deploy and nowhere
     # else, which deploys the site the gate job uploaded.
-    for name in ("govern", "pages"):
-        assert jobs[name]["if"] == "github.event_name == 'push'", name
+    assert jobs["govern"]["if"] == "github.event_name == 'push'"
+    assert (
+        jobs["pages"]["if"]
+        == "always() && needs.gate.result == 'success' && github.event_name == 'push'"
+    )
     assert jobs["pages"]["needs"] == ["gate"]
     assert jobs["govern"]["steps"][0]["with"]["fetch-depth"] == 2
     text = files[".github/workflows/ci.yml"]

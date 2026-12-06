@@ -13,7 +13,7 @@ import { readWorkspaceFacts } from "../lib/repo";
 const facts = readWorkspaceFacts();
 ---
 <Base
-  title="livery.sh — Typed Python tasks, typed CLI tools, and one workflow across every repository"
+  title="livery.sh: Typed Python tasks, typed CLI tools, and one workflow across every repository"
   description="Start with footman, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add toolroom for typed CLI handles and SHA-256 pinned binaries. Grow into workshop when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab."
 >
   <Header />
@@ -106,18 +106,85 @@ const facts = readWorkspaceFacts();
       });
     });
 
-    // Shell cast switcher
-    const castImg = document.getElementById("hero-cast-img") as HTMLImageElement | null;
-    const shellBtns = document.querySelectorAll<HTMLButtonElement>("[data-cast-src]");
-    shellBtns.forEach((btn) => {
+    // Interactive <Tab> completion workbench
+    const tabDemos: Record<
+      string,
+      { prompt: string; items: Array<[string, string]>; source: string }
+    > = {
+      tasks: {
+        prompt: "fm ",
+        items: [
+          ["deploy", "Ship a branch to a region."],
+          ["build", "Compile and bundle."],
+          ["test", "Run the test suite."],
+        ],
+        source: "Source: cached task manifest · zero project imports on keystroke",
+      },
+      branch: {
+        prompt: "fm deploy --branch=",
+        items: [
+          ["main", "default branch"],
+          ["feat/astro-site", "local branch from git"],
+          ["release/0.62", "local branch from git"],
+        ],
+        source: "Source: suggest(branches) · live git branches via toolroom",
+      },
+      region: {
+        prompt: "fm deploy --region=",
+        items: [
+          ["eu", 'Literal["eu", "us", "ap"]'],
+          ["us", 'Literal["eu", "us", "ap"]'],
+          ["ap", 'Literal["eu", "us", "ap"]'],
+        ],
+        source: "Source: Python Literal annotation · validated before task code runs",
+      },
+    };
+    const tabBox = document.getElementById("tab-demo-box");
+    const tabBtns = document.querySelectorAll<HTMLButtonElement>("[data-tab-demo]");
+    function renderTabDemo(key: string) {
+      const demo = tabDemos[key];
+      if (!tabBox || !demo) return;
+      tabBox.replaceChildren();
+
+      const promptEl = document.createElement("div");
+      promptEl.className = "tab-prompt";
+      const dollar = document.createElement("span");
+      dollar.style.color = "#4ade80";
+      dollar.textContent = "$";
+      const text = document.createElement("span");
+      text.textContent = demo.prompt;
+      const kbd = document.createElement("span");
+      kbd.className = "tab-key";
+      kbd.textContent = "<Tab>";
+      promptEl.append(dollar, text, kbd);
+
+      const menu = document.createElement("div");
+      menu.className = "tab-menu";
+      demo.items.forEach(([item, desc], idx) => {
+        const row = document.createElement("div");
+        row.className = idx === 0 ? "tab-row is-active" : "tab-row";
+        const left = document.createElement("span");
+        left.className = "tab-item";
+        left.textContent = item;
+        const right = document.createElement("span");
+        right.className = "tab-desc";
+        right.textContent = desc;
+        row.append(left, right);
+        menu.appendChild(row);
+      });
+
+      const srcEl = document.createElement("div");
+      srcEl.className = "tab-source";
+      srcEl.textContent = demo.source;
+
+      tabBox.append(promptEl, menu, srcEl);
+      tabBtns.forEach((b) =>
+        b.setAttribute("aria-selected", b.dataset.tabDemo === key ? "true" : "false"),
+      );
+    }
+    tabBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
-        const src = btn.dataset.castSrc;
-        const alt = btn.dataset.castAlt;
-        if (castImg && src) {
-          castImg.src = src;
-          if (alt) castImg.alt = alt;
-        }
-        shellBtns.forEach((b) => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
+        if (btn.dataset.tabDemo) renderTabDemo(btn.dataset.tabDemo);
       });
     });
 

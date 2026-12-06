@@ -138,7 +138,10 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "docs": "",
         "gate": "always()",
         "govern": "github.event_name == 'push'",
-        **dict.fromkeys(pages, "github.event_name == 'push'"),
+        **dict.fromkeys(
+            pages,
+            "always() && needs.gate.result == 'success' && github.event_name == 'push'",
+        ),
     }
     # The matrix: the legs job's pick, read from its output; the legs
     # job, the docs and the verdict on one runner.

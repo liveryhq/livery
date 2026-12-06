@@ -231,7 +231,7 @@ jobs:
   # The forge's pages deploy of the site the gate job uploaded: no
   # checkout and no entry, the pages environment alone.
   pages:
-    if: github.event_name == 'push'
+    if: always() && needs.gate.result == 'success' && github.event_name == 'push'
     needs: [gate]
     permissions:
       contents: read
