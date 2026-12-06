@@ -53,7 +53,7 @@ wrapping a command-line utility is generic, and the type hints are a layer
 generated on top. So the code reads the same whether or not a stub has heard
 of your tool: `toolroom.terraform("plan")` runs exactly like
 `toolroom.ruff.check()`, and a stub only decides whether your editor can
-help. The handles live in [toolroom](https://livery.willem.net/packages/toolroom/),
+help. The handles live in [toolroom](https://docs.livery.sh/packages/toolroom/),
 footman's companion package, and detect the footman host on every call.
 
 ## Completion latency

@@ -53,7 +53,7 @@ serves, so anything it dragged in would be dragged into all of them; the
 rule has no "just a small one" clause, because small is how it starts.
 The price is paid inside, where the binder, the coercion and the completion
 machinery are all standard library, and the dividend is that
-`uv add --dev footman` cannot change what your project depends on.
+`uv add --dev livery-footman` cannot change what your project depends on.
 
 **The process answering a keystroke never imports your code.** Completion
 answers from a baked file (one read, one JSON parse, a tree walk)

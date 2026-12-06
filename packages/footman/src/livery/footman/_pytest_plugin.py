@@ -1,8 +1,8 @@
 """Pytest fixtures for testing tasks — auto-loaded when footman is installed.
 
-Registered through the `pytest11` entry point, so `pip install footman`
+Registered through the `pytest11` entry point, so `pip install livery-footman`
 alongside pytest is all it takes; there is nothing to enable. Each fixture is
-a thin shim over `footman.testing` — non-pytest users get the same power from
+a thin shim over `livery.footman.testing` — non-pytest users get the same power from
 that module directly.
 
 Every session also runs apart from the machine's runner state. The

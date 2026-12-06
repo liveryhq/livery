@@ -60,7 +60,7 @@ POINTER_SCHEMA = 1
 BUILD_FILE = "build.json"
 """The build's record beside the pointer: what it fingerprinted, so a gate can ask."""
 
-DEFAULT_INDEX = "https://livery.willem.net/tools"
+DEFAULT_INDEX = "https://docs.livery.sh/tools"
 """Published tool index used by default when ``[toolroom] index`` is absent."""
 
 LOCAL_RECORDS = "records"

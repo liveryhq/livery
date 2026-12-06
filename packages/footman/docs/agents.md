@@ -8,9 +8,9 @@ a paste-ready instructions snippet, and agent hooks that keep an agent's
 work formatted, linted, and gated.
 
 An agent-readable index of this whole site lives at
-[`llms.txt`](https://livery.willem.net/llms.txt) (and the full
+[`llms.txt`](https://docs.livery.sh/llms.txt) (and the full
 text at
-[`llms-full.txt`](https://livery.willem.net/llms-full.txt)).
+[`llms-full.txt`](https://docs.livery.sh/llms-full.txt)).
 
 ## The snippet
 

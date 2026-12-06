@@ -4,9 +4,9 @@ title: A typed task runner with instant completion
 
 # Footman
 
-[![PyPI version](https://img.shields.io/pypi/v/footman?label=PyPI&color=blue)](https://pypi.org/project/footman/)
-[![Python versions](https://img.shields.io/pypi/pyversions/footman)](https://pypi.org/project/footman/)
-[![License](https://img.shields.io/pypi/l/footman)](https://github.com/liveryhq/livery/blob/main/packages/footman/LICENSE)
+[![PyPI version](https://img.shields.io/pypi/v/livery-footman?label=PyPI&color=blue)](https://pypi.org/project/livery-footman/)
+[![Python versions](https://img.shields.io/pypi/pyversions/livery-footman)](https://pypi.org/project/livery-footman/)
+[![License](https://img.shields.io/pypi/l/livery-footman)](https://github.com/liveryhq/livery/blob/main/packages/footman/LICENSE)
 [![Docs built with Zensical](https://img.shields.io/badge/docs-Zensical-4051b5)](https://zensical.org)
 
 A task runner with the soul of [duty](https://pawamoy.github.io/duty/) and the
@@ -119,7 +119,7 @@ from the repo's `comparison/` directory.
 ## Install
 
 ```sh
-uv add --dev footman        # or: pip install footman
+uv add --dev livery-footman        # or: pip install livery-footman
 ```
 
 Requires Python 3.11+ — the first Python with stdlib TOML reading, which
@@ -151,7 +151,7 @@ Head to [Getting started](getting-started.md) to go deeper.
 
 Tasks mostly run other programs, and `run("ruff check src --fix")` is a
 string your editor cannot help you with.
-[toolroom](https://livery.willem.net/packages/toolroom/) makes those calls
+[toolroom](https://docs.livery.sh/packages/toolroom/) makes those calls
 Python:
 
 ```python

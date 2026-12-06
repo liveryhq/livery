@@ -3,7 +3,7 @@
 ## Install
 
 ```sh
-uv add --dev footman        # or: pip install footman
+uv add --dev livery-footman        # or: pip install livery-footman
 ```
 
 Footman requires Python 3.11+ — the first Python that reads TOML from the
@@ -124,6 +124,18 @@ to fake. Anything you hand to `run()` is exactly what a
 rehearsal fakes, which is one more reason to hand commands to it. Yes/no
 gates are assumed yes (with a note saying so), and prompts take their
 defaults, because a rehearsal is unattended by nature.
+
+## Make tasks safe to run twice
+
+Footman runs your Python directly, so it cannot enforce idempotency on
+user-defined tasks. Write your own tasks to check state before they act so
+running a task a second time changes nothing once the work is already done.
+
+Re-running a command is the simplest recovery step when a network call drops,
+a run stops part way, or a coding agent retries after fixing a refusal. A
+task that assumes a clean slate forces the caller to remember a cleanup step
+first; a task that tolerates an existing directory, branch, or output file
+can always be run again safely.
 
 ## Four words you'll meet everywhere
 
