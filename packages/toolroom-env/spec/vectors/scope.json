@@ -1,0 +1,100 @@
+{
+  "spec_cases": [
+    {
+      "id": "bare-name",
+      "input": "ruff",
+      "name": "ruff",
+      "options": [],
+      "optional": false,
+      "floor": "",
+      "scope": "",
+      "hosts": ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64", "windows-arm"]
+    },
+    {
+      "id": "floor-and-platform",
+      "input": "git>=2.40@linux,macos-arm",
+      "name": "git",
+      "options": [],
+      "optional": false,
+      "floor": "2.40",
+      "scope": "linux,macos-arm",
+      "hosts": ["macos-arm", "linux-x64", "linux-arm"]
+    },
+    {
+      "id": "optional-with-exclusion",
+      "input": "tea?@!windows-arm",
+      "name": "tea",
+      "options": [],
+      "optional": true,
+      "floor": "",
+      "scope": "!windows-arm",
+      "hosts": ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"]
+    },
+    {
+      "id": "options-and-scope",
+      "input": "python[typed,strict]>=0.5@!windows",
+      "name": "python",
+      "options": ["typed", "strict"],
+      "optional": false,
+      "floor": "0.5",
+      "scope": "!windows",
+      "hosts": ["macos-arm", "macos-x64", "linux-x64", "linux-arm"]
+    }
+  ],
+  "spec_refusals": [
+    {
+      "id": "empty-spec",
+      "input": "",
+      "reason": "not a"
+    },
+    {
+      "id": "unknown-scope-token",
+      "input": "ruff@solaris",
+      "reason": "solaris"
+    },
+    {
+      "id": "empty-scope",
+      "input": "ruff@",
+      "reason": "names no host after @"
+    },
+    {
+      "id": "invalid-operator",
+      "input": "ruff==1.0",
+      "reason": "not a"
+    }
+  ],
+  "hosts_cases": [
+    {
+      "id": "default-all-hosts",
+      "table": {},
+      "hosts": ["macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64", "windows-arm"]
+    },
+    {
+      "id": "platform-and-exclusion",
+      "table": { "hosts": ["linux", "macos-arm", "!linux-arm"] },
+      "hosts": ["macos-arm", "linux-x64"]
+    },
+    {
+      "id": "exclusions-only",
+      "table": { "hosts": ["!windows"] },
+      "hosts": ["macos-arm", "macos-x64", "linux-x64", "linux-arm"]
+    }
+  ],
+  "hosts_refusals": [
+    {
+      "id": "empty-hosts-list",
+      "table": { "hosts": [] },
+      "reason": "empty"
+    },
+    {
+      "id": "all-excluded",
+      "table": { "hosts": ["linux", "!linux"] },
+      "reason": "leaves no host"
+    },
+    {
+      "id": "unknown-host-token",
+      "table": { "hosts": ["freebsd-x64"] },
+      "reason": "freebsd-x64"
+    }
+  ]
+}

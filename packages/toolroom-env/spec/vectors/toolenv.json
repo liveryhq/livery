@@ -1,0 +1,111 @@
+{
+  "mode_cases": [
+    {
+      "id": "download-with-paths-defaults-to-path",
+      "modes": {},
+      "tool": "tea",
+      "kind": "download",
+      "record_mode": "",
+      "paths": ["bin"],
+      "expected": "path"
+    },
+    {
+      "id": "download-without-paths-defaults-to-none",
+      "modes": {},
+      "tool": "data",
+      "kind": "download",
+      "record_mode": "",
+      "paths": [],
+      "expected": "none"
+    },
+    {
+      "id": "record-mode-overrides-default",
+      "modes": {},
+      "tool": "tea",
+      "kind": "download",
+      "record_mode": "link",
+      "paths": ["bin"],
+      "expected": "link"
+    },
+    {
+      "id": "project-mode-overrides-record",
+      "modes": { "tea": "none" },
+      "tool": "tea",
+      "kind": "download",
+      "record_mode": "link",
+      "paths": ["bin"],
+      "expected": "none"
+    },
+    {
+      "id": "pypi-defaults-to-path",
+      "modes": {},
+      "tool": "ruff",
+      "kind": "pypi",
+      "record_mode": "",
+      "paths": [],
+      "expected": "path"
+    },
+    {
+      "id": "system-check-defaults-to-none",
+      "modes": {},
+      "tool": "git",
+      "kind": "system-check",
+      "record_mode": "",
+      "paths": [],
+      "expected": "none"
+    }
+  ],
+  "mode_refusals": [
+    {
+      "id": "invalid-mode-value",
+      "modes": { "tea": "copy" },
+      "tool": "tea",
+      "kind": "download",
+      "reason": "the modes are"
+    }
+  ],
+  "emit_cases": [
+    {
+      "id": "link-and-path-with-quoted-env",
+      "bin_dir": "/proj/.toolenv/bin",
+      "receipts": [
+        {
+          "tool": "alpha",
+          "version": "1.0.0",
+          "host": "linux-x64",
+          "kind": "download",
+          "mode": "link",
+          "paths": [],
+          "env": { "ALPHA_MSG": "it's ok" }
+        },
+        {
+          "tool": "beta",
+          "version": "2.0.0",
+          "host": "linux-x64",
+          "kind": "download",
+          "mode": "path",
+          "paths": ["/store/beta/bin", "/store/shared/bin"],
+          "env": { "BETA_HOME": "/store/beta" }
+        },
+        {
+          "tool": "gamma",
+          "version": "1.0.0",
+          "host": "linux-x64",
+          "kind": "download",
+          "mode": "path",
+          "paths": ["/store/shared/bin"],
+          "env": {}
+        }
+      ],
+      "posix": "export PATH=/proj/.toolenv/bin:/store/beta/bin:/store/shared/bin:\"$PATH\"\nexport ALPHA_MSG='it'\"'\"'s ok'\nexport BETA_HOME=/store/beta\n",
+      "windows": "$env:PATH = '/proj/.toolenv/bin;/store/beta/bin;/store/shared/bin' + \";\" + $env:PATH\n$env:ALPHA_MSG = 'it''s ok'\n$env:BETA_HOME = '/store/beta'\n"
+    },
+    {
+      "id": "empty-env-emits-nothing",
+      "bin_dir": "/proj/.toolenv/bin",
+      "receipts": [],
+      "posix": "",
+      "windows": ""
+    }
+  ]
+}
