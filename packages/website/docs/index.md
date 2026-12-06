@@ -14,8 +14,8 @@ duplicating them:
 - The hero `tasks.py` example from
   `packages/footman/docs/examples/index.py` (tested by pytest on every
   commit).
-- Live-recorded terminal shell casts published by `fm footman.pages` at
-  `https://docs.livery.sh/packages/footman/shots/`.
+- An interactive `<Tab>` completion preview matching that `tasks.py`
+  example across all five shells footman supports.
 
 ## Local development
 
