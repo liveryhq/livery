@@ -43,6 +43,7 @@
 
   --md-accent-fg-color: var(--livery-accent);
   --md-accent-fg-color--transparent: var(--livery-accent-transparent);
+  --md-accent-bg-color: #ffffff;
   --md-typeset-color: var(--livery-fg);
   --md-typeset-a-color: var(--livery-accent);
 
@@ -91,6 +92,7 @@
 
   --md-accent-fg-color: var(--livery-accent);
   --md-accent-fg-color--transparent: var(--livery-accent-transparent);
+  --md-accent-bg-color: #0b1120;
   --md-typeset-color: var(--livery-fg);
   --md-typeset-a-color: var(--livery-accent);
 
