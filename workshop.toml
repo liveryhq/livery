@@ -22,6 +22,10 @@ extensions = [
     # AGENTS.md for project facts, and each enabled agent's local rules,
     # skills, hooks and hook verbs.
     "agents",
+    # Astro static sites synced, typechecked, built, link-checked, and
+    # previewed on pinned Node, in a distribution of its own,
+    # livery-extensions-astro.
+    "astro",
     # The type checker, configured by the root pyrightconfig.json; its
     # type-completeness step is turned on under [phases] below.
     "basedpyright",

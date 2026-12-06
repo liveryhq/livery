@@ -1,0 +1,161 @@
+---
+import type { PackageFacts } from "../lib/repo";
+
+interface Props {
+  extensionCount: number;
+  workshop: PackageFacts;
+  footman: PackageFacts;
+  toolroom: PackageFacts;
+  toolroomStore: PackageFacts;
+  git: PackageFacts;
+  strongroom: PackageFacts;
+  forge: PackageFacts;
+}
+
+const {
+  extensionCount,
+  workshop,
+  footman,
+  toolroom,
+  toolroomStore,
+  git,
+  strongroom,
+  forge,
+} = Astro.props;
+
+const stackData = {
+  extensions: {
+    name: "livery-extensions-*",
+    badge: `${extensionCount} distributions`,
+    deps: "Each requires only the extensions it builds on",
+    role: "Opt-in language and tool integrations: python, cpp, cmake, conan, nanobind, astro, ruff, pytest, basedpyright, mypy, pyrefly, ty, coverage, docs, mkdocstrings, changelog, clang-format, clang-tidy, agents, lfs.",
+    fact: "An extension not listed in workshop.toml is never imported, installs no tool, and adds zero check time.",
+  },
+  workshop: {
+    name: workshop.distribution,
+    badge: `${workshop.status} · ${workshop.minor}`,
+    deps: "footman, toolroom, toolroom-store, forge, git",
+    role: "The language-neutral development kit. Composes extensions into one gate, CI workflows, release trains, templates, and coding-agent rules.",
+    fact: "Knows no language and no product. A layering check refuses any import from core into an extension.",
+  },
+  footman: {
+    name: footman.distribution,
+    badge: `${footman.status} · ${footman.minor}`,
+    deps: "0 third-party runtime dependencies (stdlib only)",
+    role: "Typed Python task runner with cached-manifest shell completion across 5 shells, parallel DAG scheduling, monorepo cascades, and JSON receipts.",
+    fact: "Reads no workshop.toml and never imports toolroom or workshop.",
+  },
+  toolroom: {
+    name: toolroom.distribution,
+    badge: `${toolroom.status} · ${toolroom.minor}`,
+    deps: "0 third-party runtime dependencies (stdlib only)",
+    role: "Typed Python handles for CLI tools with stubs generated from --help and mechanical flag translation.",
+    fact: "Detects footman dynamically at call time through a stdlib seam without importing or depending on it.",
+  },
+  git: {
+    name: git.distribution,
+    badge: `${git.status} · ${git.minor}`,
+    deps: "livery-toolroom-store",
+    role: "Repository-root-relative git operations routed through the pinned tool store, plus state-store ref helpers.",
+    fact: "Every call takes an explicit repository root, never ambient cwd.",
+  },
+  strongroom: {
+    name: strongroom.distribution,
+    badge: `${strongroom.status} · ${strongroom.minor}`,
+    deps: "0 third-party runtime dependencies (stdlib only)",
+    role: "Content-addressed storage: SHA-256 blobs, portable directory trees, compare-and-swap refs, and copy-on-write views.",
+    fact: "Ships a language-neutral specification and golden test vectors so any language can implement the same store.",
+  },
+  "toolroom-store": {
+    name: toolroomStore.distribution,
+    badge: `${toolroomStore.status} · ${toolroomStore.minor}`,
+    deps: "livery-strongroom",
+    role: "Machine-wide pinned binary store over strongroom. Resolves toolroom.lock, verifies SHA-256 digests, and supports offline mirrors.",
+    fact: "A tool version is downloaded once per machine and shared safely across every repository checkout.",
+  },
+  forge: {
+    name: forge.distribution,
+    badge: `${forge.status} · ${forge.minor}`,
+    deps: "0 third-party runtime dependencies (stdlib only)",
+    role: "One interface to GitHub, Gitea, and GitLab with explicit capability probing and a conformance-tested FakeForge.",
+    fact: "Every backend and the fake pass the same conformance suite; every forge quirk gets a deterministic fault mode.",
+  },
+};
+---
+<section id="stack" class="band">
+  <div class="container section-pad">
+    <div class="section-head">
+      <div class="eyebrow">Under the hood</div>
+      <h2 class="section-title">Small, zero-dependency foundations. Dependencies point only downward.</h2>
+      <p class="section-lead">
+        Click any package in the stack to inspect what it does, its runtime dependency count, and what it sits on. Enforced on every commit by the workspace layering check.
+      </p>
+    </div>
+
+    <div class="split-7-5">
+      <div class="stack-rows" style="margin-bottom:1.25rem;">
+        <button type="button" class="layer-node" data-node="extensions" aria-pressed="false">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5rem;">
+            <span class="mono" style="font-size:0.8rem; font-weight:600;">livery-extensions-*</span>
+            <span class="mono muted" style="font-size:0.72rem;">{extensionCount} opt-in extensions &middot; python, cpp, cmake, conan, astro, docs, agents...</span>
+          </div>
+        </button>
+
+        <button type="button" class="layer-node" data-node="workshop" aria-pressed="true">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5rem;">
+            <span class="mono" style="font-size:0.8rem; font-weight:600;">{workshop.distribution}</span>
+            <span class="mono muted" style="font-size:0.72rem;">language-neutral core &middot; phases, queries, templates, CI, release train</span>
+          </div>
+        </button>
+
+        <div class="stack-grid-3">
+          <button type="button" class="layer-node" data-node="footman" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{footman.distribution}</div>
+            <div class="mono ok" style="font-size:0.72rem;">0 runtime deps</div>
+          </button>
+          <button type="button" class="layer-node" data-node="toolroom" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroom.distribution}</div>
+            <div class="mono ok" style="font-size:0.72rem;">0 runtime deps</div>
+          </button>
+          <button type="button" class="layer-node" data-node="git" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{git.distribution}</div>
+            <div class="mono muted" style="font-size:0.72rem;">uses toolroom-store</div>
+          </button>
+        </div>
+
+        <div class="stack-grid-3">
+          <button type="button" class="layer-node" data-node="strongroom" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{strongroom.distribution}</div>
+            <div class="mono ok" style="font-size:0.72rem;">0 runtime deps &middot; CAS</div>
+          </button>
+          <button type="button" class="layer-node" data-node="toolroom-store" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroomStore.distribution}</div>
+            <div class="mono muted" style="font-size:0.72rem;">uses strongroom</div>
+          </button>
+          <button type="button" class="layer-node" data-node="forge" aria-pressed="false">
+            <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{forge.distribution}</div>
+            <div class="mono ok" style="font-size:0.72rem;">0 runtime deps &middot; 3 forges</div>
+          </button>
+        </div>
+      </div>
+
+      <div id="stack-detail" class="card" data-stack={JSON.stringify(stackData)}>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">
+          <span class="mono" style="font-size:1rem; font-weight:600;">{stackData.workshop.name}</span>
+          <span class="badge muted">{stackData.workshop.badge}</span>
+        </div>
+        <p class="muted" style="font-size:0.88rem; margin:0 0 1rem;">{stackData.workshop.role}</p>
+        <div style="padding-top:1rem; border-top:1px solid var(--border); font-size:0.78rem; display:flex; flex-direction:column; gap:0.65rem;">
+          <div>
+            <div class="mono muted" style="margin-bottom:0.15rem;">Dependencies</div>
+            <div class="mono" style="font-weight:500;">{stackData.workshop.deps}</div>
+          </div>
+          <div>
+            <div class="mono muted" style="margin-bottom:0.15rem;">Invariant</div>
+            <div class="muted">{stackData.workshop.fact}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

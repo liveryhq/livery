@@ -16,6 +16,7 @@
 /packages/forge/ @willemkokke
 /packages/git/ @willemkokke
 /packages/toolroom/ @willemkokke
+/packages/website/ @willemkokke
 /packages/workshop/ @willemkokke
 # governance
 /workshop.toml @willemkokke

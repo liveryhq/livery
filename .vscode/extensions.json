@@ -10,6 +10,7 @@
   // an extension without a verified id recommends none.
   "recommendations": [
     "tamasfe.even-better-toml",
+    "astro-build.astro-vscode",
     "detachhead.basedpyright",
     "charliermarsh.ruff",
     "astral-sh.ty",

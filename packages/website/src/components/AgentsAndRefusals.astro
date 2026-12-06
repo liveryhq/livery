@@ -1,0 +1,49 @@
+<section id="agents" class="band">
+  <div class="container section-pad">
+    <div class="split-5-7">
+      <div style="margin-bottom: 1.5rem;">
+        <div class="eyebrow">Humans &amp; coding agents</div>
+        <h2 class="section-title">Every verb serves a person and an agent equally.</h2>
+        <p class="muted" style="font-size:0.9rem; margin:0 0 1rem;">
+          An agent does not need build instructions stuffed into its prompt because <code class="mono">fm</code> holds that knowledge. Nothing on the merge path waits on a person, <code class="mono">--json</code> gives structured receipts, and every built-in workflow verb is safe to run twice: re-running it is the recovery procedure.
+        </p>
+        <div class="scope-note">
+          <strong>Scope note:</strong> Built-in workshop verbs guarantee idempotency by contract and test. For your own <code class="mono">footman</code> tasks, the runner executes arbitrary Python and cannot enforce it, so the guide recommends checking state before acting for the same reason.
+        </div>
+
+        <div class="loop-list">
+          <div class="loop-item">
+            <span>fm start 123 --agent=claude</span>
+            <span class="muted">isolated worktree + brief</span>
+          </div>
+          <div class="loop-item">
+            <span>fm check</span>
+            <span class="muted">exit code is the verdict</span>
+          </div>
+          <div class="loop-item">
+            <span>fm submit --armed</span>
+            <span class="muted">gate, push, PR, auto-merge</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="refusal-box">
+        <div class="refusal-bar">
+          <span class="mono" style="font-weight:500;">Refusals that teach</span>
+          <div style="display:flex; flex-wrap:wrap; gap:0.35rem;">
+            <button type="button" class="ref-btn" aria-selected="true" data-refusal="0">Choice typo</button>
+            <button type="button" class="ref-btn" aria-selected="false" data-refusal="1">Option syntax</button>
+            <button type="button" class="ref-btn" aria-selected="false" data-refusal="2">Missing extension</button>
+          </div>
+        </div>
+        <div class="refusal-body">
+          <div id="refusal-output" class="mono" style="font-size:0.78rem; line-height:1.6;"></div>
+          <div class="refusal-foot">
+            <span id="refusal-note">Exit code 64 &middot; nothing executed &middot; fix printed on stderr</span>
+            <span>Works identically under --json</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

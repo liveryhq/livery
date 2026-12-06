@@ -1,0 +1,208 @@
+---
+import { Code } from "astro:components";
+import { DOCS_ORIGIN, SHELL_CASTS } from "../lib/repo";
+
+interface Props {
+  heroTasksCode: string;
+}
+
+const { heroTasksCode } = Astro.props;
+
+const WORKSHOP_TOML = `[workspace]
+name = "acme"
+namespace = "acme"
+extensions = [
+    "agents", "basedpyright", "changelog",
+    "coverage", "mkdocstrings", "pytest",
+    "python", "ruff",
+]
+
+[forge]
+kind = "github"   # or "gitea", "gitlab"
+owner = "acme-org"
+
+[ci]
+runners = ["ubuntu-latest", "macos-latest", "windows-latest"]
+affected-legs = true`;
+
+const TOOLROOM_LOCK = `{
+  "hosts": ["macos-arm", "linux-x64", "windows-x64", "..."],
+  "tools": {
+    "ruff": {
+      "version": "0.17.6",
+      "hosts": {
+        "macos-arm": "sha256:b57ea42bdea82b98...",
+        "linux-x64": "sha256:342ede8cff6ee81d...",
+        "windows-x64": "sha256:ccd07c602634ab47..."
+      }
+    },
+    "cmake": { "version": "4.5.1", "..." }
+  }
+}`;
+---
+<section id="top" class="hero-band">
+  <div class="hero-grid" aria-hidden="true"></div>
+  <div class="container hero-inner">
+    <div class="eyebrow-pill mono">
+      <span class="dot-ok" aria-hidden="true"></span>
+      <span>Python 3.11+</span>
+      <span>&middot;</span>
+      <span>Linux, macOS, Windows</span>
+      <span>&middot;</span>
+      <span>MIT</span>
+    </div>
+
+    <h1 class="hero-title">
+      Typed tasks, typed tools, and one workflow across every repository.
+    </h1>
+
+    <p class="hero-sub">
+      Start with <strong>footman</strong>, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add <strong>toolroom</strong> for typed CLI handles and SHA-256 pinned binaries. Grow into <strong>workshop</strong> when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab.
+    </p>
+
+    <div class="cta-row">
+      <a href={`${DOCS_ORIGIN}/packages/footman/playground/`} class="btn-primary">
+        <span>Try in browser</span>
+        <span class="mono" style="font-size: 0.72rem; opacity: 0.85;">Pyodide</span>
+      </a>
+      <a href={`${DOCS_ORIGIN}/`} class="btn-secondary">Read the docs</a>
+      <button id="copy-install" type="button" class="install-pill mono" title="Copy install command">
+        <span class="muted" aria-hidden="true">$</span>
+        <span id="install-cmd">uv add --dev livery-footman</span>
+        <span id="copy-badge" class="copy-tag">Copy</span>
+      </button>
+    </div>
+
+    <div class="workbench">
+      <div class="workbench-bar">
+        <div class="tab-group" role="tablist" aria-label="Component preview">
+          <button type="button" role="tab" aria-selected="true" data-hero-tab="footman" class="tab-btn">
+            <span class="mono" style="font-weight: 600;">01 footman</span>
+            <span>&middot; task runner</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-hero-tab="toolroom" class="tab-btn">
+            <span class="mono" style="font-weight: 600;">02 toolroom</span>
+            <span>&middot; typed CLI &amp; pins</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" data-hero-tab="workshop" class="tab-btn">
+            <span class="mono" style="font-weight: 600;">03 workshop</span>
+            <span>&middot; repo devkit</span>
+          </button>
+        </div>
+        <div id="hero-meta" class="mono muted" style="font-size: 0.74rem; padding: 0 0.4rem;">
+          0 runtime deps &middot; 20 ms completion &middot; 5 shells
+        </div>
+      </div>
+
+      <!-- PANEL 1: FOOTMAN -->
+      <div id="panel-footman" class="wb-panel">
+        <div class="term-pane">
+          <div class="term-head">
+            <span class="mono">tasks.py</span>
+            <span>tested on every commit</span>
+          </div>
+          <Code code={heroTasksCode} lang="python" theme="github-dark-default" />
+        </div>
+
+        <div class="term-pane">
+          <div class="term-head">
+            <div class="shell-tabs" role="tablist" aria-label="Shell completion recordings">
+              <span class="mono">Shell:</span>
+              {SHELL_CASTS.map((cast, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={i === 0 ? "true" : "false"}
+                  data-cast-src={cast.src}
+                  data-cast-alt={cast.alt}
+                  class="shell-btn"
+                >
+                  {cast.label}
+                </button>
+              ))}
+            </div>
+            <span class="mono" style="color: #4ade80;">20 ms &middot; 0 ms import</span>
+          </div>
+
+          <div class="cast-frame">
+            <img
+              id="hero-cast-img"
+              src={SHELL_CASTS[0].src}
+              alt={SHELL_CASTS[0].alt}
+              loading="eager"
+              decoding="async"
+            />
+          </div>
+          <p class="cast-caption">
+            Recorded from real shells on every docs build, never a mock-up. Completion answers from a cached manifest without importing your project.
+          </p>
+        </div>
+      </div>
+
+      <!-- PANEL 2: TOOLROOM -->
+      <div id="panel-toolroom" class="wb-panel is-hidden">
+        <div class="term-pane">
+          <div class="term-head">
+            <span class="mono">release.py</span>
+            <span>click a call to inspect translation</span>
+          </div>
+          <div class="tr-list">
+            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted);">from livery.toolroom.tools import cmake, ruff</div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--term-muted); margin-bottom: 0.25rem;">from livery.toolroom import tools as toolroom</div>
+            <button type="button" class="tr-call" aria-selected="true" data-tr-call="ruff">
+              ruff.check("src", fix=True, select=["E", "F"])
+            </button>
+            <button type="button" class="tr-call" aria-selected="false" data-tr-call="cmake">
+              cmake.build("build", parallel=8)
+            </button>
+            <button type="button" class="tr-call" aria-selected="false" data-tr-call="terraform">
+              toolroom.terraform("plan", var_file="prod.tfvars")
+            </button>
+          </div>
+          <div id="tr-inspect" class="tr-inspect"></div>
+        </div>
+
+        <div class="term-pane">
+          <div class="term-head">
+            <span class="mono">toolroom.lock</span>
+            <span>downloaded once per machine &middot; SHA-256 verified</span>
+          </div>
+          <Code code={TOOLROOM_LOCK} lang="json" theme="github-dark-default" />
+          <p class="cast-caption">
+            Stubs are generated from each tool's own <span class="mono">--help</span> and refreshed on a schedule. Hints suggest in your editor; they never forbid an updated flag.
+          </p>
+        </div>
+      </div>
+
+      <!-- PANEL 3: WORKSHOP -->
+      <div id="panel-workshop" class="wb-panel is-hidden">
+        <div class="term-pane">
+          <div class="term-head">
+            <span class="mono">workshop.toml</span>
+            <span>one workspace contract</span>
+          </div>
+          <Code code={WORKSHOP_TOML} lang="toml" theme="github-dark-default" />
+        </div>
+
+        <div class="term-pane">
+          <div class="term-head">
+            <span class="mono">$ fm check</span>
+            <span style="color: #4ade80;">identical locally and in CI</span>
+          </div>
+          <pre><code><span style="color:#8a93a6;">  proved: 14/18 unit(s) proved green; running 4 unit(s)</span>
+<span style="color:#4ade80;">ok</span>   format.ruff             <span style="color:#8a93a6;">(0.4s)</span>
+<span style="color:#4ade80;">ok</span>   lint.ruff               <span style="color:#8a93a6;">(0.5s)</span>
+<span style="color:#4ade80;">ok</span>   lint.doclinks           <span style="color:#8a93a6;">(0.9s)</span>
+<span style="color:#4ade80;">ok</span>   typecheck.basedpyright  <span style="color:#8a93a6;">(1.8s)</span>
+<span style="color:#4ade80;">ok</span>   layering.declared       <span style="color:#8a93a6;">(0.6s)</span>
+<span style="color:#4ade80;">ok</span>   test.pytest             <span style="color:#8a93a6;">(3.2s)</span>
+<span style="color:#8a93a6;">  proved: wrote 18 unit(s) to proved-local</span>
+<span style="color:#4ade80; font-weight:600;">ok   check (3.4s)</span></code></pre>
+          <p class="cast-caption">
+            A proved result is never proved again. Only files changed since the nearest proved tree run on your machine.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

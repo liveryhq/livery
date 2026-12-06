@@ -1,0 +1,41 @@
+<section id="before-after" class="band">
+  <div class="container section-pad">
+    <div class="section-head">
+      <div class="eyebrow">Why workshop exists</div>
+      <h2 class="section-title">Stop copying CI and release boilerplate across repositories.</h2>
+      <p class="section-lead">
+        Template generators drift the day after you run them. A workshop workspace receives improvements through a package update and <code class="mono">fm sync</code>, while keeping its own files.
+      </p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card-subtle">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
+          <span class="mono err" style="font-size:0.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.06em;">Without workshop</span>
+          <span class="mono muted" style="font-size:0.74rem;">drifts per repo</span>
+        </div>
+        <ul class="check-list muted">
+          <li><span class="mono err">&times;</span><span>Hand-edited <code class="mono">.github/workflows</code> containing build logic you cannot run on your machine.</span></li>
+          <li><span class="mono err">&times;</span><span>Different tool versions on developer laptops, Linux CI, macOS CI, and Windows CI.</span></li>
+          <li><span class="mono err">&times;</span><span>Every new repository copies 12 config files, and fixes never propagate back.</span></li>
+          <li><span class="mono err">&times;</span><span>Locked to GitHub Actions because every workflow script hardcodes GitHub APIs.</span></li>
+          <li><span class="mono err">&times;</span><span>Coding agents spend context guessing commands and stall on interactive prompts.</span></li>
+        </ul>
+      </div>
+
+      <div class="card-accent">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
+          <span class="mono ok" style="font-size:0.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.06em;">With workshop</span>
+          <span class="mono muted" style="font-size:0.74rem;">one contract, updated by package</span>
+        </div>
+        <ul class="check-list">
+          <li><span class="mono ok">&#10003;</span><span>CI files only call <code class="mono">fm</code>. Every decision runs the same way on your machine and in CI.</span></li>
+          <li><span class="mono ok">&#10003;</span><span><code class="mono">toolroom.lock</code> pins every binary by SHA-256 across all six host targets, cached once per machine.</span></li>
+          <li><span class="mono ok">&#10003;</span><span>List extensions in <code class="mono">workshop.toml</code> and run <code class="mono">fm sync</code>. Updates arrive via normal dependency bumps.</span></li>
+          <li><span class="mono ok">&#10003;</span><span>Same verbs on GitHub, Gitea, and GitLab. Forge differences are named capabilities, never pretence.</span></li>
+          <li><span class="mono ok">&#10003;</span><span><code class="mono">fm start</code>, <code class="mono">fm check</code>, and <code class="mono">fm submit --armed</code> serve people and coding agents through one channel.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
