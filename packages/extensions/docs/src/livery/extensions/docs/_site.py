@@ -259,7 +259,9 @@ def _pages(directory: Path) -> list[str]:
 
 
 def _label(page: str) -> str:
-    return "Index" if Path(page).name == "index.md" else Path(page).stem
+    if Path(page).name == "index.md":
+        return "Index"
+    return Path(page).stem.replace("-", " ").replace("_", " ").capitalize()
 
 
 #: The sections the emitter places into a package's nav when the author
