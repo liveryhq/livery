@@ -1,9 +1,11 @@
 # Toolenv and standalone `toolroom` (`livery-toolroom-env`)
 
 Status: Phase 1 complete 2026-12-06 (`toolroom-store` -> `toolroom-env`,
-`toolroom-bench` -> `toolroom-registry`); Phases 2-5 pending. Replaces Phases
-1-4 of `notes/20261006-toolenv-plan.md`. Companion plan to
-`notes/20261206-toolroom-registry-plan.md` (the registry and supply chain side).
+`toolroom-bench` -> `toolroom-registry`); Phases 2-5 pending. Replaces Phases 1-4 of
+`notes/20261006-toolenv-plan.md` (updated for `main`'s `[toolroom]` table,
+`toolroom.lock`, Windows trampolines, and `packages/extensions/*`). Companion
+plan to `notes/20261206-toolroom-registry-plan.md` (the registry and supply
+chain side).
 
 ## The prompt (Willem)
 
@@ -198,12 +200,20 @@ Extract the toolenv lifecycle out of `workshop/_tools.py` into `Toolenv` in
   - Add `.toolenv/` to the rendered `.gitignore` template (and root
     `.gitignore`).
   - Keep workspace-only responsibilities in `_tools.py`: 6-site requirement
-    union, `VERDICT_PHASES` / `PINNED_TOOLS` policy, `typings/` stub rendering,
-    and CI step emission.
+    union, `VERDICT_PHASES` / `PINNED_TOOLS` policy, and CI step emission.
   - `fm env.emit` layers workshop variables on top of `Toolenv.emit(shell)`.
   - Drop `livery-workshop`'s direct `livery-strongroom` dependency once
     `_tools.py` and `_ci_tasks.py` go through `livery-toolroom-env` errors and
     helpers.
+- Move Python `.pyi` stub generation out of `livery-toolroom-env` and
+  `livery-workshop` core:
+  - Move `_stub.py` from `packages/toolroom-env` into `packages/toolroom`
+    (`livery-toolroom`), so `livery-toolroom-env` stays 100% language-neutral
+    for the Rust port and `livery-workshop` core has no knowledge of Python
+    stubs.
+  - Wire `typings/` stub refresh (`restub`) through `livery-extensions-python`
+    on `fm sync` so Python repositories generate stubs automatically while
+    non-Python repositories (C++, Astro, Rust) do not.
 
 **Acceptance:**
 - `fm check` exits 0.
@@ -319,6 +329,9 @@ beside `livery-toolroom-env`, following `packages/strongroom/spec/`.
 - 2026-12-06, Willem: no backwards-compatibility code or retired-spelling
   refusals pre-beta; migrate `livery` in place and keep `schema = 1` on
   `toolroom.lock`.
+- 2026-12-06, Willem: move `_stub.py` into `livery-toolroom` and wire `restub`
+  through `livery-extensions-python` so `livery-toolroom-env` stays 100%
+  language-neutral and `livery-workshop` core knows nothing about Python stubs.
 
 ## Open
 

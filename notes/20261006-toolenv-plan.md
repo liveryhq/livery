@@ -2,7 +2,7 @@
 
 Status: superseded 2026-12-06 by `notes/20261206-toolenv-client-plan.md`
 (Phases 1-4 -> client/toolenv, approved) and
-`notes/20261206-toolroom-registry-plan.md` (Phases 5-7 -> registry, proposed).
+`notes/20261206-toolroom-registry-plan.md` (Phases 5-7 -> registry, approved).
 
 ## The prompt (Willem)
 
