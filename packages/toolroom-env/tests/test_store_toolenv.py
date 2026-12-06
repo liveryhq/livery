@@ -224,9 +224,10 @@ def test_toolenv_named_path_mode_pruning_and_refusals(
         ),
         tmp_path,
     )
-    assert "names /no/such/file" in receipt_gap(
+    missing_file = str(tmp_path / "no-such-file")
+    assert f"names {missing_file}" in receipt_gap(
         "x",
-        ToolReceipt("x", "1", HERE, "download", "none", env={"CFG": "/no/such/file"}),
+        ToolReceipt("x", "1", HERE, "download", "none", env={"CFG": missing_file}),
     )
     assert "not on PATH now" in receipt_gap(
         "no_such_host_tool_xyz",
