@@ -385,12 +385,15 @@ def test_a_deletion_naming_no_installed_step_refuses(package: Path) -> None:
     listed = refused.rpartition("the build phase's are ")[2].split(", ")
     assert "python:build.python" in listed
     # An owner nothing installs, in a phase no step is installed in.
+    empty_phase = '[phases.empty]\nlevel = "package"\ngated = false\n'
     assert _refusal(
         package,
-        BUILD_STEP + 'deletes = { "acme.gone:clean.all" = "it cleans twice" }\n',
+        empty_phase
+        + BUILD_STEP
+        + 'deletes = { "acme.gone:empty.all" = "it runs twice" }\n',
     ) == (
-        f'{where}: phases.build.acme.deletes."acme.gone:clean.all" names no step an'
-        " installed extension or the base declares; the clean phase has none"
+        f'{where}: phases.build.acme.deletes."acme.gone:empty.all" names no step an'
+        " installed extension or the base declares; the empty phase has none"
     )
 
 

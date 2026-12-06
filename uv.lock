@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -10,6 +10,7 @@ resolution-markers = [
 members = [
     "livery",
     "livery-extensions-agents",
+    "livery-extensions-astro",
     "livery-extensions-basedpyright",
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
@@ -805,11 +806,13 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
+default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
     { name = "livery-extensions-agents" },
+    { name = "livery-extensions-astro" },
     { name = "livery-extensions-basedpyright" },
     { name = "livery-extensions-changelog" },
     { name = "livery-extensions-clang-format" },
@@ -852,6 +855,7 @@ docs = [
 dev = [
     { name = "coverage", specifier = ">=7.13" },
     { name = "livery-extensions-agents", editable = "packages/extensions/agents" },
+    { name = "livery-extensions-astro", editable = "packages/extensions/astro" },
     { name = "livery-extensions-basedpyright", editable = "packages/extensions/basedpyright" },
     { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
     { name = "livery-extensions-clang-format", editable = "packages/extensions/clang-format" },
@@ -909,6 +913,23 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-astro"
+version = "0.1.0"
+source = { editable = "packages/extensions/astro" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-toolroom-store" },
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-toolroom-store", editable = "packages/toolroom-store" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
 
 [[package]]
 name = "livery-extensions-basedpyright"

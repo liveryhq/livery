@@ -1,0 +1,411 @@
+"""Astro workshop extension: refusals, idempotency, links, steps, and conformance."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tomllib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import livery.footman as footman
+from livery.extensions.astro import _answers, _links, _node, _steps
+from livery.footman import Failed, Result
+from livery.workshop import Package, PhaseContext
+from livery.workshop._steps import StepRecord, restore, snapshot, steps_by_name
+from livery.workshop.testing import CLAUSES, Clause, Subject
+
+CONTRACT = """\
+[workspace]
+name = "acme"
+description = "The acme monorepo (virtual root)."
+namespace = "acme"
+authors = [{ name = "Acme", email = "dev@acme.test" }]
+copyright-year = "2026"
+extensions = []
+"""
+
+
+def _make_package(root: Path, rel: str = "packages/website") -> Package:
+    pkg_dir = root / rel
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    return Package(
+        directory=pkg_dir,
+        path=rel,
+        name="acme-website",
+        depends=(),
+        extensions=("astro",),
+    )
+
+
+def _install_fake_astro(pkg: Package) -> Path:
+    script = pkg.directory / _node.ASTRO_ENTRY
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// fake astro\n", encoding="utf-8")
+    return script
+
+
+def _install_fake_node(tmp_path: Path, *, with_npm: bool = True) -> Path:
+    node = tmp_path / "node-home" / "bin" / "node"
+    node.parent.mkdir(parents=True, exist_ok=True)
+    node.write_text("", encoding="utf-8")
+    if with_npm:
+        npm = (
+            tmp_path
+            / "node-home"
+            / "lib"
+            / "node_modules"
+            / "npm"
+            / "bin"
+            / "npm-cli.js"
+        )
+        npm.parent.mkdir(parents=True, exist_ok=True)
+        npm.write_text("", encoding="utf-8")
+    return node.resolve()
+
+
+@pytest.fixture
+def registered() -> Iterator[tuple[StepRecord, ...]]:
+    """Astro's steps registered, restored after the test."""
+    from livery.workshop._extensions import declaration, register_declared
+
+    state = snapshot()
+    found = declaration("astro")
+    assert found is not None
+    register_declared("astro", found.additions)
+    try:
+        yield tuple(
+            record for record in steps_by_name().values() if record.extension == "astro"
+        )
+    finally:
+        restore(state)
+
+
+# ---------------------------------------------------------------------------
+# Distribution, composition, and conformance kit
+# ---------------------------------------------------------------------------
+
+
+def test_its_own_distribution_ships_astro() -> None:
+    from importlib.metadata import distribution
+
+    from livery.workshop._extensions import declaration, shipping_distribution
+
+    found = {
+        entry.name: entry.value
+        for entry in distribution("livery-extensions-astro").entry_points
+        if entry.group == "workshop.extensions"
+    }
+    assert found == {"astro": "livery.extensions.astro"}
+    shipped = shipping_distribution("livery.extensions.astro")
+    assert shipped is not None and shipped.name == "livery-extensions-astro"
+    declared = declaration("astro")
+    assert declared is not None
+    assert declared.requires == ()
+
+
+def test_a_member_listing_astro_composes_distribution_into_dev_group(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._shipped_files import outputs
+
+    root = tmp_path / "acme"
+    member = root / "packages" / "web"
+    member.mkdir(parents=True)
+    (root / "workshop.toml").write_text(CONTRACT)
+
+    def dev_group() -> list[str]:
+        (composed,) = [o for o in outputs(root) if o.path == "pyproject.toml"]
+        groups = tomllib.loads(composed.body.decode())["dependency-groups"]
+        return list(groups["dev"])
+
+    (member / "workshop.toml").write_text('extensions = []\nname = "acme-web"\n')
+    assert "livery-extensions-astro" not in dev_group()
+    (member / "workshop.toml").write_text('extensions = ["astro"]\nname = "acme-web"\n')
+    assert "livery-extensions-astro" in dev_group()
+
+
+@pytest.mark.parametrize("clause", CLAUSES, ids=lambda clause: clause.name)
+def test_astro_conforms(clause: Clause, registered: tuple[StepRecord, ...]) -> None:
+    assert {record.name for record in registered} == {
+        "sync.astro",
+        "typecheck.astro",
+        "build.astro",
+        "lint.astro-links",
+    }
+    subject = Subject(
+        "livery.extensions.astro",
+        sets=(("astro",),),
+        steps=registered,
+    )
+    assert clause.judge(subject) == []
+
+
+# ---------------------------------------------------------------------------
+# Refusal paths (tested before happy paths)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_node_refuses_when_node_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(Failed, match="node"):
+        _node.resolve_node()
+
+
+def test_sync_refuses_missing_package_lock(tmp_path: Path) -> None:
+    pkg = _make_package(tmp_path)
+    with pytest.raises(Failed, match=r"package-lock\.json is missing"):
+        _node.sync_package(pkg, tmp_path)
+
+
+def test_sync_refuses_node_without_bundled_npm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = _make_package(tmp_path)
+    (pkg.directory / "package-lock.json").write_text("{}", encoding="utf-8")
+    node = _install_fake_node(tmp_path, with_npm=False)
+    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    with pytest.raises(Failed, match="no npm beside it"):
+        _node.sync_package(pkg, tmp_path)
+
+
+def test_astro_script_refuses_when_node_modules_absent(tmp_path: Path) -> None:
+    pkg = _make_package(tmp_path)
+    with pytest.raises(Failed, match="sync"):
+        _node.astro_script(pkg)
+
+
+def test_build_refuses_when_dist_directory_not_produced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = _make_package(tmp_path)
+    _install_fake_astro(pkg)
+    node = _install_fake_node(tmp_path)
+    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    monkeypatch.setattr(footman, "run", lambda *_a, **_kw: Result(0))
+    with pytest.raises(Failed, match="produced no dist/"):
+        _node.build_package(pkg, ())
+
+
+def test_run_refuses_unknown_executable(tmp_path: Path) -> None:
+    pkg = _make_package(tmp_path)
+    with pytest.raises(Failed, match="unknown Astro executable 'bogus'"):
+        _node.run_executable(pkg, "bogus", ())
+
+
+def test_check_html_links_refuses_missing_dir(tmp_path: Path) -> None:
+    with pytest.raises(Failed, match="does not exist"):
+        _links.check_html_links(tmp_path / "missing")
+
+
+def test_check_html_links_refuses_dir_with_no_html(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "robots.txt").write_text("User-agent: *\n", encoding="utf-8")
+    with pytest.raises(Failed, match="contains no HTML files"):
+        _links.check_html_links(dist)
+
+
+def test_check_html_links_reports_broken_targets_and_anchors(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    (dist / "empty-dir").mkdir(parents=True)
+    (dist / "other.html").write_text('<h1 id="present">Other</h1>', encoding="utf-8")
+    (dist / "index.html").write_text(
+        '<a href="#missing-local">bad local</a>'
+        '<a href="/empty-dir">dir without index</a>'
+        '<a href="/no-such-page">missing page</a>'
+        '<a href="../../outside.txt">escape</a>'
+        '<a href="/other.html#absent">bad cross</a>'
+        '<img src="/assets/missing.svg" />',
+        encoding="utf-8",
+    )
+    problems = _links.check_html_links(dist)
+    assert problems == [
+        "index.html: #missing-local: anchor does not exist",
+        "index.html: ../../outside.txt: target does not exist",
+        "index.html: /assets/missing.svg: target does not exist",
+        "index.html: /empty-dir: target does not exist",
+        "index.html: /no-such-page: target does not exist",
+        "index.html: /other.html#absent: anchor #absent does not exist in other.html",
+    ]
+
+
+def test_lint_links_step_fails_on_broken_links(tmp_path: Path) -> None:
+    pkg = _make_package(tmp_path)
+    dist = pkg.directory / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text('<a href="/gone">gone</a>', encoding="utf-8")
+    ctx = PhaseContext(root=tmp_path, package=pkg)
+    with pytest.raises(Failed, match="broken links in built Astro site"):
+        _steps.lint_links(ctx)
+
+
+# ---------------------------------------------------------------------------
+# Happy paths, idempotency, and step adapters
+# ---------------------------------------------------------------------------
+
+
+def test_sync_is_idempotent_and_reruns_on_lock_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = _make_package(tmp_path)
+    lock = pkg.directory / "package-lock.json"
+    lock.write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    node = _install_fake_node(tmp_path)
+    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kw: Any) -> Result:
+        calls.append(argv)
+        _install_fake_astro(pkg)
+        return Result(0)
+
+    monkeypatch.setattr(footman, "run", fake_run)
+
+    # First sync runs npm ci and records the lock digest.
+    assert _node.sync_package(pkg, tmp_path) is True
+    assert len(calls) == 1
+    assert calls[0][0] == str(node)
+    assert calls[0][2:] == ["ci", "--no-audit", "--no-fund"]
+
+    # Second sync with unchanged lockfile is a no-op.
+    assert _node.sync_package(pkg, tmp_path) is False
+    assert len(calls) == 1
+
+    # Changing the lockfile triggers npm ci again.
+    lock.write_text('{"lockfileVersion": 3, "v": 2}', encoding="utf-8")
+    assert _node.sync_package(pkg, tmp_path) is True
+    assert len(calls) == 2
+
+
+def test_resolve_node_and_node_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    node = _install_fake_node(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda _name: str(node))
+    assert _node.resolve_node() == node
+
+    monkeypatch.setenv("PATH", "")
+    assert _node._node_env(node)["PATH"] == str(node.parent)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    assert _node._node_env(node)["PATH"] == f"{node.parent}{os.pathsep}/usr/bin"
+
+
+def test_check_html_links_accepts_valid_targets_and_skips_external(
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "dist"
+    (dist / "about").mkdir(parents=True)
+    (dist / "assets").mkdir()
+    (dist / "assets" / "style.css").write_text("body{}", encoding="utf-8")
+    (dist / "guide.html").write_text('<h2 id="install">Install</h2>', encoding="utf-8")
+    (dist / "about" / "index.html").write_text(
+        '<a href="../guide#install">Guide</a>', encoding="utf-8"
+    )
+    (dist / "index.html").write_text(
+        '<link rel="stylesheet" href="/assets/style.css?v=1" />'
+        '<h1 id="top">Home</h1>'
+        '<a href="#top">Top</a>'
+        '<a href="/about">About</a>'
+        '<a href="guide.html#install">Guide</a>'
+        '<a href="https://docs.livery.sh/">Docs</a>'
+        '<a href="mailto:mail@willem.net">Mail</a>'
+        '<a href="">Empty</a>'
+        '<div data-x="1"></div>',
+        encoding="utf-8",
+    )
+    assert _links.check_html_links(dist) == []
+
+
+def test_steps_and_answers_wire_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registered: tuple[StepRecord, ...],
+) -> None:
+    from livery.workshop._phases import _Shared
+
+    pkg = _make_package(tmp_path)
+    (pkg.directory / "package-lock.json").write_text("{}", encoding="utf-8")
+    node = _install_fake_node(tmp_path)
+    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+
+    assert _answers.executables(pkg) == ("dev", "preview")
+
+    seen: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kw: Any) -> Result:
+        seen.append(argv)
+        if "ci" in argv:
+            _install_fake_astro(pkg)
+        elif "build" in argv:
+            dist = pkg.directory / "dist"
+            dist.mkdir(exist_ok=True)
+            (dist / "index.html").write_text('<h1 id="ok">Ok</h1>', encoding="utf-8")
+            (pkg.directory / ".astro").mkdir(exist_ok=True)
+        return Result(0)
+
+    monkeypatch.setattr(footman, "run", fake_run)
+
+    # sync step
+    _steps.sync(PhaseContext(root=tmp_path, package=pkg))
+
+    # typecheck step
+    _steps.typecheck(
+        PhaseContext(
+            root=tmp_path, package=pkg, arguments=("--minimumSeverity", "error")
+        )
+    )
+    assert seen[-1][-3:] == ["check", "--minimumSeverity", "error"]
+
+    # build step provides astro-site
+    by_name = {record.name: record for record in registered}
+    shared = _Shared()
+    build_ctx = PhaseContext(
+        root=tmp_path,
+        package=pkg,
+        step="build.astro",
+        phase="build",
+        _steps=by_name,
+        _shared=shared,
+    )
+    _steps.build(build_ctx)
+    assert build_ctx.result("astro-site") == pkg.directory / "dist"
+
+    # lint_links step passes on built HTML
+    _steps.lint_links(PhaseContext(root=tmp_path, package=pkg))
+
+    # run step exits with child's code
+    run_shared = _Shared()
+    run_step = StepRecord(
+        step="astro",
+        phase="run",
+        run=_steps.run,
+        scope="package",
+        extension="astro",
+        reads=("executable",),
+    )
+    run_ctx = PhaseContext(
+        root=tmp_path,
+        package=pkg,
+        arguments=("--port", "4321"),
+        step="run.astro",
+        phase="run",
+        _steps={"run.astro": run_step},
+        _given={"run": {"executable": "preview"}},
+        _shared=run_shared,
+    )
+    _steps.run(run_ctx)
+    assert run_shared.exit_code == 0
+    assert seen[-1][-3:] == ["preview", "--port", "4321"]
+
+    # clean step removes dist/ and .astro/, and tolerates running twice
+    _steps.clean(PhaseContext(root=tmp_path, package=pkg))
+    assert not (pkg.directory / "dist").exists()
+    assert not (pkg.directory / ".astro").exists()
+    _steps.clean(PhaseContext(root=tmp_path, package=pkg))

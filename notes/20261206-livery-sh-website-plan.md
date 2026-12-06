@@ -1,6 +1,6 @@
 # livery.sh website, `livery-extensions-astro`, and first-two-clicks docs
 
-Status: In progress 2026-12-06. Phase 1 complete (including `docs.livery.sh` domain cutover); Phases 2, 3, 4 (SVG wiring), and 5 not started. `livery.sh` DNS active on Cloudflare; `docs.livery.sh` live on GitHub Pages; `workers.dev` active.
+Status: In progress 2026-12-06. Phase 1 complete (PR #2035, including `docs.livery.sh` domain cutover); Phase 2 complete (`livery-extensions-astro`); Phases 3, 4 (SVG wiring), and 5 not started. `livery.sh` DNS active on Cloudflare; `docs.livery.sh` live on GitHub Pages; `workers.dev` active.
 
 ## The problem
 
