@@ -1,3 +1,13 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "README.md",
+    "astro.config.mjs",
+    "docs/index.md",
+    "docs/nav.toml",
+    "package.json",
+    "src/pages/index.astro",
+    "tsconfig.json"
+  ],
   "cliff.toml": "46ea074ffd19da126f47502d359a3f327fa8f1855082cd653fcdd6e35ef67736"
 }

@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/astro/__init__.py",
+    "src/livery/extensions/astro/py.typed",
+    "tests/test_astro_package.py"
+  ],
   "cliff.toml": "1bdc1ce53a66c763c37ef291ebd1053e6afe2b9b791ebd57a710524ae84456a6"
 }

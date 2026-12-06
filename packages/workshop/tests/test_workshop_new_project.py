@@ -162,7 +162,7 @@ def test_birth_end_to_end_and_the_second_run_resumes(
     _birth(resume=True)
     out = capsys.readouterr().out
     for line in (
-        "seeds: already written",
+        "delivery: already current",
         "git: already initialised",
         "setup PR: already open",
     ):
@@ -170,7 +170,7 @@ def test_birth_end_to_end_and_the_second_run_resumes(
 
 
 _BOMBS = (
-    ("seeds", "livery.workshop._seeds.create"),
+    ("deliver", "livery.workshop._shipped_files.deliver"),
     ("sync", "livery.workshop._sync.sync_workspace"),
     ("apply", "livery.workshop._templates.apply_project"),
     ("configure", "livery.workshop._workflow_tasks.assert_configuration"),
@@ -200,3 +200,16 @@ def test_a_kill_at_any_boundary_resumes_on_rerun(
     _birth(resume=True)  # the resume IS the recovery procedure
     out = capsys.readouterr().out
     assert "done: merge the setup PR" in out
+
+
+def test_birth_records_written_once_root_files_so_deleted_ones_stay_deleted(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._fragment_engine import read_once
+
+    _birth(local=True)
+    root = tmp_path / "acme-tools"
+    assert {"LICENSE", "README.md", "docs/index.md"} <= read_once(root)
+    (root / "README.md").unlink()
+    _birth(local=True, resume=True)
+    assert not (root / "README.md").exists()

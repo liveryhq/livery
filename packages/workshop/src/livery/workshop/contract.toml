@@ -709,6 +709,14 @@ doc = "module:name in the extension's own package, called with the workspace roo
 types = ["bool"]
 doc = "whether the files belong to this checkout alone and are never committed; false when absent"
 
+[contract.extension.fragments."*".once]
+types = ["bool"]
+doc = "whether the fragment is written once (delivered when absent and recorded in the receipt, then never rewritten or compared); false when absent"
+
+[contract.extension.fragments."*".when]
+types = ["str"]
+doc = "guard expression over render data and birth answers (such as an answer name); when false, the fragment is not delivered or recorded"
+
 [contract.extension.phases]
 types = ["table"]
 doc = "the phases the extension declares and the steps it adds, by phase: the base's, or one an installed extension declares"
@@ -966,9 +974,80 @@ doc = "the only answers the query takes; any answer when absent"
 types = ["any"]
 doc = "the extension's literal answer to the query"
 
+[contract.extension.presets]
+types = ["table"]
+doc = "the package presets the extension declares, each the verb fm new.package.<preset> <name> that creates a package from it by writing its contract and syncing, offered while the workspace's installed set holds the extension"
+
+# A preset, by the name its verb fm new.package.<preset> ends in:
+# lower-case letters, digits and hyphens. Files belonging to no
+# extension live under content/presets/<name>/ beside the file declaring
+# it; starter files owned by an extension live under its content/once/.
+[contract.extension.presets."*"]
+types = ["table"]
+
+[contract.extension.presets."*".contract]
+types = ["str"]
+doc = "extra TOML lines appended to the package's generated workshop.toml at birth; empty when absent"
+
+[contract.extension.presets."*".doc]
+types = ["str"]
+doc = "one line saying what a package born from the preset is, which its verb shows as its help; required"
+
+[contract.extension.presets."*".extends]
+types = ["str"]
+doc = "the preset whose options and preset-only files this one extends; none when absent"
+
+[contract.extension.presets."*".extensions]
+types = ["strs"]
+doc = "the extensions a package born from the preset lists, written into its contract in their canonical form; required, [] for none"
+
+[contract.extension.presets."*".fixes]
+types = ["table"]
+doc = "each option of a preset this one extends, to the answer a package born from this one takes for it; a birth from this one takes no answer for it"
+
+[contract.extension.presets."*".fixes."*"]
+types = ["str", "int", "bool"]
+doc = "the answer the option takes"
+
+[contract.extension.presets."*".options]
+types = ["table"]
+doc = "the preset's creation options, each answered as fm new.package.<preset> <name> --<option>=<answer>; a preset extending this one takes them too"
+
+[contract.extension.presets."*".options."*"]
+types = ["table"]
+
+[contract.extension.presets."*".options."*".choices]
+types = ["strs"]
+doc = "the answers the option takes; required unless type is given"
+
+[contract.extension.presets."*".options."*".default]
+types = ["str", "int", "bool"]
+doc = "the answer when the command line gives none; the option is required when absent"
+
+[contract.extension.presets."*".options."*".doc]
+types = ["str"]
+doc = "one line saying what the answer decides, which the preset's verb shows in its help and completion; required"
+
+[contract.extension.presets."*".options."*".read]
+types = ["str"]
+doc = "module:function reading this option's answer back from its file trace in the package directory; when absent, the birth records the answer in the package's receipt"
+
+[contract.extension.presets."*".options."*".type]
+types = ["str"]
+values = ["str", "int", "bool"]
+doc = "the type of the answer; required unless choices is given"
+
+[contract.extension.presets."*".when]
+types = ["table"]
+doc = "guard expressions for preset-only files, relative target path to guard expression"
+
+[contract.extension.presets."*".when."*"]
+types = ["str"]
+doc = "guard expression over render data and birth answers"
+
 [contract.extension.templates]
 types = ["table"]
-doc = "the templates the extension declares, each the verb fm new.package.<template> <name> that creates a package from it, offered while the workspace's installed set holds the extension"
+doc = "the templates (presets) the extension declares, each the verb fm new.package.<template> <name> that creates a package from it, offered while the workspace's installed set holds the extension"
 
 # A template, by the name its verb fm new.package.<template> ends in:
 # lower-case letters, digits and hyphens. Its files live under
@@ -976,6 +1055,10 @@ doc = "the templates the extension declares, each the verb fm new.package.<templ
 # table carries none of its own.
 [contract.extension.templates."*"]
 types = ["table"]
+
+[contract.extension.templates."*".contract]
+types = ["str"]
+doc = "extra TOML lines appended to the package's generated workshop.toml at birth; empty when absent"
 
 [contract.extension.templates."*".doc]
 types = ["str"]
@@ -1019,10 +1102,22 @@ doc = "the answer when the command line gives none; the option is required when 
 types = ["str"]
 doc = "one line saying what the answer decides, which the template's verb shows in its help and completion; required"
 
+[contract.extension.templates."*".options."*".read]
+types = ["str"]
+doc = "module:function reading this option's answer back from its file trace in the package directory; when absent, the birth records the answer in the package's receipt"
+
 [contract.extension.templates."*".options."*".type]
 types = ["str"]
 values = ["str", "int", "bool"]
 doc = "the type of the answer; required unless choices is given"
+
+[contract.extension.templates."*".when]
+types = ["table"]
+doc = "guard expressions for template-only files, relative target path to guard expression"
+
+[contract.extension.templates."*".when."*"]
+types = ["str"]
+doc = "guard expression over render data and birth answers"
 
 
 # The base's phases, in the grammar of [contract.extension.phases."*"]:
@@ -1376,11 +1471,12 @@ combine = "union"
 level = "workspace"
 combine = "union"
 
-# The base's templates, in the grammar an extension declares one in
-# under the same table of its extension.toml; their files live under
-# content/templates/<name>/ beside this file. The extension format is
-# the base's, and so is the template of a package that is an extension.
-[templates.workshop-extension]
+# The base's presets, in the grammar an extension declares one in
+# under the same table of its extension.toml; files belonging to no
+# extension live under content/presets/<name>/ beside this file. The
+# extension format is the base's, and so is the preset of a package
+# that is an extension.
+[presets.workshop-extension]
 doc = "a workshop extension: a python package with its extension.toml, its content and its verbs, and with --app a branded App"
 extensions = ["python"]
 extends = "python-library"
@@ -1388,10 +1484,14 @@ extends = "python-library"
 # App's, so it takes no --command.
 fixes = { command = "" }
 
+[presets.workshop-extension.when]
+"src/{{ source_path }}/_app.py" = "app"
+
 # The answer names the branded App: a script that runs the workshop
 # under that name, with this extension's verbs. Without one the package
 # puts nothing on PATH.
-[templates.workshop-extension.options.app]
+[presets.workshop-extension.options.app]
 doc = "the name of a branded App, a script on PATH that runs the workshop with this extension's verbs; none by default"
 type = "str"
 default = ""
+read = "livery.workshop._seeds:app_option"

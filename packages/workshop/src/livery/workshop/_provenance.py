@@ -230,11 +230,13 @@ def _scan_workspace(root: Path) -> _WorkspaceScan:
         for extension in order
         if extension != SELF and (decl := declaration(extension)) is not None
         for fragment in decl.fragments
+        if fragment.render is not None and not fragment.once
     )
     fragments, _ = shipped(root) if has_contract else ((), ())
     by_target: dict[str, list[str]] = {}
     for fragment in fragments:
-        by_target.setdefault(fragment.target, []).append(fragment.owner)
+        if not fragment.once:
+            by_target.setdefault(fragment.target, []).append(fragment.owner)
     target_owners = {
         target: tuple(dict.fromkeys(owners)) for target, owners in by_target.items()
     }
@@ -453,7 +455,7 @@ def _rule_composed(
             dict.fromkeys(
                 fragment.owner
                 for fragment in fragments
-                if fragment.target in (posix, inner)
+                if not fragment.once and fragment.target in (posix, inner)
             )
         )
     if not owners:
@@ -707,13 +709,16 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
                 for path in paths
             }
     fragments, _ = shipped(root) if has_contract else ((), ())
-    frag_targets = frozenset(fragment.target for fragment in fragments)
+    frag_targets = frozenset(
+        fragment.target for fragment in fragments if not fragment.once
+    )
     order = delivery_order(root) if has_contract else ()
     comp_frags = tuple(
         fragment
         for extension in order
         if extension != SELF and (decl := declaration(extension)) is not None
         for fragment in decl.fragments
+        if fragment.render is not None and not fragment.once
     )
     receipts = local_receipts(root)
     pkg_rendered = rendered_package_files()
@@ -891,8 +896,10 @@ def _content_trees(root: Path) -> list[tuple[str, Path]]:
         for content in sorted(src.rglob("content")):
             if not content.is_dir():
                 continue
-            if {"templates", "content"} & set(content.relative_to(src).parts[:-1]):
-                continue  # a seed's own content tree, written at a birth
+            if {"templates", "presets", "content"} & set(
+                content.relative_to(src).parts[:-1]
+            ):
+                continue  # a preset's own content tree, written at a birth
             extension = ".".join(content.parent.relative_to(src).parts)
             trees.append((extension, content))
     return trees
@@ -915,9 +922,10 @@ def content_lint(
     `content/seeds/` and the templates' files under `content/templates/`,
     which become the workspace's own files.
     """
-    from livery.workshop._seeds import SEEDS, TEMPLATES
+    from livery.workshop._seeds import PRESETS, SEEDS, TEMPLATES
     from livery.workshop._shipped_files import (
         FOR_CONTENT,
+        ONCE_CONTENT,
         PACKAGE_CONTENT,
         ROOT_CONTENT,
     )
@@ -932,12 +940,19 @@ def content_lint(
             # A template the fragment engine composes into a workspace file
             # carries that file's own header; this one would land in it.
             parts = path.relative_to(content).parts
-            if parts[0] in (ROOT_CONTENT, PACKAGE_CONTENT, SEEDS, TEMPLATES):
+            if parts[0] in (
+                ROOT_CONTENT,
+                PACKAGE_CONTENT,
+                ONCE_CONTENT,
+                SEEDS,
+                TEMPLATES,
+                PRESETS,
+            ):
                 continue
             if (
                 parts[0] == FOR_CONTENT
                 and len(parts) > 3
-                and parts[2] in (ROOT_CONTENT, PACKAGE_CONTENT)
+                and parts[2] in (ROOT_CONTENT, PACKAGE_CONTENT, ONCE_CONTENT)
             ):
                 continue
             style = comment_style(path)

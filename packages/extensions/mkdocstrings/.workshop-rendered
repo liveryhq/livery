@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/mkdocstrings/__init__.py",
+    "src/livery/extensions/mkdocstrings/py.typed",
+    "tests/test_mkdocstrings_package.py"
+  ],
   "cliff.toml": "3824ae67a09024c96fe4f0ad16b93deff1c74f3cd8bfc69e5d997db6d47a58a8"
 }

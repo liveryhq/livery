@@ -120,7 +120,7 @@ def test_for_a_target_takes_every_table_again() -> None:
         for path in keys
         if not path.startswith("for.")
         and path.split(".")[0]
-        in tables - {"extension", "for", "contract", "templates", "env"}
+        in tables - {"extension", "for", "contract", "templates", "presets", "env"}
     ]
     assert mirrored
     for path in mirrored:
@@ -130,7 +130,7 @@ def test_for_a_target_takes_every_table_again() -> None:
             keys[path].values,
             keys[path].doc,
         ), path
-    for table in ("extension", "contract", "templates", "env"):
+    for table in ("extension", "contract", "templates", "presets", "env"):
         assert f"for.*.{table}" not in keys, table
     assert not any(path.startswith("for.*.for") for path in keys)
 
@@ -144,6 +144,8 @@ def test_every_base_key_carries_a_doc() -> None:
         ("extension", "for.*.phases.*.*.options.*"),
         ("extension", "templates.*"),
         ("extension", "templates.*.options.*"),
+        ("extension", "presets.*"),
+        ("extension", "presets.*.options.*"),
         ("extension", "env.*"),
     }
     missing = [

@@ -20,7 +20,7 @@ from __future__ import annotations
 import inspect
 import re
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
@@ -120,7 +120,9 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         "extensions": list(answer(root, EDITOR_EXTENSIONS)),
         **registry_injections(root),
     }
-    injected["fragments"] = compose_fragments({**answers, **injected})
+    injected["fragments"] = compose_fragments(
+        {**answers, **injected}, owners=tuple(name for name, _ in entries)
+    )
     return injected
 
 
@@ -136,11 +138,13 @@ def _extension_requirements(
     return list(dict.fromkeys(found))
 
 
-def compose_fragments(data: dict[str, Any]) -> dict[str, str]:
+def compose_fragments(
+    data: dict[str, Any], *, owners: Collection[str] | None = None
+) -> dict[str, str]:
     """The step records' fragments composed per rendered file over *data*."""
     from livery.workshop._fragments import compose_project
 
-    return compose_project(fragment_data(data))
+    return compose_project(fragment_data(data), owners=owners)
 
 
 def fragment_data(data: dict[str, Any]) -> dict[str, Any]:

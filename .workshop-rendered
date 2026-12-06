@@ -1,4 +1,10 @@
 {
+  "$once": [
+    "AGENTS.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md"
+  ],
   ".coveragerc": "04b506b0c36013519334351ec1563aa123e81891978d9280c8c1e15d10144b6e",
   ".gitattributes": "777778cbdb9c481540de884a4820c5dbe8ff65dad89d3b07385d1eeb702e0f4d",
   ".gitignore": "d3d5cbc42b956b480c6f5aaefcf3b421d3cea6ecd4bfe396108eac040519b387",

@@ -78,3 +78,18 @@ def registry(package: Package) -> _package.ConanRegistry | None:
 
     root = package.root
     return _package.ConanRegistry(resolved(root, ECOSYSTEM), root=root)
+
+
+def package_type_option(directory: Path) -> str | None:
+    """Read the ``package-type`` birth option back from ``conanfile.py``."""
+    import re
+
+    recipe = directory / "conanfile.py"
+    if not recipe.is_file():
+        return None
+    match = re.search(
+        r"""^\s*package_type\s*=\s*["']([^"']+)["']""",
+        recipe.read_text("utf-8"),
+        flags=re.MULTILINE,
+    )
+    return match.group(1) if match else None
