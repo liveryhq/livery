@@ -9,4 +9,5 @@
 # api last.
 nav = [
     { "Index" = "index.md" },
+    { "CLI" = "cli.md" },
 ]

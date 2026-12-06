@@ -37,6 +37,9 @@ test = [
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
+[project.scripts]
+toolroom = "livery.toolroom.env._cli:main"
+
 [tool.uv.build-backend]
 # The importable package is livery.toolroom.env, its entry module the
 # root's __init__.py; livery and livery.toolroom are PEP 420 namespaces

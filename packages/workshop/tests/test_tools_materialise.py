@@ -942,6 +942,83 @@ def test_materialise_writes_into_dot_toolenv_and_is_idempotent(
     assert again and not any(m.installed for m in again)
 
 
+def test_workshop_sync_and_toolroom_create_produce_identical_toolenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`fm sync` (`_tools.materialise`) and `toolroom create` match byte for byte."""
+    import subprocess
+    import sys
+
+    root = _workspace(tmp_path, monkeypatch)
+    linked_zip = _zip({"bin/cli": b"#!/bin/sh\necho cli\n"})
+    linked_digest = digest_of(linked_zip)
+    Record(
+        "cli",
+        kind="download",
+        mode="link",
+        hosts=THREE,
+        layout=Layout(entry_points=("bin/cli",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "",
+                {
+                    host: Artifact(
+                        f"https://origin.test/cli/{host}.zip", linked_digest.encoded
+                    )
+                    for host in THREE
+                },
+            ),
+        ),
+    ).save(root / "records")
+    ObjectStore.open(root / "mirror").put(linked_zip)
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "records"\nsources = ["mirror"]\n'
+        'requires = ["tea", "cli"]\n',
+        encoding="utf-8",
+    )
+    _tools.write_lock(root)
+
+    # 1. Materialise via workshop (`fm sync` path) into `<root>/.toolenv`.
+    _tools.materialise(root)
+    ws_receipts = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((root / ".toolenv" / "receipts").glob("*.json"))
+    }
+    ws_links = sorted(p.name for p in (root / ".toolenv" / "bin").iterdir())
+
+    # 2. Materialise the exact same lock via standalone `toolroom create`.
+    cli_env = tmp_path / "cli-toolenv"
+    exe = (
+        Path(sys.executable).parent / "toolroom.exe"
+        if sys.platform == "win32"
+        else Path(sys.executable).parent / "toolroom"
+    )
+    subprocess.run(
+        [
+            str(exe),
+            "--home",
+            str(store_home().root),
+            "create",
+            str(cli_env),
+            "--offline",
+        ],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    cli_receipts = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in sorted((cli_env / "receipts").glob("*.json"))
+    }
+    cli_links = sorted(p.name for p in (cli_env / "bin").iterdir())
+
+    assert cli_receipts == ws_receipts
+    assert cli_links == ws_links
+
+
 def test_the_entry_script_materialises_the_tools_before_it_emits(
     tmp_path: Path,
 ) -> None:
