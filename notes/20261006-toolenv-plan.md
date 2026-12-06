@@ -1,9 +1,8 @@
 # Toolenvs: toolroom's own command line over the central index
 
-Status: proposed, awaiting Willem's ruling. Written 2026-10-06 from
-Willem's rulings of 2026-10-06, a future plan: not started, and
-separate from the extensions plan (`notes/20261002-extensions-plan.md`).
-Its place in the sequence is open item 1.
+Status: superseded 2026-12-06 by `notes/20261206-toolenv-client-plan.md`
+(Phases 1-4 -> client/toolenv, approved) and
+`notes/20261206-toolroom-registry-plan.md` (Phases 5-7 -> registry, approved).
 
 ## The prompt (Willem)
 

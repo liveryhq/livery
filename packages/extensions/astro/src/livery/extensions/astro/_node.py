@@ -1,7 +1,7 @@
 """Node and Astro command execution for the Astro workshop extension.
 
 Every command runs on the workspace's pinned Node binary (resolved from
-``PATH``) and reaches npm through [livery.toolroom.store.npm_cli][]
+``PATH``) and reaches npm through [livery.toolroom.env.npm_cli][]
 rather than assuming a ``bin/npm`` wrapper beside Node.
 """
 
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery.footman import fail
-from livery.toolroom.store import StoreError, npm_cli
+from livery.toolroom.env import StoreError, npm_cli
 from livery.workshop import undeployed
 
 if TYPE_CHECKING:

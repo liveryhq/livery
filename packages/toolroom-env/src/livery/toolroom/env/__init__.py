@@ -1,0 +1,349 @@
+"""The pinned tool store over strongroom.
+
+A record names a tool, every version tracked, and per version and host
+the artifact's URL and sha256 with the deployment resolved through the
+record's layers; the store lands the artifact by that digest, extracts
+it, collects it as a tree, and names the tree under
+`tools/<name>@<version>` in a machine-wide strongroom store whose home
+this package lays out; a checkout's bin directory links the
+executables, and a delta says what to put on PATH.
+
+Reach for [livery.toolroom.env.Record][] to read a record,
+[livery.toolroom.env.resolve][] for one host's deployment,
+[livery.toolroom.env.surface_at][] for one version's command line,
+[livery.toolroom.env.Catalogue][] for what a consumer resolves against,
+[livery.toolroom.env.resolve_lock][] for the repository's lock,
+[livery.toolroom.env.read_table][] for a directory's `[toolroom]` table,
+[livery.toolroom.env.Home][] for the store's directories, and
+[livery.toolroom.env.Store][] to install, link, emit and fetch.
+"""
+
+from __future__ import annotations
+
+# The literal-False spelling the checkers honour without importing
+# `typing`: the names below are what a checker sees, and at runtime
+# `__getattr__` serves each from its module on first use, so a program
+# that needs one name never pays for the modules it does not touch.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from livery.toolroom.env._catalogue import BUILD_FILE as BUILD_FILE
+    from livery.toolroom.env._catalogue import DEFAULT_INDEX as DEFAULT_INDEX
+    from livery.toolroom.env._catalogue import LOCAL_RECORDS as LOCAL_RECORDS
+    from livery.toolroom.env._catalogue import POINTER as POINTER
+    from livery.toolroom.env._catalogue import Catalogue as Catalogue
+    from livery.toolroom.env._catalogue import CatalogueError as CatalogueError
+    from livery.toolroom.env._catalogue import Listed as Listed
+    from livery.toolroom.env._catalogue import build_current as build_current
+    from livery.toolroom.env._catalogue import index_source as index_source
+    from livery.toolroom.env._catalogue import is_records as is_records
+    from livery.toolroom.env._catalogue import read_pointer as read_pointer
+    from livery.toolroom.env._engine import DEFAULT_WORKERS as DEFAULT_WORKERS
+    from livery.toolroom.env._engine import LINKS as LINKS
+    from livery.toolroom.env._engine import DamagedView as DamagedView
+    from livery.toolroom.env._engine import Delta as Delta
+    from livery.toolroom.env._engine import Ensured as Ensured
+    from livery.toolroom.env._engine import Event as Event
+    from livery.toolroom.env._engine import Fetched as Fetched
+    from livery.toolroom.env._engine import Progress as Progress
+    from livery.toolroom.env._engine import Store as Store
+    from livery.toolroom.env._engine import StoreError as StoreError
+    from livery.toolroom.env._engine import SupplyRequest as SupplyRequest
+    from livery.toolroom.env._engine import SupplyResult as SupplyResult
+    from livery.toolroom.env._engine import bun_global_project as bun_global_project
+    from livery.toolroom.env._engine import npm_cli as npm_cli
+    from livery.toolroom.env._engine import silent as silent
+    from livery.toolroom.env._fetch import FetchError as FetchError
+    from livery.toolroom.env._fetch import UnpackError as UnpackError
+    from livery.toolroom.env._fetch import api_headers as api_headers
+    from livery.toolroom.env._fetch import fetch_bytes as fetch_bytes
+    from livery.toolroom.env._fetch import fetch_file as fetch_file
+    from livery.toolroom.env._fetch import fetch_json as fetch_json
+    from livery.toolroom.env._fetch import unpack as unpack
+    from livery.toolroom.env._fingerprint import tree_fingerprint as tree_fingerprint
+    from livery.toolroom.env._home import TOOLS as TOOLS
+    from livery.toolroom.env._home import URLS as URLS
+    from livery.toolroom.env._home import Home as Home
+    from livery.toolroom.env._lock import GRAPHS as GRAPHS
+    from livery.toolroom.env._lock import LOCK_FILE as LOCK_FILE
+    from livery.toolroom.env._lock import Graph as Graph
+    from livery.toolroom.env._lock import Lock as Lock
+    from livery.toolroom.env._lock import Locked as Locked
+    from livery.toolroom.env._lock import LockError as LockError
+    from livery.toolroom.env._lock import Requirement as Requirement
+    from livery.toolroom.env._lock import resolve_lock as resolve_lock
+    from livery.toolroom.env._record import ARCHES as ARCHES
+    from livery.toolroom.env._record import ARCHIVE_SUFFIXES as ARCHIVE_SUFFIXES
+    from livery.toolroom.env._record import DOWNLOAD_KINDS as DOWNLOAD_KINDS
+    from livery.toolroom.env._record import FORMATS as FORMATS
+    from livery.toolroom.env._record import HOSTS as HOSTS
+    from livery.toolroom.env._record import KINDS as KINDS
+    from livery.toolroom.env._record import LAYOUT_KEYS as LAYOUT_KEYS
+    from livery.toolroom.env._record import MODES as MODES
+    from livery.toolroom.env._record import OPTION_KEYS as OPTION_KEYS
+    from livery.toolroom.env._record import PACKAGE_VAR as PACKAGE_VAR
+    from livery.toolroom.env._record import PLATFORMS as PLATFORMS
+    from livery.toolroom.env._record import RECORD_SUFFIX as RECORD_SUFFIX
+    from livery.toolroom.env._record import RUNTIMES as RUNTIMES
+    from livery.toolroom.env._record import SURFACE_PLATFORMS as SURFACE_PLATFORMS
+    from livery.toolroom.env._record import VERB_KEYS as VERB_KEYS
+    from livery.toolroom.env._record import VERSION_VAR as VERSION_VAR
+    from livery.toolroom.env._record import Artifact as Artifact
+    from livery.toolroom.env._record import Delta as RecordDelta
+    from livery.toolroom.env._record import Deployment as Deployment
+    from livery.toolroom.env._record import Layout as Layout
+    from livery.toolroom.env._record import Observation as Observation
+    from livery.toolroom.env._record import Record as Record
+    from livery.toolroom.env._record import RecordError as RecordError
+    from livery.toolroom.env._record import Surface as Surface
+    from livery.toolroom.env._record import artifact_format as artifact_format
+    from livery.toolroom.env._record import class_name as class_name
+    from livery.toolroom.env._record import default_mode as default_mode
+    from livery.toolroom.env._record import export_schema as export_schema
+    from livery.toolroom.env._record import host_key as host_key
+    from livery.toolroom.env._record import observations as observations
+    from livery.toolroom.env._record import records_in as records_in
+    from livery.toolroom.env._record import resolve as resolve
+    from livery.toolroom.env._record import schema as schema
+    from livery.toolroom.env._record import surface_at as surface_at
+    from livery.toolroom.env._record import validate as validate
+    from livery.toolroom.env._record import version_key as version_key
+    from livery.toolroom.env._requirement import Scope as Scope
+    from livery.toolroom.env._requirement import Spec as Spec
+    from livery.toolroom.env._requirement import SpecError as SpecError
+    from livery.toolroom.env._spec import Option as Option
+    from livery.toolroom.env._spec import ToolSpec as ToolSpec
+    from livery.toolroom.env._spec import Verb as Verb
+    from livery.toolroom.env._stub import NameCollision as NameCollision
+    from livery.toolroom.env._stub import render as render
+    from livery.toolroom.env._stub import render_observation as render_observation
+    from livery.toolroom.env._stub import spec_from as spec_from
+    from livery.toolroom.env._table import CONFIG_FILES as CONFIG_FILES
+    from livery.toolroom.env._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
+    from livery.toolroom.env._table import TABLE as TABLE
+    from livery.toolroom.env._table import TableError as TableError
+    from livery.toolroom.env._table import read_table as read_table
+    from livery.toolroom.env._trampoline import is_script_target as is_script_target
+    from livery.toolroom.env._trampoline import read_trampoline as read_trampoline
+    from livery.toolroom.env._trampoline import write_trampoline as write_trampoline
+
+__all__ = [
+    "ARCHES",
+    "ARCHIVE_SUFFIXES",
+    "BUILD_FILE",
+    "CONFIG_FILES",
+    "DEFAULT_INDEX",
+    "DEFAULT_WORKERS",
+    "DOWNLOAD_KINDS",
+    "FORMATS",
+    "GRAPHS",
+    "HOSTS",
+    "KINDS",
+    "LAYOUT_KEYS",
+    "LINKS",
+    "LOCAL_RECORDS",
+    "LOCK_FILE",
+    "MODES",
+    "OPTION_KEYS",
+    "PACKAGE_VAR",
+    "PLATFORMS",
+    "POINTER",
+    "RECORD_SUFFIX",
+    "RUNTIMES",
+    "SCHEMA_FRAGMENT",
+    "SURFACE_PLATFORMS",
+    "TABLE",
+    "TOOLS",
+    "URLS",
+    "VERB_KEYS",
+    "VERSION_VAR",
+    "Artifact",
+    "Catalogue",
+    "CatalogueError",
+    "DamagedView",
+    "Delta",
+    "Deployment",
+    "Ensured",
+    "Event",
+    "FetchError",
+    "Fetched",
+    "Graph",
+    "Home",
+    "Layout",
+    "Listed",
+    "Lock",
+    "LockError",
+    "Locked",
+    "NameCollision",
+    "Observation",
+    "Option",
+    "Progress",
+    "Record",
+    "RecordDelta",
+    "RecordError",
+    "Requirement",
+    "Scope",
+    "Spec",
+    "SpecError",
+    "Store",
+    "StoreError",
+    "SupplyRequest",
+    "SupplyResult",
+    "Surface",
+    "TableError",
+    "ToolSpec",
+    "UnpackError",
+    "Verb",
+    "__version__",
+    "api_headers",
+    "artifact_format",
+    "build_current",
+    "bun_global_project",
+    "class_name",
+    "default_mode",
+    "export_schema",
+    "fetch_bytes",
+    "fetch_file",
+    "fetch_json",
+    "host_key",
+    "index_source",
+    "is_records",
+    "is_script_target",
+    "npm_cli",
+    "observations",
+    "read_pointer",
+    "read_table",
+    "read_trampoline",
+    "records_in",
+    "render",
+    "render_observation",
+    "resolve",
+    "resolve_lock",
+    "schema",
+    "silent",
+    "spec_from",
+    "surface_at",
+    "tree_fingerprint",
+    "unpack",
+    "validate",
+    "version_key",
+    "write_trampoline",
+]
+
+__version__ = "0.5.1"
+
+
+# The module and attribute each lazily served name comes from.
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "ARCHES": ("livery.toolroom.env._record", "ARCHES"),
+    "ARCHIVE_SUFFIXES": ("livery.toolroom.env._record", "ARCHIVE_SUFFIXES"),
+    "Artifact": ("livery.toolroom.env._record", "Artifact"),
+    "BUILD_FILE": ("livery.toolroom.env._catalogue", "BUILD_FILE"),
+    "CONFIG_FILES": ("livery.toolroom.env._table", "CONFIG_FILES"),
+    "Catalogue": ("livery.toolroom.env._catalogue", "Catalogue"),
+    "CatalogueError": ("livery.toolroom.env._catalogue", "CatalogueError"),
+    "DEFAULT_INDEX": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX"),
+    "DEFAULT_WORKERS": ("livery.toolroom.env._engine", "DEFAULT_WORKERS"),
+    "DOWNLOAD_KINDS": ("livery.toolroom.env._record", "DOWNLOAD_KINDS"),
+    "Delta": ("livery.toolroom.env._engine", "Delta"),
+    "Deployment": ("livery.toolroom.env._record", "Deployment"),
+    "DamagedView": ("livery.toolroom.env._engine", "DamagedView"),
+    "Ensured": ("livery.toolroom.env._engine", "Ensured"),
+    "Event": ("livery.toolroom.env._engine", "Event"),
+    "FORMATS": ("livery.toolroom.env._record", "FORMATS"),
+    "FetchError": ("livery.toolroom.env._fetch", "FetchError"),
+    "Fetched": ("livery.toolroom.env._engine", "Fetched"),
+    "GRAPHS": ("livery.toolroom.env._lock", "GRAPHS"),
+    "Graph": ("livery.toolroom.env._lock", "Graph"),
+    "HOSTS": ("livery.toolroom.env._record", "HOSTS"),
+    "Home": ("livery.toolroom.env._home", "Home"),
+    "KINDS": ("livery.toolroom.env._record", "KINDS"),
+    "LAYOUT_KEYS": ("livery.toolroom.env._record", "LAYOUT_KEYS"),
+    "LINKS": ("livery.toolroom.env._engine", "LINKS"),
+    "LOCAL_RECORDS": ("livery.toolroom.env._catalogue", "LOCAL_RECORDS"),
+    "LOCK_FILE": ("livery.toolroom.env._lock", "LOCK_FILE"),
+    "Layout": ("livery.toolroom.env._record", "Layout"),
+    "Listed": ("livery.toolroom.env._catalogue", "Listed"),
+    "Lock": ("livery.toolroom.env._lock", "Lock"),
+    "LockError": ("livery.toolroom.env._lock", "LockError"),
+    "Locked": ("livery.toolroom.env._lock", "Locked"),
+    "MODES": ("livery.toolroom.env._record", "MODES"),
+    "NameCollision": ("livery.toolroom.env._stub", "NameCollision"),
+    "OPTION_KEYS": ("livery.toolroom.env._record", "OPTION_KEYS"),
+    "Observation": ("livery.toolroom.env._record", "Observation"),
+    "Option": ("livery.toolroom.env._spec", "Option"),
+    "PACKAGE_VAR": ("livery.toolroom.env._record", "PACKAGE_VAR"),
+    "PLATFORMS": ("livery.toolroom.env._record", "PLATFORMS"),
+    "POINTER": ("livery.toolroom.env._catalogue", "POINTER"),
+    "Progress": ("livery.toolroom.env._engine", "Progress"),
+    "RECORD_SUFFIX": ("livery.toolroom.env._record", "RECORD_SUFFIX"),
+    "RUNTIMES": ("livery.toolroom.env._record", "RUNTIMES"),
+    "Record": ("livery.toolroom.env._record", "Record"),
+    "RecordDelta": ("livery.toolroom.env._record", "Delta"),
+    "RecordError": ("livery.toolroom.env._record", "RecordError"),
+    "Requirement": ("livery.toolroom.env._lock", "Requirement"),
+    "Scope": ("livery.toolroom.env._requirement", "Scope"),
+    "Spec": ("livery.toolroom.env._requirement", "Spec"),
+    "SpecError": ("livery.toolroom.env._requirement", "SpecError"),
+    "SCHEMA_FRAGMENT": ("livery.toolroom.env._table", "SCHEMA_FRAGMENT"),
+    "SURFACE_PLATFORMS": ("livery.toolroom.env._record", "SURFACE_PLATFORMS"),
+    "Store": ("livery.toolroom.env._engine", "Store"),
+    "StoreError": ("livery.toolroom.env._engine", "StoreError"),
+    "SupplyRequest": ("livery.toolroom.env._engine", "SupplyRequest"),
+    "SupplyResult": ("livery.toolroom.env._engine", "SupplyResult"),
+    "Surface": ("livery.toolroom.env._record", "Surface"),
+    "TABLE": ("livery.toolroom.env._table", "TABLE"),
+    "TableError": ("livery.toolroom.env._table", "TableError"),
+    "TOOLS": ("livery.toolroom.env._home", "TOOLS"),
+    "ToolSpec": ("livery.toolroom.env._spec", "ToolSpec"),
+    "URLS": ("livery.toolroom.env._home", "URLS"),
+    "UnpackError": ("livery.toolroom.env._fetch", "UnpackError"),
+    "VERB_KEYS": ("livery.toolroom.env._record", "VERB_KEYS"),
+    "VERSION_VAR": ("livery.toolroom.env._record", "VERSION_VAR"),
+    "Verb": ("livery.toolroom.env._spec", "Verb"),
+    "api_headers": ("livery.toolroom.env._fetch", "api_headers"),
+    "artifact_format": ("livery.toolroom.env._record", "artifact_format"),
+    "build_current": ("livery.toolroom.env._catalogue", "build_current"),
+    "bun_global_project": ("livery.toolroom.env._engine", "bun_global_project"),
+    "class_name": ("livery.toolroom.env._record", "class_name"),
+    "default_mode": ("livery.toolroom.env._record", "default_mode"),
+    "export_schema": ("livery.toolroom.env._record", "export_schema"),
+    "fetch_bytes": ("livery.toolroom.env._fetch", "fetch_bytes"),
+    "fetch_file": ("livery.toolroom.env._fetch", "fetch_file"),
+    "fetch_json": ("livery.toolroom.env._fetch", "fetch_json"),
+    "host_key": ("livery.toolroom.env._record", "host_key"),
+    "npm_cli": ("livery.toolroom.env._engine", "npm_cli"),
+    "observations": ("livery.toolroom.env._record", "observations"),
+    "read_pointer": ("livery.toolroom.env._catalogue", "read_pointer"),
+    "read_table": ("livery.toolroom.env._table", "read_table"),
+    "index_source": ("livery.toolroom.env._catalogue", "index_source"),
+    "is_records": ("livery.toolroom.env._catalogue", "is_records"),
+    "is_script_target": ("livery.toolroom.env._trampoline", "is_script_target"),
+    "read_trampoline": ("livery.toolroom.env._trampoline", "read_trampoline"),
+    "records_in": ("livery.toolroom.env._record", "records_in"),
+    "render": ("livery.toolroom.env._stub", "render"),
+    "render_observation": ("livery.toolroom.env._stub", "render_observation"),
+    "resolve": ("livery.toolroom.env._record", "resolve"),
+    "resolve_lock": ("livery.toolroom.env._lock", "resolve_lock"),
+    "schema": ("livery.toolroom.env._record", "schema"),
+    "silent": ("livery.toolroom.env._engine", "silent"),
+    "spec_from": ("livery.toolroom.env._stub", "spec_from"),
+    "surface_at": ("livery.toolroom.env._record", "surface_at"),
+    "tree_fingerprint": ("livery.toolroom.env._fingerprint", "tree_fingerprint"),
+    "unpack": ("livery.toolroom.env._fetch", "unpack"),
+    "validate": ("livery.toolroom.env._record", "validate"),
+    "version_key": ("livery.toolroom.env._record", "version_key"),
+    "write_trampoline": ("livery.toolroom.env._trampoline", "write_trampoline"),
+}
+
+
+def __getattr__(name: str) -> object:
+    """Serve a public name from its module on first use, then keep it."""
+    found = _EXPORTS.get(name)
+    if found is None:
+        raise AttributeError(f"module 'livery.toolroom.env' has no attribute {name!r}")
+    import importlib
+
+    module, attribute = found
+    value = getattr(importlib.import_module(module), attribute)
+    globals()[name] = value
+    return value

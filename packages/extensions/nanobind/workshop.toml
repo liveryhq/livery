@@ -49,7 +49,7 @@ floor = "0.9.0"
 
 # The suite stands an empty tool store in for the machine's.
 [[depends]]
-path = "packages/toolroom-store"
+path = "packages/toolroom-env"
 kind = "test"
 floor = "0.5.1"
 

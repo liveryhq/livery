@@ -30,7 +30,7 @@ dependencies = [
     # the one the checkout's lock pins.
     "livery-toolroom>=0.12.1",
     # The store's host keys, which name each host's saved cache.
-    "livery-toolroom-store>=0.5.1",
+    "livery-toolroom-env>=0.5.1",
     # The base.
     "livery-workshop>=0.12.0",
 ]

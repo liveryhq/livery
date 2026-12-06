@@ -564,11 +564,11 @@ def test_dev_members_refuse_a_workspace_without_the_workshop(tmp_path: Path) -> 
 
 def test_dev_members_are_the_workshop_s_closure_once_each(tmp_path: Path) -> None:
     """Every member a wheel of the workshop resolves, and none the closure misses."""
-    _member(tmp_path, "workshop", "toolroom", "footman", "forge", "toolroom-store")
+    _member(tmp_path, "workshop", "toolroom", "footman", "forge", "toolroom-env")
     _member(tmp_path, "toolroom", "footman")
     _member(tmp_path, "footman")
     _member(tmp_path, "forge", "footman", "toolroom")
-    _member(tmp_path, "toolroom-store", "toolroom", "strongroom")
+    _member(tmp_path, "toolroom-env", "toolroom", "strongroom")
     _member(tmp_path, "strongroom")
     _member(tmp_path, "cbor")
     assert _e2e.dev_members(tmp_path) == (
@@ -576,7 +576,7 @@ def test_dev_members_are_the_workshop_s_closure_once_each(tmp_path: Path) -> Non
         "toolroom",
         "footman",
         "forge",
-        "toolroom-store",
+        "toolroom-env",
         "strongroom",
     )
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from livery.strongroom import Entry, Store, Tree, Value, canonical
-from livery.toolroom.store import Lock, Locked, Record, RecordDelta, Surface
+from livery.toolroom.env import Lock, Locked, Record, RecordDelta, Surface
 from livery.workshop import _env_tasks, _sync, _tool_tasks, _tools
 from workshop_hosts import (  # noqa: F401
     HOSTS,
@@ -346,7 +346,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     # is read again.
     import os
 
-    from livery.toolroom.store import POINTER, _catalogue
+    from livery.toolroom.env import POINTER, _catalogue
 
     root = _workspace(
         tmp_path,
@@ -386,7 +386,7 @@ def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
     """An unreadable index object fails closed instead of leaving a bare stub."""
     from livery.footman import Failed
     from livery.strongroom import MissingObject
-    from livery.toolroom.store import Catalogue, CatalogueError
+    from livery.toolroom.env import Catalogue, CatalogueError
 
     root = _workspace(
         tmp_path,
@@ -413,7 +413,7 @@ def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
 ) -> None:
     """A workspace's local records/ layers over its index and refuses collisions."""
     from livery.footman import Failed
-    from livery.toolroom.store import Record
+    from livery.toolroom.env import Record
 
     root = _workspace(
         tmp_path,

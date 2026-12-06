@@ -34,7 +34,7 @@ const stackData = {
   workshop: {
     name: workshop.distribution,
     badge: `${workshop.status} · ${workshop.minor}`,
-    deps: "footman, toolroom, toolroom-store, forge, git",
+    deps: "footman, toolroom, toolroom-env, forge, git",
     role: "The language-neutral development kit. Composes extensions into one gate, CI workflows, release trains, templates, and coding-agent rules.",
     fact: "Knows no language and no product. A layering check refuses any import from core into an extension.",
   },
@@ -55,7 +55,7 @@ const stackData = {
   git: {
     name: git.distribution,
     badge: `${git.status} · ${git.minor}`,
-    deps: "livery-toolroom-store",
+    deps: "livery-toolroom-env",
     role: "Repository-root-relative git operations routed through the pinned tool store, plus state-store ref helpers.",
     fact: "Every call takes an explicit repository root, never ambient cwd.",
   },
@@ -66,7 +66,7 @@ const stackData = {
     role: "Content-addressed storage: SHA-256 blobs, portable directory trees, compare-and-swap refs, and copy-on-write views.",
     fact: "Ships a language-neutral specification and golden test vectors so any language can implement the same store.",
   },
-  "toolroom-store": {
+  "toolroom-env": {
     name: toolroomStore.distribution,
     badge: `${toolroomStore.status} · ${toolroomStore.minor}`,
     deps: "livery-strongroom",
@@ -119,7 +119,7 @@ const stackData = {
           </button>
           <button type="button" class="layer-node" data-node="git" aria-pressed="false">
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{git.distribution}</div>
-            <div class="mono muted" style="font-size:0.72rem;">uses toolroom-store</div>
+            <div class="mono muted" style="font-size:0.72rem;">uses toolroom-env</div>
           </button>
         </div>
 
@@ -128,7 +128,7 @@ const stackData = {
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{strongroom.distribution}</div>
             <div class="mono ok" style="font-size:0.72rem;">0 runtime deps &middot; CAS</div>
           </button>
-          <button type="button" class="layer-node" data-node="toolroom-store" aria-pressed="false">
+          <button type="button" class="layer-node" data-node="toolroom-env" aria-pressed="false">
             <div class="mono" style="font-size:0.8rem; font-weight:600; margin-bottom:0.15rem;">{toolroomStore.distribution}</div>
             <div class="mono muted" style="font-size:0.72rem;">uses strongroom</div>
           </button>

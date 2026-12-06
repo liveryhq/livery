@@ -3,9 +3,9 @@
 # `fm sync`; an edit here is drift.
 name: tool-hosts
 
-# The tool-hosts point, contributed by packages/toolroom-bench: the clock
-# and a dispatch entry, one call per runner and Python it names, with the
-# job token and nothing more.
+# The tool-hosts point, contributed by packages/toolroom-registry: the
+# clock and a dispatch entry, one call per runner and Python it names,
+# with the job token and nothing more.
 on:
   schedule:
     - cron: "17 4 * * *"

@@ -59,7 +59,7 @@ test = [
     # The suite drives the toolroom bridge, and the playground renders
     # the tools' stubs through the store.
     "livery-toolroom>=0.12.1",
-    "livery-toolroom-store>=0.5.1",
+    "livery-toolroom-env>=0.5.1",
 ]
 
 [project.urls]

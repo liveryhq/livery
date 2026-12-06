@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 # Dependency-free at runtime, pinned by test. The machinery that
-# makes and refreshes the handles is livery-toolroom-bench, which
+# makes and refreshes the handles is livery-toolroom-registry, which
 # depends on this package, never the other way round.
 dependencies = []
 

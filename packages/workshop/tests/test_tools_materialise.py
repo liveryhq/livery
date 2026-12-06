@@ -13,7 +13,7 @@ import pytest
 from livery.footman import Failed
 from livery.strongroom import Digest, digest_of
 from livery.strongroom import Store as ObjectStore
-from livery.toolroom.store import (
+from livery.toolroom.env import (
     Artifact,
     Layout,
     Record,
@@ -739,7 +739,7 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
     path = tmp_path / "tea.json"
     path.write_text(json.dumps(receipt.to_json()))
     assert ToolReceipt.load(path) == receipt
-    from livery.toolroom.store import default_mode
+    from livery.toolroom.env import default_mode
 
     assert (
         default_mode("download"),
@@ -755,7 +755,7 @@ def test_the_receipt_round_trips_and_the_default_modes_follow_the_kind(
 
 def test_the_store_home_is_toolroom_in_the_runner_s_data_directory() -> None:
     from livery.footman import data_dir
-    from livery.toolroom.store import Home
+    from livery.toolroom.env import Home
 
     assert store_home() == Home(data_dir() / "toolroom")
 
@@ -765,7 +765,7 @@ def test_a_records_directory_is_read_once_until_a_record_changes(
 ) -> None:
     import os
 
-    from livery.toolroom.store import Catalogue, records_in
+    from livery.toolroom.env import Catalogue, records_in
 
     root = _workspace(tmp_path, monkeypatch)
     reads: list[Path] = []
@@ -820,7 +820,7 @@ def test_the_tools_step_supplies_when_a_receipt_is_off(
 def test_a_checkout_without_a_tool_lock_is_told_so_by_the_supply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
     from livery.workshop import _sync
     from livery.workshop._tool_tasks import sync_tools
     from workshop_receipts import synced

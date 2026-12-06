@@ -81,7 +81,7 @@ export function readWorkspaceFacts(): {
   return {
     footman: parsePyproject("packages/footman"),
     toolroom: parsePyproject("packages/toolroom"),
-    toolroomStore: parsePyproject("packages/toolroom-store"),
+    toolroomStore: parsePyproject("packages/toolroom-env"),
     workshop: parsePyproject("packages/workshop"),
     forge: parsePyproject("packages/forge"),
     strongroom: parsePyproject("packages/strongroom"),

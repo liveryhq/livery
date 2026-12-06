@@ -95,7 +95,7 @@ owner = "liveryhq"
 # the publisher package; a consumer defaults to the published index.
 # The lock covers every host `[workspace] hosts` supports, every host
 # key while it is absent.
-index = "packages/toolroom-bench/records"
+index = "packages/toolroom-registry/records"
 # The Windows ARM runner is one line in `[ci] runners`,
 # `runners = [..., "windows-11-arm"]`, then `fm sync`.
 # Measured against x64 on one commit: the type checkers finish in half

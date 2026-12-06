@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from livery.strongroom import Source
-    from livery.toolroom.store import (
+    from livery.toolroom.env import (
         Catalogue,
         Deployment,
         Ensured,
@@ -106,7 +106,7 @@ TYPINGS_PACKAGE = ("livery", "toolroom")
 
 def tools_table(path: Path) -> dict[str, object]:
     """The `[toolroom]` table of the contract at *path*, judged; empty when absent."""
-    from livery.toolroom.store import TABLE
+    from livery.toolroom.env import TABLE
 
     if not path.is_file():
         return {}
@@ -114,7 +114,7 @@ def tools_table(path: Path) -> dict[str, object]:
 
 
 def _requires(table: dict[str, object], *, site: str) -> list[Requirement]:
-    from livery.toolroom.store import LockError, Requirement
+    from livery.toolroom.env import LockError, Requirement
 
     declared = cast("list[str]", table.get("requires", []))
     try:
@@ -135,7 +135,7 @@ def base_requirements() -> tuple[Requirement, ...]:
     Raises:
         Failed: when an entry is not a requirement, naming it.
     """
-    from livery.toolroom.store import TABLE
+    from livery.toolroom.env import TABLE
     from livery.workshop._contract_keys import base_contract
 
     data = base_contract()
@@ -163,7 +163,7 @@ def requirements(root: Path) -> tuple[Requirement, ...]:
     dependencies is `plugin <name>`, read from its entry module
     ([livery.workshop._tools.plugin_tools][]).
     """
-    from livery.toolroom.store import LockError, Requirement
+    from livery.toolroom.env import LockError, Requirement
     from livery.workshop._extensions import extension_tools
 
     packages = discover_packages(root) if (root / "packages").is_dir() else ()
@@ -265,7 +265,7 @@ def host_allowed(root: Path) -> tuple[str, ...]:
     not named like the tool, or that has none, refuses too: the
     allowance finds the tool on PATH by its name.
     """
-    from livery.toolroom.store import LockError, Requirement
+    from livery.toolroom.env import LockError, Requirement
     from livery.workshop._extensions import notes_tools
     from livery.workshop._steps import step_for, tools_for
 
@@ -314,7 +314,7 @@ def unrequired_allowances(root: Path) -> tuple[str, ...]:
 
 def _host_probe_gap(listing: Catalogue, name: str, version: str, host: str) -> str:
     """Why *name* cannot be found on PATH by its own name; empty when it can."""
-    from livery.toolroom.store import DOWNLOAD_KINDS, CatalogueError, RecordError
+    from livery.toolroom.env import DOWNLOAD_KINDS, CatalogueError, RecordError
 
     listed = listing.listed(name)
     if listed.kind not in DOWNLOAD_KINDS:
@@ -355,7 +355,7 @@ def this_host() -> str:
     """This machine's host key as the store names it: ``macos-arm``."""
     import platform
 
-    from livery.toolroom.store import host_key
+    from livery.toolroom.env import host_key
 
     return host_key(platform.system(), platform.machine())
 
@@ -371,7 +371,7 @@ def supported_hosts(root: Path) -> tuple[str, ...]:
     Raises a refusal for a token that is neither a platform nor a host
     key, and for a list that is empty or leaves no host.
     """
-    from livery.toolroom.store import HOSTS, Scope, SpecError
+    from livery.toolroom.env import HOSTS, Scope, SpecError
 
     every = DEFAULT_HOSTS or HOSTS
     path = root / "workshop.toml"
@@ -400,8 +400,8 @@ def index_source(root: Path) -> str:
     omitted. A URL is read as an index; a path, relative to the root,
     is a directory holding an index or the records that build one.
     """
-    from livery.toolroom.store import CatalogueError
-    from livery.toolroom.store import index_source as declared_source
+    from livery.toolroom.env import CatalogueError
+    from livery.toolroom.env import index_source as declared_source
 
     try:
         return declared_source(tools_table(root / "workshop.toml"), root)
@@ -411,7 +411,7 @@ def index_source(root: Path) -> str:
 
 def _index_label(root: Path) -> str:
     """Portable label of *root*'s primary catalogue for lock and collision messages."""
-    from livery.toolroom.store import DEFAULT_INDEX
+    from livery.toolroom.env import DEFAULT_INDEX
 
     table = tools_table(root / "workshop.toml")
     if "index" not in table:
@@ -422,7 +422,7 @@ def _index_label(root: Path) -> str:
 
 def _local_records(root: Path, primary: str) -> Path | None:
     """Local ``records/`` overlay when it holds records distinct from *primary*."""
-    from livery.toolroom.store import LOCAL_RECORDS, is_records
+    from livery.toolroom.env import LOCAL_RECORDS, is_records
 
     candidate = root / LOCAL_RECORDS
     if not is_records(str(candidate)):
@@ -541,7 +541,7 @@ def catalogue(root: Path, *, offline: bool = False) -> Catalogue:
     distinct from the primary source, those records are layered over the
     primary catalogue; any colliding tool name refuses naming both.
     """
-    from livery.toolroom.store import LOCAL_RECORDS, Catalogue, CatalogueError
+    from livery.toolroom.env import LOCAL_RECORDS, Catalogue, CatalogueError
 
     primary = index_source(root)
     label = _index_label(root)
@@ -591,7 +591,7 @@ def _source_stamp(source: str) -> tuple[Any, ...] | None:
     """
     if "://" in source:
         return None
-    from livery.toolroom.store import POINTER, records_in
+    from livery.toolroom.env import POINTER, records_in
 
     directory = Path(source)
     pointer = directory / POINTER
@@ -620,7 +620,7 @@ def _read_catalogue(source: str, *, offline: bool) -> Catalogue:
     A source is read once per process: a second read answers from the
     first until the source's files change.
     """
-    from livery.toolroom.store import Catalogue, CatalogueError
+    from livery.toolroom.env import Catalogue, CatalogueError
 
     key = (source, offline, _source_stamp(source))
     held = _CATALOGUES.get(key)
@@ -643,24 +643,24 @@ def store_home() -> Home:
 
     The ``toolroom`` directory in the runner's data directory, one per
     machine and shared by every checkout on it, as a
-    [livery.toolroom.store.Home][].
+    [livery.toolroom.env.Home][].
     """
     from livery.footman import data_dir
-    from livery.toolroom.store import Home
+    from livery.toolroom.env import Home
 
     return Home.under(data_dir())
 
 
 def lock_path(root: Path) -> Path:
     """The lock's file, `toolroom.lock` at the root."""
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
 
     return root / LOCK_FILE
 
 
 def current_lock(root: Path) -> Lock | None:
     """The lock as committed, or `None` when the repository has none yet."""
-    from livery.toolroom.store import Lock, LockError
+    from livery.toolroom.env import Lock, LockError
 
     path = lock_path(root)
     if not path.is_file():
@@ -691,7 +691,7 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
         not: no lock at all, a requirement nothing satisfies, or the
         tools whose entries would move.
     """
-    from livery.toolroom.store import LOCK_FILE, LockError, resolve_lock
+    from livery.toolroom.env import LOCK_FILE, LockError, resolve_lock
 
     held = current_lock(root)
     if held is None:
@@ -740,7 +740,7 @@ def write_lock(
     stands, which is what an install the graph could not satisfy asks
     for.
     """
-    from livery.toolroom.store import LockError, resolve_lock
+    from livery.toolroom.env import LockError, resolve_lock
 
     listing = catalogue(root, offline=offline)
     kept = current_lock(root)
@@ -814,7 +814,7 @@ def resolve_graph(
     graph waits.
     """
     from livery.strongroom import digest_of
-    from livery.toolroom.store import Graph
+    from livery.toolroom.env import Graph
 
     directory = graphs_dir(root)
     directory.mkdir(parents=True, exist_ok=True)
@@ -873,7 +873,7 @@ def _npm_graph(
         node = Path(held.tool_dir) / exe("node")
     if not node.is_file():
         return "", f"the node receipt names no executable under {held.tool_dir}"
-    from livery.toolroom.store import npm_cli
+    from livery.toolroom.env import npm_cli
 
     with tempfile.TemporaryDirectory() as scratch:
         where = Path(scratch)
@@ -940,7 +940,7 @@ def _graph_path(root: Path, locked: Locked) -> Path | None:
 
 def graphs_dir(root: Path) -> Path:
     """Where the resolved graphs live, beside the lock."""
-    from livery.toolroom.store import GRAPHS
+    from livery.toolroom.env import GRAPHS
 
     return root / GRAPHS
 
@@ -996,7 +996,7 @@ def with_graphs(
     answer from an index, so it moves the lock, and a lock moves when
     a person says so, never as a side effect of installing.
     """
-    from livery.toolroom.store import CatalogueError
+    from livery.toolroom.env import CatalogueError
 
     directory = graphs_dir(root)
     tools: dict[str, Locked] = {}
@@ -1069,7 +1069,7 @@ def with_runtimes(
     catalogue does not list is left for the resolver to refuse by
     name.
     """
-    from livery.toolroom.store import CatalogueError, Requirement
+    from livery.toolroom.env import CatalogueError, Requirement
 
     everywhere = {requirement.name for requirement in found if not requirement.hosts}
     present = {(requirement.name, requirement.hosts) for requirement in found}
@@ -1104,7 +1104,7 @@ def declare(root: Path, text: str) -> bool:
     spelling, is left as it is. The contract is edited in place: the
     `[toolroom]` table gains the entry, or is added at the end with it.
     """
-    from livery.toolroom.store import TABLE, LockError, Requirement
+    from livery.toolroom.env import TABLE, LockError, Requirement
 
     try:
         Requirement.parse(text, site="workshop.toml")
@@ -1173,7 +1173,7 @@ class ToolReceipt:
         host: The host key it was installed for, this machine's.
         kind: The installer kind.
         mode: How it reached PATH, one of
-            [livery.toolroom.store.MODES][].
+            [livery.toolroom.env.MODES][].
         deployment: The digest of the deployment installed; empty for a
             delegated kind, whose installer resolves the host.
         tool_dir: Where the tool is, under the machine's store home
@@ -1325,7 +1325,7 @@ def mode_of(
     *paths* are the deployment's, which decide a download's default.
     Raises a refusal naming the override when it is not one of `MODES`.
     """
-    from livery.toolroom.store import MODES, default_mode
+    from livery.toolroom.env import MODES, default_mode
 
     overrides = cast(
         "dict[str, str]", tools_table(root / "workshop.toml").get("modes", {})
@@ -1410,7 +1410,7 @@ def site_floors(root: Path) -> dict[str, tuple[str, str]]:
     machine honours them here, since the machine's own copy is never
     the locked version.
     """
-    from livery.toolroom.store import version_key
+    from livery.toolroom.env import version_key
 
     highest: dict[str, tuple[str, str]] = {}
     for requirement in requirements(root):
@@ -1461,7 +1461,7 @@ def materialise(
     refused, strict or not: the verbs that need it name its absence
     when they run.
     """
-    from livery.toolroom.store import (
+    from livery.toolroom.env import (
         DOWNLOAD_KINDS,
         LOCK_FILE,
         RUNTIMES,
@@ -1689,7 +1689,7 @@ def _no_command(listing: Catalogue, name: str, version: str) -> bool:
     """Whether *name* is a download with no entry point: no command, so no stub."""
     import platform
 
-    from livery.toolroom.store import CatalogueError, RecordError, host_key
+    from livery.toolroom.env import CatalogueError, RecordError, host_key
 
     if listing.listed(name).kind != "download":
         return False
@@ -1725,7 +1725,7 @@ def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
     the steady state of every sync; otherwise a stub already on disk
     as the source renders it is kept, so a checker's cache stands.
     """
-    from livery.toolroom.store import CatalogueError
+    from livery.toolroom.env import CatalogueError
 
     source = index_source(root)
     local = _local_records(root, source)
@@ -1795,7 +1795,7 @@ def source_mark(source: str) -> str:
     directory or URL, is the digest of its pointer document.
     """
     from livery.strongroom import canonical, digest_of
-    from livery.toolroom.store import is_records, read_pointer, tree_fingerprint
+    from livery.toolroom.env import is_records, read_pointer, tree_fingerprint
 
     if is_records(source):
         return tree_fingerprint([source])
@@ -1872,7 +1872,7 @@ def handles_index(names: list[str]) -> str:
     this module, so the handle `uv` types as `Uv[Result]` exactly
     when `stubs/uv.pyi` is beside it.
     """
-    from livery.toolroom.store import class_name
+    from livery.toolroom.env import class_name
 
     lines = [
         f"# Rendered by `{prog()} toolroom.restub`: the handles this workspace",

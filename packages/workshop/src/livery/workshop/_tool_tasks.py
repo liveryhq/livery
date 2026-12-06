@@ -16,7 +16,7 @@ from livery.footman import doc, fail, group, prog
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from livery.toolroom.store import Lock
+    from livery.toolroom.env import Lock
 
 tools = group(
     "toolroom",
@@ -34,7 +34,7 @@ def _root() -> Path:
 
 
 def _report(lock: Lock, moved: tuple[str, ...] = ()) -> None:
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
 
     for name in sorted(lock.tools):
         mark = "  moved" if name in moved else ""
@@ -78,7 +78,7 @@ def tools_lock(
     what an install asks for when it refuses because the runtime has no
     build for what the graph pins.
     """
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
     from livery.workshop._tools import (
         current_lock,
         lock_is_current,
@@ -132,7 +132,7 @@ def tools_add(
     written. A spelling that is not a requirement refuses before
     anything is written.
     """
-    from livery.toolroom.store import Requirement
+    from livery.toolroom.env import Requirement
     from livery.workshop._tools import declare, materialise, stub_lines, write_lock
 
     root = _root()
@@ -202,7 +202,7 @@ def sync_tools(
     the tools are up to date. A receipt that is off names itself, and
     the supply writes it again.
     """
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
     from livery.workshop._reconcile import tools_current
     from livery.workshop._sync import materialise_tools
     from livery.workshop._tools import lock_is_current, write_lock

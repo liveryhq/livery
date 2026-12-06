@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from importlib.metadata import Distribution, EntryPoint
 
-    from livery.toolroom.store import Spec
+    from livery.toolroom.env import Spec
     from livery.workshop._packages import Package
     from livery.workshop._points import JobContribution
     from livery.workshop._steps import StepRecord
@@ -234,7 +234,7 @@ def listing(text: str) -> Spec:
     ``layering.graph`` refuses the spelling too
     ([livery.workshop._extensions.listing_problems][]).
     """
-    from livery.toolroom.store import Spec, SpecError
+    from livery.toolroom.env import Spec, SpecError
 
     try:
         return Spec.parse(text, where="[workspace] extensions")
@@ -1754,7 +1754,7 @@ def listing_problems(root: Path) -> list[str]:
     lock pins it. An extension no installed distribution declares is
     [livery.workshop._extensions.entry_problems][]'s to name.
     """
-    from livery.toolroom.store import Spec, SpecError
+    from livery.toolroom.env import Spec, SpecError
 
     problems: list[str] = []
     for entry in _listed(root):

@@ -24,7 +24,7 @@ Stub drift therefore degrades a hint, never a run.
 The wheel ships the vocabulary alone: `tools/__init__.pyi` declares
 `Tool`, `Argv`, `Result`, the aliases below, and a `__getattr__` that
 answers every tool name with a `Tool[Result]`. The per-tool classes are
-rendered by `livery-toolroom-store` from the tool records, or from the
+rendered by `livery-toolroom-env` from the tool records, or from the
 published index, into a workspace's `typings/` directory,
 pyright's default stub path and a search path the workspace's rendered
 configuration hands mypy, ty and pyrefly: `fm toolroom.restub` writes one
@@ -43,7 +43,7 @@ completer reads a stub only from inside the package.
 
 Each stub's header records the tool version and the platforms it was
 read on. The records, their readings and the index that renders them
-are `livery-toolroom-bench`, the bench package beside this one; a
+are `livery-toolroom-registry`, the bench package beside this one; a
 workspace that keeps the records current names it as an extension, and a
 consumer of the handles never installs it.
 

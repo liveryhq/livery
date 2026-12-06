@@ -1256,7 +1256,7 @@ def test_ci_run_sweeps_the_tool_store_only_on_a_github_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.strongroom import LockTimeout, Subject
-    from livery.toolroom.store import Home
+    from livery.toolroom.env import Home
     from livery.workshop._ci_tasks import sweep_tool_store
 
     monkeypatch.setenv("FOOTMAN_DATA_DIR", str(tmp_path))
