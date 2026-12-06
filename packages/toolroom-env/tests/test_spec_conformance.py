@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import platform
 import shutil
 import stat
@@ -193,6 +194,9 @@ def test_toolenv_lifecycle_conformance(
             monkeypatch.setattr(_engine, "read_version", fake_read_version)
         elif op == "wipe_home":
             if home.root.exists():
+                for entry in (home.root, *home.root.rglob("*")):
+                    if not entry.is_symlink():
+                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
                 shutil.rmtree(home.root)
         else:
             raise AssertionError(f"unknown conformance op: {op!r}")
