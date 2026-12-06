@@ -10,7 +10,7 @@ adopt the full stack.
 | --- | --- | --- | --- |
 | [`packages/footman`](packages/footman/) | `livery-footman` | Beta | Typed Python task runner with 20 ms cached-manifest shell completion, default parallelism, and zero runtime dependencies |
 | [`packages/toolroom`](packages/toolroom/) | `livery-toolroom` | Alpha | Typed Python handles for CLI tools generated from `--help`, with mechanical flag translation and zero runtime dependencies |
-| [`packages/toolroom-store`](packages/toolroom-store/) | `livery-toolroom-store` | Alpha | Pinned binary tool store over content-addressed storage, verified by SHA-256 and shared across checkouts |
+| [`packages/toolroom-env`](packages/toolroom-env/) | `livery-toolroom-env` | Alpha | Pinned binary tool store over content-addressed storage, verified by SHA-256 and shared across checkouts |
 | [`packages/workshop`](packages/workshop/) | `livery-workshop` | Pre-Alpha | Composable repo devkit: one `fm check` gate, pinned tools, CI, releases, docs, and coding-agent workflow across forges |
 
 ### Foundations
@@ -23,7 +23,7 @@ it:
 | [`packages/forge`](packages/forge/) | `livery-forge` | One stdlib-only interface to GitHub, Gitea, and GitLab with capability probing and a verified fake |
 | [`packages/strongroom`](packages/strongroom/) | `livery-strongroom` | Stdlib-only content-addressed storage with a language-neutral specification and golden vectors |
 | [`packages/git`](packages/git/) | `livery-git` | Repository-root-relative git access routed through the pinned tool store |
-| [`packages/toolroom-bench`](packages/toolroom-bench/) | `livery-toolroom-bench` | Tool records, stub generation, and scheduled surface refreshes for toolroom |
+| [`packages/toolroom-registry`](packages/toolroom-registry/) | `livery-toolroom-registry` | Tool records, stub generation, and scheduled surface refreshes for toolroom |
 | [`packages/extensions/`](packages/extensions/) | `livery-extensions-*` | Opt-in workshop extensions for Python, C++, CMake, Conan, nanobind, linters, type checkers, coverage, docs, and agents |
 
 Read [docs/ethos.md](docs/ethos.md) for the design principles behind

@@ -244,7 +244,7 @@ def test_commit_preserves_cmd_metacharacters_in_subject_and_body(
 
     root = _rig(seeds, monkeypatch)
     if sys.platform == "win32":
-        from livery.toolroom.store import write_trampoline
+        from livery.toolroom.env import write_trampoline
 
         real_git = shutil.which("git")
         assert real_git is not None

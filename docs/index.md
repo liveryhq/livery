@@ -9,7 +9,7 @@ take one package or adopt the whole stack.
 | Component | What it does | Entry points |
 | --- | --- | --- |
 | [footman](packages/footman/index.md) | Typed Python task runner with 20 ms cached-manifest shell completion, default parallelism, and zero runtime dependencies | [Getting started](packages/footman/getting-started.md) · [Browser playground](packages/footman/playground.md) · [Comparison](packages/footman/comparison.md) |
-| [toolroom](packages/toolroom/index.md) | Typed Python handles for CLI programs generated from `--help`, paired with a SHA-256 [pinned tool store](packages/toolroom-store/index.md) | [Using the tools](packages/toolroom/usage.md) · [Browser playground](packages/toolroom/playground.md) |
+| [toolroom](packages/toolroom/index.md) | Typed Python handles for CLI programs generated from `--help`, paired with a SHA-256 [pinned tool store](packages/toolroom-env/index.md) | [Using the tools](packages/toolroom/usage.md) · [Browser playground](packages/toolroom/playground.md) |
 | [workshop](packages/workshop/index.md) | Composable repo devkit: one `fm check` gate, pinned tools, CI across forges, releases, docs, and coding-agent workflow | [Getting started](packages/workshop/getting-started.md) · [Development patterns](packages/workshop/development-patterns.md) · [Reference](packages/workshop/reference.md) |
 
 ## Foundations
@@ -23,7 +23,7 @@ and know nothing about the packages above them:
   content-addressed storage with golden vectors.
 - [git](packages/git/index.md): repository-root-relative git calls
   through the pinned tool store.
-- [toolroom-bench](packages/toolroom-bench/index.md): tool records, stub
+- [toolroom-registry](packages/toolroom-registry/index.md): tool records, stub
   generation, and scheduled surface refreshes.
 
 ## Values and security

@@ -281,7 +281,7 @@ def _extension_tools() -> set[str]:
     """
     from importlib.metadata import entry_points
 
-    from livery.toolroom.store import Requirement
+    from livery.toolroom.env import Requirement
     from livery.workshop._declaration import read
 
     tools: set[str] = set()
@@ -541,7 +541,7 @@ HEAVY = (
     "livery.forge._gitea",
     "livery.forge._gitlab",
     "livery.forge._registry",
-    "livery.toolroom.store._engine",
+    "livery.toolroom.env._engine",
     "livery.strongroom._store",
 )
 

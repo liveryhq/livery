@@ -3,7 +3,7 @@
 Every package sits under one entry, Packages, in a tree its contract
 decides. A package whose code other packages reference by import path
 sits at the shallowest of those paths, less the namespace every such
-package shares: ``livery.toolroom.bench`` sits at toolroom, then
+package shares: ``livery.toolroom.registry`` sits at toolroom, then
 bench. A package no import path reaches sits at its folder under
 ``packages/``. A package's ``[docs] name``, a dotted path whose last
 part is its label, places it anywhere, inside another package's entry

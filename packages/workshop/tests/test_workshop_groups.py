@@ -319,10 +319,10 @@ def test_a_grouped_helper_module_carries_the_group_in_its_prefix(
 def test_each_hyphen_in_the_name_is_a_namespace_level() -> None:
     facts = {
         "namespace_package": "livery",
-        "package_name": "livery-toolroom-store",
-        "package_dir": "toolroom-store",
+        "package_name": "livery-toolroom-env",
+        "package_dir": "toolroom-env",
     }
-    assert derived(facts)["import_path"] == "livery.toolroom.store"
+    assert derived(facts)["import_path"] == "livery.toolroom.env"
     # Without a namespace the package keeps one top-level module.
     bare = {"package_name": "my-tool", "package_dir": "my-tool"}
     assert derived(bare) == {

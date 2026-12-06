@@ -10,7 +10,7 @@ requires = ["node"]`):
 
 - **`sync.astro`**: installs locked dependencies with `npm ci` when
   `package-lock.json` changes, reaching npm through
-  `livery.toolroom.store.npm_cli`. Refuses when `package-lock.json` is
+  `livery.toolroom.env.npm_cli`. Refuses when `package-lock.json` is
   missing; skips when the recorded lockfile digest already matches.
 - **`typecheck.astro`**: runs `astro check` over the package.
 - **`build.astro`**: runs `astro build` on the tree side and provides

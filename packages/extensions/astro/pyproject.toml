@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "livery-footman>=0.62.0",
-    "livery-toolroom-store>=0.5.1",
+    "livery-toolroom-env>=0.5.1",
     "livery-workshop>=0.12.0",
 ]
 

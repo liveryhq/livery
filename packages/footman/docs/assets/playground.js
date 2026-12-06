@@ -264,7 +264,7 @@ def _fm_install_stubs(index_url, target=None):
     import hashlib
 
     try:
-        from livery.toolroom.store import Observation, render_observation
+        from livery.toolroom.env import Observation, render_observation
     except ImportError:
         return 0
 
@@ -1373,9 +1373,9 @@ function loadRuntime(status) {
       // The store renders the tool stubs; a release without it on the
       // index costs the typed completions, nothing else.
       try {
-        await micropip.install("livery-toolroom-store");
+        await micropip.install("livery-toolroom-env");
       } catch (error) {
-        console.warn("livery-toolroom-store not installed; handles complete as Tool", error);
+        console.warn("livery-toolroom-env not installed; handles complete as Tool", error);
       }
       pyodide.runPython(BOOTSTRAP);
       // The tool stubs, rendered from the site's own index: the wheel ships

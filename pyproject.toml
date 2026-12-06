@@ -27,7 +27,7 @@ default-groups = ["dev", "docs"]
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/ruff", "packages/extensions/ty", "packages/footman", "packages/forge", "packages/git", "packages/strongroom", "packages/toolroom", "packages/toolroom-bench", "packages/toolroom-store", "packages/workshop"]
+members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/ruff", "packages/extensions/ty", "packages/footman", "packages/forge", "packages/git", "packages/strongroom", "packages/toolroom", "packages/toolroom-env", "packages/toolroom-registry", "packages/workshop"]
 
 [tool.uv.sources]
 livery-extensions-agents = { workspace = true }
@@ -55,8 +55,8 @@ livery-forge = { workspace = true }
 livery-git = { workspace = true }
 livery-strongroom = { workspace = true }
 livery-toolroom = { workspace = true }
-livery-toolroom-bench = { workspace = true }
-livery-toolroom-store = { workspace = true }
+livery-toolroom-env = { workspace = true }
+livery-toolroom-registry = { workspace = true }
 livery-workshop = { workspace = true }
 
 [dependency-groups]
@@ -99,8 +99,8 @@ dev = [
     "livery-git[test]",
     "livery-strongroom",
     "livery-toolroom[test]",
-    "livery-toolroom-bench",
-    "livery-toolroom-store",
+    "livery-toolroom-env",
+    "livery-toolroom-registry",
     "livery-workshop[dev]",
     # Every contract extension that is not already a member above, so a
     # rendered tasks.py can always import its plugins.

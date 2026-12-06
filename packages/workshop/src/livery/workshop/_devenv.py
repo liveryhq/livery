@@ -406,7 +406,7 @@ def binary(name: str, version: str, *, offline: bool = False) -> Path:
     record's digest; a second call finds it present and downloads
     nothing.
     """
-    from livery.toolroom.store import Store
+    from livery.toolroom.env import Store
     from livery.workshop._extensions import workspace_root
     from livery.workshop._tools import catalogue, sources, store_home
 

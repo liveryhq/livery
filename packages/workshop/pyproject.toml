@@ -34,7 +34,7 @@ dependencies = [
     "livery-git>=0.4.0",
     # The tool records, the catalogue and the lock: what `fm tools.*`
     # resolves against.
-    "livery-toolroom-store>=0.5.1",
+    "livery-toolroom-env>=0.5.1",
     # The digest grammar and the registry of algorithms that may name
     # bytes. Already installed through the tool store's own edge; the
     # floor is the one that edge carries, since raising one is a

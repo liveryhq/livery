@@ -924,7 +924,7 @@ def stale_locks(root: Path) -> list[str]:
     """
     import livery.toolroom.tools as tools
     from livery.footman import rescan_entry_points
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
     from livery.workshop._tools import lock_is_current
 
     problems: list[str] = []
@@ -1186,7 +1186,7 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     yet has nothing to materialise and says so. *offline* supplies from
     the machine's store and its sources alone.
     """
-    from livery.toolroom.store import LOCK_FILE
+    from livery.toolroom.env import LOCK_FILE
     from livery.workshop._tools import current_lock, materialise, stub_lines
 
     if current_lock(root) is None:

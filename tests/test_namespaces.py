@@ -34,8 +34,10 @@ SOURCES = {
     "livery.forge": "packages/forge/src/livery/forge",
     "livery.strongroom": "packages/strongroom/src/livery/strongroom",
     "livery.workshop": "packages/workshop/src/livery/workshop",
-    "livery.toolroom.store": "packages/toolroom-store/src/livery/toolroom/store",
-    "livery.toolroom.bench": "packages/toolroom-bench/src/livery/toolroom/bench",
+    "livery.toolroom.env": "packages/toolroom-env/src/livery/toolroom/env",
+    "livery.toolroom.registry": (
+        "packages/toolroom-registry/src/livery/toolroom/registry"
+    ),
     "livery.toolroom.tools": "packages/toolroom/src/livery/toolroom/tools",
     "livery.extensions.docs": "packages/extensions/docs/src/livery/extensions/docs",
     "livery.extensions.python": (

@@ -12,7 +12,7 @@ import json
 import platform
 from pathlib import Path
 
-from livery.toolroom.store import LOCK_FILE, Lock, Locked, host_key
+from livery.toolroom.env import LOCK_FILE, Lock, Locked, host_key
 from livery.workshop import _reconcile
 from livery.workshop._fragment_engine import LOCAL_RECEIPT
 from livery.workshop._tools import TYPINGS, ToolReceipt, receipts_dir

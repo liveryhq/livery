@@ -7,7 +7,7 @@ description = "Astro static sites: dependencies synced on pinned Node, typecheck
 api-version = 1
 
 # Reuses the pinned Node runtime already in toolroom.lock across all six
-# hosts; npm is reached beside it via livery.toolroom.store.npm_cli.
+# hosts; npm is reached beside it via livery.toolroom.env.npm_cli.
 [toolroom]
 requires = ["node"]
 

@@ -27,7 +27,7 @@ kind = "runtime"
 floor = "0.12.1"
 
 [[depends]]
-path = "packages/toolroom-store"
+path = "packages/toolroom-env"
 kind = "runtime"
 floor = "0.5.1"
 

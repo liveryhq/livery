@@ -3,7 +3,7 @@
 Every key of a ``workshop.toml`` is declared by its owner: the base
 declares its own in ``contract.toml`` beside this module, the tool
 store declares the ``[toolroom]`` table in the fragment it ships
-([livery.toolroom.store.SCHEMA_FRAGMENT][]), and an extension declares
+([livery.toolroom.env.SCHEMA_FRAGMENT][]), and an extension declares
 the keys it reads under ``[contract.<contract>.<table>]`` in its
 ``extension.toml``, read without importing the extension. The base's
 file declares the keys of ``extension.toml`` itself as well, the
@@ -51,7 +51,7 @@ BASE = "livery.workshop"
 #: The owner of the ``[toolroom]`` table: the tool store, a dependency
 #: of the base whose schema fragment every workspace composes with the
 #: base's own keys, whatever its root lists.
-TOOLROOM = "livery.toolroom.store"
+TOOLROOM = "livery.toolroom.env"
 
 #: The owners every workspace composes, whatever its root lists.
 ALWAYS: tuple[str, ...] = (BASE, TOOLROOM)
@@ -146,7 +146,7 @@ def toolroom_keys() -> tuple[Declared, ...]:
     """
     import tomllib
 
-    from livery.toolroom.store import SCHEMA_FRAGMENT
+    from livery.toolroom.env import SCHEMA_FRAGMENT
     from livery.workshop._declaration import contract_keys_of
 
     found = contract_keys_of(

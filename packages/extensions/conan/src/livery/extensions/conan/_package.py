@@ -351,7 +351,7 @@ def cache_name(name: str, version: str, host: str = "") -> str:
     *host* defaults to the machine running this, as the store keys
     hosts.
     """
-    from livery.toolroom.store import host_key
+    from livery.toolroom.env import host_key
 
     return CACHE_NAME.format(
         name=name,
@@ -509,7 +509,7 @@ def collected_caches(package: Package, version: str) -> list[Path]:
     caches read this: the releases route attaches them, and the folder
     and remote routes restore them before the upload.
     """
-    from livery.toolroom.store import HOSTS
+    from livery.toolroom.env import HOSTS
 
     dist = package.directory / "dist"
     named = (dist / cache_name(package.name, version, host) for host in HOSTS)
