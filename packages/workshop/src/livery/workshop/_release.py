@@ -250,8 +250,8 @@ def release_verify(
 
     The member's verify phase: the pairing a consumer gets, the wheel
     the registry serves installed into a plain environment beside the
-    tests at the release tag, imported from site-packages. The nightly
-    point schedules it through ``[[ci.schedule]]``; by hand it answers
+    tests at the release tag, imported from site-packages. The scheduled
+    trigger schedules it through ``[[ci.tasks]]``; by hand it answers
     the same. A red verification fails, and inside CI (or with
     ``--report``) files or extends the marker issue through the forge
     first.

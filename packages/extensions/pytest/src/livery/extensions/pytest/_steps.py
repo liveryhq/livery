@@ -136,7 +136,7 @@ def judge_test(ctx: PhaseContext) -> None:
                 packages=packages,
                 root=ctx.root,
                 selection=selection,
-                point=ctx.point,
+                point=ctx.trigger,
                 measured=measured,
             )
 

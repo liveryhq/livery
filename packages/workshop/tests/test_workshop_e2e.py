@@ -1508,11 +1508,11 @@ def test_a_choice_resolves_its_needs_once_in_the_registry_s_order() -> None:
         "ratchet",
         "scoped-leg",
     ]
-    assert [s.name for s in _e2e.scenarios_for("nightly")] == [
+    assert [s.name for s in _e2e.scenarios_for("scheduled")] == [
         "birth",
         "members",
         "release",
-        "nightly",
+        "scheduled",
     ]
     # `all` is the registry, and a set beside a name adds nothing twice.
     everything = [s.name for s in _e2e.SCENARIOS]

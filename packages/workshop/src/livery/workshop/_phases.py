@@ -294,8 +294,8 @@ class PhaseContext:
             `fm check <paths>`; empty when the scope decides.
         safe: Whether the fixers run in their in-flight mode, which
             removes no code: ``--safe-fix``.
-        point: The CI point whose tests the test phase selects; empty
-            for the gate's own.
+        trigger: The CI trigger whose tests the test phase selects; empty
+            for ``pull-request``.
         shard: The shard of a sharded check leg this run is, as
             ``fm check --shard`` or the leg's label names it
             ([livery.workshop.Shard][]); one shard of one for a run
@@ -341,7 +341,7 @@ class PhaseContext:
     fix: bool = False
     files: tuple[str, ...] = ()
     safe: bool = False
-    point: str = ""
+    trigger: str = ""
     shard: Shard = ONE
     catalogue: Mapping[str, tuple[tuple[str, str], ...]] | None = None
     package: Package | None = None

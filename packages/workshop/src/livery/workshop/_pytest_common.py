@@ -18,9 +18,12 @@ PACKAGES_DIR = "packages"
 #: the check leg (``check-ubuntu-latest-3.14``).
 LEG_VARIABLE = "WORKSHOP_LEG"
 
-#: The environment variable naming the CI point a process runs at:
-#: ``gate``, ``merge``, ``nightly`` or ``release``.
-POINT_VARIABLE = "WORKSHOP_POINT"
+#: The environment variable naming the CI trigger a process runs at:
+#: ``pull-request``, ``merge``, ``scheduled`` or ``release``.
+TRIGGER_VARIABLE = "WORKSHOP_TRIGGER"
+
+#: Transitional alias for `TRIGGER_VARIABLE`.
+POINT_VARIABLE = TRIGGER_VARIABLE
 
 #: The environment variable a test runner sets to the file the speed
 #: plugin writes each package's summed test time into, as JSON.

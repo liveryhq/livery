@@ -486,18 +486,26 @@ def _write_index(index: Path, tools: dict[str, dict[str, dict[str, Any]]]) -> No
 
     pointer: dict[str, dict[str, str]] = {}
     for name, versions in tools.items():
-        entries = {
-            "tool": put(b"{}"),
-            "versions": put(json.dumps(list(versions)).encode("utf-8")),
+        core_doc = {
+            "tool": {"name": name, "description": "", "kind": "pypi", "hosts": []},
+            "versions": [{"version": v, "date": ""} for v in versions],
         }
+        entry: dict[str, str] = {
+            "core": put(json.dumps(core_doc).encode("utf-8")),
+            "record": "x",
+        }
+        surface_entries: dict[str, str] = {}
         for version, verbs in versions.items():
-            parts: dict[str, str] = {}
             if verbs:
                 about = {"help": "Ruff.", "platforms": ["Linux"], "extractor": 1}
-                parts["observation"] = put(json.dumps(about).encode("utf-8"))
-                parts["surface"] = put(json.dumps(verbs).encode("utf-8"))
-            entries[version] = tree(parts)
-        pointer[name] = {"tree": tree(entries), "record": "x"}
+                parts = {
+                    "observation": put(json.dumps(about).encode("utf-8")),
+                    "surface": put(json.dumps(verbs).encode("utf-8")),
+                }
+                surface_entries[version] = tree(parts)
+        if surface_entries:
+            entry["surface"] = tree(surface_entries)
+        pointer[name] = entry
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
 
 

@@ -1602,7 +1602,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
 
     _points.run_point(
         work,
-        "gate",
+        "pull-request",
         "check",
         os_label="ubuntu-latest",
         python="3.14",
@@ -1632,7 +1632,7 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
             )
         return 0
 
-    _points.run_point(work, "gate", "gate", spawn=spawn_gate)
+    _points.run_point(work, "pull-request", "gate", spawn=spawn_gate)
     gate_out = capsys.readouterr().out
     assert "pushed across 2 trace(s)" in gate_out
     assert (

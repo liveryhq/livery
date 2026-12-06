@@ -536,7 +536,7 @@ def _consume_the_library(package: Package) -> None:
 # platform: the merge point's legs pay it on all three after a merge,
 # the nightly point once more on the first, and a pull request's legs
 # not at all.
-@pytest.mark.only_at("merge", "nightly")
+@pytest.mark.only_at("merge", "scheduled")
 def test_the_wheel_is_platform_tagged_and_imports(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -972,7 +972,7 @@ def test_the_floor_leg_pins_conan_to_the_floor_and_tests_that_wheel(
 # The build is a second cibuildwheel run and two conan creates; the
 # merge point's legs and the nightly point pay it, a pull request's
 # legs do not.
-@pytest.mark.only_at("merge", "nightly")
+@pytest.mark.only_at("merge", "scheduled")
 def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1048,7 +1048,7 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     assert "area" in message, message
 
 
-@pytest.mark.only_at("merge", "nightly")
+@pytest.mark.only_at("merge", "scheduled")
 def test_the_rendered_extension_configures_from_its_preset(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

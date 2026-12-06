@@ -804,9 +804,9 @@ person types: a phase's verb runs its steps and each step is a
 sub-task of it, generated from the registry. `fm test` runs every
 step of the test phase and `fm test.pytest` the one, over the named
 paths or the workspace. A verb offers exactly the flags its steps
-read: `--fix` and `--safe-fix` where a step can fix, `--point` where
-one selects tests by CI point, so `fm test --point=nightly` runs the
-nightly's tests and `fm test.ctest` offers no point at all, and
+read: `--fix` and `--safe-fix` where a step can fix, `--trigger` where
+one selects tests by CI trigger, so `fm test --trigger=scheduled` runs the
+scheduled tests and `fm test.ctest` offers no trigger at all, and
 `--shard` where one runs its share of a sharded check leg. A phase
 whose verb already exists is served by it: `fm provenance` is the
 provenance phase's verb.
@@ -924,7 +924,8 @@ under its `site-url`, and footman's own configured `docs-url` before
 both.
 
 An extension contributes CI jobs in its `extension.toml`, as the docs
-extension declares the gate point's `docs` job in `[ci.jobs.gate.docs]`.
+extension declares the `pull-request` trigger's `docs` job in
+`[ci.jobs.pull-request.docs]`.
 A workspace that does not list the extension renders no such job. A
 contributed job sits before the first job of its point that waits for
 it, else before the point's verdict job, else last. A table naming a
@@ -1693,26 +1694,26 @@ absence.
 
 ## Where a test runs
 
-A test declares the CI points it runs at. Without a marker it runs
-at the default points, the gate (a pull request's legs) and the
-merge (main's run). `@pytest.mark.only_at("nightly")` runs it at the
-named points and nowhere else; `@pytest.mark.also_at("release")`
-adds points to the default ones. The job runner names the point to
-every child it spawns, and the workshop's pytest plugin deselects
-the rest; a local `fm check` selects for the gate, and
-`fm test --point=nightly` selects for a point on demand.
-A `[[ci.schedule]]` entry in `workshop.toml` attaches a task to a
-point's job; `every = "1w"` or `"2w"` runs it on Mondays, or on the
-Monday of an even ISO week, and any other run of the point skips it
+A test declares the CI triggers it runs at. Without a marker it runs
+at the default triggers: `pull-request`, `merge`, and `scheduled`.
+`@pytest.mark.only_at("scheduled")` runs it at the named triggers and
+nowhere else; `@pytest.mark.also_at("release")` adds triggers to the
+default ones. The job runner names the trigger to every child it spawns
+(`WORKSHOP_TRIGGER`), and the workshop's pytest plugin deselects the
+rest; a local `fm check` selects for `pull-request`, and
+`fm test --trigger=scheduled` selects for a trigger on demand.
+A `[[ci.tasks]]` entry in `workshop.toml` attaches a task to a
+trigger's job; `every = "1w"` or `"2w"` runs it on Mondays, or on the
+Monday of an even ISO week, and any other run of the trigger skips it
 naming the day it runs next. On Windows, a test whose child exits with
 `STATUS_CONTROL_C_EXIT`, the status a console control event leaves,
 gets a section in its failure report: the command, the process and
 its worker, the run, every control event the process itself saw, and
 every process attached to the console, so one sighting carries what
 the next reader needs.
-The nightly point runs the whole check with its own tests selected
+The `scheduled` trigger runs the whole check with its own tests selected
 in, and never skips on the verified record or narrows.
-`fm ci.dispatch --point=nightly` starts the nightly now, on `main`
+`fm ci.dispatch --trigger=scheduled` starts a scheduled run now, on `main`
 unless `--ref` names another, and follows the run to its verdict.
 The run it follows is its own: the one the forge's answer names.
 A forge whose answer names no run (a GitHub or Gitea server without
@@ -1722,37 +1723,37 @@ run of another ref is never followed. When two such runs appear, as
 when two dispatches on one ref start together, it refuses and names
 both. When none appears within a minute, it says so, names the
 dispatched runs of other refs or commits that did, and exits 14.
-`fm ci.status --point=nightly` and `fm ci.logs --point=nightly` read
-the newest nightly run by workflow rather than by commit, so a
-failure only the nightly meets reaches a person through `fm`.
-`--only` names the scheduled tasks a dispatched nightly runs,
+`fm ci.status --trigger=scheduled` and `fm ci.logs --trigger=scheduled` read
+the newest scheduled run by workflow rather than by commit, so a
+failure only scheduled runs meet reaches a person through `fm`.
+`--only` names the scheduled tasks a dispatched scheduled run executes,
 comma-separated, and the run skips every other entry, the doctor and
-the check among them, saying so; a name the nightly does not run
+the check among them, saying so; a name the scheduled trigger does not run
 refuses before anything is dispatched. A rehearsal of a branch runs the
-loop alone: `fm ci.dispatch --point=nightly --ref=<branch> --only=ci.e2e`.
+loop alone: `fm ci.dispatch --trigger=scheduled --ref=<branch> --only=ci.e2e`.
 A tool refresh asked to submit observes nothing off the default branch,
 since it submits from the default branch alone; the balancer asked to
 submit does the same.
-A package contributes a point of its own with `[[ci.point]]` in its
+A package contributes a trigger of its own with `[[ci.point]]` in its
 `workshop.toml`: `name` (a workflow file name and a job name at once),
 `task`, and optionally `args`, `every`, `runners` (the root contract's
 when absent) and `pythons` (the newest gate Python when absent). The
-point runs on the clock and by hand, one job on those runners and
-Pythons calling the task through `fm ci.run`, with the job token and
-nothing more: a permission, a secret or an environment in the table
+trigger runs on the clock and by hand, one job on those runners and
+Pythons calling the task through `fm ci.run`, with the default job token
+and nothing more: a permission, a secret or an environment in the table
 refuses, as does a builtin name, a name two packages claim, a cadence
 that is not one, or a task no extension mounts. Removing the package
 removes its workflow: `fm drift` reports the file as retired and
 `fm sync` deletes it.
 On GitLab the clock is a pipeline schedule, a project setting rather
 than a line in the pipeline document: `fm workflow.configure` creates
-one per point that runs on the clock, named `workshop: <point>`, and
-deletes the ones it named for points no longer declared. GitHub and
+one per trigger that runs on the clock, named `workshop: <trigger>`, and
+deletes the ones it named for triggers no longer declared. GitHub and
 Gitea keep the clock in the workflow file and reconcile nothing.
-`fm ci.dispatch --point=gate` starts the gate the same way. A
-dispatched gate is the full gate: the check verb reads the event and
-narrows on a pull request alone, and it sets the verified record
-aside as the nightly does, so a dispatch proves the tree it checks
+`fm ci.dispatch --trigger=pull-request` starts the gate the same way. A
+dispatched pull-request run is the full gate: the check verb reads the
+event and narrows on a pull request alone, and it sets the verified record
+aside as scheduled runs do, so a dispatch proves the tree it checks
 out whatever the record already says. The shell spells one call on
 every event; nothing passes `--full`.
 
@@ -1845,7 +1846,7 @@ renders them next, which the last line says.
 
 `fm ci.balance --submit` lands the same change for a person to merge:
 from origin's default branch alone, and on another branch it names
-the branch, writes nothing and exits green, so a nightly dispatched on
+the branch, writes nothing and exits green, so a scheduled run dispatched on
 a branch skips it. A change that is due goes on the day's branch,
 `chore/balance-<date>`, started in this checkout from a fetched
 `origin/main`; the contract is rewritten, `fm sync` renders the
@@ -1857,9 +1858,9 @@ these counts means the day's balance is already submitted, and one
 holding other counts stops, naming both, for a person to merge or
 close its pull request first. Nothing due means no branch and no pull
 request. The pull request is never armed: a count change is merged by
-hand. This repository's nightly runs it once a day through a
-`[[ci.schedule]]` entry, `task = "ci.balance"` with `args =
-["--submit"]` and `once = true`, before the tool refresh. A count can
+hand. This repository's scheduled workflow runs it weekly through a
+`[[ci.tasks]]` entry, `task = "ci.balance"` with `args =
+["--submit"]`, `every = "1w"`, and `once = true`, before the tool refresh. A count can
 also be set by hand in the contract; the next write that is due
 replaces it.
 

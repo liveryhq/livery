@@ -72,8 +72,8 @@ phase: the newest released version the index serves, installed alone
 into a plain environment beside the tests checked out at its release
 tag, imported from site-packages. A red verification fails, and inside
 CI, or with `--report`, files the marker issue through the forge or
-comments on the one already open. The nightly point runs it when the
-contract schedules it under `[[ci.schedule]]`.
+comments on the one already open. The scheduled trigger runs it when the
+contract schedules it under `[[ci.tasks]]`.
 
 The wave runs at the release squash with the squash's own workshop:
 the checkout, the wheel, the receipt and the driver are all the

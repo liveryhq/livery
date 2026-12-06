@@ -527,7 +527,7 @@ def _page_of(index: Page, name: str) -> str:
 # --- this repository's own sources -------------------------------------------
 
 
-@pytest.mark.only_at("nightly")
+@pytest.mark.only_at("scheduled")
 def test_the_reduction_counts_this_repository_s_workshop_sources_as_coverage_py_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

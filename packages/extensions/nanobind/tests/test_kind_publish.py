@@ -520,7 +520,7 @@ def test_the_github_release_gains_the_matrix_only_with_a_native_member() -> None
     assert "wheels:" in native
     # The matrix is the declared wheel platforms, never a fixed OS list.
     assert "matrix:" in native and "os: [ubuntu-latest, windows]" in native
-    assert "ci.run --point=release --job=wheels" in native
+    assert "ci.run --trigger=release --job=wheels" in native
     assert "needs: [build, wheels]" in native
     assert "pattern: wheels*" in native
     # The wave decides prebuilt from the collected dist; the shell

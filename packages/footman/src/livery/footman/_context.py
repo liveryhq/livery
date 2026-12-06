@@ -1435,11 +1435,13 @@ def track(iterable: Iterable[_T], total: int | None = None) -> Iterator[_T]:
 
 
 def inherited() -> Callable[..., Any]:
-    """The task this one shadows in the cascade — footman's `super()`.
+    """The task this one shadows — footman's `super()`.
 
-    A nearer `tasks.py` overriding a task by name usually wants to *extend*
-    it, not replace it. Call this inside the overriding task's body to get
-    the task it shadows, then call that like the plain function it is:
+    Works across both cascade overrides (a nearer `tasks.py` shadowing a
+    farther one or a built-in) and mount overrides (an extension plugin
+    declaring `@task(override=True)` or mounted with `override=True` over
+    an earlier plugin's task). Call this inside the overriding task's body
+    to get the task it replaced, then call that like the plain function it is:
 
     ```python
     # svc/api/tasks.py — the root also defines `check`
@@ -1451,13 +1453,15 @@ def inherited() -> Callable[..., Any]:
     ```
 
     Forwarding is deliberately manual: the two signatures are independent
-    (a leaf usually adds a parameter), so automatic forwarding could only
+    (an override usually adds a parameter), so automatic forwarding could only
     drop arguments silently or fail at run time — where spelling the call
-    out shows you the mismatch as you type it. Being an ordinary call,
-    it also runs to completion
-    before the next statement — and composes with `parallel(inherited(),
-    extra)` when you want otherwise.
+    out shows you the mismatch as you type it. If the replaced task declares
+    an injected `ctx: Context` parameter and the caller did not pass one
+    explicitly, the current `Context` is injected automatically. Being an
+    ordinary call, it also runs to completion before the next statement —
+    and composes with `parallel(inherited(), extra)` when you want otherwise.
 
+    Chained overrides (`A -> B -> C`) walk one link further on each call.
     `fm --where <task>` lists the whole shadow chain; `fm --help <task>`
     shows the inherited task's options, so you can read the forwarding
     call straight off it.
@@ -1474,18 +1478,26 @@ def inherited() -> Callable[..., Any]:
     if previous is None:
         name = current().task or getattr(fn, "__name__", "this task")
         raise RuntimeError(
-            f"{name} does not shadow an inherited task — nothing above it in "
-            f"the cascade defines that name (fm --where {name} lists the chain)"
+            f"{name} does not shadow an inherited task — no earlier mount or "
+            f"higher cascade file defines that name (fm --where {name} lists the chain)"
         )
 
     @functools.wraps(previous)
     def call_inherited(*args: Any, **kwargs: Any) -> Any:
         # Point the context at the task being called, so an `inherited()`
         # inside *it* walks one level further up instead of resolving to
-        # itself — a three-deep cascade would otherwise recurse forever.
+        # itself — a three-deep override chain would otherwise recurse forever.
         from livery.footman import _registry as registry
+        from livery.footman._manifest import resolved_signature
 
         ctx = current()
+        ctx_name = context_param_name(resolved_signature(previous))
+        if (
+            ctx_name is not None
+            and ctx_name not in kwargs
+            and not (args and isinstance(args[0], Context))
+        ):
+            args = (ctx, *args)
         saved = ctx.fn
         ctx.fn = previous
         try:

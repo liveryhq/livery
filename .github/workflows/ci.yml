@@ -42,7 +42,7 @@ jobs:
         run: bash setup.sh github
       - id: legs
         name: Plan check legs
-        run: fm ci.legs --point=gate --output="$GITHUB_OUTPUT"
+        run: fm ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"
   # The check legs: each runs the gate read-only and uploads its timing
   # row and spooled leg files as an ephemeral artifact for the gate job,
   # even when a leg is red. The scoped gate measures from the proved tree
@@ -75,7 +75,7 @@ jobs:
         run: bash setup.sh github
       - name: Check
         run: >-
-          fm ci.run --point=gate --job=check
+          fm ci.run --trigger=pull-request --job=check
           --os="${{ matrix.os }}" --python="${{ matrix.python }}"
           --shard="${{ matrix.shard }}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -114,7 +114,7 @@ jobs:
       - name: Enter the workspace
         run: bash setup.sh github
       - name: Docs
-        run: fm ci.run --point=gate --job=docs
+        run: fm ci.run --trigger=pull-request --job=docs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: github.event_name == 'push'
         with:
@@ -130,7 +130,7 @@ jobs:
   # with the record of the tree its legs measured from, and names the two
   # commits a merge checkout joined. On a push to main the same job then
   # dispatches the release wave, runs what the extensions add to the merge
-  # point, and runs the janitor.
+  # trigger, and runs the janitor.
   gate:
     if: always()
     needs: [legs, check, docs]
@@ -169,7 +169,7 @@ jobs:
       - name: Verdict
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: fm ci.run --point=gate --job=gate
+        run: fm ci.run --trigger=pull-request --job=gate
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         if: github.event_name == 'push'
         with:

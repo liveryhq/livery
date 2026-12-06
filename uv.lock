@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -27,6 +27,7 @@ members = [
     "livery-extensions-pyrefly",
     "livery-extensions-pytest",
     "livery-extensions-python",
+    "livery-extensions-queue",
     "livery-extensions-ruff",
     "livery-extensions-ty",
     "livery-footman",
@@ -806,7 +807,6 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
-default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -829,6 +829,7 @@ dev = [
     { name = "livery-extensions-pyrefly" },
     { name = "livery-extensions-pytest" },
     { name = "livery-extensions-python" },
+    { name = "livery-extensions-queue" },
     { name = "livery-extensions-ruff" },
     { name = "livery-extensions-ty" },
     { name = "livery-footman", extra = ["test"] },
@@ -872,6 +873,7 @@ dev = [
     { name = "livery-extensions-pyrefly", editable = "packages/extensions/pyrefly" },
     { name = "livery-extensions-pytest", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", editable = "packages/extensions/python" },
+    { name = "livery-extensions-queue", editable = "packages/extensions/queue" },
     { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
     { name = "livery-extensions-ty", editable = "packages/extensions/ty" },
     { name = "livery-footman", extras = ["test"], editable = "packages/footman" },
@@ -1366,6 +1368,25 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-queue"
+version = "0.0.1"
+source = { editable = "packages/extensions/queue" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-forge" },
+    { name = "livery-git" },
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-forge", editable = "packages/forge" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
 
 [[package]]
 name = "livery-extensions-ruff"

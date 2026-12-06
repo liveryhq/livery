@@ -588,6 +588,50 @@ def _pr_labels(driver: ForgeDriver) -> None:
     assert got.labels == ("ci:every-runner",)
 
 
+def _pr_remove_label(driver: ForgeDriver) -> None:
+    """Removing a label clears it; removing an absent or unknown label is a no-op."""
+    repo = driver.fresh_repo()
+    driver.push(repo.owner, repo.name, "feature")
+    pr = repo.pr.open("feature", _default_branch(driver, repo), "feat: unlabel", "")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(
+                    name="ci:queued",
+                    color="0e8a16",
+                    description="queued for merge",
+                ),
+            )
+        )
+    )
+    repo.pr.add_labels(pr.number, ("ci:queued",))
+    labelled = repo.pr.get(pr.number)
+    assert labelled is not None and labelled.labels == ("ci:queued",)
+    repo.pr.remove_label(pr.number, "ci:queued")
+    cleared = repo.pr.get(pr.number)
+    assert cleared is not None and cleared.labels == ()
+    # Idempotent: removing again or removing a label the repo lacks does not raise.
+    repo.pr.remove_label(pr.number, "ci:queued")
+    repo.pr.remove_label(pr.number, "never-existed")
+
+
+def _pr_update_branch(driver: ForgeDriver) -> None:
+    """Updating a pull request branch behind base advances its head."""
+    repo = driver.fresh_repo()
+    base = _default_branch(driver, repo)
+    driver.push(repo.owner, repo.name, "feature")
+    pr = repo.pr.open("feature", base, "feat: update branch", "")
+    before = pr.head_sha
+    # Move base forward so the pull request falls behind.
+    driver.push(repo.owner, repo.name, base)
+    repo.pr.update_branch(pr.number)
+    after = repo.pr.get(pr.number)
+    assert after is not None
+    assert after.head_sha != before
+    # Calling update_branch on an already up-to-date pull request succeeds.
+    repo.pr.update_branch(pr.number)
+
+
 def _armable(driver: ForgeDriver) -> Repository:
     """A fresh repository configured so arming is available.
 
@@ -1264,6 +1308,8 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("pr-merge-now", _pr_merge_now),
     Scenario("pr-comment", _pr_comment),
     Scenario("pr-labels", _pr_labels),
+    Scenario("pr-remove-label", _pr_remove_label),
+    Scenario("pr-update-branch", _pr_update_branch),
     Scenario("arm-disarm", _arm_disarm, requires=("auto_merge",)),
     Scenario("arm-long-title", _arm_long_title, requires=("auto_merge",)),
     Scenario(

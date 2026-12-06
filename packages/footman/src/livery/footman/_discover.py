@@ -25,7 +25,7 @@ from livery.footman._registry import Group, Task
 # Attribute stamped on every task fn: the directory of the file that defined
 # it. The scheduler uses it as the task's working directory.
 DEFINING_DIR = "_footman_dir"
-SHADOWED = "_footman_shadowed"
+SHADOWED = registry._SHADOWED
 
 
 class TasksImportError(Exception):
@@ -204,6 +204,29 @@ def _tag(
         _tag(sub, directory, stamps, f"{prefix}{name}.")
 
 
+def _attach_shadow(fn: Task, previous: Task) -> None:
+    """Link *previous* onto the end of *fn*'s shadow chain, cycle-safely.
+
+    A freshly defined cascade task has a single-element chain `[fn]`, so this
+    sets `fn`'s own shadow directly. When *overlay* already assembled an
+    intra-file override chain (e.g. a tasks file mounting plugins that
+    override one another), attaching at the tail preserves that chain instead
+    of discarding intermediate links.
+    """
+    chain = shadow_chain(fn)
+    if any(member is previous for member in chain):
+        return
+    if any(member is fn for member in shadow_chain(previous)):
+        return
+    tail = chain[-1]
+    if registry.mounted_from(tail) is not None:
+        from livery.footman import _compose
+
+        _compose._set_merge_shadow(tail, previous)
+    else:
+        setattr(tail, SHADOWED, previous)
+
+
 def _overlay(
     base: Group,
     overlay: Group,
@@ -220,7 +243,7 @@ def _overlay(
         # parent's function is simply dropped and a leaf can only
         # *replace* the root's task, never extend it.
         if (previous := base.tasks.get(name)) is not None and previous is not fn:
-            setattr(fn, SHADOWED, previous)
+            _attach_shadow(fn, previous)
         base.groups.pop(name, None)  # a local task shadows an inherited group
         base.tasks[name] = fn
     for name, sub in overlay.groups.items():
@@ -320,13 +343,15 @@ def defining_dir(fn: Task) -> str | None:
 
 
 def shadowed(fn: Task) -> Task | None:
-    """The task *fn* overrides — the same name, one cascade level up."""
+    """The task *fn* overrides in an earlier mount or higher cascade level."""
     return getattr(fn, SHADOWED, None)
 
 
 def shadow_chain(fn: Task) -> list[Task]:
     """*fn* and every task it shadows, nearest first."""
     chain = [fn]
-    while (previous := shadowed(chain[-1])) is not None:
+    seen = {id(fn)}
+    while (previous := shadowed(chain[-1])) is not None and id(previous) not in seen:
+        seen.add(id(previous))
         chain.append(previous)
     return chain

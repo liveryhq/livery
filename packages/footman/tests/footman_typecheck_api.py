@@ -75,7 +75,7 @@ def _tasks_keep_their_signatures() -> None:
     fn: TaskFn[..., int] = build.opts(serial=True)
     assert_type(fn.__name__, str)
 
-    @task(name="ship", pre=[build], keep_going=True, atomic=True)
+    @task(name="ship", pre=[build], keep_going=True, atomic=True, override=True)
     def deploy() -> None: ...
 
     assert_type(deploy(), None)
@@ -101,11 +101,11 @@ def _gates_are_identity_in_types() -> None:
 def _groups_and_defaults() -> None:
     docs: Group = group("docs", help="Documentation")
 
-    @docs.task
+    @docs.task(override=True)
     def build(strict: bool = False) -> int:
         return 0
 
-    @docs.default
+    @docs.default(override=True)
     def all_docs(strict: bool = False) -> None: ...
 
     assert_type(build(strict=True), int)

@@ -19,7 +19,7 @@ model as every consumer repository:
   `uv.lock`. They never run `setup.sh`, never load `tasks.py`, never fold
   `.repo.env`, and never install other packages under `packages/*/`.
 - **Tier 2 (trusted-branch workspace):** `FORGE_TOKEN` (in the protected
-  `bot` environment for `nightly.yml`) is protected from unmerged pull
+  `automation` environment for `scheduled.yml`) is protected from unmerged pull
   requests, not from code merged into `packages/*/`. Any contributor who
   can merge package code can read Tier 2 credentials.
 - **Tier 3 (PR-reachable / repo-scoped):** Disallowed. Root `.repo.env`

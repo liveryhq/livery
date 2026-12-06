@@ -564,13 +564,18 @@ def _newest_anywhere(
     if (
         held is not None
         and held.version in listed.versions
+        and not listed.yanked.get(held.version)
         and reaches(held.version)
         and all(want.satisfied_by(held.version) for want in wants)
     ):
         return held.version
     ordered = sorted(listed.versions, key=version_key)
     for version in reversed(ordered):
-        if all(want.satisfied_by(version) for want in wants) and reaches(version):
+        if (
+            not listed.yanked.get(version)
+            and all(want.satisfied_by(version) for want in wants)
+            and reaches(version)
+        ):
             return version
     return None
 
@@ -580,6 +585,7 @@ def _eligible(
 ) -> bool:
     return (
         version in listed.versions
+        and not listed.yanked.get(version)
         and all(want.satisfied_by(version) for want in wants)
         and _resolves(listed, version, hosts)
     )
@@ -594,22 +600,35 @@ def _resolves(listed: Listed, version: str, hosts: tuple[str, ...]) -> bool:
 def _newest(listed: Listed, wants: list[Requirement], hosts: tuple[str, ...]) -> str:
     """The newest version satisfying every floor and every host, or a refusal."""
     ordered = sorted(listed.versions, key=version_key)
+    live = [v for v in ordered if not listed.yanked.get(v)]
     floors = [want for want in wants if want.floor]
-    satisfying = [v for v in ordered if all(want.satisfied_by(v) for want in wants)]
+    satisfying = [v for v in live if all(want.satisfied_by(v) for want in wants)]
     if not satisfying:
+        yanked_match = [
+            v
+            for v in ordered
+            if listed.yanked.get(v) and all(want.satisfied_by(v) for want in wants)
+        ]
+        if yanked_match:
+            newest_yanked = yanked_match[-1]
+            reason = listed.yanked[newest_yanked]
+            raise LockError(
+                f"{listed.name}: every matching version is yanked"
+                f" ({newest_yanked}: {reason})"
+            )
         declared = "; ".join(
             f"{want} ({want.site or 'a requirement'})" for want in floors
         )
         raise LockError(
             f"{listed.name}: no version satisfies {declared}; the newest version"
-            f" listed is {ordered[-1] if ordered else 'none'}"
+            f" listed is {live[-1] if live else 'none'}"
         )
     resolving = [v for v in satisfying if _resolves(listed, v, hosts)]
     if resolving:
         return resolving[-1]
     for host in hosts:
         if not any(host in listed.hosts.get(v, {}) for v in satisfying):
-            first = next((v for v in ordered if host in listed.hosts.get(v, {})), None)
+            first = next((v for v in live if host in listed.hosts.get(v, {})), None)
             if first is None:
                 raise LockError(
                     f"{listed.name}: no version has host {host}; the lock covers"

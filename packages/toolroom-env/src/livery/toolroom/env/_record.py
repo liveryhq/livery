@@ -36,6 +36,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +91,16 @@ MODES = ("link", "path", "none")
 checkout's bin directory, its own directories on PATH, or not at all,
 for a tool reached only through a typed handle."""
 
+VERIFY_METHODS = (
+    "attestation",
+    "cosign",
+    "minisign",
+    "checksum",
+    "pin-on-first-sight",
+)
+"""The upstream artifact verification methods a record's `verify` trust anchor
+and version `provenance` may name."""
+
 
 def default_mode(kind: str, paths: tuple[str, ...] = ()) -> str:
     """The materialisation mode a kind takes unless the record or the project says.
@@ -135,6 +146,7 @@ LAYOUT_KEYS = (
     "paths",
     "env",
     "shims",
+    "rename",
     "exclude",
 )
 """The layout fields an override may set, in the record's key order."""
@@ -158,10 +170,22 @@ _TOOL_KEYS = (
     "min_version",
     "prime",
     "hosts",
+    "verify",
+    "allowed-origins",
     "layout",
     "host_layouts",
 )
-_VERSION_KEYS = ("version", "date", "artifacts", "layout", "host_layouts", "read")
+_VERSION_KEYS = (
+    "version",
+    "date",
+    "published-at",
+    "yanked",
+    "provenance",
+    "artifacts",
+    "layout",
+    "host_layouts",
+    "read",
+)
 _READ_KEYS = ("platforms", "extractor", "help")
 _STATEMENT_KEYS = ("verb", "option", "gone", "absent", *_VERB_FIELDS, *OPTION_KEYS)
 _ARTIFACT_KEYS = ("url", "sha256")
@@ -224,6 +248,9 @@ class Layout:
             `node` to `bun`.
         exclude: Patterns of archive members left out before import,
             install-relative and forward-slashed, `fnmatch` style.
+        rename: Install-relative source path to destination path,
+            applied after unpacking so an asset whose executable ships
+            under a platform-suffixed name lands under its command name.
     """
 
     root: str | None = None
@@ -234,6 +261,7 @@ class Layout:
     env: Mapping[str, str] | None = None
     shims: Mapping[str, str] | None = None
     exclude: tuple[str, ...] | None = None
+    rename: Mapping[str, str] | None = None
 
     def set_fields(self) -> tuple[str, ...]:
         """The fields this layer sets, in `LAYOUT_KEYS` order."""
@@ -273,6 +301,9 @@ class Layout:
             else None,
             _texts(data["exclude"], where=f"{where} exclude")
             if "exclude" in data
+            else None,
+            rename=_mapping(data["rename"], where=f"{where} rename")
+            if "rename" in data
             else None,
         )
 
@@ -346,6 +377,7 @@ class Deployment:
         env: See [livery.toolroom.env.Layout][].
         shims: See [livery.toolroom.env.Layout][].
         exclude: See [livery.toolroom.env.Layout][].
+        rename: See [livery.toolroom.env.Layout][].
     """
 
     url: str
@@ -358,6 +390,7 @@ class Deployment:
     env: dict[str, str]
     shims: dict[str, str]
     exclude: tuple[str, ...]
+    rename: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
         """The deployment as a JSON object, every field, lists for the tuples.
@@ -365,7 +398,7 @@ class Deployment:
         The canonical encoding of this object is what the index lands
         for the host and what a receipt's deployment digest names.
         """
-        return {
+        out: dict[str, Any] = {
             "url": self.url,
             "sha256": self.sha256,
             "root": self.root,
@@ -377,6 +410,9 @@ class Deployment:
             "shims": dict(self.shims),
             "exclude": list(self.exclude),
         }
+        if self.rename:
+            out["rename"] = dict(self.rename)
+        return out
 
     @classmethod
     def from_json(cls, value: Any, *, where: str) -> Deployment:
@@ -386,7 +422,7 @@ class Deployment:
             RecordError: when the object is not a deployment, naming *where*.
         """
         data = _object(value, _DEPLOYMENT_KEYS, where=where)
-        for required in _DEPLOYMENT_KEYS:
+        for required in _REQUIRED_DEPLOYMENT_KEYS:
             if required not in data:
                 raise RecordError(f"{where}: no {required}")
         return cls(
@@ -400,6 +436,9 @@ class Deployment:
             _mapping(data["env"], where=f"{where} env"),
             _mapping(data["shims"], where=f"{where} shims"),
             _texts(data["exclude"], where=f"{where} exclude"),
+            rename=_mapping(data["rename"], where=f"{where} rename")
+            if "rename" in data
+            else {},
         )
 
     def digest(self) -> Digest:
@@ -407,7 +446,7 @@ class Deployment:
         return digest_of(canonical(self.to_json()))
 
 
-_DEPLOYMENT_KEYS = (
+_REQUIRED_DEPLOYMENT_KEYS = (
     "url",
     "sha256",
     "root",
@@ -420,6 +459,8 @@ _DEPLOYMENT_KEYS = (
     "exclude",
 )
 
+_DEPLOYMENT_KEYS = (*_REQUIRED_DEPLOYMENT_KEYS, "rename")
+
 
 #: What a field resolves to when no layer sets it.
 _BUILTIN: dict[str, Any] = {
@@ -430,6 +471,7 @@ _BUILTIN: dict[str, Any] = {
     "paths": (),
     "env": {},
     "shims": {},
+    "rename": {},
     "exclude": (),
 }
 
@@ -600,6 +642,12 @@ class Delta:
         surface: The version's reading of the command line, or `None`
             when no reading was taken; a delta carries an artifact, a
             surface, or both.
+        published_at: RFC 3339 UTC timestamp when the release was
+            published or admitted; empty when unknown.
+        yanked: Non-empty reason string when the version has been yanked;
+            empty for normal releases.
+        provenance: Ingestion verification evidence recorded when the
+            version was admitted; empty when unrecorded.
     """
 
     sequence: int
@@ -609,6 +657,9 @@ class Delta:
     layout: Layout = field(default_factory=Layout)
     host_layouts: dict[str, Layout] = field(default_factory=dict)
     surface: Surface | None = None
+    published_at: str = ""
+    yanked: str = ""
+    provenance: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def hosts(self) -> tuple[str, ...]:
@@ -645,6 +696,12 @@ class Record:
             version below it is read, so an option present at `prime`
             claims no `since`. Empty when the history reaches as far
             back as the releases go.
+        verify: Registry-side upstream verification rule (with ``method``
+            in `VERIFY_METHODS` and method-specific identity fields);
+            empty when undeclared.
+        allowed_origins: URL prefixes (`https://...`) that every
+            artifact URL for this tool must start with; empty when
+            unrestricted.
     """
 
     name: str
@@ -659,6 +716,8 @@ class Record:
     deltas: tuple[Delta, ...] = ()
     prime: str = ""
     runtime: str = ""
+    verify: Mapping[str, Any] = field(default_factory=dict)
+    allowed_origins: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate(self)
@@ -704,6 +763,10 @@ class Record:
         if self.prime:
             out["prime"] = self.prime
         out["hosts"] = list(self.hosts)
+        if self.verify:
+            out["verify"] = dict(self.verify)
+        if self.allowed_origins:
+            out["allowed-origins"] = list(self.allowed_origins)
         if self.layout.set_fields():
             out["layout"] = self.layout.to_json()
         if self.host_layouts:
@@ -726,6 +789,9 @@ class Record:
         raw_hosts = data.get("host_layouts", {})
         if not isinstance(raw_hosts, dict):
             raise RecordError(f"{where}: host_layouts is not an object")
+        raw_verify = data.get("verify", {})
+        if not isinstance(raw_verify, dict):
+            raise RecordError(f"{where}: verify is not an object")
         return cls(
             _text(data["name"], where=f"{where} name"),
             _text(data.get("description", ""), where=f"{where} description"),
@@ -742,6 +808,10 @@ class Record:
             deltas,
             _text(data.get("prime", ""), where=f"{where} prime"),
             runtime=_text(data.get("runtime", ""), where=f"{where} runtime"),
+            verify=dict(raw_verify),
+            allowed_origins=_texts(
+                data.get("allowed-origins", []), where=f"{where} allowed-origins"
+            ),
         )
 
     def lines(self) -> list[dict[str, Any]]:
@@ -845,8 +915,14 @@ def _version_line(delta: Delta) -> dict[str, Any]:
     out: dict[str, Any] = {
         "version": delta.version,
         "date": delta.date,
-        "artifacts": {k: v.to_json() for k, v in delta.artifacts.items()},
     }
+    if delta.published_at:
+        out["published-at"] = delta.published_at
+    if delta.yanked:
+        out["yanked"] = delta.yanked
+    if delta.provenance:
+        out["provenance"] = dict(delta.provenance)
+    out["artifacts"] = {k: v.to_json() for k, v in delta.artifacts.items()}
     if delta.layout.set_fields():
         out["layout"] = delta.layout.to_json()
     if delta.host_layouts:
@@ -909,6 +985,9 @@ class _Pending:
         layout: Layout,
         host_layouts: dict[str, Layout],
         read: tuple[tuple[str, ...], int, str | None] | None,
+        published_at: str = "",
+        yanked: str = "",
+        provenance: Mapping[str, Any] | None = None,
     ) -> None:
         self.version = version
         self.date = date
@@ -916,6 +995,9 @@ class _Pending:
         self.layout = layout
         self.host_layouts = host_layouts
         self.read = read
+        self.published_at = published_at
+        self.yanked = yanked
+        self.provenance: dict[str, Any] = dict(provenance) if provenance else {}
         self.verbs: dict[str, dict[str, Any] | None] = {}
         self.absent: dict[str, dict[str, tuple[str, ...]]] = {}
 
@@ -928,6 +1010,9 @@ class _Pending:
         raw_hosts = data.get("host_layouts", {})
         if not isinstance(raw_hosts, dict):
             raise RecordError(f"{where}: host_layouts is not an object")
+        raw_prov = data.get("provenance", {})
+        if not isinstance(raw_prov, dict):
+            raise RecordError(f"{where}: provenance is not an object")
         read: tuple[tuple[str, ...], int, str | None] | None = None
         if "read" in data:
             raw = _object(data["read"], _READ_KEYS, where=f"{where} read")
@@ -961,6 +1046,11 @@ class _Pending:
                 for k, v in raw_hosts.items()
             },
             read,
+            published_at=_text(
+                data.get("published-at", ""), where=f"{where} published-at"
+            ),
+            yanked=_text(data.get("yanked", ""), where=f"{where} yanked"),
+            provenance=dict(raw_prov),
         )
 
     def statement(self, data: dict[str, Any], *, where: str) -> None:
@@ -1072,6 +1162,9 @@ class _Pending:
             self.layout,
             self.host_layouts,
             surface,
+            published_at=self.published_at,
+            yanked=self.yanked,
+            provenance=self.provenance,
         )
 
 
@@ -1134,6 +1227,7 @@ def resolve(record: Record, version: str, host: str) -> Deployment:
         dict(values["env"]),
         dict(values["shims"]),
         tuple(values["exclude"]),
+        rename=dict(values["rename"]),
     )
 
 
@@ -1235,6 +1329,19 @@ def validate(record: Record) -> None:
                 " in the record's `hosts` first, and `toolroom.artifacts` records"
                 " its artifact"
             )
+    if record.verify:
+        method = record.verify.get("method")
+        if not isinstance(method, str) or method not in VERIFY_METHODS:
+            raise RecordError(
+                f"{where}: verify method {method!r} is not one of"
+                f" {', '.join(VERIFY_METHODS)}"
+            )
+    for origin in record.allowed_origins:
+        if not origin.startswith(("https://", "http://")):
+            raise RecordError(
+                f"{where}: allowed-origins entry {origin!r} must start with"
+                " https:// or http://"
+            )
     seen: set[str] = set()
     help_: str | None = None
     verbs: dict[str, dict[str, Any]] = {}
@@ -1248,11 +1355,29 @@ def validate(record: Record) -> None:
         if delta.version in seen:
             raise RecordError(f"{at}: version {delta.version} was added before")
         seen.add(delta.version)
-        for host in delta.artifacts:
+        if delta.published_at:
+            _validate_timestamp(delta.published_at, where=f"{at} published-at")
+        if delta.provenance:
+            prov_method = delta.provenance.get("method")
+            if prov_method is not None and (
+                not isinstance(prov_method, str) or prov_method not in VERIFY_METHODS
+            ):
+                raise RecordError(
+                    f"{at}: provenance method {prov_method!r} is not one of"
+                    f" {', '.join(VERIFY_METHODS)}"
+                )
+        for host, artifact in delta.artifacts.items():
             if host not in record.hosts:
                 raise RecordError(
                     f"{at}: an artifact for {host}, a host the record lacks; it"
                     f" has {', '.join(record.hosts) or 'none'}"
+                )
+            if record.allowed_origins and not any(
+                artifact.url.startswith(origin) for origin in record.allowed_origins
+            ):
+                raise RecordError(
+                    f"{at} {host}: url {artifact.url!r} is outside allowed-origins"
+                    f" ({', '.join(record.allowed_origins)})"
                 )
         for host in delta.host_layouts:
             if host not in delta.artifacts:
@@ -1392,6 +1517,28 @@ ARCHIVE_SUFFIXES = (*TAR_SUFFIXES, ".zip")
 """The suffixes of every archive the store unpacks."""
 
 
+def _validate_timestamp(value: str, *, where: str) -> None:
+    """Validate an RFC 3339 UTC timestamp string (ending in `Z`)."""
+    if not value.endswith("Z"):
+        raise RecordError(f"{where}: {value!r} must be an RFC 3339 UTC timestamp (Z)")
+    try:
+        datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as error:
+        raise RecordError(f"{where}: invalid timestamp {value!r}: {error}") from None
+
+
+def _relative_path_fault(path: str) -> str:
+    """Return a fault string if *path* is empty, absolute, or traverses upward."""
+    if not path:
+        return "empty path"
+    if path.startswith(("/", "\\")) or (len(path) >= 2 and path[1] == ":"):
+        return f"absolute path {path!r}"
+    parts = path.replace("\\", "/").split("/")
+    if any(part in ("", "..") for part in parts):
+        return f"invalid relative path {path!r}"
+    return ""
+
+
 def _incomplete(record: Record, values: Mapping[str, Any], url: str = "") -> str:
     """What a resolved layout still lacks, or empty when it is whole.
 
@@ -1399,6 +1546,11 @@ def _incomplete(record: Record, values: Mapping[str, Any], url: str = "") -> str
     lands an archive or one bare file when the layout's `format` does
     not say.
     """
+    for src, dst in values["rename"].items():
+        for label, item in (("source", src), ("destination", dst)):
+            fault = _relative_path_fault(item)
+            if fault:
+                return f"rename {label}: {fault}"
     if record.kind != "download":
         return "" if values["paths"] else "paths is empty"
     form = str(values["format"] or artifact_format(url))
@@ -1484,6 +1636,7 @@ def schema() -> dict[str, Any]:
             "paths": {"type": "array", "items": {"type": "string"}},
             "env": {"type": "object", "additionalProperties": {"type": "string"}},
             "shims": {"type": "object", "additionalProperties": {"type": "string"}},
+            "rename": {"type": "object", "additionalProperties": {"type": "string"}},
             "exclude": {"type": "array", "items": {"type": "string"}},
         },
     }
@@ -1519,6 +1672,18 @@ def schema() -> dict[str, Any]:
                 "items": {"type": "string", "enum": list(HOSTS)},
                 "uniqueItems": True,
             },
+            "verify": {
+                "type": "object",
+                "required": ["method"],
+                "properties": {
+                    "method": {"type": "string", "enum": list(VERIFY_METHODS)},
+                },
+                "additionalProperties": True,
+            },
+            "allowed-origins": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+            },
             "layout": {"$ref": "#/$defs/Layout"},
             "host_layouts": host_layouts,
         },
@@ -1544,6 +1709,15 @@ def schema() -> dict[str, Any]:
         "properties": {
             "version": {"type": "string", "minLength": 1},
             "date": {"type": "string", "default": ""},
+            "published-at": {"type": "string", "format": "date-time"},
+            "yanked": {"type": "string"},
+            "provenance": {
+                "type": "object",
+                "properties": {
+                    "method": {"type": "string", "enum": list(VERIFY_METHODS)},
+                },
+                "additionalProperties": True,
+            },
             "artifacts": {
                 "type": "object",
                 "propertyNames": {"enum": list(HOSTS)},

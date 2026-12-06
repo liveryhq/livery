@@ -110,11 +110,11 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
     assert {name: _calls(job) for name, job in jobs.items()} == {
         "legs": [],
         "check": [
-            'ci.run --point=gate --job=check --os="${{ matrix.os }}"'
+            'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
             ' --python="${{ matrix.python }}"'
         ],
-        "docs": ["ci.run --point=gate --job=docs"],
-        "gate": ["ci.run --point=gate --job=gate"],
+        "docs": ["ci.run --trigger=pull-request --job=docs"],
+        "gate": ["ci.run --trigger=pull-request --job=gate"],
         "govern": [],
         **{name: [] for name in pages},
     }
@@ -272,34 +272,36 @@ def test_the_gitea_gate_carries_no_grant_and_runs_on_the_first_runner(
     assert doc["jobs"]["docs"]["runs-on"] == "ubuntu-latest"
 
 
-# --- the nightly --------------------------------------------------------------
+# --- the scheduled trigger ----------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_nightly_shell_runs_the_clock_and_a_dispatch_on_every_python(
     tmp_path: Path, kind: str
 ) -> None:
-    doc = _doc(generate(_root(tmp_path, kind))[f".{kind}/workflows/nightly.yml"])
+    doc = _doc(generate(_root(tmp_path, kind))[f".{kind}/workflows/scheduled.yml"])
     triggers = _triggers(doc)
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert triggers["schedule"] == [{"cron": "17 4 * * *"}]
     jobs = doc["jobs"]
-    assert list(jobs) == ["due", "nightly", "suite"]
+    assert list(jobs) == ["due", "scheduled", "suite"]
     assert jobs["due"]["runs-on"] == "ubuntu-latest"
     assert jobs["due"]["outputs"] == {
-        "nightly": "${{ steps.due.outputs.nightly }}",
+        "scheduled": "${{ steps.due.outputs.scheduled }}",
         "suite": "${{ steps.due.outputs.suite }}",
     }
-    assert _calls(jobs["due"]) == ['ci.due --point=nightly --output="$GITHUB_OUTPUT"']
-    assert jobs["nightly"]["strategy"]["matrix"] == {"python": ["3.13", "3.14"]}
-    assert jobs["nightly"]["runs-on"] == "ubuntu-latest"
-    assert _calls(jobs["nightly"]) == [
-        'ci.run --point=nightly --job=nightly --python="${{ matrix.python }}"'
+    assert _calls(jobs["due"]) == [
+        'ci.due --trigger=scheduled --output="$GITHUB_OUTPUT"'
+    ]
+    assert jobs["scheduled"]["strategy"]["matrix"] == {"python": ["3.13", "3.14"]}
+    assert jobs["scheduled"]["runs-on"] == "ubuntu-latest"
+    assert _calls(jobs["scheduled"]) == [
+        'ci.run --trigger=scheduled --job=scheduled --python="${{ matrix.python }}"'
     ]
     # The repository's token where there is one, else the job's.
-    assert _secrets(jobs["nightly"]) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
-    assert jobs["nightly"]["needs"] == ["due"]
-    assert jobs["nightly"]["if"] == "needs.due.outputs.nightly == 'true'"
+    assert _secrets(jobs["scheduled"]) == {"FORGE_TOKEN", "GITHUB_TOKEN"}
+    assert jobs["scheduled"]["needs"] == ["due"]
+    assert jobs["scheduled"]["if"] == "needs.due.outputs.scheduled == 'true'"
     # The suite job fans out across every runner on the gate Python.
     assert jobs["suite"]["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "macos-latest"],
@@ -309,16 +311,16 @@ def test_the_nightly_shell_runs_the_clock_and_a_dispatch_on_every_python(
     assert jobs["suite"]["needs"] == ["due"]
     assert jobs["suite"]["if"] == "needs.due.outputs.suite == 'true'"
     assert _calls(jobs["suite"]) == [
-        'ci.run --point=nightly --job=suite --os="${{ matrix.os }}"'
+        'ci.run --trigger=scheduled --job=suite --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}"'
     ]
     # The job pushes its profile trace to the state store at its end,
     # which GitHub's read-only default token needs the grant for.
     if kind == "github":
-        assert jobs["nightly"]["permissions"] == {"contents": "write"}
+        assert jobs["scheduled"]["permissions"] == {"contents": "write"}
         assert jobs["suite"]["permissions"] == {"contents": "write"}
     else:
-        assert "permissions" not in jobs["nightly"]
+        assert "permissions" not in jobs["scheduled"]
         assert "permissions" not in jobs["suite"]
 
 
@@ -400,8 +402,8 @@ def test_a_job_of_a_point_without_a_workshop_input_pins_no_driver(
     root = _root(tmp_path, kind)
     jobs = _rendered(root, kind, _shipping(_two_labels))
     assert {name: _job_calls(job) for name, job in jobs.items()} == {
-        "build": ["ci.run --point=ship --job=build"],
-        "upload": ["ci.run --point=ship --job=upload"],
+        "build": ["ci.run --trigger=ship --job=build"],
+        "upload": ["ci.run --trigger=ship --job=upload"],
     }
     # Every job of a point that takes the input pins the driver before
     # its one call.
@@ -411,11 +413,11 @@ def test_a_job_of_a_point_without_a_workshop_input_pins_no_driver(
     assert {name: _job_calls(job) for name, job in pinned.items()} == {
         "build": [
             f'release.driver --workshop="{value}"',
-            "ci.run --point=ship --job=build",
+            "ci.run --trigger=ship --job=build",
         ],
         "upload": [
             f'release.driver --workshop="{value}"',
-            "ci.run --point=ship --job=upload",
+            "ci.run --trigger=ship --job=upload",
         ],
     }
 
@@ -459,7 +461,7 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     assert _secrets(build) == set()
     assert _calls(build) == [
         'release.driver --workshop="${{ inputs.workshop }}"',
-        "ci.run --point=release --job=build",
+        "ci.run --trigger=release --job=build",
     ]
     build_upload = next(
         step["with"]
@@ -532,7 +534,7 @@ def test_wheel_platforms_render_the_wheels_job_before_the_wave(
     assert wheels["strategy"]["matrix"] == {"os": ["ubuntu-latest", "macos-latest"]}
     assert _calls(wheels) == [
         'release.driver --workshop="${{ inputs.workshop }}"',
-        "ci.run --point=release --job=wheels",
+        "ci.run --trigger=release --job=wheels",
     ]
     upload = next(
         step["with"]
@@ -585,7 +587,9 @@ def test_a_gitlab_site_published_elsewhere_runs_no_pages_job(tmp_path: Path) -> 
     # The gate job publishes through the seam from its own entries and
     # keeps no artifact; the docs job keeps the site it built for it.
     assert "artifacts" not in jobs["gate"]
-    assert jobs["gate"]["script"][-1].endswith("ci.run --point=gate --job=gate")
+    assert jobs["gate"]["script"][-1].endswith(
+        "ci.run --trigger=pull-request --job=gate"
+    )
     assert jobs["docs"]["artifacts"] == {"paths": ["site"], "expire_in": "1 day"}
 
 
@@ -621,7 +625,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "gate",
         "pages",
         "govern",
-        "nightly",
+        "scheduled",
         "suite",
         "build",
         "publish",
@@ -632,21 +636,23 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
     }
     assert scripts == {
         "check": [
-            f'{prog} ci.run --point=gate --job=check --os="ubuntu-latest"'
+            f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
             ' --python="3.13"'
         ],
-        "docs": [f"{prog} ci.run --point=gate --job=docs"],
-        "gate": [f"{prog} ci.run --point=gate --job=gate"],
+        "docs": [f"{prog} ci.run --trigger=pull-request --job=docs"],
+        "gate": [f"{prog} ci.run --trigger=pull-request --job=gate"],
         "pages": [],
         "govern": [],
-        "nightly": [f'{prog} ci.run --point=nightly --job=nightly --python="3.13"'],
+        "scheduled": [
+            f'{prog} ci.run --trigger=scheduled --job=scheduled --python="3.13"'
+        ],
         "suite": [
-            f'{prog} ci.run --point=nightly --job=suite --os="ubuntu-latest"'
+            f'{prog} ci.run --trigger=scheduled --job=suite --os="ubuntu-latest"'
             ' --python="3.13"'
         ],
         "build": [
             f'{prog} release.driver --workshop="$workshop"',
-            f"{prog} ci.run --point=release --job=build",
+            f"{prog} ci.run --trigger=release --job=build",
         ],
         "publish": [],
     }
@@ -660,7 +666,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "gate": "check",
         "pages": "release",
         "govern": "release",
-        "nightly": "check",
+        "scheduled": "check",
         "suite": "check",
         "build": "release",
         "publish": "release",
@@ -670,7 +676,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
 
     # The rules: a tag never; the gate's jobs on a merge request, a
     # dispatch and main's push (the merge point inherits them); the
-    # merge point's own on the push alone; the nightly on the clock
+    # merge point's own on the push alone; the scheduled jobs on the clock
     # and a dispatch, both routed by the pipeline's variable.
     def conditions(name: str) -> list[str]:
         return [rule["if"] for rule in jobs[name]["rules"]]
@@ -689,10 +695,10 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         tag_never,
         '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
     ]
-    assert conditions("nightly") == [
+    assert conditions("scheduled") == [
         tag_never,
-        '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "nightly.yml"',
-        '$FORGE_WORKFLOW == "nightly.yml"',
+        '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "scheduled.yml"',
+        '$FORGE_WORKFLOW == "scheduled.yml"',
     ]
     assert conditions("pages") == [
         tag_never,
@@ -728,7 +734,7 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
 
     assert {name for name in jobs if rewrites(name)} == {
         "gate",
-        "nightly",
+        "scheduled",
         "suite",
         "publish",
     }
@@ -945,7 +951,7 @@ def test_a_shard_count_renders_the_check_matrix_as_include_entries_in_order(
     }
     assert jobs["check"]["runs-on"] == "${{ matrix.os }}"
     assert _calls(jobs["check"]) == [
-        'ci.run --point=gate --job=check --os="${{ matrix.os }}"'
+        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
     ]
     # The entry's python is quoted as the plain list's is, since YAML
@@ -1003,7 +1009,7 @@ def test_pull_request_shards_that_differ_render_the_legs_job_with_include_litera
         == "${{ fromJSON(needs.legs.outputs.matrix) }}"
     )
     assert _calls(jobs["check"]) == [
-        'ci.run --point=gate --job=check --os="${{ matrix.os }}"'
+        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
     ]
 
@@ -1043,7 +1049,7 @@ def test_narrowed_pull_request_runners_with_a_shard_render_include_literals_for_
         f" '{pull}' || '{full}' }}}}"
     )
     assert _calls(jobs["check"]) == [
-        'ci.run --point=gate --job=check --os="${{ matrix.os }}"'
+        'ci.run --trigger=pull-request --job=check --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}" --shard="${{ matrix.shard }}"'
     ]
 
@@ -1058,7 +1064,8 @@ def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
     assert "parallel" not in jobs["check"]
     assert jobs["check"]["script"][-1] == (
-        f'{prog} ci.run --point=gate --job=check --os="ubuntu-latest" --python="3.13"'
+        f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
+        ' --python="3.13"'
     )
     # The first runner's count runs the job as that many, each passing
     # its SHARD.
@@ -1073,7 +1080,7 @@ def test_the_gitlab_check_job_runs_the_first_runners_shards_as_a_parallel_matrix
         "matrix": [{"SHARD": ["1of3", "2of3", "3of3"]}]
     }
     assert jobs["check"]["script"][-1] == (
-        f'{prog} ci.run --point=gate --job=check --os="ubuntu-latest"'
+        f'{prog} ci.run --trigger=pull-request --job=check --os="ubuntu-latest"'
         ' --python="3.13" --shard="$SHARD"'
     )
     assert '  parallel:\n    matrix:\n      - SHARD: ["1of3", "2of3", "3of3"]\n' in text

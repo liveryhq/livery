@@ -520,7 +520,7 @@ plugin = "{package}"
 [phases.lint.brand]
 main = "{package}._steps:noop"
 
-[ci.jobs.gate.brand]
+[ci.jobs.pull-request.brand]
 entries = ["lint.brand"]
 gates = true
 """
@@ -543,7 +543,7 @@ def test_an_extension_its_app_mounts_as_builtin_registers_its_declaration(
     monkeypatch.setattr(_paths, "_builtin", ("acme.brand",))
     _mount(tmp_path)
     assert _steps.steps_by_name()["lint.brand"].extension == "acme.brand"
-    assert "brand" in verdict_needs("gate")
+    assert "brand" in verdict_needs("pull-request")
     assert "did not mount its plugin" not in capsys.readouterr().err
 
 
@@ -984,10 +984,10 @@ dormant-until = "measures"
 [phases.lint.sleeper]
 main = "{package}._steps:noop"
 
-[ci.jobs.gate.check]
+[ci.jobs.pull-request.check]
 entries = ["acme.leg"]
 
-[ci.jobs.gate.gate]
+[ci.jobs.pull-request.gate]
 judges = ["acme.union"]
 
 [for."acme.python".phases.lint.sleepy]
@@ -1010,7 +1010,7 @@ def test_a_dormant_extension_registers_no_job(
     def joined() -> list[tuple[str, tuple[str, ...]]]:
         return [
             (item.job.name, tuple(entry.task for entry in item.entries))
-            for item in _points.joined_jobs("gate")
+            for item in _points.joined_jobs("pull-request")
             if item.extension == "acme.sleeper"
         ]
 

@@ -1154,25 +1154,24 @@ def test_the_catalogue_reads_an_index_directory_through_the_machines_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A consumer names an index, not records; the lock resolves the same."""
-    from livery.strongroom import Entry, Store, Tree, canonical
+    from livery.strongroom import Store, canonical
 
     root = _workspace(tmp_path, monkeypatch)
     index = root / "index"
     store = Store.create(index)
     pointer: dict[str, object] = {}
     for record in _python_tools("1.0.0", "1.1.0"):
-        entries = []
-        for name, value in (
-            ("tool", record.to_json()),
-            ("versions", list(record.versions)),
-        ):
-            data = canonical(value)
-            entries.append(Entry(name, "blob", store.put(data), len(data)))
-        for delta in record.deltas:
-            data = Tree.of([]).encode()
-            entries.append(Entry(delta.version, "tree", store.put(data), len(data)))
-        data = Tree.of(entries).encode()
-        pointer[record.name] = {"tree": str(store.put(data)), "record": "x"}
+        core_doc = {
+            "tool": record.to_json(),
+            "versions": [
+                {"version": delta.version, "date": delta.date}
+                for delta in record.deltas
+            ],
+        }
+        pointer[record.name] = {
+            "core": str(store.put(canonical(core_doc))),
+            "record": "x",
+        }
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
     import shutil
 

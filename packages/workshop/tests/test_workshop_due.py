@@ -55,7 +55,7 @@ def _write_metrics_row(
     run_id: str,
     sha: str,
     verdict: str,
-    trigger: str = "nightly",
+    trigger: str = "scheduled",
     ref: str = "refs/heads/main",
 ) -> None:
     row: dict[str, object] = {
@@ -64,7 +64,7 @@ def _write_metrics_row(
         "sha": sha,
         "ref": ref,
         "trigger": trigger,
-        "jobs": {"nightly (3.14)": {"status": "completed"}},
+        "jobs": {"scheduled (3.14)": {"status": "completed"}},
     }
     if verdict:
         row["verdict"] = verdict
@@ -84,12 +84,12 @@ def test_a_run_with_no_earlier_row_is_due(
     work: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "nightly", run=SCHEDULED, output=output)
-    assert result == {"nightly": True, "suite": True}
-    assert output.read_text(encoding="utf-8") == "nightly=true\nsuite=true\n"
+    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    assert result == {"scheduled": True, "suite": True}
+    assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
     out = capsys.readouterr().out
-    assert "nightly/nightly: due" in out
-    assert "nightly/suite: due" in out
+    assert "scheduled/scheduled: due" in out
+    assert "scheduled/suite: due" in out
 
 
 def test_a_run_whose_last_row_has_no_verdict_is_due(work: Path, tmp_path: Path) -> None:
@@ -98,9 +98,9 @@ def test_a_run_whose_last_row_has_no_verdict_is_due(work: Path, tmp_path: Path) 
     _write_metrics_row(work, run_id="4001", sha=sha, verdict="")
     _write_metrics_row(work, run_id="4002", sha=sha, verdict="cancelled")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "nightly", run=SCHEDULED, output=output)
-    assert result == {"nightly": True, "suite": True}
-    assert output.read_text(encoding="utf-8") == "nightly=true\nsuite=true\n"
+    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    assert result == {"scheduled": True, "suite": True}
+    assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
 
 
 def test_a_dispatch_by_hand_is_due_on_an_unmoved_head(
@@ -109,9 +109,9 @@ def test_a_dispatch_by_hand_is_due_on_an_unmoved_head(
     sha = git.head_sha(work)
     _write_metrics_row(work, run_id="4010", sha=sha, verdict="green")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "nightly", run=DISPATCHED, output=output)
-    assert result == {"nightly": True, "suite": True}
-    assert output.read_text(encoding="utf-8") == "nightly=true\nsuite=true\n"
+    result = _points.due_jobs(work, "scheduled", run=DISPATCHED, output=output)
+    assert result == {"scheduled": True, "suite": True}
+    assert output.read_text(encoding="utf-8") == "scheduled=true\nsuite=true\n"
 
 
 def test_a_head_that_has_not_moved_starts_no_job(
@@ -120,16 +120,16 @@ def test_a_head_that_has_not_moved_starts_no_job(
     sha = git.head_sha(work)
     _write_metrics_row(work, run_id="4020", sha=sha, verdict="green")
     output = tmp_path / "github_output"
-    result = _points.due_jobs(work, "nightly", run=SCHEDULED, output=output)
-    assert result == {"nightly": False, "suite": False}
-    assert output.read_text(encoding="utf-8") == "nightly=false\nsuite=false\n"
+    result = _points.due_jobs(work, "scheduled", run=SCHEDULED, output=output)
+    assert result == {"scheduled": False, "suite": False}
+    assert output.read_text(encoding="utf-8") == "scheduled=false\nsuite=false\n"
     out = capsys.readouterr().out
     assert f"head {sha[:12]} has not moved since run 4020 (green)" in out
 
     # A red verdict also counts as having reached a verdict on that head.
     _write_metrics_row(work, run_id="4021", sha=sha, verdict="red")
-    assert _points.due_jobs(work, "nightly", run=SCHEDULED) == {
-        "nightly": False,
+    assert _points.due_jobs(work, "scheduled", run=SCHEDULED) == {
+        "scheduled": False,
         "suite": False,
     }
 
@@ -137,8 +137,8 @@ def test_a_head_that_has_not_moved_starts_no_job(
     (work / "moved.txt").write_text("moved\n", encoding="utf-8")
     _git(work, "add", "moved.txt")
     _git(work, "commit", "-q", "-m", "feat: move head")
-    assert _points.due_jobs(work, "nightly", run=SCHEDULED) == {
-        "nightly": True,
+    assert _points.due_jobs(work, "scheduled", run=SCHEDULED) == {
+        "scheduled": True,
         "suite": True,
     }
 
@@ -150,9 +150,9 @@ def test_declared_if_changed_and_every_combine_on_a_scheduled_task(
     _write_metrics_row(work, run_id="4030", sha=sha, verdict="green")
     (work / "workshop.toml").write_text(
         '[workspace]\nextensions = []\n\n[forge]\nkind = "gitea"\nowner = "o"\n\n'
-        '[[ci.schedule]]\npoint = "nightly"\ntask = "toolroom.refresh"\n'
+        '[[ci.tasks]]\ntrigger = "scheduled"\ntask = "toolroom.refresh"\n'
         'every = "2w"\n\n'
-        '[[ci.schedule]]\npoint = "nightly"\ntask = "ci.e2e"\n'
+        '[[ci.tasks]]\ntrigger = "scheduled"\ntask = "ci.e2e"\n'
         "if-changed = true\n",
         encoding="utf-8",
     )
@@ -162,13 +162,13 @@ def test_declared_if_changed_and_every_combine_on_a_scheduled_task(
         ("ci.e2e", "", True),
     ]
     # Off cadence with unmoved head: nothing due anywhere.
-    assert _points.due_jobs(work, "nightly", run=SCHEDULED, on=date(2026, 9, 16)) == {
-        "nightly": False,
+    assert _points.due_jobs(work, "scheduled", run=SCHEDULED, on=date(2026, 9, 16)) == {
+        "scheduled": False,
         "suite": False,
     }
-    # On cadence (even Monday) with unmoved head: toolroom.refresh wakes nightly,
+    # On cadence (even Monday) with unmoved head: toolroom.refresh wakes scheduled,
     # while suite stays skipped.
-    assert _points.due_jobs(work, "nightly", run=SCHEDULED, on=date(2026, 9, 14)) == {
-        "nightly": True,
+    assert _points.due_jobs(work, "scheduled", run=SCHEDULED, on=date(2026, 9, 14)) == {
+        "scheduled": True,
         "suite": False,
     }

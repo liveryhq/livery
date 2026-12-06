@@ -1266,6 +1266,38 @@ class _GithubPullRequests:
             data={"labels": list(names)},
         )
 
+    def remove_label(self, number: int, name: str) -> None:
+        """Remove *name* from pull request *number*; 404 is an idempotent no-op."""
+        self._client.request(
+            f"{self._base}/issues/{number}/labels/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+
+    def update_branch(self, number: int) -> None:
+        """Merge base into pull request *number*'s head server-side.
+
+        GitHub answers 422 when the update conflicts; a conflict refusal
+        normalises to status 409 carrying the server's words so callers
+        branch on 409 uniformly across forges.
+        """
+        try:
+            self._client.request(
+                f"{self._base}/pulls/{number}/update-branch",
+                method="PUT",
+                data={},
+            )
+        except ForgeError as exc:
+            if exc.status == 422 and "conflict" in exc.detail.lower():
+                raise ForgeError(
+                    str(exc),
+                    status=409,
+                    method=exc.method,
+                    endpoint=exc.endpoint,
+                    detail=exc.detail,
+                ) from exc
+            raise
+
 
 class _GithubChecks:
     """The CI operations of one GitHub repository."""

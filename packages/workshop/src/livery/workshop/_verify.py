@@ -11,8 +11,8 @@ issue through the forge, searching for the marker first, so a red
 night is one issue with one comment per failure, never a pile.
 
 Reach for [livery.workshop._verify.verify_flow][]; `fm release.verify`
-is its verb, and the nightly point schedules it through the
-contract's ``[[ci.schedule]]`` seam.
+is its verb, and the scheduled trigger schedules it through the
+contract's ``[[ci.tasks]]`` seam.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import Package
 
 #: The issue the failure path files or extends; the search key.
-MARKER = "nightly: released-wheels verification failed"
+MARKER = "scheduled: released-wheels verification failed"
 
 _RELEASE_RE = re.compile(r"^\d+\.\d+\.\d+$")
 

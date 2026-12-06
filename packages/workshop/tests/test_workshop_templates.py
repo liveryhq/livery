@@ -244,7 +244,7 @@ def test_the_default_brand_emits_fm(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
     gate = generate(_contract_root(tmp_path, "github"))[".github/workflows/ci.yml"]
-    assert "fm ci.run --point=gate --job=gate" in gate
+    assert "fm ci.run --trigger=pull-request --job=gate" in gate
 
 
 def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
@@ -264,7 +264,7 @@ def test_a_gate_leg_is_one_verb_and_uploads_no_trace(tmp_path: Path) -> None:
         assert "fm-profile.json" not in rendered, kind
         check = yaml.safe_load(rendered)
         steps = check["jobs"]["check"]["steps"]
-        spelled = "fm ci.run --point=gate --job=check"
+        spelled = "fm ci.run --trigger=pull-request --job=check"
         gates = [step for step in steps if spelled in step.get("run", "")]
         assert len(gates) == 1, kind
         uploads = [
@@ -294,20 +294,20 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     assert set(files) >= {
         ".gitea/workflows/ci.yml",
         ".gitea/workflows/release.yml",
-        ".gitea/workflows/nightly.yml",
+        ".gitea/workflows/scheduled.yml",
     }
-    # The nightly point's shell: the clock, a dispatch entry, one verb
+    # The scheduled trigger's shell: the clock, a dispatch entry, one verb
     # per python, no condition, nothing else.
-    nightly = yaml.safe_load(files[".gitea/workflows/nightly.yml"])
-    assert sorted(nightly[True] if True in nightly else nightly["on"]) == [
+    scheduled = yaml.safe_load(files[".gitea/workflows/scheduled.yml"])
+    assert sorted(scheduled[True] if True in scheduled else scheduled["on"]) == [
         "schedule",
         "workflow_dispatch",
     ]
-    assert list(nightly["jobs"]) == ["due", "nightly", "suite"]
-    job = nightly["jobs"]["nightly"]
+    assert list(scheduled["jobs"]) == ["due", "scheduled", "suite"]
+    job = scheduled["jobs"]["scheduled"]
     verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
-    assert len(verbs) == 1 and "--point=nightly --job=nightly" in verbs[0]
-    assert job["if"] == "needs.due.outputs.nightly == 'true'"
+    assert len(verbs) == 1 and "--trigger=scheduled --job=scheduled" in verbs[0]
+    assert job["if"] == "needs.due.outputs.scheduled == 'true'"
     assert job["steps"][0]["with"]["fetch-depth"] == 0
     assert ".gitea/workflows/governance.yml" not in files
     assert ".gitea/workflows/docs.yml" not in files
@@ -337,7 +337,7 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
                     step,
                 )
     check_step = next(s for s in jobs["check"]["steps"] if s.get("name") == "Check")
-    assert "fm ci.run --point=gate --job=check" in check_step["run"]
+    assert "fm ci.run --trigger=pull-request --job=check" in check_step["run"]
     assert jobs["gate"]["if"] == "always()"
     assert jobs["gate"]["steps"][0]["with"]["fetch-depth"] == 0
     assert jobs["govern"]["if"] == "github.event_name == 'push'"
@@ -387,18 +387,18 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     assert list(jobs) == ["check", "docs", "gate", "govern", "pages"]
     assert ".github/workflows/governance.yml" not in files
     assert ".github/workflows/docs.yml" not in files
-    # The nightly point's shell: the clock, a dispatch, one verb per
-    # python, no condition; the tests that declare the point ride it.
-    nightly = yaml.safe_load(files[".github/workflows/nightly.yml"])
-    assert sorted(nightly[True] if True in nightly else nightly["on"]) == [
+    # The scheduled trigger's shell: the clock, a dispatch, one verb per
+    # python, no condition; the tests that declare the trigger ride it.
+    scheduled = yaml.safe_load(files[".github/workflows/scheduled.yml"])
+    assert sorted(scheduled[True] if True in scheduled else scheduled["on"]) == [
         "schedule",
         "workflow_dispatch",
     ]
-    assert list(nightly["jobs"]) == ["due", "nightly", "suite"]
-    job = nightly["jobs"]["nightly"]
+    assert list(scheduled["jobs"]) == ["due", "scheduled", "suite"]
+    job = scheduled["jobs"]["scheduled"]
     verbs = [step["run"] for step in job["steps"] if "ci.run" in step.get("run", "")]
-    assert len(verbs) == 1 and "--point=nightly --job=nightly" in verbs[0]
-    assert job["if"] == "needs.due.outputs.nightly == 'true'"
+    assert len(verbs) == 1 and "--trigger=scheduled --job=scheduled" in verbs[0]
+    assert job["if"] == "needs.due.outputs.scheduled == 'true'"
     assert job["steps"][0]["with"]["fetch-depth"] == 0
     for name, job in jobs.items():
         runs = [step["run"] for step in job["steps"] if "run" in step]
@@ -437,7 +437,7 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     # first entry, and the docs build runs beside the legs.
     assert "needs" not in check and "needs" not in jobs["docs"]
     check_step = next(s for s in check["steps"] if s.get("name") == "Check")
-    assert "fm ci.run --point=gate --job=check" in check_step["run"]
+    assert "fm ci.run --trigger=pull-request --job=check" in check_step["run"]
     assert (
         '--os="${{ matrix.os }}" --python="${{ matrix.python }}"' in check_step["run"]
     )
@@ -469,14 +469,14 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     assert carried[0]["continue-on-error"] is True
     assert all(s["if"] == "github.event_name == 'push'" for s in carried[1:])
     verdict = gate["steps"][names.index("Verdict")]
-    assert verdict["run"] == "fm ci.run --point=gate --job=gate"
+    assert verdict["run"] == "fm ci.run --trigger=pull-request --job=gate"
     assert verdict["env"] == {"FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
     # Check runs least-privilege without contents: write; gate holds
     # contents: write and actions: write.
     assert "permissions" not in check
     assert gate["permissions"] == {"contents": "write", "actions": "write"}
     docs_runs = [s for s in jobs["docs"]["steps"] if "run" in s]
-    assert docs_runs[-1]["run"] == "fm ci.run --point=gate --job=docs"
+    assert docs_runs[-1]["run"] == "fm ci.run --trigger=pull-request --job=docs"
     # The merge point's jobs, on the push alone, as the Gitea shell
     # has them: the admin secret in govern and nowhere else, the
     # pages grant and environment on the pages deploy and nowhere
@@ -669,7 +669,7 @@ def test_a_write_under_a_brand_rebrands_and_reemits(
     assert "Run with ``hse <task>``" in tasks and "``fm <task>``" not in tasks
     gate = (instance / ".github/workflows/ci.yml").read_text()
     assert (
-        "hse ci.run --point=gate --job=gate" in gate
+        "hse ci.run --trigger=pull-request --job=gate" in gate
     )  # the workflows re-emitted branded
 
 

@@ -77,11 +77,18 @@ def _index(
 
     for name, versions in tools.items():
         record = Record(name, kind="pypi", deltas=_read(*versions))
-        entries = [blob("tool", record.to_json()), blob("versions", list(versions))]
+        core_doc = {
+            "tool": record.to_json(),
+            "versions": [{"version": v, "date": ""} for v in versions],
+        }
+        entry: dict[str, str] = {
+            "core": str(store.put(canonical(core_doc))),
+            "record": "x",
+        }
+        surface_entries: list[Entry] = []
         for version in versions:
-            parts: list[Entry] = []
             if version in read.get(name, ()):
-                parts.append(
+                parts = [
                     blob(
                         "observation",
                         {
@@ -91,9 +98,7 @@ def _index(
                             "extractor": 1,
                             "absent": {},
                         },
-                    )
-                )
-                parts.append(
+                    ),
                     blob(
                         "surface",
                         {
@@ -105,12 +110,16 @@ def _index(
                                 "options": {},
                             }
                         },
-                    )
+                    ),
+                ]
+                data = Tree.of(parts).encode()
+                surface_entries.append(
+                    Entry(version, "tree", store.put(data), len(data))
                 )
-            data = Tree.of(parts).encode()
-            entries.append(Entry(version, "tree", store.put(data), len(data)))
-        data = Tree.of(entries).encode()
-        pointer[name] = {"tree": str(store.put(data)), "record": "x"}
+        if surface_entries:
+            sdata = Tree.of(surface_entries).encode()
+            entry["surface"] = str(store.put(sdata))
+        pointer[name] = entry
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
     return index
 

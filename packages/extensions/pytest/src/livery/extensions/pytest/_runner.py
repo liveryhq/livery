@@ -38,8 +38,8 @@ from livery.extensions.pytest._observer import (
     ensure_pth,
 )
 from livery.workshop import (
-    POINT_VARIABLE,
     SPEED_FILE_VARIABLE,
+    TRIGGER_VARIABLE,
     ItemReadSet,
     ItemSelection,
     Package,
@@ -958,9 +958,12 @@ def ci_item_runner(
             root, run.leg, before=checkout_time(root)
         )
         durations = dict(loaded)
-    is_nightly = (
-        env.get(POINT_VARIABLE, os.environ.get(POINT_VARIABLE, "")) == "nightly"
-        or "--workshop-point=nightly" in pytest_args
+    is_scheduled = (
+        env.get(TRIGGER_VARIABLE, os.environ.get(TRIGGER_VARIABLE, "")) == "scheduled"
+        or env.get("WORKSHOP_POINT", os.environ.get("WORKSHOP_POINT", ""))
+        == "scheduled"
+        or "--workshop-trigger=scheduled" in pytest_args
+        or "--workshop-point=scheduled" in pytest_args
     )
     no_select = item_selection_disabled(env)
     changed_items = _changed_test_items(root, items, run)
@@ -979,8 +982,8 @@ def ci_item_runner(
         record=True,
         local=run is None,
         shadow=run is not None,
-        select=not is_nightly and not no_select,
-        audit=is_nightly,
+        select=not is_scheduled and not no_select,
+        audit=is_scheduled,
         sums_file=sums_file,
         repeat_items=changed_items,
     )

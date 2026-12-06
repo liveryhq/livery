@@ -1525,15 +1525,15 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             marker, marker + 'host-allowed = ["cmake", "ninja"]\n', 1
         )
-    if "[[ci.schedule]]" not in contract_text:
-        # The schedule seam's first entry: the nightly point verifies
-        # the member's released wheel, so a dispatched nightly proves
-        # a task scheduled through the contract with no YAML change.
+    if "[[ci.tasks]]" not in contract_text:
+        # The scheduled tasks seam's first entry: the scheduled trigger verifies
+        # the member's released wheel, so a dispatched scheduled run proves
+        # a task declared through the contract with no YAML change.
         contract_text = (
             contract_text.rstrip("\n")
-            + "\n\n# The nightly point verifies the released member.\n"
-            + "[[ci.schedule]]\n"
-            + 'point = "nightly"\n'
+            + "\n\n# The scheduled trigger verifies the released member.\n"
+            + "[[ci.tasks]]\n"
+            + 'trigger = "scheduled"\n'
             + f'task = "{VERIFY_TASK}"\n'
             + 'args = ["loop-echo", "--python={python}"]\n'
         )
@@ -2944,51 +2944,61 @@ def _prove_nightly(root: Path, kind: str) -> None:
     start and read a point run against the real runner. After the
     release act, so the verification has a wheel to install.
     """
-    code = _loop_fm(root, "ci.dispatch", "--point=nightly", "--interval=5", nofail=True)
+    code = _loop_fm(
+        root, "ci.dispatch", "--trigger=scheduled", "--interval=5", nofail=True
+    )
     if code:
-        fail(f"the loop's `{footman.prog()} ci.dispatch --point=nightly` exited {code}")
-    if _loop_fm(root, "ci.status", "--point=nightly", nofail=True):
         fail(
-            f"the loop's `{footman.prog()} ci.status --point=nightly` did not"
+            f"the loop's `{footman.prog()} ci.dispatch --trigger=scheduled`"
+            f" exited {code}"
+        )
+    if _loop_fm(root, "ci.status", "--trigger=scheduled", nofail=True):
+        fail(
+            f"the loop's `{footman.prog()} ci.status --trigger=scheduled` did not"
             " read the dispatched run green"
         )
     from livery.workshop._ci_tasks import point_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = point_runs(repo, "nightly", limit=1)[0]
-    # The nightly's jobs record the run's row themselves; the row names
+    run = point_runs(repo, "scheduled", limit=1)[0]
+    # The scheduled jobs record the run's row themselves; the row names
     # the scheduled verification among the tasks a job ran.
-    _require_task(run_facts(root, run.id), "nightly", VERIFY_TASK)
+    _require_task(run_facts(root, run.id), "scheduled", VERIFY_TASK)
     print(
-        f"  nightly: proven by hand (run {run.id}: dispatched, followed to green,"
-        " the scheduled verification ran, and the point read back green)"
+        f"  scheduled: proven by hand (run {run.id}: dispatched, followed to green,"
+        " the scheduled verification ran, and the trigger read back green)"
     )
 
 
 def _prove_dispatched_gate(root: Path, kind: str) -> None:
     """Prove the gate on command: dispatched on main, full, followed to green.
 
-    A dispatched gate pays the full gate whatever the contract's
+    A dispatched pull-request run pays the full gate whatever the contract's
     affected-legs key says: the check verb reads the event and
     narrows on a pull request alone, and sets the verified record
-    aside the way the nightly does, so a tree main already proved is
+    aside the way scheduled runs do, so a tree main already proved is
     proved again rather than skipped. The check leg says so, and the
-    run is read back green through the point's own reader.
+    run is read back green through the trigger's own reader.
     """
-    code = _loop_fm(root, "ci.dispatch", "--point=gate", "--interval=5", nofail=True)
+    code = _loop_fm(
+        root, "ci.dispatch", "--trigger=pull-request", "--interval=5", nofail=True
+    )
     if code:
-        fail(f"the loop's `{footman.prog()} ci.dispatch --point=gate` exited {code}")
-    if _loop_fm(root, "ci.status", "--point=gate", nofail=True):
         fail(
-            f"the loop's `{footman.prog()} ci.status --point=gate` did not"
+            f"the loop's `{footman.prog()} ci.dispatch --trigger=pull-request`"
+            f" exited {code}"
+        )
+    if _loop_fm(root, "ci.status", "--trigger=pull-request", nofail=True):
+        fail(
+            f"the loop's `{footman.prog()} ci.status --trigger=pull-request` did not"
             " read the dispatched run green"
         )
     from livery.workshop._ci_tasks import point_runs
 
     forge, _ = _dev_forge(kind)
     repo = forge.repository(E2E_OWNER, E2E_REPO)
-    run = point_runs(repo, "gate", limit=1)[0]
+    run = point_runs(repo, "pull-request", limit=1)[0]
     if run.event != "workflow_dispatch":
         fail(
             f"the newest gate run {run.id} is a {run.event} run, not the"
@@ -3012,16 +3022,20 @@ def _prove_contributed_point(root: Path, kind: str) -> None:
     green through the point's own reader.
     """
     code = _loop_fm(
-        root, "ci.dispatch", f"--point={CONTRIBUTED_POINT}", "--interval=5", nofail=True
+        root,
+        "ci.dispatch",
+        f"--trigger={CONTRIBUTED_POINT}",
+        "--interval=5",
+        nofail=True,
     )
     if code:
         fail(
-            f"the loop's `{footman.prog()} ci.dispatch --point={CONTRIBUTED_POINT}`"
+            f"the loop's `{footman.prog()} ci.dispatch --trigger={CONTRIBUTED_POINT}`"
             f" exited {code}"
         )
-    if _loop_fm(root, "ci.status", f"--point={CONTRIBUTED_POINT}", nofail=True):
+    if _loop_fm(root, "ci.status", f"--trigger={CONTRIBUTED_POINT}", nofail=True):
         fail(
-            f"the loop's `{footman.prog()} ci.status --point={CONTRIBUTED_POINT}`"
+            f"the loop's `{footman.prog()} ci.status --trigger={CONTRIBUTED_POINT}`"
             " did not read the dispatched run green"
         )
     from livery.workshop._ci_tasks import point_runs
@@ -3548,7 +3562,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
         "release", ("members",), lambda p: _release_act(_at(p), p.forge), daemon=True
     ),
-    Scenario("nightly", ("release",), lambda p: _prove_nightly(_at(p), p.forge)),
+    Scenario("scheduled", ("release",), lambda p: _prove_nightly(_at(p), p.forge)),
     Scenario(
         "dispatched-gate",
         ("members",),
@@ -3572,7 +3586,7 @@ SETS: dict[str, tuple[str, ...]] = {
         "unproven-push",
         "release",
     ),
-    "points": ("nightly", "dispatched-gate", "contributed-point"),
+    "points": ("scheduled", "dispatched-gate", "contributed-point"),
     "extension": ("birth", "members"),
     "all": tuple(scenario.name for scenario in SCENARIOS),
 }

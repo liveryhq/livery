@@ -41,10 +41,16 @@ PRIVILEGED_SECRETS: tuple[str, ...] = (
     "GITLAB_PUSH_TOKEN",
 )
 
+#: Canonical forge identity role names (``default`` is the implicit ephemeral
+#: job token in CI and everyday token at the desk; ``automation`` is the
+#: protected ``FORGE_TOKEN`` environment; ``admin`` is ``FORGE_ADMIN_TOKEN``;
+#: ``org`` is the organization-level role).
+IDENTITY_ROLES: tuple[str, ...] = ("default", "automation", "admin", "org")
+
 #: Default environment role for each standard CI credential name.
 SECRET_ROLES: dict[str, str] = {
     "FORGE_ADMIN_TOKEN": "govern",
-    "FORGE_TOKEN": "bot",
+    "FORGE_TOKEN": "automation",
     "PYPI_TOKEN": "pypi",
     "UV_PUBLISH_TOKEN": "pypi",
 }
@@ -81,15 +87,15 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
     envs = ci_environments(contract)
     if kind == "gitlab":
         govern_scope = "protected CI variable (main only)"
-        bot_scope = "protected CI variable (main only)"
+        automation_scope = "protected CI variable (main only)"
         pypi_scope = "protected CI variable (main only)"
     elif kind == "gitea":
         govern_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
-        bot_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
+        automation_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
         pypi_scope = "unscoped (Gitea Actions lacks branch-scoped secrets)"
     else:
         govern_scope = f"environment {envs['govern']!r} (protected branches)"
-        bot_scope = f"environment {envs['bot']!r} (protected branches)"
+        automation_scope = f"environment {envs['automation']!r} (protected branches)"
         pypi_scope = f"environment {envs['pypi']!r} (protected branches)"
     return (
         TierEntry(
@@ -120,8 +126,8 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         TierEntry(
             tier=2,
             secret="FORGE_TOKEN (and any in-workspace extension credentials)",
-            scope=bot_scope,
-            jobs="nightly / workspace jobs on main",
+            scope=automation_scope,
+            jobs="scheduled / workspace jobs on main",
             exposure=(
                 "protected from unmerged PRs, NOT from merged packages/*/ code:"
                 " any contributor who can merge package code can read Tier 2"
@@ -435,16 +441,19 @@ def _check_workflows(root: Path) -> list[Finding]:
                     )
                 )
 
-    nightly_path = wf_dir / "nightly.yml"
-    if nightly_path.is_file() and kind == "github":
-        nightly_text = nightly_path.read_text("utf-8")
-        nightly_job = _actions_job_block(nightly_text, "nightly")
-        if nightly_job and f"    environment: {envs['bot']}\n" not in nightly_job:
+    scheduled_path = wf_dir / "scheduled.yml"
+    if scheduled_path.is_file() and kind == "github":
+        scheduled_text = scheduled_path.read_text("utf-8")
+        scheduled_job = _actions_job_block(scheduled_text, "scheduled")
+        if (
+            scheduled_job
+            and f"    environment: {envs['automation']}\n" not in scheduled_job
+        ):
             findings.append(
                 Finding(
                     "security: workflows",
-                    f"nightly job in {nightly_path.relative_to(root)} does not"
-                    f" declare environment: {envs['bot']}",
+                    f"scheduled job in {scheduled_path.relative_to(root)} does not"
+                    f" declare environment: {envs['automation']}",
                     f"run `{prog} sync` to regenerate workflows",
                 )
             )
@@ -629,6 +638,16 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                         f" only (secrets: {listed})"
                     )
                 )
+        if "bot" in existing_envs and "bot" not in set(envs.values()):
+            findings.append(
+                Finding(
+                    "security: environment bot: legacy 'bot' environment is still"
+                    " present on GitHub; move its secrets to"
+                    f" {envs['automation']!r}"
+                    f" (`{prog} workflow.secret.set FORGE_TOKEN`) and delete the"
+                    " stale 'bot' environment"
+                )
+            )
         for secret in repo.secret_names():
             findings.append(
                 Finding(
@@ -745,6 +764,7 @@ def security_check(
             or "gitlab-free" in finding.what
             or "gitea:" in finding.what
             or "skipped" in finding.what
+            or "legacy 'bot'" in finding.what
         ):
             print(f"  WARN  {finding.what}")
         else:

@@ -1,4 +1,4 @@
-"""A test declares its points: the refusals first, then the selection per point.
+"""A test declares its triggers: the refusals first, then the selection per trigger.
 
 The plugin rides the ``pytest11`` entry point, so the inner sessions carry it
 without naming it; naming it again would register it twice.
@@ -29,7 +29,7 @@ def test_a_marker_without_a_point_or_with_an_unknown_one_refuses(
     )
     result = pytester.runpytest("-p", "no:cacheprovider")
     assert result.ret != 0
-    result.stderr.fnmatch_lines(["*only_at names no point*"])
+    result.stderr.fnmatch_lines(["*only_at names no trigger*"])
     pytester.makepyfile(
         """
         import pytest
@@ -41,7 +41,7 @@ def test_a_marker_without_a_point_or_with_an_unknown_one_refuses(
     )
     result = pytester.runpytest("-p", "no:cacheprovider")
     assert result.ret != 0
-    result.stderr.fnmatch_lines(["*also_at names weekly, not a point*"])
+    result.stderr.fnmatch_lines(["*also_at names weekly, not a trigger*"])
 
 
 def test_an_unknown_point_refuses(pytester: pytest.Pytester) -> None:
@@ -49,11 +49,11 @@ def test_an_unknown_point_refuses(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest(
         "-p",
         "no:cacheprovider",
-        "--workshop-point",
+        "--workshop-trigger",
         "weekly",
     )
     assert result.ret != 0
-    result.stderr.fnmatch_lines(["*'weekly' is not a CI point*"])
+    result.stderr.fnmatch_lines(["*'weekly' is not a CI trigger*"])
 
 
 _SUITE = """
@@ -62,16 +62,16 @@ import pytest
 def test_default():
     pass
 
-@pytest.mark.only_at("nightly")
-def test_nightly_only():
+@pytest.mark.only_at("scheduled")
+def test_scheduled_only():
     pass
 
-@pytest.mark.also_at("nightly")
-def test_gate_and_nightly():
+@pytest.mark.also_at("scheduled")
+def test_pr_and_scheduled():
     pass
 
-@pytest.mark.only_at("release", "nightly")
-def test_release_or_nightly():
+@pytest.mark.only_at("release", "scheduled")
+def test_release_or_scheduled():
     pass
 """
 
@@ -79,17 +79,20 @@ def test_release_or_nightly():
 def test_an_empty_selection_is_green_beyond_the_default_points_only(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv(_pytest_points.POINT_VARIABLE, raising=False)
-    # Refusal first: at the gate, a run with nothing to run keeps
+    monkeypatch.delenv(_pytest_points.TRIGGER_VARIABLE, raising=False)
+    monkeypatch.delenv("WORKSHOP_POINT", raising=False)
+    # Refusal first: at pull-request, a run with nothing to run keeps
     # pytest's own answer, exit 5.
     pytester.makepyfile("def test_default():\n    pass\n")
     result = pytester.runpytest("-p", "no:cacheprovider", "-k", "nothing_matches")
     assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
     # Release with no test declaring it: nothing to run, green.
-    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "release")
+    result = pytester.runpytest(
+        "-p", "no:cacheprovider", "--workshop-trigger", "release"
+    )
     assert result.ret == pytest.ExitCode.OK
     result.stdout.fnmatch_lines(
-        ["*no test declares the release point: nothing to run there, green*"]
+        ["*no test declares the release trigger: nothing to run there, green*"]
     )
     # A test that does declare it runs, and a failure there is red.
     pytester.makepyfile(
@@ -101,35 +104,37 @@ def test_an_empty_selection_is_green_beyond_the_default_points_only(
             assert False
         """
     )
-    result = pytester.runpytest("-p", "no:cacheprovider", "--workshop-point", "release")
+    result = pytester.runpytest(
+        "-p", "no:cacheprovider", "--workshop-trigger", "release"
+    )
     assert result.ret == pytest.ExitCode.TESTS_FAILED
 
 
 @pytest.mark.parametrize(
-    ("point", "expected"),
+    ("trigger", "expected"),
     [
-        ("gate", {"test_default", "test_gate_and_nightly"}),
-        ("merge", {"test_default", "test_gate_and_nightly"}),
+        ("pull-request", {"test_default", "test_pr_and_scheduled"}),
+        ("merge", {"test_default", "test_pr_and_scheduled"}),
         (
-            "nightly",
+            "scheduled",
             {
                 "test_default",
-                "test_nightly_only",
-                "test_gate_and_nightly",
-                "test_release_or_nightly",
+                "test_scheduled_only",
+                "test_pr_and_scheduled",
+                "test_release_or_scheduled",
             },
         ),
-        ("release", {"test_release_or_nightly"}),
+        ("release", {"test_release_or_scheduled"}),
     ],
 )
 def test_each_point_selects_its_own_tests(
     pytester: pytest.Pytester,
     monkeypatch: pytest.MonkeyPatch,
-    point: str,
+    trigger: str,
     expected: set[str],
 ) -> None:
     pytester.makepyfile(_SUITE)
-    monkeypatch.setenv(_pytest_points.POINT_VARIABLE, point)
+    monkeypatch.setenv(_pytest_points.TRIGGER_VARIABLE, trigger)
     result = pytester.runpytest("-p", "no:cacheprovider", "-v")
     result.assert_outcomes(passed=len(expected), deselected=4 - len(expected))
     ran = {
@@ -144,15 +149,16 @@ def test_the_option_wins_over_the_environment_and_gate_is_the_default(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pytester.makepyfile(_SUITE)
-    monkeypatch.delenv(_pytest_points.POINT_VARIABLE, raising=False)
+    monkeypatch.delenv(_pytest_points.TRIGGER_VARIABLE, raising=False)
+    monkeypatch.delenv("WORKSHOP_POINT", raising=False)
     result = pytester.runpytest("-p", "no:cacheprovider")
     result.assert_outcomes(passed=2, deselected=2)
-    monkeypatch.setenv(_pytest_points.POINT_VARIABLE, "gate")
+    monkeypatch.setenv(_pytest_points.TRIGGER_VARIABLE, "pull-request")
     result = pytester.runpytest(
         "-p",
         "no:cacheprovider",
-        "--workshop-point",
-        "nightly",
+        "--workshop-trigger",
+        "scheduled",
     )
     result.assert_outcomes(passed=4, deselected=0)
 

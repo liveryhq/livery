@@ -580,17 +580,19 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     repo.schedule.ensure("alice's audit", ref="main", cron="0 1 * * *")
     lines = reconcile_schedules(repo, fake)
     assert lines == [
-        "  schedule 'workshop: nightly': 17 4 * * * on main,"
-        " FORGE_WORKFLOW=nightly.yml",
+        "  schedule 'workshop: scheduled': 17 4 * * * on main,"
+        " FORGE_WORKFLOW=scheduled.yml",
         "  schedule 'workshop: weekly': deleted, no such point",
     ]
     listed = {schedule.description: schedule for schedule in repo.schedule.list()}
-    assert set(listed) == {"workshop: nightly", "alice's audit"}
-    assert listed["workshop: nightly"].variables == (("FORGE_WORKFLOW", "nightly.yml"),)
-    nightly = listed["workshop: nightly"]
+    assert set(listed) == {"workshop: scheduled", "alice's audit"}
+    assert listed["workshop: scheduled"].variables == (
+        ("FORGE_WORKFLOW", "scheduled.yml"),
+    )
+    scheduled = listed["workshop: scheduled"]
     assert reconcile_schedules(repo, fake) == [lines[0]]
     again = {schedule.description: schedule for schedule in repo.schedule.list()}
-    assert again["workshop: nightly"] == nightly
+    assert again["workshop: scheduled"] == scheduled
 
 
 def test_configure_refuses_unknown_owners_before_applying(
@@ -728,7 +730,7 @@ def test_the_title_check_is_the_gate_jobs_first_entry(tmp_path: Path) -> None:
         assert "${ github" not in gate
         job = gate.split("  gate:")[1].split("  deploy:")[0]
         assert "fetch-depth: 0" in job
-        first = entries_for(root, "gate", "gate")[0]
+        first = entries_for(root, "pull-request", "gate")[0]
         assert first.task == "workflow.release.check-title"
 
 
@@ -771,7 +773,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     # GitLab's govern job is the merge point's, like the other two
     # forges: isolated under python3 -I without setup.sh, on the uv
     # image where both python3 and uv exist.
-    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nnightly:")[0]
+    section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
     assert "image: ghcr.io/astral-sh/uv:python3.12-bookworm" in section
     assert "setup.sh" not in section
     assert "python3 -I" in section
@@ -882,13 +884,13 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
     assert "    environment: govern\n" in govern_block
     assert "id-token: write" not in govern_block
 
-    nightly_block = (
-        files[".github/workflows/nightly.yml"]
-        .split("\n  nightly:\n", 1)[1]
+    scheduled_block = (
+        files[".github/workflows/scheduled.yml"]
+        .split("\n  scheduled:\n", 1)[1]
         .split("\n  suite:\n", 1)[0]
     )
-    assert "    environment: bot\n" in nightly_block
-    assert "id-token: write" not in nightly_block
+    assert "    environment: automation\n" in scheduled_block
+    assert "id-token: write" not in scheduled_block
 
     release_block = files[".github/workflows/release.yml"]
     assert "    environment: pypi\n" in release_block
@@ -898,23 +900,29 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
     assert cfg.environments is not None
     assert [(e.name, e.protected_branches_only) for e in cfg.environments] == [
         ("govern", True),
-        ("bot", True),
+        ("automation", True),
         ("pypi", True),
     ]
 
     # Custom overrides under [ci.environments] flow into both YAML and configure.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text()
-        + '\n[ci.environments]\ngovern = "sec-admin"\nbot = "sec-bot"\n'
+        + '\n[ci.environments]\ngovern = "sec-admin"\nautomation = "sec-automation"\n'
         'pypi = "sec-pypi"\n'
     )
     files = generate(root)
     assert "    environment: sec-admin\n" in files[".github/workflows/ci.yml"]
-    assert "    environment: sec-bot\n" in files[".github/workflows/nightly.yml"]
+    assert (
+        "    environment: sec-automation\n" in files[".github/workflows/scheduled.yml"]
+    )
     assert "    environment: sec-pypi\n" in files[".github/workflows/release.yml"]
     cfg = contract_config(root)
     assert cfg.environments is not None
-    assert [e.name for e in cfg.environments] == ["sec-admin", "sec-bot", "sec-pypi"]
+    assert [e.name for e in cfg.environments] == [
+        "sec-admin",
+        "sec-automation",
+        "sec-pypi",
+    ]
 
 
 def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(

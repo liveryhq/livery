@@ -1121,7 +1121,7 @@ def record_item_observations(
     """
     if not results:
         return ""
-    from livery.workshop._ci_context import POINT_VARIABLE, run_context
+    from livery.workshop._ci_context import TRIGGER_VARIABLE, run_context
 
     run = run_context()
     if run is None and not local:
@@ -1130,7 +1130,7 @@ def record_item_observations(
     branch = (
         (run.head_ref or run.ref.removeprefix("refs/heads/")) if run is not None else ""
     )
-    trigger = os.environ.get(POINT_VARIABLE, "gate")
+    trigger = os.environ.get(TRIGGER_VARIABLE, "pull-request")
     observations = [
         Observation(
             step=step,
@@ -1149,7 +1149,7 @@ def record_item_observations(
     ]
     if local or run is None:
         return write_observations(root, observations, local=True, store=store)
-    if store is None and trigger in ("gate", "merge"):
+    if store is None and trigger in ("pull-request", "merge"):
         spool_proved_observations(
             root,
             observations,
@@ -2329,7 +2329,7 @@ def record_selection_measure(
     the row into the leg bundle so ``check`` stays read-only and ``gate``
     flushes every leg's rows in one batched push.
     """
-    from livery.workshop._ci_context import POINT_VARIABLE, state_store
+    from livery.workshop._ci_context import TRIGGER_VARIABLE, state_store
 
     if run.is_fork_pr:
         return ""
@@ -2380,8 +2380,8 @@ def record_selection_measure(
         "trigger": trigger,
         "when": datetime.now(UTC).isoformat(),
     }
-    point = trigger or os.environ.get(POINT_VARIABLE, "gate")
-    if store is None and point in ("gate", "merge"):
+    point = trigger or os.environ.get(TRIGGER_VARIABLE, "pull-request")
+    if store is None and point in ("pull-request", "merge"):
         spool_selection_measure(root, row_file, payload)
         return ""
     target_store = state_store(root) if store is None else store
@@ -3032,7 +3032,7 @@ def proving_branch(
     except git.GitError:
         head = ""
     fp_cache = FingerprintContext.for_root(root, packages)
-    ctx = PhaseContext(root=root, packages=packages, point="gate", shard=ONE)
+    ctx = PhaseContext(root=root, packages=packages, trigger="pull-request", shard=ONE)
     computed_fps: dict[tuple[str, str], str] = {}
 
     def _current_fp(step_name: str, target: str) -> str:

@@ -26,9 +26,11 @@ def test_a_birth_test_that_reaches_the_network_refuses_naming_the_host() -> None
     from livery.strongroom import fetch_url
 
     with (
-        pytest.raises(AssertionError, match=r"reached the network: .*docs\.livery\.sh"),
+        pytest.raises(
+            AssertionError, match=r"reached the network: .*tools\.livery\.sh"
+        ),
         fetch_url(
-            "https://docs.livery.sh/tools/pointer.json",
+            "https://tools.livery.sh/pointer.json",
             connect_timeout=5,
             transfer_timeout=5,
         ),

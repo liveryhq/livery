@@ -807,13 +807,13 @@ def test_ci_dispatch_refuses_points_without_a_dispatch_entry(
 
     fake, _root = rig
     repo = _repo(fake)
-    # The merge point runs on a push alone; the gate and the nightly
+    # The merge point runs on a push alone; pull-request and scheduled
     # carry the entries.
     with pytest.raises(_FAILURES) as caught:
         dispatch_flow(repo, point="merge", ref="main")
     assert "the merge point has no dispatch entry" in str(caught.value)
     assert "on a push to main" in str(caught.value)
-    assert "starts gate, nightly" in str(caught.value)
+    assert "starts pull-request, scheduled" in str(caught.value)
     with pytest.raises(_FAILURES) as caught:
         dispatch_flow(repo, point="release", ref="main")
     assert "workflow.release.dispatch" in str(caught.value)
@@ -834,18 +834,18 @@ def test_ci_dispatch_reports_a_forge_refusal_and_a_run_that_never_registers(
     repo = _repo(fake)
     # A ref the forge does not have: its refusal is the message.
     with pytest.raises(_FAILURES) as caught:
-        dispatch_flow(repo, point="nightly", ref="nowhere")
-    assert "refused the nightly dispatch" in str(caught.value)
+        dispatch_flow(repo, point="scheduled", ref="nowhere")
+    assert "refused the scheduled dispatch" in str(caught.value)
     assert "nowhere" in str(caught.value)
     # An accepted dispatch that never shows a run is reported, exit 14.
     monkeypatch.setattr(repo.checks, "dispatch", lambda *a, **k: None)
     code = dispatch_flow(
-        repo, point="nightly", ref="main", interval=0, register_timeout=0
+        repo, point="scheduled", ref="main", interval=0, register_timeout=0
     )
     assert code == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    assert "no nightly run of main appeared within 0s" in out
-    assert "ci.status --point=nightly" in out
+    assert "no scheduled run of main appeared within 0s" in out
+    assert "ci.status --trigger=scheduled" in out
     assert "not its own" not in out
 
 
@@ -895,22 +895,22 @@ def test_ci_dispatch_never_follows_a_newer_run_of_another_ref(
     # this dispatch's, never followed.
     _concurrent(monkeypatch, repo, own=False, then=("feat/other",))
     code = dispatch_flow(
-        repo, point="nightly", ref="main", head=main, interval=0, register_timeout=0
+        repo, point="scheduled", ref="main", head=main, interval=0, register_timeout=0
     )
     assert code == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    (other,) = point_runs(repo, "nightly")
-    assert f"no nightly run of main at {main[:10]} appeared within 0s" in out
+    (other,) = point_runs(repo, "scheduled")
+    assert f"no scheduled run of main at {main[:10]} appeared within 0s" in out
     assert f"not its own: run {other.id} on feat/other" in out
-    assert f"nightly: run {other.id}" not in out
+    assert f"scheduled: run {other.id}" not in out
     # Both register, the other ref's last: this dispatch follows its own.
     repo = _repo(fake)
     _concurrent(monkeypatch, repo, then=("feat/other",))
-    code = dispatch_flow(repo, point="nightly", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, point="scheduled", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    newest, own, _ = point_runs(repo, "nightly")
+    newest, own, _ = point_runs(repo, "scheduled")
     assert newest.ref == "feat/other" and own.ref == "main"
-    assert f"nightly: run {own.id} " in capsys.readouterr().out
+    assert f"scheduled: run {own.id} " in capsys.readouterr().out
 
 
 def test_ci_dispatch_refuses_two_runs_of_its_ref_naming_both(
@@ -927,10 +927,10 @@ def test_ci_dispatch_refuses_two_runs_of_its_ref_naming_both(
     # dispatch refuses and names both.
     _concurrent(monkeypatch, repo, then=("main",))
     with pytest.raises(_FAILURES) as caught:
-        dispatch_flow(repo, point="nightly", ref="main", head=main, follow=False)
+        dispatch_flow(repo, point="scheduled", ref="main", head=main, follow=False)
     message = str(caught.value)
-    second, first = point_runs(repo, "nightly")
-    assert f"2 nightly runs started on main at {main[:10]}" in message
+    second, first = point_runs(repo, "scheduled")
+    assert f"2 scheduled runs started on main at {main[:10]}" in message
     assert f"run {first.id} on main at {main[:10]}" in message
     assert f"run {second.id} on main at {main[:10]}" in message
     assert "cannot tell which one is its own" in message
@@ -960,13 +960,15 @@ def test_ci_dispatch_leaves_a_run_of_its_ref_at_another_commit(
         return started
 
     monkeypatch.setattr(repo.checks, "dispatch", dispatch)
-    code = dispatch_flow(repo, point="nightly", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, point="scheduled", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    newest, own = point_runs(repo, "nightly")
+    newest, own = point_runs(repo, "scheduled")
     assert own.head_sha == main and newest.head_sha != main
     out = capsys.readouterr().out
-    assert f"dispatched the nightly point on main at {main[:10]} (nightly.yml)" in out
-    assert f"nightly: run {own.id} " in out
+    assert (
+        f"dispatched the scheduled point on main at {main[:10]} (scheduled.yml)" in out
+    )
+    assert f"scheduled: run {own.id} " in out
 
 
 @pytest.mark.parametrize(
@@ -991,14 +993,14 @@ def test_ci_dispatch_follows_its_own_run_to_its_verdict(
         # The named run settles what the listing could not: another
         # dispatch on main at the same commit is not followed.
         _concurrent(monkeypatch, repo, then=("main",))
-    code = dispatch_flow(repo, point="nightly", ref="main", head=main, follow=False)
+    code = dispatch_flow(repo, point="scheduled", ref="main", head=main, follow=False)
     assert code == EXIT_PENDING
-    own = point_runs(repo, "nightly")[-1]
+    own = point_runs(repo, "scheduled")[-1]
     assert (own.ref, own.head_sha, own.event) == ("main", main, "workflow_dispatch")
-    assert f"nightly: run {own.id} " in capsys.readouterr().out
+    assert f"scheduled: run {own.id} " in capsys.readouterr().out
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "nightly", own, interval=0, timeout=1) == 0
-    assert f"green: nightly run {own.id} success" in capsys.readouterr().out
+    assert follow_run(repo, "scheduled", own, interval=0, timeout=1) == 0
+    assert f"green: scheduled run {own.id} success" in capsys.readouterr().out
 
 
 def test_remote_head_reads_a_branch_on_origin_and_refuses_an_unreachable_one(
@@ -1032,28 +1034,28 @@ def test_ci_dispatch_starts_the_nightly_and_follows_it_to_its_verdict(
     repo = _repo(fake)
     main = fake.push(OWNER, NAME, "main", outcome="success")
     # Started, registered, and left running: exit 18 without the follow.
-    code = dispatch_flow(repo, point="nightly", ref="main", follow=False)
+    code = dispatch_flow(repo, point="scheduled", ref="main", follow=False)
     assert code == EXIT_PENDING
     out = capsys.readouterr().out
-    assert "dispatched the nightly point on main (nightly.yml)" in out
-    run = point_runs(repo, "nightly")[0]
+    assert "dispatched the scheduled point on main (scheduled.yml)" in out
+    run = point_runs(repo, "scheduled")[0]
     assert run.event == "workflow_dispatch" and run.head_sha == main
-    assert f"nightly: run {run.id}" in out
+    assert f"scheduled: run {run.id}" in out
     # Followed to red: the red job is named and the exit is 13.
     fake.set_outcome(OWNER, NAME, main, "failure")
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "nightly", run, interval=0, timeout=1) == EXIT_CI_FAILED
+    assert follow_run(repo, "scheduled", run, interval=0, timeout=1) == EXIT_CI_FAILED
     out = capsys.readouterr().out
-    assert f"red: nightly run {run.id} failure" in out and "gate: failure" in out
+    assert f"red: scheduled run {run.id} failure" in out and "gate: failure" in out
     # A second dispatch, followed inline to green, is 0.
     fake.faults.drop_connections = 0
-    second = dispatch_flow(repo, point="nightly", ref="main", follow=False)
+    second = dispatch_flow(repo, point="scheduled", ref="main", follow=False)
     assert second == EXIT_PENDING
-    newest = point_runs(repo, "nightly")[0]
+    newest = point_runs(repo, "scheduled")[0]
     assert newest.id != run.id
     fake.settle(OWNER, NAME, main)
-    assert follow_run(repo, "nightly", newest, interval=0, timeout=1) == 0
-    assert f"green: nightly run {newest.id} success" in capsys.readouterr().out
+    assert follow_run(repo, "scheduled", newest, interval=0, timeout=1) == 0
+    assert f"green: scheduled run {newest.id} success" in capsys.readouterr().out
 
 
 def test_ci_dispatch_follow_waits_out_a_running_run_then_times_out(
@@ -1065,14 +1067,14 @@ def test_ci_dispatch_follow_waits_out_a_running_run_then_times_out(
     fake, _root = rig
     repo = _repo(fake)
     fake.push(OWNER, NAME, "main", outcome="success")
-    assert dispatch_flow(repo, point="nightly", ref="main", follow=False) == 18
-    run = point_runs(repo, "nightly")[0]
-    assert follow_run(repo, "nightly", run, interval=0, timeout=0) == EXIT_TIMEOUT
+    assert dispatch_flow(repo, point="scheduled", ref="main", follow=False) == 18
+    run = point_runs(repo, "scheduled")[0]
+    assert follow_run(repo, "scheduled", run, interval=0, timeout=0) == EXIT_TIMEOUT
     out = capsys.readouterr().out
-    assert f"waiting: nightly run {run.id} is queued" in out
+    assert f"waiting: scheduled run {run.id} is queued" in out
     assert "still queued after 0s" in out
     fake.faults.drop_connections = 50
-    assert follow_run(repo, "nightly", run, interval=0, timeout=1) == EXIT_UNREACHABLE
+    assert follow_run(repo, "scheduled", run, interval=0, timeout=1) == EXIT_UNREACHABLE
     assert "giving up" in capsys.readouterr().out
 
 
@@ -1083,27 +1085,27 @@ def test_ci_status_and_logs_read_the_newest_run_of_a_point(
 
     fake, root = rig
     repo = _repo(fake)
-    assert runs_status_flow(repo, root, point="nightly") == EXIT_PENDING
-    assert "no nightly runs yet" in capsys.readouterr().out
-    logs_flow(repo, root, point="nightly", failed_only=False)
-    assert "no nightly runs" in capsys.readouterr().out
+    assert runs_status_flow(repo, root, point="scheduled") == EXIT_PENDING
+    assert "no scheduled runs yet" in capsys.readouterr().out
+    logs_flow(repo, root, point="scheduled", failed_only=False)
+    assert "no scheduled runs" in capsys.readouterr().out
     main = fake.push(OWNER, NAME, "main", outcome="success")
-    # A gate run on a pull request is not the nightly's.
+    # A pull-request run on a PR is not a scheduled run.
     fake.push(
         OWNER, NAME, git.current_branch(root), outcome="failure", sha=git.head_sha(root)
     )
     fake.settle(OWNER, NAME, git.head_sha(root))
-    dispatch_flow(repo, point="nightly", ref="main", follow=False)
+    dispatch_flow(repo, point="scheduled", ref="main", follow=False)
     capsys.readouterr()
-    assert runs_status_flow(repo, root, point="nightly") == EXIT_PENDING
+    assert runs_status_flow(repo, root, point="scheduled") == EXIT_PENDING
     fake.settle(OWNER, NAME, main)
-    assert runs_status_flow(repo, root, point="nightly") == 0
+    assert runs_status_flow(repo, root, point="scheduled") == 0
     out = capsys.readouterr().out
-    assert "nightly.yml" in out and "workflow_dispatch" in out and main[:10] in out
-    assert "green: 1 run(s) for the nightly point" in out
-    logs_flow(repo, root, point="nightly", failed_only=False)
+    assert "scheduled.yml" in out and "workflow_dispatch" in out and main[:10] in out
+    assert "green: 1 run(s) for the scheduled point" in out
+    logs_flow(repo, root, point="scheduled", failed_only=False)
     out = capsys.readouterr().out
-    assert "nightly.yml / gate: success" in out
+    assert "scheduled.yml / gate: success" in out
 
 
 def test_ci_runs_lists_recent_and_active_runs_across_branches(

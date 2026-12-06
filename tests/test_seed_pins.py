@@ -299,8 +299,8 @@ MOUNTED = (
 COMPOSED = (
     ".gitattributes: livery.workshop:.gitattributes",
     ".github/workflows/ci.yml: generated",
-    ".github/workflows/nightly.yml: generated",
     ".github/workflows/release.yml: generated",
+    ".github/workflows/scheduled.yml: generated",
     ".gitignore: livery.workshop:.gitignore",
     ".taplo.toml: livery.workshop:.taplo.toml",
     ".vscode/extensions.json: livery.workshop:.vscode/extensions.json,"
@@ -329,8 +329,8 @@ COMPOSED = (
 #: The composed files whose bytes are pinned, by their path.
 PINNED = (
     ".github/workflows/ci.yml",
-    ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
+    ".github/workflows/scheduled.yml",
     ".vscode/extensions.json",
     ".vscode/settings.json",
     "conanws.yml",

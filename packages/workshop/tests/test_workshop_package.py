@@ -101,6 +101,7 @@ def test_the_surface_is_declared() -> None:
         "RUN_LEGS",
         "SPEED_FILE_VARIABLE",
         "TEST_ITEMS",
+        "TRIGGER_VARIABLE",
         "VERSION_FILES",
         "WHOLE",
         "WORKSPACE_TESTS",
@@ -305,6 +306,7 @@ PLUGINS = (
 PLUGINS_READ = (
     "POINT_VARIABLE",
     "SPEED_FILE_VARIABLE",
+    "TRIGGER_VARIABLE",
     "is_example",
     "package_directories",
     "package_of",

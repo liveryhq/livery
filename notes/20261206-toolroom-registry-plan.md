@@ -82,8 +82,8 @@ Each phase lands gate-green and mergeable alone. Starts after
 
 ### Phase 1: Index format freeze, immutability, and signed pointer
 
-Everything that would break external locks once consumers lock against the
-published central index.
+Status: **complete** (2026-12-06). Everything that would break external locks
+once consumers lock against the published central index.
 
 **Deliverables:**
 - `packages/toolroom-env/src/livery/toolroom/env/_record.py` and `_catalogue.py`:
