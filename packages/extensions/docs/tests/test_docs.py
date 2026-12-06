@@ -2138,6 +2138,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "toolroom-store": "toolroom.store",
         "workshop": "workshop",
         "extensions/agents": "workshop.extensions.agents",
+        "extensions/astro": "workshop.extensions.astro",
         "extensions/basedpyright": "workshop.extensions.basedpyright",
         "extensions/changelog": "workshop.extensions.changelog",
         "extensions/clang-format": "workshop.extensions.clang-format",

@@ -2,6 +2,7 @@
 # it matching. Edit the contract (or the emitters) and run
 # `fm sync`; an edit here is drift.
 # approvals: 0
+/packages/extensions/astro/ @willemkokke
 /packages/extensions/cmake/ @willemkokke
 /packages/extensions/conan/ @willemkokke
 /packages/extensions/coverage/ @willemkokke

@@ -1,0 +1,3 @@
+# Astro package dependencies and generated caches.
+packages/**/node_modules/
+packages/**/.astro/

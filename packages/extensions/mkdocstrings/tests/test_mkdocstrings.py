@@ -756,6 +756,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
         "python": {
             "paths": [
                 "packages/extensions/agents/src",
+                "packages/extensions/astro/src",
                 "packages/extensions/basedpyright/src",
                 "packages/extensions/changelog/src",
                 "packages/extensions/clang-tidy/src",

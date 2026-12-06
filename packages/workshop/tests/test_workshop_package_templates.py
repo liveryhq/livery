@@ -384,7 +384,9 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
         "workshop-extension",
     ]
     # A package's list joins the installed set, and its set's templates
-    # are offered with it: nanobind requires python and conan.
+    # are offered with it: nanobind requires python and conan, and astro
+    # adds astro-site.
+    _workspace_lists(root, "astro", "python")
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
     (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
@@ -587,8 +589,8 @@ def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
     from livery.footman.testing import Runner
     from livery.workshop._seeds import installed_templates
 
-    # cmake and nanobind take in every extension the four templates need.
-    root = _workspace(tmp_path / "acme", "cmake", "nanobind")
+    # astro, cmake and nanobind take in every extension the templates need.
+    root = _workspace(tmp_path / "acme", "astro", "cmake", "nanobind")
     tree = _mounted(root)
     # The refusal first: a group runs nothing, and names its verbs.
     result = Runner().invoke("new.package", tasks=tree, cwd=root)
@@ -1136,6 +1138,7 @@ def test_the_generator_remakes_a_changed_verb_and_keeps_a_task_it_did_not_make(
 #: extension declaring it, the list a package born from it writes, and
 #: the template it extends.
 AVAILABLE = {
+    "astro-site": ("astro", ("astro",), ""),
     "cpp-package": ("conan", ("cmake", "conan"), ""),
     "nanobind-module": ("nanobind", ("nanobind",), "python-library"),
     "python-library": ("python", ("python",), ""),
@@ -1145,6 +1148,7 @@ AVAILABLE = {
 #: Each template's creation options, each with its choices or type and
 #: its default, and the answers its chain fixes.
 OPTIONS = {
+    "astro-site": ({}, {}),
     "cpp-package": (
         {
             "package-type": (
@@ -1231,6 +1235,7 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
         for name in AVAILABLE
     }
     assert chains == {
+        "astro-site": ("astro-site",),
         "cpp-package": ("cpp-package",),
         "nanobind-module": ("python-library", "nanobind-module"),
         "python-library": ("python-library",),

@@ -1,0 +1,71 @@
+# Astro: static sites synced, typechecked, built, link-checked, and
+# previewed on the workspace's pinned Node. Owns no deployment target,
+# no host credential, and no CI grant.
+
+[extension]
+description = "Astro static sites: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked over the built HTML, and previewed through fm run."
+api-version = 1
+
+# Reuses the pinned Node runtime already in toolroom.lock across all six
+# hosts; npm is reached beside it via livery.toolroom.store.npm_cli.
+[toolroom]
+requires = ["node"]
+
+# Paths whose edits narrow the gate to this Astro package.
+[categories]
+source = [
+    "src/**",
+    "public/**",
+    "astro.config.*",
+    "tsconfig.json",
+    "package.json",
+    "package-lock.json",
+]
+
+# Each Astro package offers dev and preview executables for `fm run`.
+[queries]
+executables = "livery.extensions.astro._answers:executables"
+
+[queries.editor-extensions]
+value = ["astro-build.astro-vscode"]
+
+# Install locked JS dependencies via `node <npm_cli> ci` when
+# package-lock.json changes; refuses an absent lockfile.
+[phases.sync.astro]
+main = "livery.extensions.astro._steps:sync"
+scope = "package"
+extensions = ["astro"]
+
+# Typecheck Astro templates and TypeScript with `astro check`.
+[phases.typecheck.astro]
+main = "livery.extensions.astro._steps:typecheck"
+scope = "package"
+extensions = ["astro"]
+
+# Build the static site on the tree side into a distinct named output
+# (`astro-site`) rather than colliding on a shared `dist` key.
+[phases.build.astro]
+main = "livery.extensions.astro._steps:build"
+isolated = false
+provides = { "astro-site" = "path" }
+
+# Validate internal links, assets, and fragment anchors in the built HTML.
+[phases.lint.astro-links]
+main = "livery.extensions.astro._steps:lint_links"
+scope = "package"
+extensions = ["astro"]
+after = ["build.astro"]
+
+# Remove built site output and Astro's generated cache directory.
+[phases.clean.astro]
+main = "livery.extensions.astro._steps:clean"
+
+# Start `astro dev` or `astro preview` through `fm run`.
+[phases.run.astro]
+main = "livery.extensions.astro._steps:run"
+reads = ["executable"]
+
+# Minimal flat starter template for `fm new.package.astro-site <name>`.
+[templates.astro-site]
+doc = "an Astro static site package synced and built on pinned Node"
+extensions = ["astro"]

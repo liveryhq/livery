@@ -27,10 +27,11 @@ default-groups = ["dev", "docs"]
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = ["packages/extensions/agents", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/ruff", "packages/extensions/ty", "packages/footman", "packages/forge", "packages/git", "packages/strongroom", "packages/toolroom", "packages/toolroom-bench", "packages/toolroom-store", "packages/workshop"]
+members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/ruff", "packages/extensions/ty", "packages/footman", "packages/forge", "packages/git", "packages/strongroom", "packages/toolroom", "packages/toolroom-bench", "packages/toolroom-store", "packages/workshop"]
 
 [tool.uv.sources]
 livery-extensions-agents = { workspace = true }
+livery-extensions-astro = { workspace = true }
 livery-extensions-basedpyright = { workspace = true }
 livery-extensions-changelog = { workspace = true }
 livery-extensions-clang-format = { workspace = true }
@@ -74,6 +75,7 @@ dev = [
     # The workspace members, so root tests import them; an entry may
     # carry extras the dev loop needs.
     "livery-extensions-agents",
+    "livery-extensions-astro",
     "livery-extensions-basedpyright",
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
