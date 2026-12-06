@@ -501,6 +501,9 @@ _INTERACTIVE = "_footman_interactive"
 _PROGRESS = "_footman_progress"
 _CONFIRM = "_footman_confirm"
 _MOUNTED = "_footman_mounted_from"  # provenance: the plugin identity a mount stamped
+_OVERRIDE = "_footman_override"  # task-level opt-in to replace an earlier mounted task
+_SHADOWED = "_footman_shadowed"  # the task this one replaced; read by inherited()
+_PRE_MOUNT_SHADOWED = "_footman_pre_mount_shadowed"
 _CWD = "_footman_cwd"
 _REL = "_footman_rel"
 _SERIAL = "_footman_serial"
@@ -1024,6 +1027,7 @@ def _apply_policy(
     hidden: bool | None = None,
     expose: str | None = None,
     lanes: Sequence[Any] = (),
+    override: bool = False,
 ) -> None:
     """Stamp a task's `_footman_*` policy attributes onto *fn*.
 
@@ -1088,6 +1092,8 @@ def _apply_policy(
         setattr(fn, _EXCLUSIVE, True)
     if lanes:
         setattr(fn, _LANES, validate_lanes(lanes))
+    if override:
+        setattr(fn, _OVERRIDE, True)
     _attach_lifecycle(fn)
 
 
@@ -1353,6 +1359,7 @@ class TaskDecorator(Protocol):
         expose: str | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
+        override: bool = False,
     ) -> Callable[[Callable[_P, _R_co]], TaskFn[_P, _R_co]]:
         """Configure and register a task.
 
@@ -1400,6 +1407,13 @@ class TaskDecorator(Protocol):
                 contends only with other claimants of the same lanes.
             uses: Global options this task reads — mounting it puts
                 them on the command line.
+            override: Allow this task to replace an earlier task at the
+                same address (for example, an extension plugin extending
+                a base plugin's task without mount-level `override=True`).
+                The replaced task remains reachable via `inherited()`.
+                When nothing occupies the address yet, `override=True`
+                registers the task normally as a no-op. Workspace
+                `tasks.py` definitions still win over mounted tasks.
         """
         ...
 
@@ -1531,17 +1545,24 @@ class Group:
         if key in self.groups:
             raise RegistrationError(f"{where} already has a group named {key!r}")
 
-    def _shadow_pulled(self, key: str) -> None:
+    def _shadow_pulled(self, key: str) -> Task | None:
         """Make way for a *local* definition of *key*: a mounted entry yields
         silently, whatever the file order — the cascade's "user names shadow
         plugins" principle, carried by provenance instead of ordering.
-        Local-vs-local stays loud in `_claim`."""
+        Local-vs-local stays loud in `_claim`.
+
+        Returns the displaced mounted task if one was removed, so the local
+        replacement can record it for `inherited()`.
+        """
+        displaced: Task | None = None
         existing_task = self.tasks.get(key)
         if existing_task is not None and mounted_from(existing_task) is not None:
+            displaced = existing_task
             del self.tasks[key]
         existing_group = self.groups.get(key)
         if existing_group is not None and existing_group.mounted_from is not None:
             del self.groups[key]
+        return displaced
 
     @overload
     def task(self, fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]: ...
@@ -1570,6 +1591,7 @@ class Group:
         expose: str | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
+        override: bool = False,
     ) -> Callable[[Callable[_P, _R_co]], TaskFn[_P, _R_co]]: ...
 
     def task(
@@ -1596,6 +1618,7 @@ class Group:
         expose: str | None = None,
         lanes: Sequence[Lane] = (),
         uses: Sequence[GlobalOption] = (),
+        override: bool = False,
     ) -> Task | Callable[[Task], Task]:
         """Register a function as a task.
 
@@ -1681,12 +1704,24 @@ class Group:
         launch directory, `"unmanaged"` — footman stays out entirely) or an
         absolute path. `rel=` appends a relative suffix to the resolved base.
         `ctx.cwd` and every `run()`/tools subprocess follow it.
+
+        `override=True` opts this task into replacing an earlier task at the
+        same address — when an extension plugin mounts over a base plugin's
+        task without mount-level `override=True`, or when registering a
+        replacement directly on a `Group`. The replaced task remains reachable
+        through `inherited()`, including across chained overrides (`A -> B ->
+        C`). When nothing occupies the address yet, `override=True` is a
+        no-op and registers the task normally; workspace `tasks.py`
+        definitions still win over mounted tasks.
         """
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
             key = cli_name(name or task_name(fn))
-            key = self._free_ephemeral_key(key)
-            self._shadow_pulled(key)
+            if not override:
+                key = self._free_ephemeral_key(key)
+            shadowed_task = self._shadow_pulled(key)
+            if override and key in self.tasks:
+                shadowed_task = self.tasks.pop(key)
             self._claim(key)
             task = _TaskFn(fn)  # one handle: registered *and* returned
             if key == "default":
@@ -1714,6 +1749,7 @@ class Group:
                 hidden=hidden,
                 expose=expose,
                 lanes=lanes,
+                override=override,
             )
             if uses:
                 for used in uses:
@@ -1727,7 +1763,11 @@ class Group:
                 # Numbered by `_free_ephemeral_key`: report it under the name
                 # it actually answers to, not the one it collided on.
                 object.__setattr__(task, "__name__", key)
-            previous = self.tasks.get(key)
+            if shadowed_task is not None and shadowed_task is not task:
+                setattr(task, _SHADOWED, shadowed_task)
+            previous = (
+                shadowed_task if shadowed_task is not None else self.tasks.get(key)
+            )
             self.tasks[key] = task
             _note_if_ephemeral(self, key, previous)
             return cast("TaskFn[_P, _R_co]", task)
@@ -2148,6 +2188,7 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        override: bool = False,
     ) -> Callable[[Callable[_P, _R_co]], TaskFn[_P, _R_co]]: ...
 
     def default(
@@ -2171,6 +2212,7 @@ class Group:
         exclusive: bool = False,
         hidden: bool | None = None,
         expose: str | None = None,
+        override: bool = False,
     ) -> Task | Callable[[Task], Task]:
         """Register *fn* as this group's default action — what a bare
         `fm <group>` runs, and what the group returns when called.
@@ -2202,6 +2244,9 @@ class Group:
         """
 
         def register(fn: Callable[_P, _R_co]) -> TaskFn[_P, _R_co]:
+            shadowed_task = self._shadow_pulled("default")
+            if override and "default" in self.tasks:
+                shadowed_task = self.tasks.pop("default")
             self._claim("default")
             task = _TaskFn(fn)  # one handle: registered *and* returned
             self._stamp_default(task, interactive)
@@ -2224,7 +2269,10 @@ class Group:
                 exclusive=exclusive,
                 hidden=hidden,
                 expose=expose,
+                override=override,
             )
+            if shadowed_task is not None and shadowed_task is not task:
+                setattr(task, _SHADOWED, shadowed_task)
             self.tasks["default"] = task
             return cast("TaskFn[_P, _R_co]", task)
 
@@ -2341,6 +2389,11 @@ def mounted_from(node: Task | Group) -> str | None:
     if isinstance(node, Group):
         return node.mounted_from
     return getattr(node, _MOUNTED, None)
+
+
+def is_override(fn: Task) -> bool:
+    """Whether *fn* declared `@task(override=True)` to replace an earlier task."""
+    return getattr(fn, _OVERRIDE, False) is True
 
 
 def default_group(fn: Task) -> Group | None:
@@ -2770,6 +2823,11 @@ class TaskView:
         """The `@task(confirm="…")` prompt gating the task, or `""` if none."""
         return task_confirm(self.fn)
 
+    @property
+    def override(self) -> bool:
+        """Whether the task declared `@task(override=True)`."""
+        return is_override(self.fn)
+
     # Cascade provenance (read-only) — for hooks making decisions by
     # where a task came from and what it overrode.
 
@@ -2784,8 +2842,8 @@ class TaskView:
 
     @property
     def shadowed(self) -> Task | None:
-        """The task this one overrides — same name, one cascade level up — or
-        `None` if it shadows nothing."""
+        """The task this one overrides — same address in an earlier mount or
+        cascade level — or `None` if it shadows nothing."""
         from livery.footman import _discover
 
         return _discover.shadowed(self.fn)

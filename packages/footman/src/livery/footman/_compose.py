@@ -475,15 +475,91 @@ def _vivify_into(into: str | Group | None, verb: str) -> Group:
     return node
 
 
+_NO_SHADOW = object()
+
+
+def _restore_merge_shadow(fn: Task) -> None:
+    """Restore *fn*'s pre-mount shadow link when it lands without overriding.
+
+    Provider task handles are shared across in-process mounts via
+    `_module_trees`, so a shadow link recorded by `_merge_group` during an
+    earlier mount must not leak into a later mount where *fn* stands alone
+    (or sits beneath a different task in the opposite order, which would
+    form a cycle).
+    """
+    if not hasattr(fn, registry._PRE_MOUNT_SHADOWED):
+        return
+    saved = getattr(fn, registry._PRE_MOUNT_SHADOWED)
+    if saved is _NO_SHADOW:
+        if hasattr(fn, registry._SHADOWED):
+            delattr(fn, registry._SHADOWED)
+    else:
+        setattr(fn, registry._SHADOWED, saved)
+    delattr(fn, registry._PRE_MOUNT_SHADOWED)
+
+
+def _restore_group_merge_shadows(node: Group, identity: str | None) -> None:
+    """Restore pre-mount shadow links on every task in *node* owned by *identity*."""
+    for fn in node.tasks.values():
+        if mounted_from(fn) == identity:
+            _restore_merge_shadow(fn)
+    for sub in node.groups.values():
+        _restore_group_merge_shadows(sub, identity)
+
+
+def _set_merge_shadow(fn: Task, previous: Task) -> None:
+    """Record that *fn* replaces *previous* at this mount, cycle-safely."""
+    if previous is fn:
+        return
+    cursor: Task | None = previous
+    seen: set[int] = set()
+    while cursor is not None and id(cursor) not in seen:
+        if cursor is fn:
+            return
+        seen.add(id(cursor))
+        cursor = getattr(cursor, registry._SHADOWED, None)
+    if not hasattr(fn, registry._PRE_MOUNT_SHADOWED):
+        setattr(
+            fn,
+            registry._PRE_MOUNT_SHADOWED,
+            getattr(fn, registry._SHADOWED, _NO_SHADOW),
+        )
+    setattr(fn, registry._SHADOWED, previous)
+
+
+def _shadow_under_local(
+    local_fn: Task, fn: Task, *, allow_override: bool, own_mount: bool
+) -> None:
+    """Keep a local task's shadow chain in step when mounts arrive after it.
+
+    A local task always wins over mounted tasks, whatever the order in the
+    file. Recording the displaced mount on *local_fn* (and chaining later
+    overriding mounts underneath it) means `inherited()` reaches the exact
+    same task whether `@task` was written before or after `plugin()`.
+    """
+    if fn is local_fn:
+        return
+    previous: Task | None = getattr(local_fn, registry._SHADOWED, None)
+    if previous is None:
+        if own_mount:
+            _restore_merge_shadow(fn)
+        setattr(local_fn, registry._SHADOWED, fn)
+    elif allow_override and mounted_from(previous) is not None and previous is not fn:
+        _set_merge_shadow(fn, previous)
+        setattr(local_fn, registry._SHADOWED, fn)
+
+
 def _merge_group(dst: Group, src: Group, *, override: bool, at: str) -> None:
     """The one recursive leaf merge: two mounts into one subtree compose all
     the way down; only a same-address leaf conflicts.
 
     Local-vs-imported: the local leaf silently wins, whatever the order.
     Imported-vs-imported (a task-vs-task or type clash): loud unless
-    `override=True` — every mount is authored, so a clash is a bug with a
-    one-line fix (`exclude=`/`into=`), and loud beats silently running the
-    wrong task.
+    mount-level `override=True` or (for task-vs-task) the incoming task
+    declared `@task(override=True)` — every mount is authored, so an
+    unintended clash is a bug with a one-line fix (`exclude=`/`into=`), and
+    loud beats silently running the wrong task. A replaced task stays
+    reachable via `inherited()`.
     """
 
     def clash(name: str, theirs: Task | Group) -> None:
@@ -497,20 +573,34 @@ def _merge_group(dst: Group, src: Group, *, override: bool, at: str) -> None:
     for name, fn in src.tasks.items():
         existing_t = dst.tasks.get(name)
         existing_g = dst.groups.get(name)
+        task_override = override or registry.is_override(fn)
+        own_mount = mounted_from(fn) == src.mounted_from
         if existing_t is not None:
             if mounted_from(existing_t) is None:  # local silently wins
+                _shadow_under_local(
+                    existing_t,
+                    fn,
+                    allow_override=task_override,
+                    own_mount=own_mount,
+                )
                 continue
-            if not override:
+            if not task_override:
                 clash(name, existing_t)
+            if existing_t is not fn:
+                _set_merge_shadow(fn, existing_t)
             dst.tasks[name] = fn
         elif existing_g is not None:
             if existing_g.mounted_from is None:  # local group beats a mounted task
                 continue
             if not override:
                 clash(name, existing_g)
+            if own_mount:
+                _restore_merge_shadow(fn)
             del dst.groups[name]
             dst.tasks[name] = fn
         else:
+            if own_mount:
+                _restore_merge_shadow(fn)
             dst.tasks[name] = fn
     for name, sub in src.groups.items():
         existing_t = dst.tasks.get(name)
@@ -520,6 +610,7 @@ def _merge_group(dst: Group, src: Group, *, override: bool, at: str) -> None:
                 continue
             if not override:
                 clash(name, existing_t)
+            _restore_group_merge_shadows(sub, src.mounted_from)
             del dst.tasks[name]
             dst.groups[name] = sub
         elif existing_g is not None:
@@ -530,6 +621,7 @@ def _merge_group(dst: Group, src: Group, *, override: bool, at: str) -> None:
                 existing_g, sub, override=override, at=f"{at}.{name}" if at else name
             )
         else:
+            _restore_group_merge_shadows(sub, src.mounted_from)
             dst.groups[name] = sub
 
 

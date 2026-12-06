@@ -166,8 +166,10 @@ of a module the way an import mounts one name. Then the engine grafts:
   cascade files shadow farther ones.
 - **Mount-vs-mount clashes are loud.** A same-address leaf from two mounts
   raises, citing both providers; pass `override=True` when the later mount
-  should win. Group-vs-group is composition, never a clash: two mounts into
-  one subtree merge all the way down.
+  should win, or mark an individual task `@task(override=True)` when an
+  extension intentionally replaces a base task (the replaced task stays
+  reachable through `inherited()`). Group-vs-group is composition, never a
+  clash: two mounts into one subtree merge all the way down.
 - **Filters take full dotted addresses**, relative to the mounted node:
   `only=["docs.build", "fmt"]` grafts one nested task and one flat one,
   materialising the path (the intermediate groups are the source's own
