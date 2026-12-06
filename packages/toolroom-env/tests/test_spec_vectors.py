@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -177,7 +177,9 @@ def test_mode_refusal_vector(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("case", _params("toolenv.json", "emit_cases"))
-def test_toolenv_emission_vector(case: dict[str, Any], tmp_path: Path) -> None:
+def test_toolenv_emission_vector(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = Toolenv.for_project(tmp_path)
     if case["receipts"]:
         env.receipts_dir.mkdir(parents=True)
@@ -191,7 +193,8 @@ def test_toolenv_emission_vector(case: dict[str, Any], tmp_path: Path) -> None:
                 paths=tuple(item["paths"]),
                 env=dict(item["env"]),
             ).save(env.receipts_dir / f"{item['tool']}.json")
-    expected_posix = case["posix"].replace(case["bin_dir"], str(env.bin_dir))
-    expected_windows = case["windows"].replace(case["bin_dir"], str(env.bin_dir))
-    assert env.emit("posix") == expected_posix
-    assert env.emit("windows") == expected_windows
+    monkeypatch.setattr(
+        Toolenv, "bin_dir", property(lambda self: PurePosixPath(case["bin_dir"]))
+    )
+    assert env.emit("posix") == case["posix"]
+    assert env.emit("windows") == case["windows"]
