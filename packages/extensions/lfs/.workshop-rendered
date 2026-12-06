@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/lfs/__init__.py",
+    "src/livery/extensions/lfs/py.typed",
+    "tests/test_lfs_package.py"
+  ],
   "cliff.toml": "b95a19975f93e5f5bcd8679c2fbd94d69669d8ed022559c6d4f5896c098da5b5"
 }

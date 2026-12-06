@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/cmake/__init__.py",
+    "src/livery/extensions/cmake/py.typed",
+    "tests/test_cmake_package.py"
+  ],
   "cliff.toml": "9302fa42d07e45f33c2f73a0ae855cded42f2145f6e2614cfa9d73904c21d642"
 }

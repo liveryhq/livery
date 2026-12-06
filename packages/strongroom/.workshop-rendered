@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/strongroom/__init__.py",
+    "src/livery/strongroom/py.typed",
+    "tests/test_strongroom_package.py"
+  ],
   "cliff.toml": "9e438cad9395dd8320a065ed58c6558c8c578038b4860b5f573966cd26f27d0b"
 }

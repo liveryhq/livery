@@ -1,0 +1,15 @@
+{
+  "$once": [
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/acme/plugin/__init__.py",
+    "src/acme/plugin/_tasks.py",
+    "src/acme/plugin/content/fragments/rules.plugin.md",
+    "src/acme/plugin/extension.toml",
+    "src/acme/plugin/py.typed",
+    "tests/test_plugin_package.py"
+  ]
+}

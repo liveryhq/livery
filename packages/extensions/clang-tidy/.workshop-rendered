@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/clang/tidy/__init__.py",
+    "src/livery/extensions/clang/tidy/py.typed",
+    "tests/test_tidy_package.py"
+  ],
   "cliff.toml": "1cc9035a98910c9db52bca062ec87dc3d4ec04ac1ce423570efc361a5a72ec6d"
 }

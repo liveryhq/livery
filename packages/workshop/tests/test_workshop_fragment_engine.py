@@ -376,3 +376,128 @@ def test_the_local_receipt_is_written_only_when_its_receipts_change(
     engine._write_local(tmp_path, {"a.toml": "a1"})  # pyright: ignore[reportPrivateUsage]
     assert path.stat().st_mtime_ns != _LONG_AGO
     assert json.loads(path.read_text("utf-8")) == {"a.toml": "a1"}
+
+
+# --- written-once fragments, when guards, answers, and #1309 cleanup -------------
+
+
+def test_written_once_fragment_is_delivered_once_and_stays_deleted(
+    tmp_path: Path,
+) -> None:
+    starter = Fragment("docs", "readme", "README.md", "# {{ name }}\n", once=True)
+    outputs = _plan(tmp_path, starter)
+    assert len(outputs) == 1 and outputs[0].once is True
+    # First sync writes the file and records it in $once (not kept rendered).
+    assert engine.apply(tmp_path, outputs) == ["  wrote README.md"]
+    assert (tmp_path / "README.md").read_text() == "# acme\n"
+    assert engine.read_once(tmp_path) == {"README.md"}
+    assert engine.read_rendered(tmp_path) == {}
+    # Editing or deleting it never counts as drift and re-sync never recreates it.
+    (tmp_path / "README.md").write_text("# mine\n")
+    assert engine.drift(tmp_path, outputs) == []
+    assert engine.apply(tmp_path, outputs) == []
+    assert (tmp_path / "README.md").read_text() == "# mine\n"
+    (tmp_path / "README.md").unlink()
+    assert engine.drift(tmp_path, outputs) == []
+    assert engine.apply(tmp_path, outputs) == []
+    assert not (tmp_path / "README.md").exists()
+    assert engine.read_once(tmp_path) == {"README.md"}
+
+
+def test_written_once_fragment_adopts_preexisting_file_without_overwriting(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "README.md").write_text("# preexisting\n")
+    starter = Fragment("docs", "readme", "README.md", "# {{ name }}\n", once=True)
+    outputs = _plan(tmp_path, starter)
+    assert engine.apply(tmp_path, outputs) == []
+    assert (tmp_path / "README.md").read_text() == "# preexisting\n"
+    assert engine.read_once(tmp_path) == {"README.md"}
+
+
+def test_when_guard_controls_delivery_and_receipt_recording(tmp_path: Path) -> None:
+    cli = Fragment(
+        "docs", "cli", "cli.py", "def main(): pass\n", once=True, when="command"
+    )
+    app = Fragment(
+        "docs",
+        "main",
+        "main.cpp",
+        "int main() {}\n",
+        once=True,
+        when='package_type == "application"',
+    )
+    impl = Fragment(
+        "docs",
+        "impl",
+        "lib.cpp",
+        "void f() {}\n",
+        once=True,
+        when='package_type != "header-library"',
+    )
+    # Guard false: skipped and NOT recorded in $once.
+    outputs = _plan(
+        tmp_path,
+        cli,
+        app,
+        impl,
+        data={"command": "", "package_type": "header-library"},
+    )
+    assert outputs == ()
+    assert engine.apply(tmp_path, outputs) == []
+    assert engine.read_once(tmp_path) == set()
+    # Guard becomes true later (e.g. after re-answering): delivered and recorded.
+    outputs = _plan(
+        tmp_path,
+        cli,
+        app,
+        impl,
+        data={"command": "tool", "package_type": "application"},
+    )
+    assert [o.path for o in outputs] == ["cli.py", "lib.cpp", "main.cpp"]
+    assert engine.apply(tmp_path, outputs) == [
+        "  wrote cli.py",
+        "  wrote lib.cpp",
+        "  wrote main.cpp",
+    ]
+    assert engine.read_once(tmp_path) == {"cli.py", "lib.cpp", "main.cpp"}
+    # Invalid when expression refuses naming the fragment.
+    bad = Fragment("docs", "bad", "bad.txt", "x\n", once=True, when="1 +")
+    with pytest.raises(Failed, match=r"fragment docs:bad: invalid `when` guard"):
+        _plan(tmp_path, bad)
+
+
+def test_withdrawn_nested_rendered_file_prunes_empty_parent_directory(
+    tmp_path: Path,
+) -> None:
+    nested = Fragment("docs", "theme", "overrides/nested/main.html", "hi\n")
+    assert engine.apply(tmp_path, _plan(tmp_path, nested)) == [
+        "  wrote overrides/nested/main.html"
+    ]
+    assert (tmp_path / "overrides" / "nested" / "main.html").is_file()
+    assert engine.apply(tmp_path, ()) == [
+        "  removed overrides/nested/main.html: no listed extension renders it"
+    ]
+    assert not (tmp_path / "overrides").exists()
+
+
+def test_merge_receipt_books_merges_rendered_once_and_answers(tmp_path: Path) -> None:
+    base = engine.Receipts(
+        rendered={"a.toml": "a0"},
+        once={"README.md"},
+        answers={"flavour": "lua", "count": 1},
+    )
+    ours = engine.Receipts(
+        rendered={"a.toml": "a1"},
+        once={"README.md", "LICENSE"},
+        answers={"flavour": "luajit", "count": 1},
+    )
+    theirs = engine.Receipts(
+        rendered={"a.toml": "a0", "b.toml": "b1"},
+        once={"README.md", "CHANGELOG.md"},
+        answers={"flavour": "lua", "count": 2},
+    )
+    merged = engine.merge_receipt_books(base, ours, theirs, beside=tmp_path)
+    assert merged.rendered == {"a.toml": "a1", "b.toml": "b1"}
+    assert merged.once == {"README.md", "LICENSE", "CHANGELOG.md"}
+    assert merged.answers == {"flavour": "luajit", "count": 2}

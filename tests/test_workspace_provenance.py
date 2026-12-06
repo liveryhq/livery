@@ -15,7 +15,7 @@ import pytest
 from livery.workshop._provenance import classify, classify_many, emitted_paths
 
 ROOT = Path(__file__).resolve().parents[1]
-SEEDS = ROOT / "packages/workshop/src/livery/workshop/content/seeds"
+SEEDS = ROOT / "packages/workshop/src/livery/workshop/content/once/root"
 
 
 def _tracked() -> list[Path]:
@@ -68,10 +68,9 @@ def test_the_seed_list_matches_the_project_seeds() -> None:
     from livery.workshop._seeds import PROJECT_SEEDS
 
     names = set()
-    project = SEEDS / "project"
-    for path in project.rglob("*"):
+    for path in SEEDS.rglob("*"):
         if path.is_file():
-            names.add(path.relative_to(project).as_posix().removesuffix(".jinja"))
+            names.add(path.relative_to(SEEDS).as_posix().removesuffix(".jinja"))
     assert names == set(PROJECT_SEEDS)
 
 

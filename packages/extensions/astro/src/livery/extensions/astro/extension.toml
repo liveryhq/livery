@@ -68,7 +68,11 @@ main = "livery.extensions.astro._steps:clean"
 main = "livery.extensions.astro._steps:run"
 reads = ["executable"]
 
-# Minimal flat starter template for `fm new.package.astro-site <name>`.
-[templates.astro-site]
+# Minimal flat starter preset for `fm new.package.astro-site <name>`.
+[presets.astro-site]
 doc = "an Astro static site package synced and built on pinned Node"
 extensions = ["astro"]
+contract = """
+[docs]
+api = false
+"""

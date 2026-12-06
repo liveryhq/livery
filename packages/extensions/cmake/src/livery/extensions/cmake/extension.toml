@@ -71,3 +71,12 @@ reads = [{ category = "test" }, { category = "source" }]
 # applies; the .NET SDK it runs on rides as its runtime, there too.
 [for.coverage.toolroom]
 requires = ["dotnet_coverage@windows"]
+
+# Written-once C++ starter files guarded on the --package-type answer.
+[fragments."package/src/main.cpp"]
+once = true
+when = 'package_type == "application"'
+
+[fragments."package/src/{{ project_slug }}.cpp"]
+once = true
+when = 'package_type != "header-library"'

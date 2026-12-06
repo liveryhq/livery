@@ -291,3 +291,89 @@ def test_the_extension_ids_come_from_the_listed_extensions_and_are_well_formed()
     rendered = (root / ".vscode" / "extensions.json").read_text()
     assert all(f'"{name}",' in rendered for name in ids)
     assert json.dumps(list(ids))  # what the rendered list carries
+
+
+def test_unmounting_extension_from_one_package_cleans_up_its_rendered_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #1309: removing an extension cleans up its rendered files cleanly."""
+    from livery.workshop._fragment_engine import read_once, read_rendered
+    from livery.workshop._shipped_files import deliver, shipped_drift
+
+    skip_unless_installed("cmake", "conan")
+    root = tmp_path / "ws"
+    (root / "packages" / "alpha").mkdir(parents=True)
+    (root / "packages" / "beta").mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nnamespace = "acme"\n'
+        'authors = [{ name = "A", email = "a@example.com" }]\n'
+        'copyright-year = "2026"\n'
+        'extensions = ["cmake", "conan"]\n'
+    )
+    (root / "packages" / "alpha" / "workshop.toml").write_text(
+        'extensions = ["cmake", "conan"]\nname = "acme-alpha"\n'
+    )
+    (root / "packages" / "beta" / "workshop.toml").write_text(
+        'extensions = ["cmake", "conan"]\nname = "acme-beta"\n'
+    )
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    deliver(root)
+    # Both packages receive cmake's kept .gitignore and written-once starters.
+    assert (root / "packages" / "alpha" / ".gitignore").is_file()
+    assert (root / "packages" / "beta" / ".gitignore").is_file()
+    assert ".gitignore" in read_rendered(root / "packages" / "alpha")
+    assert "README.md" in read_once(root / "packages" / "alpha")
+    assert shipped_drift(root) == []
+
+    # Remove cmake from alpha alone while beta still lists it: alpha's
+    # kept .gitignore is removed cleanly, beta's stays, and alpha's
+    # written-once user files (README.md) are untouched.
+    (root / "packages" / "alpha" / "workshop.toml").write_text(
+        'extensions = ["conan"]\nname = "acme-alpha"\n'
+    )
+    lines = deliver(root)
+    assert (
+        "  removed packages/alpha/.gitignore: no listed extension renders it" in lines
+    )
+    assert not (root / "packages" / "alpha" / ".gitignore").exists()
+    assert ".gitignore" not in read_rendered(root / "packages" / "alpha")
+    assert (root / "packages" / "beta" / ".gitignore").is_file()
+    assert (root / "packages" / "alpha" / "README.md").is_file()
+    assert shipped_drift(root) == []
+
+
+def test_compose_project_and_package_fragment_respect_active_owners(
+    restored_steps: None,
+) -> None:
+    """Issue #1309: unlisted extension step fragments do not leak into renders."""
+    register_step(
+        StepRecord(
+            "kept-owner",
+            "lint",
+            _noop,
+            extension="livery.workshop",
+            fragments=(Fragment("pyproject.toml", "[tool.kept]\nx = 1\n"),),
+        )
+    )
+    register_step(
+        StepRecord(
+            "removed-owner",
+            "lint",
+            _noop,
+            extension="acme.removed",
+            fragments=(
+                Fragment("pyproject.toml", "[tool.removed]\ny = 2\n"),
+                Fragment(".style", "removed\n", extensions=("cpp",)),
+            ),
+        )
+    )
+    composed = compose_project(_data(), owners=("livery.workshop",))
+    assert "[tool.kept]" in composed["pyproject.toml"]
+    assert "[tool.removed]" not in composed["pyproject.toml"]
+    assert package_fragment(("cpp",), ".style", owners=("livery.workshop",)) is None
+    assert package_fragment(("cpp",), ".style", owners=("acme.removed",)) == (
+        "removed\n",
+        "lint.removed-owner",
+    )

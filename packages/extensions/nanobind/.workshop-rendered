@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/nanobind/__init__.py",
+    "src/livery/extensions/nanobind/py.typed",
+    "tests/test_nanobind_package.py"
+  ],
   "cliff.toml": "2d0416c1149814cfada89351648835bdad9f8818f348c690f687b7a71309e211"
 }
