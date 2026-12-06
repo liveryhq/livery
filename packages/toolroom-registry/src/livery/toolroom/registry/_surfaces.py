@@ -464,6 +464,9 @@ def _assemble(record: Record, readings: list[_Reading]) -> Record:
                 reading.delta.layout,
                 dict(reading.delta.host_layouts),
                 surface,
+                published_at=reading.delta.published_at,
+                yanked=reading.delta.yanked,
+                provenance=dict(reading.delta.provenance),
             )
         )
     return Record(
@@ -478,6 +481,9 @@ def _assemble(record: Record, readings: list[_Reading]) -> Record:
         host_layouts=record.host_layouts,
         deltas=tuple(deltas),
         prime=record.prime,
+        runtime=record.runtime,
+        verify=dict(record.verify),
+        allowed_origins=record.allowed_origins,
     )
 
 
