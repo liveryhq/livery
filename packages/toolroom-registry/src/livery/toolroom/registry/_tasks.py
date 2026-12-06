@@ -743,6 +743,10 @@ def audit(
     fix: Annotated[bool, doc("take a fresh snapshot instead of reporting")] = False,
     prefix: Annotated[str, doc("read binaries from this prefix's bin/")] = "",
     strict: Annotated[bool, doc("exit non-zero when a snapshot is behind")] = False,
+    supply_chain: Annotated[
+        bool,
+        doc("report each record's verification method and newest version"),
+    ] = False,
 ) -> dict[str, object]:
     """Report which tools have moved on since their record's newest reading.
 
@@ -752,9 +756,11 @@ def audit(
     exists, **not** that anything is wrong. Every stubbed verb ends in
     `**flags: Any`, so the bridge already speaks a flag the record has
     never heard of; only the *hint* is behind. `--fix` takes a fresh
-    reading, `--strict` gives automation something to trip on, and
+    reading, `--strict` gives automation something to trip on,
     `--prefix` asks the question against a provisioned latest set rather
-    than this machine.
+    than this machine, and `--supply-chain` reports each curated
+    record's verification method (`attestation`, `cosign`, `minisign`,
+    `checksum`, or `pin-on-first-sight`).
 
     A snapshot only ever moves **forward**, so two readings are worth less
     than the record already checked in and are named and left alone: a
@@ -768,8 +774,48 @@ def audit(
     negation and wrapper tables are read by the runtime, so a disagreement
     there means a task emits the wrong command today.
     """
+    if supply_chain:
+        return _audit_supply_chain(only)
     with _on_path(prefix):
         return _audit(only, fix, strict, _prefix_root(prefix))
+
+
+def _audit_supply_chain(only: str) -> dict[str, object]:
+    """Report each record's newest version, published-at, and verification method."""
+    from livery.toolroom.env import Record, records_in
+
+    rows: dict[str, dict[str, str]] = {}
+    for path in records_in(_records_dir()):
+        record = Record.load(path)
+        if only and record.name != only:
+            continue
+        newest = record.deltas[-1] if record.deltas else None
+        method = str(
+            (newest.provenance.get("method") if newest and newest.provenance else "")
+            or record.verify.get("method")
+            or "pin-on-first-sight"
+        )
+        rows[record.name] = {
+            "version": newest.version if newest is not None else "",
+            "published-at": newest.published_at if newest is not None else "",
+            "verify": method,
+            "origins": ", ".join(record.allowed_origins),
+        }
+    on = wants_color(sys.stdout)
+    width = max((len(name) for name in rows), default=4)
+    print(
+        styled(
+            f"{'tool'.ljust(width)}  {'version':<14} {'verify':<20} published-at",
+            "bold",
+            on=on,
+        )
+    )
+    for name, info in sorted(rows.items()):
+        print(
+            f"{name.ljust(width)}  {info['version']:<14}"
+            f" {info['verify']:<20} {info['published-at'] or '-'}"
+        )
+    return {"tools": rows, "count": len(rows)}
 
 
 def _audit(
@@ -1685,7 +1731,13 @@ def _finish(found: Refreshed, changelog: bool) -> Refreshed:
     if found.events:
         found = replace(found, additions_only=_additions_only(found.events))
         ingest, ingest_ok = _ingest_events(found.events)
-        found = replace(found, ingest=ingest, ingest_ok=ingest_ok)
+        found = replace(
+            found,
+            ingest=ingest,
+            ingest_ok=ingest_ok and not found.rejected,
+        )
+    elif found.rejected:
+        found = replace(found, ingest_ok=False)
     if changelog and found.events:
         entries = [
             _entry_for(key, record, versions)
@@ -1765,6 +1817,7 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
     read: dict[str, list[str]] = {}
     events: dict[str, list[str]] = {}
     artifacts: dict[str, list[str]] = {}
+    rejected: dict[str, list[str]] = {}
     for tool, versions in sorted(by_release.items()):
         driver = _drivers.find(tool)
         record = _surfaces.load(_record_path(tool))
@@ -1773,6 +1826,7 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
             continue
         # What the record already reached, before this fold. A release
         # above it is news; one below it is history being filled in.
+        before_record = record
         highest = (_surfaces.versions(record) or [""])[0]
         record, fresh, touched = _fold_into(
             record,
@@ -1781,19 +1835,28 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
             extractor=_surfaces.extractor_for(driver.extractor),
         )
         if fresh:
-            read[tool] = fresh
             if _artifacts.lists_assets(driver) and not driver.base:
                 # A verb-bound view (`ruff_format`) reads another driver's
                 # binary; that driver's record carries the artifacts.
-                record, lines = _record_artifacts(record, driver, fresh, meta[tool])
+                record, lines, refused = _record_artifacts(
+                    record, driver, fresh, meta[tool]
+                )
                 artifacts[tool] = lines
+                if refused:
+                    rejected[tool] = [f"{v}: {reason}" for v, reason in refused]
+                    refused_versions = {v for v, _ in refused}
+                    fresh = [v for v in fresh if v not in refused_versions]
+                    record = _drop_versions(record, refused_versions)
+                    touched = record != before_record
+            if fresh:
+                read[tool] = fresh
         if touched:
             # Saved for a widened coverage too, not only a new release: a
             # week where three platforms merely agreed about what they see
             # is exactly the week whose findings would otherwise be
             # recomputed from scratch every Monday.
             _surfaces.save(record, _record_path(tool))
-        if moved := _events_of(record, fresh, above=highest):
+        if fresh and (moved := _events_of(record, fresh, above=highest)):
             events[tool] = moved
     return Refreshed(
         read=read,
@@ -1802,7 +1865,19 @@ def _assemble_documents(documents: list[dict[str, Any]]) -> Refreshed:
         skipped=skipped,
         holes=holes,
         artifacts=artifacts,
+        rejected=rejected,
     )
+
+
+def _drop_versions(record: Record, versions: set[str]) -> Record:
+    """Return *record* with *versions* removed and remaining deltas resequenced."""
+    kept = [
+        replace(d, sequence=idx)
+        for idx, d in enumerate(
+            (d for d in record.deltas if d.version not in versions), start=1
+        )
+    ]
+    return replace(record, deltas=tuple(kept))
 
 
 def _record_artifacts(
@@ -1810,25 +1885,31 @@ def _record_artifacts(
     driver: _drivers.Driver,
     fresh: list[str],
     meta: dict[str, dict[str, Any]],
-) -> tuple[Record, list[str]]:
-    """Record every fresh version's artifacts; the record and the report lines.
+) -> tuple[Record, list[str], list[tuple[str, str]]]:
+    """Record every fresh version's artifacts; return record, lines, and refusals.
 
-    A version whose artifacts cannot be recorded is reported and left
-    without them: the reading stands, and the version's hosts arrive
-    with a later run or `toolroom.artifacts`, the way a hole is filled.
+    A version whose artifact fails its `verify` rule or `allowed-origins`
+    is refused and returned in the third element so the assembler omits
+    it from the saved record and built index. Other transient fetch
+    errors keep the surface reading so a later run can backfill hosts.
     """
     lines: list[str] = []
+    refused: list[tuple[str, str]] = []
     for version in fresh:
         tag = str(meta.get(version, {}).get("tag", ""))
         try:
             record, done = _artifacts.record_version(
                 record, driver, version, tag, store=_bench_store()
             )
+        except _artifacts.VerificationRejectedError as error:
+            lines.append(f"  REFUSED {error}")
+            refused.append((version, str(error)))
+            continue
         except _artifacts.ArtifactError as error:
             lines.append(f"  {error}")
             continue
         lines.extend(done.lines(driver.key))
-    return record, lines
+    return record, lines, refused
 
 
 def _fold_into(
@@ -1940,6 +2021,9 @@ class Refreshed:
     """Per tool read from a forge tier, the artifact step's lines: the
     hosts each fresh version gained, the assets they came from, and any
     version whose artifacts could not be recorded."""
+    rejected: dict[str, list[str]] = field(default_factory=dict)
+    """Per tool, releases refused by origin pinning or `verify` rules and
+    omitted from the saved record and built index."""
 
     @property
     def armed(self) -> bool:
@@ -2989,6 +3073,81 @@ def index_build(
         print(f"dropped: {', '.join(built.dropped)}")
     print(f"pointer: {target / _index.POINTER} ({len(built.tools)} tools)")
     return built
+
+
+@index_tasks.task(name="sign")
+def index_sign(
+    into: Annotated[str, doc("built index directory containing pointer.json")],
+    seed_env: Annotated[
+        str,
+        doc("environment variable holding the hex or base64 32-byte Ed25519 seed"),
+    ] = "TOOLROOM_SIGNING_SEED",
+    keys: Annotated[
+        str,
+        doc("optional path to signed keys.json delegation file beside pointer"),
+    ] = "",
+    root_key: Annotated[
+        str,
+        doc("optional ed25519:<base64> root public key to verify pointer against"),
+    ] = "",
+) -> str:
+    """Sign an already-built index's `pointer.json` in an isolated publish step.
+
+    Designed for the Tier 1 split (`build -> artifact -> isolated
+    publish`): the build job produces the unsigned index artifact without
+    holding signing credentials, and a separate protected publish job
+    signs `pointer.json` using the rotating online CI signing key from
+    *seed_env*.
+    """
+    import base64
+    import os
+
+    from livery.toolroom.env import (
+        KEYS_FILE,
+        SignatureError,
+        sign_document,
+        verify_pointer,
+    )
+
+    target = Path(into).expanduser().resolve()
+    pointer = _index.read_pointer(target)
+    if pointer is None:
+        fail(f"{target}: no {_index.POINTER} to sign")
+    raw_seed = os.environ.get(seed_env, "").strip()
+    if not raw_seed:
+        fail(f"signing seed environment variable {seed_env!r} is unset or empty")
+    try:
+        seed = (
+            bytes.fromhex(raw_seed)
+            if len(raw_seed) == 64
+            else base64.b64decode(raw_seed, validate=True)
+        )
+    except ValueError as error:
+        fail(f"{seed_env}: malformed Ed25519 seed ({error})")
+    keys_doc: dict[str, Any] | None = None
+    if keys:
+        keys_path = Path(keys).expanduser().resolve()
+        try:
+            keys_doc = json.loads(keys_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"{keys_path}: cannot read keys document ({error})")
+        (target / KEYS_FILE).write_text(
+            json.dumps(keys_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    elif (target / KEYS_FILE).is_file():
+        keys_doc = json.loads((target / KEYS_FILE).read_text(encoding="utf-8"))
+    try:
+        signed = sign_document(pointer, seed)
+        if root_key:
+            verify_pointer(signed, root_key, keys_doc=keys_doc)
+    except SignatureError as error:
+        fail(f"{target}: {error}")
+    (target / _index.POINTER).write_text(
+        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    keyid = str(signed["signatures"][-1]["keyid"])
+    print(f"signed {target / _index.POINTER} ({keyid})")
+    return keyid
 
 
 # The golden records and the stubs they render to, checked in beside the

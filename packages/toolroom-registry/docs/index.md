@@ -87,31 +87,43 @@ The bench depends on `livery-toolroom`, `livery-toolroom-env` and
 ## The index
 
 The index is one strongroom store, `objects/<algorithm>/<fanout>/<rest>`
-beside `refs/` and the manifest, which any static host serves, and
-`pointer.json` beside it. Per tool the build lands one tree:
+beside `refs/` and the manifest, which any static host serves, plus
+`pointer.json`, optional `keys.json`, and `THIRD-PARTY-LICENSES`. Per
+tool the build lands two separate content-addressed objects:
 
-```text
-tool                        the tool axis, the record's first line as canonical JSON
-versions                    every version tracked, oldest first
-<version>/observation       who read the version: its help, platforms, extractor and absences
-<version>/hosts/<host>      the deployment resolved for that host
-<version>/surface/<verb>    one blob per verb; the tool's own options under `_`
-```
+- **Core blob (`index/<tool>`):** one canonical JSON blob holding the
+  tool axis, every version's metadata (`date`, `published-at`,
+  `yanked`, `provenance`), and every host's resolved `Deployment`.
+  One HTTP GET per tool supplies `toolroom lock` and `toolroom create`.
+- **Surface tree (`surfaces/<tool>`, optional):** one strongroom tree
+  holding `<version>/observation` and `<version>/surface` blobs for
+  observed versions. Omitted for download-only records and fetched only
+  when generating typed Python stubs.
 
-A version read but never installed has no `hosts`; a version installed
-but never read has no `observation` and no `surface`. Adjacent versions
-share every unchanged verb and deployment by content address, so any
-version is addressable with no replay. The pointer names each tool's
-current tree and the digest of the record it was built from; everything
-under a tree is immutable, and only the pointer needs a short lifetime.
+Published versions are immutable: `fm toolroom.index.build` compares
+against an existing index (or `--previous`) and refuses any mutation of
+an already-published `(tool, version, host)` SHA-256 digest.
 
-The build replays to identical digests: two builds from genesis
-land equal objects and an equal pointer. A build into a directory that
-holds an earlier build reads its pointer and reuses every tool whose
-record did not move, and a build whose records directory is unmoved
-since the last, by the stat fingerprint the build keeps in `build.json`
-beside the pointer, reads no record at all and answers from the
-pointer, which is an optimisation and never authority;
-`--from-genesis` ignores the pointer and materialises every tool from
-the records alone. A tool the pointer named and no record has is
-dropped from the pointer and its ref.
+## Supply-chain verification and isolated signing
+
+Vendor provenance verification runs on the registry side at ingestion
+time against each record's `verify` trust anchor (`attestation`,
+`cosign`, `minisign`, `checksum`, or `pin-on-first-sight`) and
+`allowed-origins` URL prefix list. Releases failing origin pinning or
+verification are refused, named, and omitted from the saved record and
+built index. Upstream-maintained records polled by the registry are
+parsed under strict byte and line limits and always judged against the
+registry's pinned `allowed-origins` and `verify` rules.
+
+`fm toolroom.audit --supply-chain` and `toolroom audit` report each
+tool's verification method and upstream lag.
+
+Publishing separates build from signing (Tier 1 isolation):
+
+1. The build job runs `fm toolroom.index.build --into=<dir>` with no
+   signing credentials and uploads the built directory as a workflow
+   artifact.
+2. An isolated publish job on a protected branch downloads the artifact
+   and runs `fm toolroom.index.sign --into=<dir> --keys=keys.json`
+   using the rotating online Ed25519 pointer key delegated by the
+   offline root key.
