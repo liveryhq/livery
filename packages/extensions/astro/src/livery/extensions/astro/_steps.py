@@ -23,12 +23,12 @@ def sync(ctx: PhaseContext) -> None:
 
 def typecheck(ctx: PhaseContext) -> None:
     """Run ``astro check`` over the Astro package."""
-    _node.typecheck_package(ctx.member, ctx.arguments)
+    _node.typecheck_package(ctx.member, ctx.arguments, root=ctx.root)
 
 
 def build(ctx: PhaseContext) -> None:
     """Build the Astro static site and provide its output under ``astro-site``."""
-    site_dir = _node.build_package(ctx.member, ctx.arguments)
+    site_dir = _node.build_package(ctx.member, ctx.arguments, root=ctx.root)
     ctx.provide("astro-site", site_dir)
 
 
@@ -48,4 +48,4 @@ def clean(ctx: PhaseContext) -> None:
 def run(ctx: PhaseContext) -> None:
     """Start ``astro dev`` or ``astro preview`` and record its exit code."""
     name = cast("str", ctx.read("executable"))
-    ctx.exit(_node.run_executable(ctx.member, name, ctx.arguments))
+    ctx.exit(_node.run_executable(ctx.member, name, ctx.arguments, root=ctx.root))

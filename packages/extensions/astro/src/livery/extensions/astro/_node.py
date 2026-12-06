@@ -8,10 +8,11 @@ rather than assuming a ``bin/npm`` wrapper beside Node.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery.footman import fail
@@ -34,12 +35,35 @@ CACHE_DIR = ".astro"
 VALID_EXECUTABLES = ("dev", "preview")
 
 
-def resolve_node() -> Path:
-    """Return the path to the pinned ``node`` executable on ``PATH``.
+def _receipt_node(root: Path) -> Path | None:
+    """Return the ``node`` binary named by *root*'s toolroom receipt, if present."""
+    receipt = root / ".workshop" / "receipts" / "node.json"
+    if not receipt.is_file():
+        return None
+    data: Any = json.loads(receipt.read_text(encoding="utf-8"))
+    for entry in data.get("paths", ()):
+        directory = Path(str(entry))
+        for name in ("node", "node.exe"):
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate.resolve()
+    return None
+
+
+def resolve_node(root: Path | None = None) -> Path:
+    """Return the path to the pinned ``node`` executable.
+
+    When *root* is supplied, checks ``.workshop/receipts/node.json`` first
+    so the first ``fm sync`` in a fresh worktree finds the just-deployed
+    pinned Node even before ``PATH`` includes its tool directory.
 
     Raises:
-        Failed: when ``node`` is absent from ``PATH``, naming ``fm sync``.
+        Failed: when ``node`` is absent, naming ``fm sync``.
     """
+    if root is not None:
+        deployed = _receipt_node(root)
+        if deployed is not None:
+            return deployed
     found = shutil.which("node")
     if found is None:
         undeployed("node")
@@ -104,7 +128,7 @@ def sync_package(package: Package, root: Path) -> bool:
     ):
         return False
 
-    node = resolve_node()
+    node = resolve_node(root)
     try:
         npm = npm_cli(node)
     except StoreError as error:
@@ -120,9 +144,14 @@ def sync_package(package: Package, root: Path) -> bool:
     return True
 
 
-def typecheck_package(package: Package, arguments: tuple[str, ...]) -> None:
+def typecheck_package(
+    package: Package,
+    arguments: tuple[str, ...],
+    *,
+    root: Path | None = None,
+) -> None:
     """Run ``astro check`` over *package* using the workspace's pinned Node."""
-    node = resolve_node()
+    node = resolve_node(root)
     script = astro_script(package)
     footman.run(
         [str(node), str(script), "check", *arguments],
@@ -131,13 +160,18 @@ def typecheck_package(package: Package, arguments: tuple[str, ...]) -> None:
     )
 
 
-def build_package(package: Package, arguments: tuple[str, ...]) -> Path:
+def build_package(
+    package: Package,
+    arguments: tuple[str, ...],
+    *,
+    root: Path | None = None,
+) -> Path:
     """Run ``astro build`` for *package* and return its built ``dist/`` directory.
 
     Raises:
         Failed: when ``dist/`` does not exist after the build completes.
     """
-    node = resolve_node()
+    node = resolve_node(root)
     script = astro_script(package)
     footman.run(
         [str(node), str(script), "build", *arguments],
@@ -161,7 +195,13 @@ def clean_package(package: Package) -> None:
             shutil.rmtree(target)
 
 
-def run_executable(package: Package, name: str, arguments: tuple[str, ...]) -> int:
+def run_executable(
+    package: Package,
+    name: str,
+    arguments: tuple[str, ...],
+    *,
+    root: Path | None = None,
+) -> int:
     """Start ``astro dev`` or ``astro preview`` for *package* and return its exit code.
 
     Raises:
@@ -173,7 +213,7 @@ def run_executable(package: Package, name: str, arguments: tuple[str, ...]) -> i
             f"{package.path}: unknown Astro executable {name!r};"
             f" choose one of: {allowed}"
         )
-    node = resolve_node()
+    node = resolve_node(root)
     script = astro_script(package)
     result = footman.run(
         [str(node), str(script), name, *arguments],

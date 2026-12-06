@@ -43,10 +43,13 @@ scope = "package"
 extensions = ["astro"]
 
 # Build the static site on the tree side into a distinct named output
-# (`astro-site`) rather than colliding on a shared `dist` key.
+# (`astro-site`) rather than colliding on a shared `dist` key. Ordered
+# after `typecheck.astro` because both `astro check` and `astro build`
+# sync into the same package-local `.astro/` directory.
 [phases.build.astro]
 main = "livery.extensions.astro._steps:build"
 isolated = false
+after = ["typecheck.astro"]
 provides = { "astro-site" = "path" }
 
 # Validate internal links, assets, and fragment anchors in the built HTML.
