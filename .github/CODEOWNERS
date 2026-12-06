@@ -30,8 +30,8 @@
 /pyproject.toml @willemkokke
 /uv.lock @willemkokke
 /toolroom.lock @willemkokke
-/records/ @willemkokke
 /.repo.env @willemkokke
+/packages/toolroom-registry/records/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke
 /packages/git/ @willemkokke

@@ -349,7 +349,7 @@ def test_step_fingerprint_moves_when_source_or_tool_version_moves(
     (pkg / "workshop.toml").write_text('extensions = []\nname = "acme-one"\n')
     (root / "workshop.toml").write_text("[workspace]\n")
     (root / "toolroom.lock").write_text(
-        json.dumps({"schema": 1, "tools": {"ruff": {"version": "0.15.0"}}})
+        'schema = 1\nhosts = []\n\n[tools.ruff]\nversion = "0.15.0"\n'
     )
     _git(root, "init", "-q")
 
@@ -371,7 +371,7 @@ def test_step_fingerprint_moves_when_source_or_tool_version_moves(
 
     # Bumping the pinned tool version in toolroom.lock moves the fingerprint.
     (root / "toolroom.lock").write_text(
-        json.dumps({"schema": 1, "tools": {"ruff": {"version": "0.16.0"}}})
+        'schema = 1\nhosts = []\n\n[tools.ruff]\nversion = "0.16.0"\n'
     )
     fp3 = _proved.step_fingerprint(record, ctx, "packages/one")
     assert fp3 != fp2

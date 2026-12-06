@@ -264,7 +264,7 @@ TOOL_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
         "fm new.project writes the stock list, as ruled",
     ),
     ("_tools", "node"): (
-        8,
+        6,
         "the base tool supply handles node as the runtime for npm tools",
     ),
 }

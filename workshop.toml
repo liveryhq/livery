@@ -93,7 +93,7 @@ owner = "liveryhq"
 # The catalogue the lock and the stubs resolve against. This
 # repository is the authoring site, so it reads its own records under
 # the publisher package; a consumer defaults to the published index.
-# The lock covers every host `[workspace] hosts` supports, every host
+# The lock covers every host `[toolroom] hosts` supports, every host
 # key while it is absent.
 index = "packages/toolroom-registry/records"
 # The Windows ARM runner is one line in `[ci] runners`,

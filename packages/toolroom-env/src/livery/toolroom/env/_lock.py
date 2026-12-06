@@ -13,9 +13,9 @@ required on some of the locked hosts alone is locked on those, and
 the entry says which; one whose scope names no locked host is not
 locked at all.
 
-The lock is a file in the repository, `toolroom.lock`, so every checkout
-and every runner installs the same version; it moves only through a
-lock or an upgrade, never on its own.
+The lock is a TOML file in the repository, `toolroom.lock`, carrying
+every delegated tool's resolved dependency graph inline so one file is
+self-contained across checkouts and runners.
 
 Reach for [livery.toolroom.env.Requirement][],
 [livery.toolroom.env.resolve_lock][] and [livery.toolroom.env.Lock][].
@@ -24,12 +24,14 @@ Reach for [livery.toolroom.env.Requirement][],
 from __future__ import annotations
 
 import json
+import re
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from livery.strongroom import Digest
+from livery.strongroom import Digest, digest_of
 from livery.toolroom.env._catalogue import Catalogue, CatalogueError, Listed
 from livery.toolroom.env._record import DOWNLOAD_KINDS, HOSTS, version_key
 from livery.toolroom.env._requirement import Scope, Spec, SpecError
@@ -41,12 +43,19 @@ LOCK_FILE = "toolroom.lock"
 LOCK_SCHEMA = 1
 """The lock's shape. Bumped when a reader must know."""
 
-GRAPHS = ".workshop/graphs"
-"""The tracked directory holding one resolved graph per delegated tool."""
+GRAPH_FORMATS = ("pylock", "npm-lock")
+"""The embedded delegated graph formats a lock may carry."""
+
+_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+_ROOT_KEYS = frozenset({"schema", "hosts", "tools"})
+_TOOL_KEYS = frozenset(
+    {"version", "hosts", "graph", "on", "allow-host", "optional", "source"}
+)
+_GRAPH_KEYS = frozenset({"format", "digest", "by", "content"})
 
 
 class LockError(ValueError):
-    """A requirement the catalogue cannot satisfy; the message names why."""
+    """A requirement the catalogue cannot satisfy, or a malformed lockfile."""
 
 
 @dataclass(frozen=True)
@@ -131,49 +140,67 @@ class Requirement:
 
 @dataclass(frozen=True)
 class Graph:
-    """The resolved graph of a delegated tool's version, as the lock names it.
+    """The resolved graph of a delegated tool's version, embedded in the lock.
 
-    A delegated kind installs a graph, not a file: the package named
-    is one of many its installer resolves, and the transitive part
-    moves between resolves at one version. The graph pins all of it,
-    in the installer's own format, in a file beside the lock; the
-    lock carries its name and its digest, so the file that installs
-    is the file that was resolved.
+    A delegated kind installs a graph, not a single archive: the package
+    named is one of many its installer resolves, and the transitive part
+    moves between resolves at one version. The graph embeds the full
+    installer lockfile inline beside its SHA-256 digest so one lockfile
+    reproduces the exact transitive graph on every machine.
 
     Attributes:
-        file: The file's name under `GRAPHS`, beside the lock.
-        digest: The file's bytes, so a graph edited by hand is caught.
+        format: The embedded payload format: ``pylock`` (PEP 751) or
+            ``npm-lock`` (``package-lock.json``).
+        digest: SHA-256 digest of ``content`` encoded as UTF-8, catching
+            any hand-edit or corruption on load.
+        content: The raw graph document text.
         by: What resolved it, name and version, for the day an
             install refuses and someone must know what wrote it.
     """
 
-    file: str
+    format: str
     digest: Digest
+    content: str
     by: str = ""
 
-    def to_json(self) -> dict[str, Any]:
-        """The graph as a JSON object."""
-        return {"file": self.file, "digest": str(self.digest), "by": self.by}
-
     @classmethod
-    def from_json(cls, value: Any, *, where: str) -> Graph:
-        """The graph in *value*.
+    def from_table(cls, value: Any, *, where: str) -> Graph:
+        """Parse and verify a graph table from TOML *value*.
 
         Raises:
-            LockError: when it is not one, naming *where*.
+            LockError: when *value* is not a valid graph table or its
+                content digest does not match ``digest``, naming *where*.
         """
+        if not isinstance(value, dict):
+            raise LockError(f"{where}: the graph is not a table")
+        unknown = sorted(set(value) - _GRAPH_KEYS)
+        if unknown:
+            raise LockError(f"{where}: unknown graph key(s): {', '.join(unknown)}")
+        fmt = value.get("format")
+        if not isinstance(fmt, str) or fmt not in GRAPH_FORMATS:
+            raise LockError(
+                f"{where}: graph format {fmt!r} must be one of"
+                f" {', '.join(GRAPH_FORMATS)}"
+            )
+        raw_digest = value.get("digest")
+        content = value.get("content")
+        by = value.get("by", "")
         if (
-            not isinstance(value, dict)
-            or not isinstance(value.get("file"), str)
-            or not value["file"]
-            or not isinstance(value.get("digest"), str)
+            not isinstance(raw_digest, str)
+            or not isinstance(content, str)
+            or not isinstance(by, str)
         ):
             raise LockError(f"{where}: the graph is not one")
         try:
-            digest = Digest.parse(value["digest"])
+            digest = Digest.parse(raw_digest)
         except ValueError as error:
             raise LockError(f"{where}: {error}") from None
-        return cls(value["file"], digest, str(value.get("by", "")))
+        actual = digest_of(content.encode("utf-8"))
+        if actual != digest:
+            raise LockError(
+                f"{where}: graph content digest is {actual}, expected {digest}"
+            )
+        return cls(fmt, digest, content, by)
 
 
 @dataclass(frozen=True)
@@ -199,8 +226,8 @@ class Locked:
         optional: Whether every site that requires the tool marks it
             optional, so a host it is not locked on lacks it by design.
         source: Portable label of the catalogue that supplied the tool
-            (such as the published index URL or ``records`` for a
-            repository-local record); empty when unnamed.
+            (such as the published index URL or a local records path);
+            empty when unnamed.
     """
 
     version: str
@@ -214,24 +241,6 @@ class Locked:
     def applies(self, host: str) -> bool:
         """Whether the tool is locked for *host*."""
         return not self.on or host in self.on
-
-    def to_json(self) -> dict[str, Any]:
-        """The entry as a JSON object."""
-        out: dict[str, Any] = {
-            "version": self.version,
-            "hosts": {host: str(digest) for host, digest in sorted(self.hosts.items())},
-        }
-        if self.graph is not None:
-            out["graph"] = self.graph.to_json()
-        if self.on:
-            out["on"] = list(self.on)
-        if self.allow_host:
-            out["allow-host"] = True
-        if self.optional:
-            out["optional"] = True
-        if self.source:
-            out["source"] = self.source
-        return out
 
 
 @dataclass(frozen=True)
@@ -255,82 +264,130 @@ class Lock:
             name for name in sorted(self.tools) if self.tools[name].applies(host)
         )
 
-    def to_json(self) -> dict[str, Any]:
-        """The lock as a JSON object, tools in name order."""
-        return {
-            "schema": LOCK_SCHEMA,
-            "hosts": list(self.hosts),
-            "tools": {name: self.tools[name].to_json() for name in sorted(self.tools)},
-        }
+    def to_toml(self) -> str:
+        """Render the lock as canonical deterministic TOML with trailing newline."""
+        lines: list[str] = [f"schema = {LOCK_SCHEMA}"]
+        if self.hosts:
+            lines.append("hosts = [")
+            for host in self.hosts:
+                lines.append(f"  {_toml_string(host)},")
+            lines.append("]")
+        else:
+            lines.append("hosts = []")
+        if not self.tools:
+            lines.append("")
+            lines.append("[tools]")
+            return "\n".join(lines) + "\n"
+        for name in sorted(self.tools):
+            entry = self.tools[name]
+            key = _toml_key(name)
+            lines.append("")
+            lines.append(f"[tools.{key}]")
+            lines.append(f"version = {_toml_string(entry.version)}")
+            if entry.on:
+                scoped = ", ".join(_toml_string(h) for h in entry.on)
+                lines.append(f"on = [{scoped}]")
+            if entry.allow_host:
+                lines.append("allow-host = true")
+            if entry.optional:
+                lines.append("optional = true")
+            if entry.source:
+                lines.append(f"source = {_toml_string(entry.source)}")
+            if entry.hosts:
+                lines.append("")
+                lines.append(f"[tools.{key}.hosts]")
+                for host, digest in sorted(entry.hosts.items()):
+                    lines.append(f"{_toml_key(host)} = {_toml_string(str(digest))}")
+            if entry.graph is not None:
+                lines.append("")
+                lines.append(f"[tools.{key}.graph]")
+                lines.append(f"format = {_toml_string(entry.graph.format)}")
+                lines.append(f"digest = {_toml_string(str(entry.graph.digest))}")
+                if entry.graph.by:
+                    lines.append(f"by = {_toml_string(entry.graph.by)}")
+                lines.append(f"content = {_toml_multiline(entry.graph.content)}")
+        return "\n".join(lines) + "\n"
 
     def save(self, path: Path) -> None:
-        """Write the lock to *path*, indented, with a trailing newline."""
-        path.write_text(json.dumps(self.to_json(), indent=2) + "\n", encoding="utf-8")
+        """Write the lock to *path* as canonical UTF-8 LF TOML."""
+        path.write_bytes(self.to_toml().encode("utf-8"))
 
     @classmethod
-    def load(cls, path: Path) -> Lock:
-        """The lock at *path*.
+    def loads(cls, text: str, *, where: str = LOCK_FILE) -> Lock:
+        """Parse and validate a TOML lock document from *text*.
 
         Raises:
-            LockError: when the file is not a lock of this schema,
-                naming the file.
+            LockError: when *text* is not a valid lock of this schema,
+                naming *where*.
         """
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise LockError(f"{path}: not a lock ({error})") from None
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise LockError(f"{where}: not a lock ({error})") from None
         if not isinstance(data, dict) or data.get("schema") != LOCK_SCHEMA:
-            raise LockError(f"{path}: not a lock of schema {LOCK_SCHEMA}")
+            raise LockError(f"{where}: not a lock of schema {LOCK_SCHEMA}")
+        unknown_root = sorted(set(data) - _ROOT_KEYS)
+        if unknown_root:
+            raise LockError(f"{where}: unknown key(s): {', '.join(unknown_root)}")
         hosts = data.get("hosts")
-        tools = data.get("tools")
+        tools = data.get("tools", {})
         if (
             not isinstance(hosts, list)
             or not all(isinstance(h, str) and h in HOSTS for h in hosts)
             or not isinstance(tools, dict)
         ):
             raise LockError(
-                f"{path}: the lock names hosts outside the six, or no tools"
+                f"{where}: the lock names hosts outside the six, or no tools"
             )
         locked: dict[str, Locked] = {}
         for name, entry in tools.items():
-            if (
-                not isinstance(entry, dict)
-                or not isinstance(entry.get("version"), str)
-                or not isinstance(entry.get("hosts"), dict)
+            if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
+                raise LockError(f"{where}: the entry for {name} is not one")
+            unknown_entry = sorted(set(entry) - _TOOL_KEYS)
+            if unknown_entry:
+                raise LockError(
+                    f"{where}: {name}: unknown key(s): {', '.join(unknown_entry)}"
+                )
+            raw_hosts = entry.get("hosts", {})
+            if not isinstance(raw_hosts, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in raw_hosts.items()
             ):
-                raise LockError(f"{path}: the entry for {name} is not one")
+                raise LockError(f"{where}: the entry for {name} is not one")
             try:
                 digests = {
-                    str(host): Digest.parse(str(digest))
-                    for host, digest in entry["hosts"].items()
+                    host: Digest.parse(digest) for host, digest in raw_hosts.items()
                 }
             except ValueError as error:
-                raise LockError(f"{path}: {name}: {error}") from None
-            raw = entry.get("graph")
+                raise LockError(f"{where}: {name}: {error}") from None
+            raw_graph = entry.get("graph")
             graph = (
-                None if raw is None else Graph.from_json(raw, where=f"{path}: {name}")
+                None
+                if raw_graph is None
+                else Graph.from_table(raw_graph, where=f"{where}: {name}")
             )
             scope = entry.get("on", [])
             if not isinstance(scope, list) or not all(
                 isinstance(h, str) and h in hosts for h in scope
             ):
                 raise LockError(
-                    f"{path}: {name}: `on` names a host outside the lock's"
+                    f"{where}: {name}: `on` names a host outside the lock's"
                     f" ({', '.join(hosts)})"
                 )
             allowed = entry.get("allow-host", False)
             if not isinstance(allowed, bool):
                 raise LockError(
-                    f"{path}: {name}: `allow-host` is {allowed!r}, not true or false"
+                    f"{where}: {name}: `allow-host` is {allowed!r}, not true or false"
                 )
             optional = entry.get("optional", False)
             if not isinstance(optional, bool):
                 raise LockError(
-                    f"{path}: {name}: `optional` is {optional!r}, not true or false"
+                    f"{where}: {name}: `optional` is {optional!r}, not true or false"
                 )
             source = entry.get("source", "")
             if not isinstance(source, str):
-                raise LockError(f"{path}: {name}: `source` is {source!r}, not a string")
+                raise LockError(
+                    f"{where}: {name}: `source` is {source!r}, not a string"
+                )
             locked[str(name)] = Locked(
                 entry["version"],
                 digests,
@@ -341,6 +398,46 @@ class Lock:
                 source,
             )
         return cls(tuple(hosts), locked)
+
+    @classmethod
+    def load(cls, path: Path) -> Lock:
+        """The lock at *path*.
+
+        Raises:
+            LockError: when the file cannot be read or is not a lock of
+                this schema, naming the file.
+        """
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise LockError(f"{path}: not a lock ({error})") from None
+        return cls.loads(text, where=str(path))
+
+
+def _toml_key(key: str) -> str:
+    """Format *key* as a bare TOML key when valid, else a quoted basic string."""
+    return key if _BARE_KEY.match(key) else _toml_string(key)
+
+
+def _toml_string(value: str) -> str:
+    """Format *value* as a TOML basic string."""
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _can_literal_multiline(value: str) -> bool:
+    r"""Whether *value* round-trips losslessly inside a TOML `'''\n...'''` string."""
+    if not value or "'''" in value or value.endswith("'") or "\r" in value:
+        return False
+    return all(
+        ch in ("\n", "\t") or (ord(ch) >= 0x20 and ord(ch) != 0x7F) for ch in value
+    )
+
+
+def _toml_multiline(value: str) -> str:
+    """Format *value* as a multiline literal TOML string when lossless, else basic."""
+    if _can_literal_multiline(value):
+        return f"'''\n{value}'''"
+    return _toml_string(value)
 
 
 def resolve_lock(

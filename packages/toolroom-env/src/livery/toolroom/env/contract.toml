@@ -5,11 +5,15 @@
 
 [contract.root.toolroom]
 types = ["table"]
-doc = "the tools the workspace pins: the catalogue, the requirements, the host allowances, the modes and the mirrors"
+doc = "the tools the project pins: the catalogue, local records and overrides, the supported hosts, the requirements, the host allowances, the modes and the mirrors"
 
 [contract.root.toolroom.host-allowed]
 types = ["strs"]
 doc = "the tools whose copy already installed on a machine is used instead of the store's; none when absent"
+
+[contract.root.toolroom.hosts]
+types = ["strs"]
+doc = "the hosts the project supports and locks tools for: platforms or host keys, ! before one removing it; every host when absent"
 
 [contract.root.toolroom.index]
 types = ["str"]
@@ -23,6 +27,14 @@ doc = "how named tools reach PATH, over their records' and kinds' modes"
 types = ["str"]
 doc = "how the tool reaches PATH: link for its entry points in the checkout's bin, path for its own directories, none for neither; its record's or kind's mode when absent"
 values = ["link", "path", "none"]
+
+[contract.root.toolroom.overrides]
+types = ["strs"]
+doc = "the tool names that [toolroom] records is allowed to override from [toolroom] index; none when absent"
+
+[contract.root.toolroom.records]
+types = ["str"]
+doc = "a directory of repository-local records relative to the root, layered over the primary catalogue; none when absent"
 
 [contract.root.toolroom.requires]
 types = ["strs"]

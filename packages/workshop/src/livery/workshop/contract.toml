@@ -321,10 +321,6 @@ doc = "the extension's name"
 types = ["strs"]
 doc = "the extensions this one contributes nothing to, each one of the installed set it declares a contribution for; it contributes to every other one, one listed later included, and to all of them when absent"
 
-[contract.root.workspace.hosts]
-types = ["strs"]
-doc = "the hosts the workspace supports and locks tools for: platforms or host keys, ! before one removing it; every host when absent"
-
 [contract.root.workspace.uv-cache-limit]
 types = ["str"]
 doc = "the size uv's cache may reach on a machine before `fm doctor` reports it and `--fix` prunes it: a number with K, M, G or T; 10G when unset"

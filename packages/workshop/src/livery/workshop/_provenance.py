@@ -525,16 +525,11 @@ def _rule_toolchain(
             "uv's lockfile",
             "`uv lock` (or the update wave); never by hand",
         )
-    if posix == "toolroom.lock" or posix.startswith(".workshop/graphs/"):
+    if posix == "toolroom.lock":
         prog = footman.prog()
-        what = (
-            "toolroom's lockfile"
-            if posix == "toolroom.lock"
-            else "resolved tool dependency graph"
-        )
         return Provenance(
             "toolchain",
-            what,
+            "toolroom's lockfile",
             f"`{prog} toolroom.lock` (or `toolroom.refresh`); never by hand",
         )
     return None

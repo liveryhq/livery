@@ -45,7 +45,7 @@ def tool_lock(root: Path, name: str, version: str) -> None:
     """A tool lock holding *name* at *version* for this host."""
     host = host_key(platform.system(), platform.machine())
     lock = Lock(hosts=(host,), tools={name: Locked(version=version)})
-    (root / LOCK_FILE).write_text(json.dumps(lock.to_json()))
+    lock.save(root / LOCK_FILE)
 
 
 def tool_receipt(root: Path, name: str, version: str, *, tool_dir: str = "") -> None:

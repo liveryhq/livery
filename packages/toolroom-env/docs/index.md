@@ -130,18 +130,22 @@ repository root, one version per tool with the deployment digest per
 host it is locked on; an entry locked on fewer hosts than the lock's
 names them in `on`, a scope no locked host matches locks nothing, and
 an entry stands while it still satisfies and resolves, moving only
-when asked. The graphs of the delegated tools, one resolved graph per
-tool, sit beside it in `.workshop/graphs/`.
+when asked. `toolroom.lock` is TOML and embeds the resolved dependency
+graphs of delegated tools (`pylock` for PyPI tools, `npm-lock` for npm
+tools) inline beside their SHA-256 digests so one file reproduces every
+tool without sibling graph files.
 
 ## The `[toolroom]` table
 
 A directory's tool configuration is one table, `[toolroom]`: the
-catalogue (`index`), the requirements (`requires`), the mirrors
-(`sources`), the modes and the host allowances. A workspace the
-workshop manages keeps it in `workshop.toml`; a directory without one
-keeps it in `toolroom.toml`, under the same name, and
-[livery.toolroom.env.read_table][] reads it from whichever the
-directory has, `workshop.toml` first:
+catalogue (`index`), optional local records (`records` and `overrides`),
+the supported hosts (`hosts`), the requirements (`requires`), the
+mirrors (`sources`), the modes (`modes`), and the host allowances
+(`host-allowed`). A workspace the workshop manages keeps it in
+`workshop.toml`; a directory without one keeps it in `toolroom.toml`,
+under the same name. [livery.toolroom.env.read_table][] validates every
+key and value against `contract.toml` and refuses when both files exist
+in one directory:
 
 ```toml
 [toolroom]
