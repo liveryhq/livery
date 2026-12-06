@@ -41,9 +41,10 @@ def _zip_executable(name: str, version: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         if sys.platform == "win32":
-            zf.writestr(f"bin/{name}.cmd", f"@echo {name} {version}\r\n".encode())
+            info = zipfile.ZipInfo(f"bin/{name}.cmd", date_time=(2026, 1, 1, 0, 0, 0))
+            zf.writestr(info, f"@echo {name} {version}\r\n".encode())
         else:
-            info = zipfile.ZipInfo(f"bin/{name}")
+            info = zipfile.ZipInfo(f"bin/{name}", date_time=(2026, 1, 1, 0, 0, 0))
             info.external_attr = (stat.S_IFREG | 0o755) << 16
             zf.writestr(info, f"#!/bin/sh\necho '{name} {version}'\n".encode())
     return buf.getvalue()
