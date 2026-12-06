@@ -19,7 +19,7 @@ import pytest
 from livery.toolroom.env import LOCK_FILE
 from livery.workshop import _reconcile, _sync
 from livery.workshop._fragment_engine import LOCAL_RECEIPT, apply_untracked
-from livery.workshop._tools import TYPINGS, receipts_dir
+from livery.workshop._tools import receipts_dir
 from workshop_receipts import LOCK, delivered, synced, tool_lock, tool_receipt, venv
 
 
@@ -334,9 +334,6 @@ def test_current_names_the_first_receipt_that_is_off(tmp_path: Path) -> None:
     tool_receipt(tmp_path, "ruff", "2.0", tool_dir=str(gone))
     assert _reconcile.current(tmp_path) == "the store no longer holds ruff"
     gone.mkdir(parents=True)
-    shutil.rmtree(tmp_path / TYPINGS)
-    assert _reconcile.current(tmp_path) == f"no stubs in {TYPINGS}/"
-    (tmp_path / TYPINGS).mkdir()
     (tmp_path / LOCAL_RECEIPT).unlink()
     never = "this checkout's own files were never delivered"
     assert _reconcile.current(tmp_path) == never
@@ -369,7 +366,6 @@ def test_an_unreadable_tool_lock_or_receipt_is_the_syncs_to_name(
 def test_a_workspace_without_a_tool_lock_needs_no_tool_receipt(tmp_path: Path) -> None:
     synced(tmp_path, "something-1.0.0")
     (tmp_path / LOCK_FILE).unlink()
-    shutil.rmtree(tmp_path / TYPINGS)
     assert _reconcile.current(tmp_path) == ""
 
 

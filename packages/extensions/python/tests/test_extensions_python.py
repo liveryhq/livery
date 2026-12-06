@@ -100,10 +100,15 @@ def test_its_own_distribution_ships_python_and_the_workshop_wheel_none() -> None
     assert shipped is not None and shipped.name == "livery-extensions-python"
     # At runtime it requires the base, footman, the forge's index probe
     # and the toolroom's tools, and nothing else, each at a floor.
-    required = importlib.metadata.requires("livery-extensions-python") or []
+    required = [
+        line
+        for line in (importlib.metadata.requires("livery-extensions-python") or [])
+        if "; extra ==" not in line
+    ]
     assert sorted(_floor_cut(line) for line in required) == [
         "livery-footman>=<floor>",
         "livery-forge>=<floor>",
+        "livery-toolroom-env>=<floor>",
         "livery-toolroom>=<floor>",
         "livery-workshop>=<floor>",
     ]

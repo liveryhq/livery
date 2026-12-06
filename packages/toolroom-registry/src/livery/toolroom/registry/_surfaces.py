@@ -22,7 +22,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from livery.toolroom.env import Observation, Option, Record, ToolSpec
+    from livery.toolroom.env import Observation, Record
+    from livery.toolroom.tools.stub import Option, ToolSpec
 
 import itertools
 import json
@@ -31,8 +32,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from livery.toolroom.env import RecordDelta, Surface, spec_from
+from livery.toolroom.env import RecordDelta, Surface
 from livery.toolroom.tools import version_tuple
+from livery.toolroom.tools.stub import spec_from
 
 EXTRACTOR = 3
 """The global extractor generation that produced an observation.
@@ -954,7 +956,7 @@ def union(
 
 def union_of(chain: Chain, *, name: str, in_process: bool = False) -> ToolSpec:
     """The union over *chain*; see `union`."""
-    from livery.toolroom.env import Option, ToolSpec, Verb
+    from livery.toolroom.tools.stub import Option, ToolSpec, Verb
 
     versions_ = chain.versions  # newest first
     floor_ = versions_[-1]

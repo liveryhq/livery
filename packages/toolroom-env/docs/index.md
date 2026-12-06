@@ -23,8 +23,8 @@ store = Store(
 )
 records = [Record.load(path) for path in records_in(Path("records"))]
 ensured = [store.ensure(record, record.versions[-1]) for record in records]
-store.link(ensured, Path(".workshop/bin"))
-delta = store.delta(ensured, Path(".workshop/bin"))
+store.link(ensured, Path(".toolenv/bin"))
+delta = store.delta(ensured, Path(".toolenv/bin"))
 ```
 
 ## The record
@@ -93,8 +93,7 @@ that has a surface, in sequence.
 A consumer resolves against the catalogue, never against a record. The
 catalogue lists every tool with its versions in order, per version the
 hosts it has an artifact for with the digest of each host's deployment,
-and per version read its surface, from which the store renders that
-version's stub. It is read on demand, the pointer first, a tool's tree when the tool is asked for
+and per version read its surface observation. It is read on demand, the pointer first, a tool's tree when the tool is asked for
 and a version's hosts when a lock needs them, from the published
 index, by URL or from a directory holding one,
 through the machine's store, which keeps what it fetched so a second

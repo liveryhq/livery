@@ -1256,7 +1256,7 @@ downloaded kinds from the catalogue's deployment for this host through
 `[toolroom] sources` (folders or URLs in the store's layout, consulted
 before the origin) and the delegated kinds through their installer, in
 one of three modes per tool: `link` puts its entry points in the
-checkout's `.workshop/bin`, `path` its own directories on PATH, `none`
+checkout's `.toolenv/bin`, `path` its own directories on PATH, `none`
 neither, for a tool reached only through a typed handle or its env.
 A download with paths takes `path`, one with none and a system tool
 take `none`, unless the record or the root contract's `[toolroom] modes`
@@ -1275,7 +1275,7 @@ the release notes with take no allowance, and the lock refuses one
 by name: a linter that varies by machine makes the gate disagree with
 CI, and a release's entries must not depend on the machine. The lock's entry carries
 `allow-host`, so every checkout agrees on which tools may vary. Each
-tool leaves a receipt under `.workshop/receipts/`, this checkout's
+tool leaves a receipt under `.toolenv/receipts/`, this checkout's
 statement of what it installed: the exact version, the host, the
 deployment's digest and what reached PATH, and for a host-served
 tool `source: host` with the version its copy printed, as the release
@@ -1310,9 +1310,10 @@ index to import, under the namespace package and never inside the tools
 package's own directory; a tool the
 workspace does not deploy gets no stub. `fm sync`, the lock verbs
 and the entry script write them as well, so a checkout and a CI runner
-type against the same stubs. The store renders each stub from the
-locked version's own surface, from the records or the index, so no
-source holds a stub; a receipt under `.workshop/state/` names the lock and
+type against the same stubs. The python extension renders each stub from the
+locked version's own surface via `livery.toolroom.tools.stub`, from the records
+or the index, so no source holds a stub; a receipt under `.workshop/state/` names
+the lock and
 the source the last write rendered from, and while both stand nothing
 is read or written. `fm env.check` counts them and names their
 absence.

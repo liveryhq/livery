@@ -1012,12 +1012,9 @@ def env_check() -> int:
     their absence is a problem too.
     """
     from livery.workshop._tools import (
-        TYPINGS,
-        current_lock,
-        has_index,
+        check_tool_artifacts,
         receipt_gap,
         store_cannot_supply,
-        stubs_present,
         tool_receipts,
     )
     from livery.workshop._tools import drift as receipt_drift
@@ -1056,15 +1053,10 @@ def env_check() -> int:
             " toolchain: xcode-select --install on macOS,"
             " build-essential on Debian)"
         )
-    if has_index(root) and current_lock(root) is not None:
-        held = stubs_present(root)
-        if held:
-            print(f"  stubs: {held} in {TYPINGS}/")
-        else:
-            problems.append(
-                f"stubs: MISSING; run `{footman.prog()} toolroom.restub` to write"
-                f" them into {TYPINGS}/"
-            )
+    ok_artifacts, missing_artifacts = check_tool_artifacts(root)
+    for line in ok_artifacts:
+        print(line)
+    problems.extend(missing_artifacts)
     if not problems:
         print("  environment ok: every required tool resolves")
         return 0

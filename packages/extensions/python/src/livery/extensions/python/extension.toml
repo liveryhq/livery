@@ -25,6 +25,9 @@ references = "livery.extensions.python._answers:references"
 distributions = "livery.extensions.python._answers:distributions"
 registry = "livery.extensions.python._answers:registry"
 executables = "livery.extensions.python._answers:executables"
+"toolroom.post-sync" = "livery.extensions.python._stubs:post_sync_hooks"
+"toolroom.check" = "livery.extensions.python._stubs:check_hooks"
+"toolroom.current" = "livery.extensions.python._stubs:current_hooks"
 
 # Who prints a machine's coverage preview after its suites ran, a query
 # a listed extension answers with the function that prints it, given

@@ -16,16 +16,9 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.env import (
-    Option,
-    RecordDelta,
-    RecordError,
-    Surface,
-    ToolSpec,
-    Verb,
-    spec_from,
-)
+from livery.toolroom.env import RecordDelta, RecordError, Surface
 from livery.toolroom.registry import _surfaces
+from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
 from toolroom_registry_readings import (
     chain_of,
     described,

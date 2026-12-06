@@ -21,11 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from livery.strongroom import (
+    LockTimeout,
     ManifestError,
     Namespace,
     Progress,
     Source,
     Store,
+    StoreError,
     digest_of,
     silent,
 )
@@ -108,6 +110,28 @@ class Home:
     def graphs(self) -> Path:
         """Content-addressed materialised delegated dependency graphs."""
         return self.root / "graphs"
+
+    @property
+    def envs(self) -> Path:
+        """Named toolenvs under this machine's home, `envs/<name>`."""
+        return self.root / "envs"
+
+    def env_dir(self, name: str) -> Path:
+        """The directory of the named toolenv *name*."""
+        return self.envs / name
+
+    def sweep(self) -> tuple[int, str]:
+        """Sweep unreached objects from the home's strongroom store.
+
+        Returns:
+            ``(removed_count, error_message)``; *error_message* is empty on
+            success.
+        """
+        try:
+            report = self.open_store().sweep()
+        except (LockTimeout, StoreError, OSError) as error:
+            return 0, str(error)
+        return len(report.removed), ""
 
     def materialize_graph(self, graph: Graph) -> Path:
         """Write *graph*'s verified bytes under `self.graphs` and return its path.

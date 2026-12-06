@@ -8,16 +8,15 @@ rather than assuming a ``bin/npm`` wrapper beside Node.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import livery.footman as footman
 from livery.footman import fail
 from livery.toolroom.env import StoreError, npm_cli
-from livery.workshop import undeployed
+from livery.workshop import tool_receipts, undeployed
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -37,12 +36,14 @@ VALID_EXECUTABLES = ("dev", "preview")
 
 def _receipt_node(root: Path) -> Path | None:
     """Return the ``node`` binary named by *root*'s toolroom receipt, if present."""
-    receipt = root / ".workshop" / "receipts" / "node.json"
-    if not receipt.is_file():
+    try:
+        receipt = tool_receipts(root).get("node")
+    except ValueError:
         return None
-    data: Any = json.loads(receipt.read_text(encoding="utf-8"))
-    for entry in data.get("paths", ()):
-        directory = Path(str(entry))
+    if receipt is None:
+        return None
+    for entry in receipt.paths:
+        directory = Path(entry)
         for name in ("node", "node.exe"):
             candidate = directory / name
             if candidate.is_file():
@@ -53,7 +54,7 @@ def _receipt_node(root: Path) -> Path | None:
 def resolve_node(root: Path | None = None) -> Path:
     """Return the path to the pinned ``node`` executable.
 
-    When *root* is supplied, checks ``.workshop/receipts/node.json`` first
+    When *root* is supplied, checks ``.toolenv/receipts/node.json`` first
     so the first ``fm sync`` in a fresh worktree finds the just-deployed
     pinned Node even before ``PATH`` includes its tool directory.
 

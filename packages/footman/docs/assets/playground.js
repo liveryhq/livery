@@ -274,9 +274,10 @@ def _fm_install_stubs(index_url, target=None):
     # target, so it never touches its own package. Without the store
     # installed nothing is rendered and every handle types as Tool.
     import hashlib
+    from types import SimpleNamespace
 
     try:
-        from livery.toolroom.env import Observation, render_observation
+        from livery.toolroom.tools.stub import render_observation
     except ImportError:
         return 0
 
@@ -314,14 +315,14 @@ def _fm_install_stubs(index_url, target=None):
                 continue
             about = json.loads(read(parts["observation"]))
             verbs = json.loads(read(parts["surface"]))
-            seen = Observation(
-                version,
-                str(about.get("date", "")),
-                tuple(about.get("platforms", ())),
-                int(about.get("extractor", 0) or 0),
-                str(about.get("help", "")),
-                verbs,
-                {},
+            seen = SimpleNamespace(
+                version=version,
+                date=str(about.get("date", "")),
+                platforms=tuple(about.get("platforms", ())),
+                extractor=int(about.get("extractor", 0) or 0),
+                help=str(about.get("help", "")),
+                verbs=verbs,
+                absent={},
             )
             (stubs_dir / (name + ".pyi")).write_text(
                 render_observation(name, seen), encoding="utf-8"

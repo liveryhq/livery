@@ -13,8 +13,9 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.env import Option, Record, ToolSpec, Verb, spec_from
+from livery.toolroom.env import Record
 from livery.toolroom.registry import _surfaces, _tasks
+from livery.toolroom.tools.stub import Option, ToolSpec, Verb, spec_from
 
 RECORDS = pathlib.Path(__file__).resolve().parents[1] / "records"
 """The repository's records, found from this file: the suite's own position."""

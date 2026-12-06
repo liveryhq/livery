@@ -689,11 +689,11 @@ def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
     _pointer(index, {"ruff": {"tree": str(top.digest), "record": "x"}})
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     with pytest.raises(CatalogueError, match=r"ruff 1.0.0: the surface cannot be read"):
-        catalogue.stub("ruff", "1.0.0")
+        catalogue.observation("ruff", "1.0.0")
     with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the surface is not one"):
-        catalogue.stub("ruff", "1.1.0")
+        catalogue.observation("ruff", "1.1.0")
     with pytest.raises(CatalogueError, match=r"ruff 1.2.0: the tree has no entry"):
-        catalogue.stub("ruff", "1.2.0")
+        catalogue.observation("ruff", "1.2.0")
 
 
 def test_an_index_whose_trees_are_off_their_shape_refuses_naming_the_tool(tmp_path):
@@ -836,10 +836,10 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
     assert isinstance(_catalogue._source_of("https://x.test/index"), HttpSource)
 
 
-def test_a_stub_is_rendered_from_the_index_and_refused_for_a_version_never_read(
+def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_read(
     tmp_path,
 ):
-    from livery.toolroom.env import Home, class_name
+    from livery.toolroom.env import Home
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
@@ -885,19 +885,21 @@ def test_a_stub_is_rendered_from_the_index_and_refused_for_a_version_never_read(
     )
     _pointer(index, {"ruff": {"tree": str(top.digest), "record": "x"}})
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
-    text = catalogue.stub("ruff", "1.0.0")
-    assert "# Read from ruff 1.0.0 on Linux and macOS." in text
-    assert "class Ruff(ToolBase[_R]):" in text and "fix: Flag = ...," in text
+    observed = catalogue.observation("ruff", "1.0.0")
+    assert observed.version == "1.0.0"
+    assert observed.platforms == ("Linux", "macOS")
+    assert observed.help == "Ruff."
+    assert "fix" in observed.verbs[""]["options"]
     with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the version was never read"):
-        catalogue.stub("ruff", "1.1.0")
+        catalogue.observation("ruff", "1.1.0")
     with pytest.raises(
         CatalogueError, match=r"ruff 9.9.9: never read; the versions read"
     ):
-        catalogue.stub("ruff", "9.9.9")
+        catalogue.observation("ruff", "9.9.9")
     with pytest.raises(CatalogueError, match=r"no record of black"):
-        catalogue.stub("black", "1.0.0")
+        catalogue.observation("black", "1.0.0")
 
-    # The records render the same text for the same reading.
+    # The records return the same observation for the same reading.
     records = tmp_path / "records"
     record = Record(
         "ruff",
@@ -912,14 +914,11 @@ def test_a_stub_is_rendered_from_the_index_and_refused_for_a_version_never_read(
         ),
     )
     record.save(records)
-    assert Catalogue.of_records(records).stub("ruff", "1.0.0") == text
+    assert Catalogue.of_records(records).observation("ruff", "1.0.0") == observed
     with pytest.raises(
         CatalogueError, match=r"ruff 2.0.0: never read; the versions read"
     ):
-        Catalogue.of_records(records).stub("ruff", "2.0.0")
-
-    assert class_name("ruff_format") == "RuffFormat"
-    assert class_name("markdownlint-cli2") == "MarkdownlintCli2"
+        Catalogue.of_records(records).observation("ruff", "2.0.0")
 
 
 def test_the_index_is_read_on_demand_a_tool_and_a_version_at_a_time(tmp_path):
@@ -1276,7 +1275,7 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
     assert cat3.deployment("ruff", "1.0.0", "linux-x64").sha256 == "b" * 64
 
-    # 4. Version tree evicted before stub() -> observation() refreshes on tree miss.
+    # 4. Version tree evicted before observation() -> refreshes on tree miss.
     old_top4, old_ver4, _old_dep4, _old_surf4 = _build_tree(
         about_old, dep_old, surf_old
     )
@@ -1285,9 +1284,9 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     cat4.listed("ruff")
     _evict(old_ver4.digest)
     _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert "ruff" in cat4.stub("ruff", "1.0.0")
+    assert cat4.observation("ruff", "1.0.0").version == "1.0.0"
 
-    # 5. Surface blob evicted before stub() -> observation() refreshes on blob miss.
+    # 5. Surface blob evicted before observation() -> refreshes on blob miss.
     old_top5, _old_ver5, _old_dep5, old_surf5 = _build_tree(
         about_old, dep_old, surf_old
     )
@@ -1296,7 +1295,7 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     cat5.listed("ruff")
     _evict(old_surf5.digest)
     _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert "ruff" in cat5.stub("ruff", "1.0.0")
+    assert cat5.observation("ruff", "1.0.0").version == "1.0.0"
 
     # 6. Refusal paths: pointer unchanged or unreadable names stale-index cause.
     missing_digest = Digest("sha256", "0" * 64)
@@ -1325,12 +1324,12 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
         cat7.deployment("ruff", "1.0.0", "linux-x64")
 
-    # Missing version tree before stub() with unchanged pointer refuses cleanly.
+    # Missing version tree before observation() with unchanged pointer refuses cleanly.
     _evict(old_ver7.digest)
     cat8 = Catalogue.of_index(str(index), home=Home(tmp_path / "h8"))
     cat8.listed("ruff")
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat8.stub("ruff", "1.0.0")
+        cat8.observation("ruff", "1.0.0")
 
     # Missing surface blob with unreadable pointer on refresh refuses cleanly.
     old_top9, _old_ver9, _old_dep9, old_surf9 = _build_tree(
@@ -1342,7 +1341,7 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
     cat9.listed("ruff")
     (index / "pointer.json").write_text("{broken", encoding="utf-8")
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat9.stub("ruff", "1.0.0")
+        cat9.observation("ruff", "1.0.0")
 
 
 def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
@@ -1474,8 +1473,8 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         skips=skips,
     )
     cat = Catalogue(lazy, {}, local_store)
-    stub = cat.stub("ruff", "1.0.0")
-    assert "class Ruff" in stub
+    observed = cat.observation("ruff", "1.0.0")
+    assert observed.version == "1.0.0"
     assert attempts == 1 and pauses == [_fetch.BACKOFF]
 
     # When the object never propagates, retries stop cleanly after TRIES - 1 pauses.
@@ -1563,8 +1562,8 @@ def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_c
     assert layered.listed("ruff").name == "ruff"
     assert layered.listed("acme").name == "acme"
     assert layered.deployment("acme", "2.0.0", "linux-x64").url.endswith("acme.tgz")
-    assert "class Ruff" in layered.stub("ruff", "1.0.0")
-    assert "class Acme" in layered.stub("acme", "2.0.0")
+    assert layered.observation("ruff", "1.0.0").version == "1.0.0"
+    assert layered.observation("acme", "2.0.0").version == "2.0.0"
     assert layered.source_of("ruff") == "https://index.test/tools"
     assert layered.source_of("acme") == "records"
     assert layered.source_of("missing") == ""

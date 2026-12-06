@@ -627,7 +627,7 @@ def test_explain_tells_a_fragment_from_this_checkout_s_own_state(
     assert fragment is not None and fragment.channel == "extension fragment"
     state = _materialised(tmp_path, Path(".workshop/state/stubs.json"))
     assert state is not None and state.channel == "checkout state"
-    receipts = _materialised(tmp_path, Path(".workshop/receipts/conan.json"))
+    receipts = _materialised(tmp_path, Path(".toolenv/receipts/conan.json"))
     assert receipts is not None and receipts.channel == "checkout state"
 
 

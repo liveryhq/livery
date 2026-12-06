@@ -1,0 +1,526 @@
+"""Python stub generation under `typings/`: refusals, writing, hooks, isolation."""
+
+from __future__ import annotations
+
+import json
+import platform
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from livery.extensions.python import _stubs
+from livery.footman import Failed
+from livery.strongroom import Entry, MissingObject, Store, Tree, Value, canonical
+from livery.toolroom.env import (
+    LOCK_FILE,
+    Artifact,
+    Catalogue,
+    CatalogueError,
+    Layout,
+    Lock,
+    Locked,
+    Record,
+    RecordDelta,
+    Surface,
+    host_key,
+)
+from livery.workshop import _env_tasks, _sync, _tool_tasks, _tools
+
+GATED = ("linux-x64", "macos-arm", "windows-x64")
+HERE = host_key(platform.system(), platform.machine())
+THREE = GATED if HERE in GATED else (*GATED, HERE)
+
+
+@pytest.fixture(autouse=True)
+def _lock_for_this_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_tools, "DEFAULT_HOSTS", THREE)
+    monkeypatch.setattr(
+        _tools,
+        "resolve_graph",
+        lambda *args, **kwargs: (None, "the suite writes no graphs"),
+    )
+
+
+def _read(*versions: str) -> tuple[RecordDelta, ...]:
+    first = Surface(
+        ("Linux",),
+        1,
+        "A tool.",
+        {
+            "": {
+                "help": "",
+                "wraps": False,
+                "positional": "any",
+                "lead": "",
+                "options": {},
+            }
+        },
+    )
+    return tuple(
+        RecordDelta(n, v, "", surface=first if n == 1 else Surface(("Linux",), 1))
+        for n, v in enumerate(versions, start=1)
+    )
+
+
+def _index(
+    root: Path, tools: dict[str, tuple[str, ...]], read: dict[str, tuple[str, ...]]
+) -> Path:
+    """An index directory listing *tools* with their versions."""
+    index = root / "index"
+    store = Store.create(index)
+    pointer: dict[str, object] = {}
+
+    def blob(name: str, value: Value) -> Entry:
+        data = canonical(value)
+        return Entry(name, "blob", store.put(data), len(data))
+
+    for name, versions in tools.items():
+        record = Record(name, kind="pypi", deltas=_read(*versions))
+        entries = [blob("tool", record.to_json()), blob("versions", list(versions))]
+        for version in versions:
+            parts: list[Entry] = []
+            if version in read.get(name, ()):
+                parts.append(
+                    blob(
+                        "observation",
+                        {
+                            "date": "",
+                            "help": "A tool.",
+                            "platforms": ["Linux"],
+                            "extractor": 1,
+                            "absent": {},
+                        },
+                    )
+                )
+                parts.append(
+                    blob(
+                        "surface",
+                        {
+                            "": {
+                                "help": "",
+                                "wraps": False,
+                                "positional": "any",
+                                "lead": "",
+                                "options": {},
+                            }
+                        },
+                    )
+                )
+            data = Tree.of(parts).encode()
+            entries.append(Entry(version, "tree", store.put(data), len(data)))
+        data = Tree.of(entries).encode()
+        pointer[name] = {"tree": str(store.put(data)), "record": "x"}
+    (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
+    return index
+
+
+def _workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contract: str,
+    *,
+    python_member: bool = True,
+) -> Path:
+    root = tmp_path / "ws"
+    (root / "packages" / "member").mkdir(parents=True)
+    member_contract = (
+        'extensions = ["python"]\nname = "acme-member"\n'
+        if python_member
+        else 'name = "acme-member"\n'
+    )
+    (root / "packages" / "member" / "workshop.toml").write_text(member_contract)
+    (root / "packages" / "member" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-member"\n'
+    )
+    (root / "workshop.toml").write_text(contract)
+    monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
+    return root
+
+
+def test_a_records_source_renders_and_a_version_never_read_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The authoring site's own records render like an index."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n',
+    )
+    Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
+    _tools.write_lock(root)
+    made = _stubs.write_stubs(root)
+    assert made.written == ("ruff",) and made.skipped == {}
+    text = (_stubs.stubs_dir(root) / "ruff.pyi").read_text()
+    assert "# Read from ruff 1.0.0 on Linux." in text
+    assert "class Ruff(ToolBase[_R]):" in text
+    Lock(THREE, {"ruff": Locked("9.9.9", {})}).save(_tools.lock_path(root))
+    made = _stubs.write_stubs(root)
+    assert made.written == () and made.removed == ("ruff",)
+    assert made.skipped == {
+        "ruff": "ruff 9.9.9: never read; the versions read are 1.0.0"
+    }
+
+
+def test_the_stubs_are_written_for_the_locked_tools_at_their_locked_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff", "bare"]\n',
+    )
+    _index(
+        root,
+        {"ruff": ("1.0.0", "1.1.0"), "ty": ("0.1.0",), "bare": ("2.0.0",)},
+        {"ruff": ("1.0.0", "1.1.0"), "ty": ("0.1.0",)},
+    )
+    stubs = _stubs.stubs_dir(root)
+    stubs.mkdir(parents=True)
+    (stubs / "gone.pyi").write_text("class Gone: ...\n")
+    inside = _stubs.typings_dir(root) / "livery" / "toolroom" / "tools"
+    inside.mkdir(parents=True)
+    (inside / "stale.pyi").write_text("")
+    Lock(THREE, {"ruff": Locked("1.0.0", {})}).save(_tools.lock_path(root))
+    assert _tools.write_lock(root).tools["ruff"].version == "1.0.0"
+    made = _stubs.write_stubs(root)
+    assert made.written == ("ruff",) and made.kept == ()
+    assert made.removed == ("gone",)
+    assert made.skipped["bare"].endswith("bare 2.0.0: the version was never read")
+    text = (stubs / "ruff.pyi").read_text()
+    assert "# Read from ruff 1.0.0 on Linux." in text
+    assert "class Ruff(ToolBase[_R]):" in text
+    assert not (stubs / "ty.pyi").exists()
+    assert (stubs / "__init__.pyi").read_text() == ""
+    assert _stubs.handles_path(root).read_text() == (
+        "# Rendered by `fm toolroom.restub`: the handles this workspace\n"
+        "# locks. Do not edit by hand.\n"
+        "from livery.toolroom.tools import Result\n"
+        "from livery.toolroom.stubs.ruff import Ruff as Ruff\n"
+        "\n"
+        "ruff: Ruff[Result]\n"
+    )
+    assert sorted(p.name for p in _stubs.typings_dir(root).rglob("*.pyi")) == [
+        "__init__.pyi",
+        "handles.pyi",
+        "ruff.pyi",
+    ]
+    assert not _stubs.typings_dir(root).joinpath("livery", "toolroom", "tools").exists()
+    assert _stubs.stubs_present(root) == 1
+    again = _stubs.write_stubs(root)
+    assert again.written == () and again.kept == ("ruff",)
+    assert _stubs.stub_lines(root) == [
+        "  stubs: 1 in typings/",
+        "  stubs: bare: " + made.skipped["bare"],
+    ]
+
+    # A locked tool with no stub is named on every write: the receipt never
+    # answers for this lock, so the catalogue is read again.
+    assert (root / ".workshop" / "state" / "stubs.json").is_file()
+    reads: list[Path] = []
+    real_from_table = Catalogue.from_table
+
+    @classmethod  # type: ignore[misc]
+    def counted(cls: type[Catalogue], r: Path, *args: Any, **kwargs: Any) -> Catalogue:
+        reads.append(r)
+        return real_from_table(r, *args, **kwargs)
+
+    monkeypatch.setattr(Catalogue, "from_table", counted)
+    assert _stubs.write_stubs(root).kept == ("ruff",) and reads
+    # Without a lock nothing is written, and the stale stub goes.
+    _tools.lock_path(root).unlink()
+    none = _stubs.write_stubs(root)
+    assert none.written == () and none.removed == ("ruff",)
+    assert _stubs.handles_path(root).read_text().endswith("import Result\n\n")
+
+
+def test_the_lock_verbs_and_sync_write_the_stubs_and_env_check_counts_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff"]\n',
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    monkeypatch.setattr(
+        "livery.workshop._env_tasks.shutil.which", lambda tool: "/x/" + tool
+    )
+    monkeypatch.setattr("livery.workshop._env_tasks._uv_drift", lambda root: "")
+    monkeypatch.setattr(_tools, "materialise", lambda root, names=(), **kw: ())
+    assert _env_tasks.env_check() == 1
+    out = capsys.readouterr().out
+    assert "ruff: MISSING (no receipt" in out
+    assert "not locked; run `fm toolroom.lock`" in out
+    assert "stubs:" not in out
+    _tool_tasks.tools_lock()
+    assert "  stubs: 1 in typings/, wrote 1" in capsys.readouterr().out
+    _tool_tasks.tools_restub()
+    assert capsys.readouterr().out.strip() == "stubs: 1 in typings/"
+
+    # Receipt gate: when lock, mark, and files stand, no catalogue read runs.
+    real_from_table = Catalogue.from_table
+
+    @classmethod  # type: ignore[misc]
+    def unread(cls: type[Catalogue], *args: object, **kwargs: object) -> Catalogue:
+        raise AssertionError("the catalogue was read while nothing had moved")
+
+    monkeypatch.setattr(Catalogue, "from_table", unread)
+    again = _stubs.write_stubs(root)
+    assert again.written == () and again.kept == ("ruff",)
+    # A stub gone from disk is written again through the catalogue.
+    monkeypatch.setattr(Catalogue, "from_table", real_from_table)
+    (_stubs.stubs_dir(root) / "ruff.pyi").unlink()
+    assert _stubs.write_stubs(root).written == ("ruff",)
+    _tool_tasks.tools_lock(upgrade_tool=["ruff"])
+    assert "  stubs: 1 in typings/" in capsys.readouterr().out
+    assert _sync.materialise_tools(root)[-1] == "  stubs: 1 in typings/"
+    assert _env_tasks.env_check() == 1
+    assert "  stubs: 1 in typings/" in capsys.readouterr().out
+    # Removing stubs triggers the env_check missing-stubs message and reconcile check.
+    (_stubs.stubs_dir(root) / "ruff.pyi").unlink()
+    assert _env_tasks.env_check() == 1
+    assert "stubs: MISSING; run `fm toolroom.restub`" in capsys.readouterr().out
+    assert _stubs.stubs_current(root) == ""
+    import shutil
+
+    shutil.rmtree(_stubs.typings_dir(root))
+    assert _stubs.stubs_current(root) == "no stubs in typings/"
+    assert _tools.tool_artifacts_current(root) == "no stubs in typings/"
+
+
+def test_a_non_python_workspace_writes_no_stubs_and_never_asks_for_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A workspace without the python extension generates no Python stubs."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff"]\n',
+        python_member=False,
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    monkeypatch.setattr(
+        "livery.workshop._env_tasks.shutil.which", lambda tool: "/x/" + tool
+    )
+    monkeypatch.setattr("livery.workshop._env_tasks._uv_drift", lambda root: "")
+    monkeypatch.setattr(_tools, "materialise", lambda root, names=(), **kw: ())
+    _tool_tasks.tools_lock()
+    assert "stubs:" not in capsys.readouterr().out
+    assert not (root / "typings").exists()
+    assert _sync.materialise_tools(root) == ["  tools: up to date"]
+    assert not (root / "typings").exists()
+    assert _tools.tool_artifacts_current(root) == ""
+    assert _env_tasks.env_check() == 1
+    assert "stubs:" not in capsys.readouterr().out
+
+
+def test_write_stubs_refuses_when_an_index_object_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable index object fails closed instead of leaving a bare stub."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff"]\n',
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    _tools.write_lock(root)
+
+    def broken_obs(self: object, name: str, version: str) -> object:
+        raise CatalogueError(
+            f"{name} {version}: the surface cannot be read"
+        ) from MissingObject("sha256:00")
+
+    monkeypatch.setattr(Catalogue, "observation", broken_obs)
+    with pytest.raises(Failed, match="the surface cannot be read"):
+        _stubs.write_stubs(root)
+    assert not (_stubs.stubs_dir(root) / "ruff.pyi").exists()
+    assert not (root / _stubs.STUBS_RECEIPT).exists()
+
+
+def test_local_records_layer_over_index_for_lock_stubs_and_refuse_collisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Configured [toolroom] records layers over index and honours overrides."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrecords = "tools/recs"\n'
+        'requires = ["ruff", "acme"]\n',
+    )
+    _index(root, {"ruff": ("1.0.0",)}, {"ruff": ("1.0.0",)})
+    Record("acme", kind="pypi", deltas=_read("2.0.0")).save(root / "tools" / "recs")
+
+    _tools.write_lock(root)
+    lock = _tools.current_lock(root)
+    assert lock is not None
+    assert lock.tools["ruff"].source == "index"
+    assert lock.tools["acme"].source == "tools/recs"
+
+    stubbed = _stubs.write_stubs(root)
+    assert set(stubbed.written) >= {"ruff", "acme"}
+    assert "class Acme" in (_stubs.stubs_dir(root) / "acme.pyi").read_text("utf-8")
+
+    # A collision between the index and [toolroom] records refuses naming both sources.
+    Record("ruff", kind="pypi", deltas=_read("9.0.0")).save(root / "tools" / "recs")
+    _tools.forget_catalogues()
+    with pytest.raises(
+        Failed,
+        match=(
+            r"tool catalogue collision for ruff: present in both index and tools/recs"
+        ),
+    ):
+        _tools.catalogue(root)
+
+    # Listing the tool in [toolroom] overrides lets the local record win.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrecords = "tools/recs"\n'
+        'overrides = ["ruff"]\nrequires = ["ruff", "acme"]\n'
+    )
+    _tools.forget_catalogues()
+    overridden = _tools.catalogue(root)
+    assert overridden.listed("ruff").versions == ("9.0.0",)
+    assert overridden.source_of("ruff") == "tools/recs"
+
+
+def test_stubs_helper_edge_cases_and_error_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cover every guard branch in `_stubs` for the 100% floor."""
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n',
+    )
+    # No stubs dir yet -> 0.
+    assert _stubs.stubs_present(root) == 0
+    # No lock yet -> stubs_current returns "" and check_stubs returns ([], []).
+    assert _stubs.stubs_current(root) == ""
+    assert _stubs.check_stubs(root) == ([], [])
+
+    # Unreadable workshop.toml table -> write_stubs fails, check_stubs returns ([], []).
+    (root / "workshop.toml").write_text("[toolroom]\nunknown = 1\n")
+    with pytest.raises(Failed):
+        _stubs.write_stubs(root)
+    assert _stubs.check_stubs(root) == ([], [])
+
+    # Empty index -> check_stubs returns ([], []), write_stubs fails.
+    (root / "workshop.toml").write_text('[workspace]\n\n[toolroom]\nindex = ""\n')
+    assert _stubs.check_stubs(root) == ([], [])
+    with pytest.raises(Failed):
+        _stubs.write_stubs(root)
+
+    # Default index (omitted key) -> _has_index is True.
+    assert _stubs._has_index({}) is True
+
+    # Restore valid config with a data-only download tool (no entry_points) and ruff.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff", "data"]\n'
+    )
+    Record("ruff", kind="pypi", deltas=_read("1.0.0")).save(root / "records")
+    Record(
+        "data",
+        kind="download",
+        mode="none",
+        hosts=THREE,
+        layout=Layout(env={"DATA_DIR": "$package"}),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "",
+                {h: Artifact(f"https://x.test/{h}.tgz", "0" * 64) for h in THREE},
+            ),
+        ),
+    ).save(root / "records")
+    _tools.write_lock(root)
+
+    # Corrupt lock -> write_stubs fails, check_stubs returns ([], []), stubs_current "".
+    (root / LOCK_FILE).write_text("schema = 99\n")
+    with pytest.raises(Failed):
+        _stubs.write_stubs(root)
+    assert _stubs.check_stubs(root) == ([], [])
+    assert _stubs.stubs_current(root) == ""
+
+    # Valid lock with data-only download tool skipped cleanly by _no_command.
+    (root / LOCK_FILE).unlink()
+    _tools.write_lock(root)
+    made = _stubs.write_stubs(root)
+    assert made.written == ("ruff",) and "data" not in made.skipped
+    # Exercises _no_command branches: empty hosts and deployment error.
+    cat = Catalogue.of_records(root / "records")
+    assert not _stubs._no_command(cat, "data", "9.9.9")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            Catalogue,
+            "deployment",
+            lambda self, *a, **k: (_ for _ in ()).throw(CatalogueError("boom")),
+        )
+        assert not _stubs._no_command(cat, "data", "1.0.0")
+
+    # _stubs_standing guard branches.
+    receipt = root / _stubs.STUBS_RECEIPT
+    receipt.write_text("{bad json")
+    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
+    receipt.write_text(json.dumps({"schema": 2}))
+    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
+    receipt.write_text(json.dumps({"schema": 1, "source": "other", "lock": "x"}))
+    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
+    lock_digest = _stubs._lock_digest(root)
+    receipt.write_text(
+        json.dumps({"schema": 1, "source": "m", "lock": lock_digest, "locked": ["a"]})
+    )
+    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
+    receipt.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "source": "m",
+                "lock": lock_digest,
+                "locked": ["ruff"],
+                "written": [123],
+            }
+        )
+    )
+    assert _stubs._stubs_standing(root, "m", ["ruff"]) is None
+
+    # Non-strict stub_lines catches Failed; strict stub_lines reports removals.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "missing-index"\nrequires = ["ruff"]\n'
+    )
+    assert _stubs.stub_lines(root, strict=False)[0].startswith("  stubs: not written:")
+    with pytest.raises(Failed):
+        _stubs.write_stubs(root)
+
+    # source_mark failure and Catalogue.from_table failure branches.
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "records"\nrequires = ["ruff"]\n'
+    )
+    monkeypatch.setattr(
+        _stubs,
+        "source_mark",
+        lambda src: (_ for _ in ()).throw(CatalogueError("bad source")),
+    )
+    with pytest.raises(Failed, match="bad source"):
+        _stubs.write_stubs(root)
+    monkeypatch.setattr(_stubs, "source_mark", lambda src: "mark")
+    monkeypatch.setattr(
+        Catalogue,
+        "from_table",
+        classmethod(
+            lambda cls, *a, **k: (_ for _ in ()).throw(CatalogueError("bad cat"))
+        ),
+    )
+    with pytest.raises(Failed, match="bad cat"):
+        _stubs.write_stubs(root)
+
+    # stub_lines formats removed tools when lock drops them.
+    monkeypatch.undo()
+    (root / LOCK_FILE).unlink()
+    lines = _stubs.stub_lines(root)
+    assert lines == ["  stubs: 0 in typings/, removed ruff"]

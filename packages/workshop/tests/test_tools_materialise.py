@@ -263,10 +263,7 @@ def test_sync_materialises_the_bundle_from_the_folder_source_with_no_network(
     root = _workspace(tmp_path, monkeypatch)
     _tools.write_lock(root)
     lines = _sync.materialise_tools(root)
-    assert lines[0] == "  tools: 2 receipt(s), installed ruff, tea"
-    # The stubs follow the bundle: ruff was read, tea only ever downloaded.
-    assert lines[1] == "  stubs: 1 in typings/, wrote 1"
-    assert lines[2].startswith("  stubs: tea: tea 1.0.0: never read")
+    assert lines == ["  tools: 2 receipt(s), installed ruff, tea"]
     held = tool_receipts(root)
     assert set(held) == {"ruff", "tea"}
     tea = held["tea"]
@@ -326,7 +323,6 @@ def test_the_frozen_sync_supplies_the_bundle_and_writes_the_stubs(
     _tool_tasks.tools_sync(frozen=True)
     out = capsys.readouterr().out
     assert "tools: 2 receipt(s), installed ruff, tea" in out
-    assert "stubs: 1 in typings/" in out
     assert set(tool_receipts(root)) == {"ruff", "tea"}
 
 
@@ -392,7 +388,6 @@ def test_an_npm_install_is_supplied_after_node_through_its_executable(
         return 0
 
     monkeypatch.setattr(_engine, "run_installer", installing)
-    _tools.write_stubs(root)
     done = _tools.materialise(root)
     names = [m.receipt.tool for m in done if m.receipt is not None]
     assert names[0] == "node" and "basedpyright" in names
@@ -473,7 +468,6 @@ def test_a_bun_install_is_supplied_after_bun_through_its_executable(
         return 0
 
     monkeypatch.setattr(_engine, "run_installer", installing)
-    _tools.write_stubs(root)
     done = _tools.materialise(root)
     names = [m.receipt.tool for m in done if m.receipt is not None]
     assert names[0] == "bun" and "cspell" in names
@@ -636,7 +630,6 @@ def test_env_check_finds_a_tool_by_its_executables_not_its_lock_name(
     ).save(root / "records")
     ObjectStore.create(root / "mirror2").put(payload)
     _tools.write_lock(root)
-    _tools.write_stubs(root)
     _tools.materialise(root)
     assert tool_receipts(root)["cliff_tool"].entry_points == ("cliff-tool",)
     # Nothing on PATH: every tool resolves through its receipt's paths.
@@ -664,16 +657,11 @@ def test_env_check_names_each_receipt_and_the_drift_under_it(
     assert "tea: MISSING (no receipt" in out
     assert "not locked; run `fm toolroom.lock`" in out
     _tools.write_lock(root)
-    # A lock expects stubs; without them the check names the remedy too.
-    assert _env_tasks.env_check() == 1
-    assert "stubs: MISSING; run `fm toolroom.restub`" in capsys.readouterr().out
-    _tools.write_stubs(root)
     assert _env_tasks.env_check() == 1
     out = capsys.readouterr().out
     # The lock names a version the store has not installed, so the
     # answer is still the receipt's absence and not the host's PATH.
     assert "ruff: MISSING (no receipt" in out
-    assert "stubs: 1 in typings/" in out
     _tools.materialise(root)
     assert _env_tasks.env_check() == 0
     out = capsys.readouterr().out
@@ -907,3 +895,165 @@ def test_materialise_supplies_independent_tools_concurrently(
     assert [m.receipt.tool for m in done if m.receipt is not None] == ["coffee", "tea"]
     assert all(m.installed for m in done)
     assert set(tool_receipts(root)) == {"tea", "coffee"}
+
+
+def test_materialise_writes_into_dot_toolenv_and_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Materialising populates `.toolenv/bin` and `.toolenv/receipts` only."""
+    root = _workspace(tmp_path, monkeypatch)
+    linked_zip = _zip({"bin/cli": b"#!/bin/sh\necho cli\n"})
+    linked_digest = digest_of(linked_zip)
+    Record(
+        "cli",
+        kind="download",
+        mode="link",
+        hosts=THREE,
+        layout=Layout(entry_points=("bin/cli",), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "",
+                {
+                    host: Artifact(
+                        f"https://origin.test/cli/{host}.zip", linked_digest.encoded
+                    )
+                    for host in THREE
+                },
+            ),
+        ),
+    ).save(root / "records")
+    ObjectStore.open(root / "mirror").put(linked_zip)
+    contract = root / "workshop.toml"
+    contract.write_text(contract.read_text().replace('"ruff"]', '"ruff", "cli"]'))
+    _tools.write_lock(root)
+    done = _tools.materialise(root)
+    assert any(m.installed for m in done)
+    assert (root / ".toolenv" / "bin").is_dir()
+    assert (root / ".toolenv" / "receipts" / "tea.json").is_file()
+    assert (root / ".toolenv" / "receipts" / "cli.json").is_file()
+    assert (root / ".toolenv" / "receipts" / "ruff.json").is_file()
+    assert (root / ".toolenv" / "toolenv.json").is_file()
+    assert not (root / ".workshop" / "bin").exists()
+    assert not (root / ".workshop" / "receipts").exists()
+    # A second materialise changes nothing.
+    again = _tools.materialise(root)
+    assert again and not any(m.installed for m in again)
+
+
+def test_the_entry_script_materialises_the_tools_before_it_emits(
+    tmp_path: Path,
+) -> None:
+    """The receipts must exist before the emission puts their paths on PATH."""
+    from livery.workshop._entry import entry_script
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "uv.lock").write_text('[[package]]\nname = "uv"\nversion = "0.11.0"\n')
+    script = entry_script(root)
+    assert "_run sync --locked >&2" in script
+    assert "sync --locked refused; its message names why" in script
+    assert (
+        script.index("uv sync")
+        < script.index("_run sync --locked")
+        < script.index("env.emit")
+    )
+
+
+def test_a_shell_missing_a_tool_with_no_lock_is_told_to_lock_before_syncing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`sync` supplies nothing without a lock, so the remedy names the lock."""
+    root = tmp_path / "ws"
+    (root / "packages" / "member").mkdir(parents=True)
+    (root / "packages" / "member" / "workshop.toml").write_text(
+        'name = "acme-member"\n'
+    )
+    (root / "packages" / "member" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-member"\n'
+    )
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nrequires = ["ruff>=0.1"]\n'
+    )
+    monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("livery.workshop._env_tasks._uv_drift", lambda root: "")
+    assert _env_tasks.env_check() == 1
+    said = capsys.readouterr().out
+    assert "are not locked" in said
+    assert said.index("toolroom.lock") < said.index("sync` supplies")
+    assert "index =" not in said
+
+
+def test_an_index_is_read_once_per_process_until_its_pointer_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One read of the pointer serves the process until the pointer moves."""
+    from livery.strongroom import Entry, Tree, canonical
+    from livery.toolroom.env import POINTER, _catalogue
+
+    root = tmp_path / "ws"
+    (root / "packages" / "member").mkdir(parents=True)
+    (root / "packages" / "member" / "workshop.toml").write_text(
+        'name = "acme-member"\n'
+    )
+    (root / "packages" / "member" / "pyproject.toml").write_text(
+        '[project]\nname = "acme-member"\n'
+    )
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nindex = "index"\nrequires = ["ruff"]\n'
+    )
+    monkeypatch.setattr("livery.workshop._tools.base_requirements", tuple)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    monkeypatch.setattr("livery.footman._context.data_dir", lambda: tmp_path / "data")
+
+    index = root / "index"
+    store = ObjectStore.create(index)
+    record = Record("ruff", kind="pypi", deltas=_read("1.0.0"))
+    tool_bytes = canonical(record.to_json())
+    vers_bytes = canonical(["1.0.0"])
+    ver_tree = Tree.of([]).encode()
+    top = Tree.of(
+        [
+            Entry("tool", "blob", store.put(tool_bytes), len(tool_bytes)),
+            Entry("versions", "blob", store.put(vers_bytes), len(vers_bytes)),
+            Entry("1.0.0", "tree", store.put(ver_tree), len(ver_tree)),
+        ]
+    ).encode()
+    (index / POINTER).write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "tools": {"ruff": {"tree": str(store.put(top)), "record": "x"}},
+            }
+        )
+    )
+
+    reads: list[str] = []
+    real = _catalogue._read_pointer
+
+    def counted(source: str) -> object:
+        reads.append(source)
+        return real(source)
+
+    monkeypatch.setattr(_catalogue, "_read_pointer", counted)
+    _tools.forget_catalogues()
+    first = _tools.catalogue(root)
+    assert _tools.catalogue(root) is first
+    assert len(reads) == 1
+    assert _tools.catalogue(root, offline=True) is not first
+    assert len(reads) == 2
+    pointer = index / POINTER
+    stamp = pointer.stat().st_mtime_ns + 2_000_000_000
+    os.utime(pointer, ns=(stamp, stamp))
+    assert _tools.catalogue(root) is not first
+    assert len(reads) == 3
+    _tools.forget_catalogues()
+    assert _tools.catalogue(root) is not first
+    assert len(reads) == 4

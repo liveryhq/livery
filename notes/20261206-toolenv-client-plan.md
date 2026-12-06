@@ -1,6 +1,6 @@
 # Toolenv and standalone `toolroom` (`livery-toolroom-env`)
 
-Status: Phases 1-2 complete 2026-12-06; Phases 3-5 pending. Replaces Phases 1-4 of
+Status: Phases 1-3 complete 2026-12-06; Phases 4-5 pending. Replaces Phases 1-4 of
 `notes/20261006-toolenv-plan.md` (updated for `main`'s `[toolroom]` table,
 `toolroom.lock`, Windows trampolines, and `packages/extensions/*`). Companion
 plan to `notes/20261206-toolroom-registry-plan.md` (the registry and supply

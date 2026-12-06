@@ -15,7 +15,7 @@ from pathlib import Path
 from livery.toolroom.env import LOCK_FILE, Lock, Locked, host_key
 from livery.workshop import _reconcile
 from livery.workshop._fragment_engine import LOCAL_RECEIPT
-from livery.workshop._tools import TYPINGS, ToolReceipt, receipts_dir
+from livery.workshop._tools import ToolReceipt, receipts_dir
 
 LOCK = "version = 1\n"
 
@@ -37,7 +37,6 @@ def synced(root: Path, *dists: str) -> None:
     _reconcile.record_receipt(root)
     tool_lock(root, "ruff", "1.0")
     tool_receipt(root, "ruff", "1.0")
-    (root / TYPINGS).mkdir(exist_ok=True)
     delivered(root)
 
 

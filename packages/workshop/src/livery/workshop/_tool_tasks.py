@@ -82,7 +82,7 @@ def tools_lock(
     from livery.workshop._tools import (
         current_lock,
         lock_is_current,
-        stub_lines,
+        post_sync_tools,
         tool_names,
         write_lock,
     )
@@ -116,7 +116,7 @@ def tools_lock(
     if moving and not moved:
         listed = ", ".join(moving)
         print(f"  nothing moved: {listed} already at the newest eligible version")
-    for line in stub_lines(root, strict=False):
+    for line in post_sync_tools(root, strict=False):
         print(line)
 
 
@@ -133,7 +133,12 @@ def tools_add(
     anything is written.
     """
     from livery.toolroom.env import Requirement
-    from livery.workshop._tools import declare, materialise, stub_lines, write_lock
+    from livery.workshop._tools import (
+        declare,
+        materialise,
+        post_sync_tools,
+        write_lock,
+    )
 
     root = _root()
     if declare(root, requirement):
@@ -148,7 +153,7 @@ def tools_add(
     where = made.receipt.tool_dir
     state = "installed" if made.installed else "present"
     print(f"  {name} {made.receipt.version}: {state} at {where}, receipt written")
-    for line in stub_lines(root, strict=False):
+    for line in post_sync_tools(root, strict=False):
         print(line)
 
 
@@ -244,7 +249,11 @@ def tools_restub(
     bare `Tool`. `sync` and the lock verbs write them too; this writes
     them alone, offline from the machine's store with `--offline`.
     """
-    from livery.workshop._tools import stub_lines
+    from livery.workshop._tools import post_sync_tools
 
-    for line in stub_lines(_root(), offline=offline):
+    lines = post_sync_tools(_root(), offline=offline, strict=True)
+    if not lines:
+        print("  stubs: no mounted extension generates tool stubs")
+        return
+    for line in lines:
         print(line)

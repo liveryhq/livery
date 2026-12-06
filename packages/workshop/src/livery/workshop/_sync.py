@@ -1187,7 +1187,7 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     the machine's store and its sources alone.
     """
     from livery.toolroom.env import LOCK_FILE
-    from livery.workshop._tools import current_lock, materialise, stub_lines
+    from livery.workshop._tools import current_lock, materialise, post_sync_tools
 
     if current_lock(root) is None:
         return [f"  tools: no {LOCK_FILE}; `{footman.prog()} toolroom.lock` writes one"]
@@ -1209,7 +1209,7 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     ]
     lines += [f"  tools: {m.note}" for m in done if m.note]
     lines += [f"  tools: could not materialise: {m.failure}" for m in done if m.failure]
-    return lines + stub_lines(root, strict=False, offline=offline)
+    return lines + post_sync_tools(root, strict=False, offline=offline)
 
 
 @task

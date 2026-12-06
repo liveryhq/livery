@@ -295,12 +295,13 @@ def test_resolve_node_and_node_env(
     assert _node.resolve_node(tmp_path) == node
 
     # A receipt whose paths contain no node binary also falls back to PATH.
-    receipt = tmp_path / ".workshop" / "receipts" / "node.json"
+    receipt = tmp_path / ".toolenv" / "receipts" / "node.json"
     receipt.parent.mkdir(parents=True)
     empty_dir = tmp_path / "empty-dir"
     empty_dir.mkdir()
     receipt.write_text(
-        f'{{"paths": ["{empty_dir.as_posix()}"]}}\n',
+        f'{{"schema": 1, "tool": "node", "version": "22.0.0", "host": "linux-x64",'
+        f' "kind": "download", "mode": "path", "paths": ["{empty_dir.as_posix()}"]}}\n',
         encoding="utf-8",
     )
     assert _node.resolve_node(tmp_path) == node
@@ -311,7 +312,9 @@ def test_resolve_node_and_node_env(
     deployed_node = deployed_dir / "node"
     deployed_node.write_text("", encoding="utf-8")
     receipt.write_text(
-        f'{{"paths": ["{deployed_dir.as_posix()}"]}}\n',
+        f'{{"schema": 1, "tool": "node", "version": "22.0.0", "host": "linux-x64",'
+        f' "kind": "download", "mode": "path",'
+        f' "paths": ["{deployed_dir.as_posix()}"]}}\n',
         encoding="utf-8",
     )
     assert _node.resolve_node(tmp_path) == deployed_node.resolve()

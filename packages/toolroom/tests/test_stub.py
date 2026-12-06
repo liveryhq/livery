@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from livery.toolroom.env import Option, Verb
-from livery.toolroom.env._stub import (
+from livery.toolroom.tools.stub import Option, Verb, class_name
+from livery.toolroom.tools.stub._render import (
     _annotation,
     _arg_lines,
     _argv_property,
@@ -38,7 +38,7 @@ def test_the_stub_escapes_backslashes_in_help_text():
 
 def test_bracket_groups_a_space_apart_render_as_code_spans():
     """Markdown reads `[a] [b]` as a reference link; a usage line is code."""
-    from livery.toolroom.env._stub import _esc
+    from livery.toolroom.tools.stub._render import _esc
 
     assert _esc("git lfs fetch [options] [<remote> [<ref>...]]") == (
         "git lfs fetch `[options]` `[<remote>` `[<ref>...]]`"
@@ -105,3 +105,10 @@ def test_the_platforms_phrase_names_none_one_and_many():
     assert platforms_phrase([]) == "this machine"
     assert platforms_phrase(["Linux"]) == "Linux"
     assert platforms_phrase(["Linux", "Windows", "macOS"]) == "Linux, Windows and macOS"
+
+
+def test_class_name_normalises_punctuation_and_casing():
+    assert class_name("ruff") == "Ruff"
+    assert class_name("gh") == "Gh"
+    assert class_name("git-lfs") == "GitLfs"
+    assert class_name("pre_commit") == "PreCommit"
