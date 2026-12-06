@@ -1,0 +1,1 @@
+{"branch": "feat-2025-fix-coverage-scope-workshop-proved-no-se", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47551094849", "schema": 1, "sha": "08cd110600ea2012076b263837f6718b686eb136", "tree": "63ac00f03f475b5f9bd1d8b6045867207d7acb59", "when": "2026-12-05T18:09:40.116824+00:00"}
