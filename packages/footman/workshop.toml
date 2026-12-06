@@ -16,6 +16,10 @@ generators = ["footman.pages"]
 # original site shipped it; the per-module mkdocstrings pages would
 # document the same surface twice.
 api = false
+extra-css = ["assets/playground.css", "assets/type.css"]
+extra-javascript = [
+    { path = "assets/playground.js", type = "module", defer = true },
+]
 
 [release]
 # The line continues past the origin's last index release (0.52.1);

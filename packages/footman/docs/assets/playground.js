@@ -107,8 +107,20 @@ function b64decode(b64) {
   return new TextDecoder().decode(bytes);
 }
 
+function inSection() {
+  if (!window.location || !window.location.pathname) return true;
+  const base = SITE_ROOT.pathname.endsWith("/")
+    ? SITE_ROOT.pathname
+    : `${SITE_ROOT.pathname}/`;
+  const here = window.location.pathname.endsWith("/")
+    ? window.location.pathname
+    : `${window.location.pathname}/`;
+  return here.startsWith(base);
+}
+
 function onEachPage(fn) {
   const run = () => {
+    if (!inSection()) return;
     try {
       fn();
     } catch (err) {
@@ -1380,11 +1392,16 @@ function loadRuntime(status) {
       pyodide.runPython(BOOTSTRAP);
       // The tool stubs, rendered from the site's own index: the wheel ships
       // none, and jedi reads them only from inside the installed package.
-      try {
-        const index = new URL("_generated/index/", SITE_ROOT).href;
-        pyodide.runPython(`_fm_install_stubs(${JSON.stringify(index)})`);
-      } catch (error) {
-        console.warn("tool stubs not installed; handles complete as Tool", error);
+      for (const rel of ["../../tools/", "_generated/index/"]) {
+        try {
+          const index = new URL(rel, SITE_ROOT).href;
+          pyodide.runPython(`_fm_install_stubs(${JSON.stringify(index)})`);
+          break;
+        } catch (error) {
+          if (rel === "_generated/index/") {
+            console.warn("tool stubs not installed; handles complete as Tool", error);
+          }
+        }
       }
       return pyodide;
     })();

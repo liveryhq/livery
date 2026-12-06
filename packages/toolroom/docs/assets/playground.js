@@ -102,8 +102,20 @@ function b64decode(b64) {
   return new TextDecoder().decode(bytes);
 }
 
+function inSection() {
+  if (!window.location || !window.location.pathname) return true;
+  const base = SITE_ROOT.pathname.endsWith("/")
+    ? SITE_ROOT.pathname
+    : `${SITE_ROOT.pathname}/`;
+  const here = window.location.pathname.endsWith("/")
+    ? window.location.pathname
+    : `${window.location.pathname}/`;
+  return here.startsWith(base);
+}
+
 function onEachPage(fn) {
   const run = () => {
+    if (!inSection()) return;
     try {
       fn();
     } catch (err) {
