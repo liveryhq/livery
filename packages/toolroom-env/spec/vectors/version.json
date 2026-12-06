@@ -1,0 +1,59 @@
+{
+  "cases": [
+    {
+      "id": "simple-semver",
+      "version": "1.2.3",
+      "date": "",
+      "key": [[1, 2, 3], 0, ""]
+    },
+    {
+      "id": "four-part-version",
+      "version": "0.23.1.4",
+      "date": "",
+      "key": [[0, 23, 1, 4], 0, ""]
+    },
+    {
+      "id": "build-tail-stops-numeric-run",
+      "version": "0.6.0-wk.5",
+      "date": "2026-03-01",
+      "key": [[0, 6, 0], 0, "2026-03-01"]
+    },
+    {
+      "id": "openssh-patchlevel",
+      "version": "10.4p2",
+      "date": "",
+      "key": [[10, 4], 2, ""]
+    },
+    {
+      "id": "unreadable-sorts-lowest",
+      "version": "nightly",
+      "date": "",
+      "key": [[], 0, ""]
+    }
+  ],
+  "orderings": [
+    {
+      "id": "semver-major-minor-patch",
+      "ascending": [
+        ["nightly", ""],
+        ["0.9.9", ""],
+        ["0.10.0", ""],
+        ["1.0.0", ""],
+        ["1.2.0", ""],
+        ["1.2.1", ""],
+        ["1.10.0", ""],
+        ["2.0.0", ""]
+      ]
+    },
+    {
+      "id": "patchlevel-and-date-tiebreak",
+      "ascending": [
+        ["9.9p1", ""],
+        ["9.9p2", ""],
+        ["10.0.0-rc1", "2026-01-01"],
+        ["10.0.0-rc2", "2026-01-02"],
+        ["10.0.0", "2026-01-03"]
+      ]
+    }
+  ]
+}

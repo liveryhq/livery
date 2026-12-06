@@ -1,0 +1,81 @@
+{
+  "scenarios": [
+    {
+      "id": "create-refresh-check-and-remove-keeps-store-views",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "link",
+          "versions": ["1.0.0", "2.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea>=1.0"] },
+        { "op": "create", "offline": true, "expect_installed": ["tea"] },
+        { "op": "refresh", "offline": true, "expect_installed": [] },
+        { "op": "check", "expect": { "tea": "" } },
+        { "op": "remove", "expect_removed": true, "expect_store_view": "tea@2.0.0" },
+        { "op": "remove", "expect_removed": false }
+      ]
+    },
+    {
+      "id": "version-drift-detected-by-check",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "path",
+          "versions": ["1.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea"], "as": "v1.lock" },
+        { "op": "create", "named": "alt", "lock": "v1.lock", "offline": true, "expect_installed": ["tea"] },
+        { "op": "check", "named": "alt", "lock": "v1.lock", "expect": { "tea": "" } },
+        { "op": "remove", "named": "alt", "expect_removed": true, "expect_store_view": "tea@1.0.0" }
+      ]
+    },
+    {
+      "id": "host-allowed-caches-and-falls-back-to-store",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "path",
+          "min_version": "1.0.0",
+          "versions": ["1.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea>=1.0"], "host_allowed": ["tea"] },
+        { "op": "set_host_binary", "tool": "tea", "version": "1.5.0", "present": true },
+        { "op": "create", "offline": true, "expect_installed": [], "expect_source": { "tea": "host" } },
+        { "op": "refresh", "offline": true, "expect_installed": [], "expect_source": { "tea": "host" } },
+        { "op": "check", "expect": { "tea": "" } },
+        { "op": "set_host_binary", "tool": "tea", "version": "0.5.0", "present": false },
+        { "op": "refresh", "offline": true, "expect_installed": ["tea"], "expect_source": { "tea": "store" } },
+        { "op": "check", "expect": { "tea": "" } }
+      ]
+    },
+    {
+      "id": "offline-rebuild-from-mirror-after-home-wipe",
+      "records": [
+        {
+          "name": "tea",
+          "kind": "download",
+          "mode": "link",
+          "versions": ["1.0.0"]
+        }
+      ],
+      "steps": [
+        { "op": "lock", "requires": ["tea"] },
+        { "op": "create", "offline": true, "expect_installed": ["tea"] },
+        { "op": "wipe_home" },
+        { "op": "check", "expect": { "tea": "MISSING" } },
+        { "op": "refresh", "offline": true, "expect_installed": ["tea"] },
+        { "op": "check", "expect": { "tea": "" } }
+      ]
+    }
+  ]
+}

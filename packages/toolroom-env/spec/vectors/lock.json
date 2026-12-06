@@ -1,0 +1,62 @@
+{
+  "canonical_cases": [
+    {
+      "id": "mixed-lock-with-embedded-graphs",
+      "hosts": ["linux-x64", "macos-arm"],
+      "tools": {
+        "biome": {
+          "version": "1.9.0",
+          "graph": {
+            "format": "npm-lock",
+            "digest": "sha256:f66e66d185a139532477c54bd6ad0f4c3cd04cb7803a3a2f23bccfa6e07df037",
+            "by": "npm 10.9",
+            "content": "{\"lockfileVersion\": 3}\n"
+          }
+        },
+        "ruff": {
+          "version": "0.16.0",
+          "source": "https://tools.livery.sh",
+          "graph": {
+            "format": "pylock",
+            "digest": "sha256:ef1115179d1063a7a92b3354338537a809fd6cee61d93f2e92069e213c3d2db6",
+            "by": "uv 0.13",
+            "content": "lock-version = \"1.0\"\n"
+          }
+        },
+        "tea": {
+          "version": "1.0.0",
+          "allow_host": true,
+          "source": "records",
+          "hosts": {
+            "linux-x64": "sha256:68df671a3a7a06936a0fb2bd4445e100445195675048d45077fb2e88bad7953e",
+            "macos-arm": "sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b"
+          }
+        }
+      },
+      "toml": "schema = 1\nhosts = [\n  \"linux-x64\",\n  \"macos-arm\",\n]\n\n[tools.biome]\nversion = \"1.9.0\"\n\n[tools.biome.graph]\nformat = \"npm-lock\"\ndigest = \"sha256:f66e66d185a139532477c54bd6ad0f4c3cd04cb7803a3a2f23bccfa6e07df037\"\nby = \"npm 10.9\"\ncontent = '''\n{\"lockfileVersion\": 3}\n'''\n\n[tools.ruff]\nversion = \"0.16.0\"\nsource = \"https://tools.livery.sh\"\n\n[tools.ruff.graph]\nformat = \"pylock\"\ndigest = \"sha256:ef1115179d1063a7a92b3354338537a809fd6cee61d93f2e92069e213c3d2db6\"\nby = \"uv 0.13\"\ncontent = '''\nlock-version = \"1.0\"\n'''\n\n[tools.tea]\nversion = \"1.0.0\"\nallow-host = true\nsource = \"records\"\n\n[tools.tea.hosts]\nlinux-x64 = \"sha256:68df671a3a7a06936a0fb2bd4445e100445195675048d45077fb2e88bad7953e\"\nmacos-arm = \"sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b\"\n",
+      "digest": "sha256:9a9e3da950dd06f3dfe32b006cadbc1417eec38c861be5bf865e01c3cb01e6df"
+    }
+  ],
+  "parse_refusals": [
+    {
+      "id": "wrong-schema",
+      "toml": "schema = 99\nhosts = [\"linux-x64\"]\n",
+      "reason": "not a lock of schema 1"
+    },
+    {
+      "id": "graph-digest-mismatch",
+      "toml": "schema = 1\nhosts = [\"linux-x64\"]\n\n[tools.ruff]\nversion = \"0.16.0\"\n\n[tools.ruff.graph]\nformat = \"pylock\"\ndigest = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\ncontent = \"lock-version = \\\"1.0\\\"\\n\"\n",
+      "reason": "graph content digest is"
+    },
+    {
+      "id": "unknown-graph-format",
+      "toml": "schema = 1\nhosts = [\"linux-x64\"]\n\n[tools.ruff]\nversion = \"0.16.0\"\n\n[tools.ruff.graph]\nformat = \"cargo-lock\"\ndigest = \"sha256:ef1115179d1063a7a92b3354338537a809fd6cee61d93f2e92069e213c3d2db6\"\ncontent = \"lock-version = \\\"1.0\\\"\\n\"\n",
+      "reason": "format 'cargo-lock'"
+    },
+    {
+      "id": "invalid-toml",
+      "toml": "schema = [unterminated\n",
+      "reason": "not a lock"
+    }
+  ]
+}

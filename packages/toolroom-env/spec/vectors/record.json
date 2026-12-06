@@ -1,0 +1,125 @@
+{
+  "cases": [
+    {
+      "id": "four-layer-download-record",
+      "lines": [
+        {
+          "name": "tea",
+          "description": "Example CLI",
+          "kind": "download",
+          "hosts": ["linux-x64", "macos-arm"],
+          "layout": {
+            "root": "tea-$version",
+            "entry_points": ["bin/tea"],
+            "paths": ["bin"],
+            "env": { "TEA_HOME": "$package" }
+          },
+          "host_layouts": {
+            "macos-arm": { "format": "zip" }
+          }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://example.test/tea-1.0.0-linux.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "macos-arm": {
+              "url": "https://example.test/tea-1.0.0-macos.bin",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          }
+        }
+      ],
+      "deployments": {
+        "linux-x64": {
+          "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-linux.tar.gz\"}",
+          "digest": "sha256:68df671a3a7a06936a0fb2bd4445e100445195675048d45077fb2e88bad7953e"
+        },
+        "macos-arm": {
+          "canonical": "{\"entry_points\":[\"bin/tea\"],\"env\":{\"TEA_HOME\":\"$package\"},\"exclude\":[],\"file\":\"\",\"format\":\"zip\",\"paths\":[\"bin\"],\"root\":\"tea-$version\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"shims\":{},\"url\":\"https://example.test/tea-1.0.0-macos.bin\"}",
+          "digest": "sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b"
+        }
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "id": "redundant-layout-restatement",
+      "lines": [
+        {
+          "name": "dup",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "layout": { "entry_points": ["bin/dup"], "paths": ["bin"] },
+          "host_layouts": { "linux-x64": { "paths": ["bin"] } }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://example.test/dup.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ],
+      "reason": "restates paths"
+    },
+    {
+      "id": "incomplete-missing-paths",
+      "lines": [
+        {
+          "name": "nopath",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "layout": { "entry_points": ["bin/nopath"] }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://example.test/nopath.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ],
+      "reason": "no paths to find it on"
+    },
+    {
+      "id": "unknown-kind",
+      "lines": [
+        {
+          "name": "weird",
+          "kind": "homebrew"
+        }
+      ],
+      "reason": "kind 'homebrew'"
+    },
+    {
+      "id": "duplicate-version",
+      "lines": [
+        {
+          "name": "twice",
+          "kind": "pypi"
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "read": { "platforms": ["Linux"], "extractor": 1, "help": "Twice." }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-02",
+          "read": { "platforms": ["Linux"], "extractor": 1 }
+        }
+      ],
+      "reason": "was added before"
+    }
+  ]
+}
