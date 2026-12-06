@@ -294,9 +294,13 @@ def test_resolve_node_and_node_env(
     # A root with no node receipt falls back to PATH.
     assert _node.resolve_node(tmp_path) == node
 
-    # A receipt whose paths contain no node binary also falls back to PATH.
+    # A corrupt receipt falls back to PATH.
     receipt = tmp_path / ".toolenv" / "receipts" / "node.json"
     receipt.parent.mkdir(parents=True)
+    receipt.write_text("{not json\n", encoding="utf-8")
+    assert _node.resolve_node(tmp_path) == node
+
+    # A receipt whose paths contain no node binary also falls back to PATH.
     empty_dir = tmp_path / "empty-dir"
     empty_dir.mkdir()
     receipt.write_text(
