@@ -3,9 +3,10 @@
 The build phase's step for a package whose set holds nanobind:
 cibuildwheel builds and repairs each wheel, so even one host's wheel is
 manylinux-compliant, and ``uv build`` writes the sdist. The release
-train runs the step on the build phase's isolated side. nanobind's
-declaration deletes python's build step in the same set, since
-``uv build`` would write a pure wheel. The floor legs build a second
+train runs the step on the build phase's isolated side. Because
+nanobind requires python, its step wins ``python-distributions`` over
+python's build step in the same set, since ``uv build`` would write a
+pure wheel. The floor legs build a second
 set of wheels through `build_wheels`, which leaves the collected
 ``dist/`` alone; the conan environment each build takes is the
 ``_container`` module's.
@@ -43,7 +44,7 @@ DEFAULT_INSTALL_ARGS = "--build=missing"
 def build(ctx: PhaseContext) -> None:
     """Build the package's platform wheels and its sdist, at the engine's epoch."""
     epoch = cast("int", ctx.read("epoch"))
-    ctx.provide("dist", build_dist(ctx.member, ctx.root, epoch=epoch))
+    ctx.provide("python-distributions", build_dist(ctx.member, ctx.root, epoch=epoch))
 
 
 def build_dist(package: Package, root: Path, *, epoch: int = 0) -> Path:

@@ -200,13 +200,6 @@ class StepRecord:
             listed. An extension declares False for a step a workspace
             turns on at the step's address in the root contract,
             ``[phases.<phase>.<step>] enabled = true``.
-        replaces: The steps of the base or of an extension this one
-            requires that it replaces, each ``<owner>:<phase>.<step>``
-            with the reason; naming the step registered at this one's
-            address is what lets a second extension take the address.
-        deletes: The steps of the base or of an extension this one
-            requires that it deletes, each ``<owner>:<phase>.<step>``
-            with the reason.
         outputs: The paths the step writes, each relative to the root
             or ``package/<path>`` for the path in each package. When
             [livery.workshop.run_phase][] runs the step's phase, an
@@ -236,8 +229,6 @@ class StepRecord:
     reads: tuple[str, ...] = ()
     isolated: bool | None = None
     enabled: bool = True
-    replaces: tuple[tuple[str, str], ...] = ()
-    deletes: tuple[tuple[str, str], ...] = ()
     outputs: tuple[str, ...] = ()
 
     @property
@@ -295,15 +286,20 @@ def register_step(record: StepRecord) -> None:
         )
     held = _STEPS.get(record.name)
     if held is not None and held.extension != record.extension:
-        # A second extension takes an address by saying so: the step it
-        # replaces or deletes, named with its owner, and why.
-        named = {address for address, _reason in (*record.replaces, *record.deletes)}
-        if f"{held.extension}:{held.name}" not in named:
+        # Two extensions declaring one step: the requiring extension wins,
+        # and unrelated extensions refuse naming both.
+        from livery.workshop._composition import nearest_extensions
+        from livery.workshop._extensions import installed_declaration
+
+        winners = nearest_extensions(
+            (held.extension, record.extension), installed_declaration
+        )
+        if winners == (held.extension,):
+            return
+        if winners != (record.extension,):
             fail(
                 f"step {record.name} is declared by both {held.extension} and"
-                f" {record.extension}; two extensions declare one step unless"
-                f" {record.extension} names {held.extension}:{held.name} in"
-                " replaces or deletes, with a reason"
+                f" {record.extension}; neither requires the other"
             )
     if record.scope not in (WORKSPACE, PACKAGE):
         fail(

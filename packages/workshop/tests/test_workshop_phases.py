@@ -298,9 +298,13 @@ def test_a_key_nobody_provides_and_an_order_with_no_start_refuse(
     with pytest.raises(PhaseError) as raised:
         _run(tmp_path, package)
     assert str(raised.value) == (
-        "packages/core: the build phase: build.a reads wheel, which no step of the"
-        " package provides"
+        "packages/core: the build phase: build.a reads wheel, which no extension"
+        " provides"
     )
+    assert _extensions.closure_problems(tmp_path) == [
+        "packages/core: the build phase: build.a reads wheel, which no extension"
+        " provides"
+    ]
     cycle = (
         "packages/core: the build phase: its steps' order has no start: build.a"
         " before build.b before build.a; remove a key read or an after among them"
@@ -320,6 +324,162 @@ def test_a_key_nobody_provides_and_an_order_with_no_start_refuse(
         b=_steps("b", after='["build.a"]'),
     )
     assert _extensions.closure_problems(tmp_path) == [cycle]
+
+
+def test_requiring_extension_wins_competing_output_transitively(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When c requires b and b requires a, c wins a shared output cleanly."""
+    from workshop_extension_fakes import package_contract, root_contract
+
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        a=_steps("a", provides='{ "typed-out" = "str" }'),
+        b=PACKAGE
+        + 'requires = ["acme.a"]\n'
+        + '\n[phases.build.b]\nmain = "{package}._steps:main"\n'
+        + 'provides = { "typed-out" = "str" }\n',
+        c=PACKAGE
+        + 'requires = ["acme.b"]\n'
+        + '\n[phases.build.c]\nmain = "{package}._steps:main"\n'
+        + 'provides = { "typed-out" = "str" }\n',
+    )
+    for name in ("a", "b", "c"):
+        fake_steps(
+            tmp_path,
+            name,
+            "def main(ctx):\n"
+            f"    print('{name} ran')\n"
+            f"    ctx.provide('typed-out', '{name}')\n",
+        )
+    root_contract(tmp_path, "[]")
+    package_contract(tmp_path, "core", '["acme.c"]')
+    assert _extensions.closure_problems(tmp_path) == []
+    package = _package(tmp_path, "acme.c")
+    ctx = _run(tmp_path, package)
+    assert ctx.result("typed-out") == "c"
+    out = capsys.readouterr().out
+    assert "c ran" in out
+    assert "a ran" not in out
+    assert "b ran" not in out
+
+
+def test_step_missing_installed_provider_skips_cleanly_and_shows_in_explain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A read an installed extension provides skips when absent and shows in explain."""
+    from livery.workshop import _provenance
+    from workshop_extension_fakes import package_contract, root_contract
+
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        producer=_steps("producer", provides='{ widget = "str" }'),
+        consumer=_steps("consumer", reads='["widget"]', provides='{ summary = "str" }'),
+        downstream=_steps("downstream", reads='["summary"]'),
+    )
+    fake_steps(
+        tmp_path,
+        "producer",
+        'def main(ctx):\n    print("producer ran")\n    ctx.provide("widget", "ok")\n',
+    )
+    fake_steps(
+        tmp_path,
+        "consumer",
+        "def main(ctx):\n"
+        '    w = ctx.read("widget")\n'
+        '    print("consumer ran " + w)\n'
+        '    ctx.provide("summary", "done:" + w)\n',
+    )
+    fake_steps(
+        tmp_path,
+        "downstream",
+        'def main(ctx):\n    print("downstream ran " + ctx.read("summary"))\n',
+    )
+    root_contract(tmp_path, "[]")
+    package_contract(tmp_path, "core", '["acme.consumer", "acme.downstream"]')
+    # Statically valid: acme.producer is installed, so widget is providable.
+    assert _extensions.closure_problems(tmp_path) == []
+    # At runtime without acme.producer, both consumer and transitive downstream
+    # skip cleanly without raising.
+    core = _package(tmp_path, "acme.consumer", "acme.downstream")
+    _run(tmp_path, core)
+    out = capsys.readouterr().out
+    assert "consumer ran" not in out
+    assert "downstream ran" not in out
+    assert "  build.consumer: packages/core skips (no provider for widget)" in out
+    assert "  build.downstream: packages/core skips (no provider for summary)" in out
+    # fm explain shows the step skipped for the missing provider on packages/core.
+    monkeypatch.setattr(_provenance, "workspace_root", lambda start=None: tmp_path)
+    _provenance.explain("build.consumer")
+    explained_out = capsys.readouterr().out
+    assert "  build.consumer" in explained_out
+    assert "    reads: widget" in explained_out
+    assert "    packages/core: skipped (no provider for widget)" in explained_out
+    # With acme.producer in the set, all three run in order.
+    both = _package(tmp_path, "acme.producer", "acme.consumer", "acme.downstream")
+    ctx = _run(tmp_path, both)
+    assert ctx.result("summary") == "done:ok"
+    out = capsys.readouterr().out
+    assert "producer ran" in out
+    assert "consumer ran ok" in out
+    assert "downstream ran done:ok" in out
+
+
+def test_workspace_step_missing_provider_skips_and_shows_in_explain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A workspace step reading an installed-but-unlisted output skips and explains."""
+    from livery.workshop import _provenance
+    from livery.workshop import _steps as steps_mod
+    from workshop_extension_fakes import root_contract
+
+    saved = steps_mod.snapshot()
+    try:
+        fake_extensions(
+            tmp_path,
+            monkeypatch,
+            producer=(
+                '[phases.lint.producer]\nmain = "{package}._steps:main"\n'
+                'provides = { report = "str" }\n'
+            ),
+            consumer=(
+                '[phases.lint.consumer]\nmain = "{package}._steps:main"\n'
+                'reads = ["report"]\n'
+            ),
+        )
+        fake_steps(
+            tmp_path,
+            "producer",
+            'def main(ctx):\n    ctx.provide("report", "ok")\n',
+        )
+        fake_steps(
+            tmp_path,
+            "consumer",
+            'def main(ctx):\n    print("consumer ran " + ctx.read("report"))\n',
+        )
+        root_contract(tmp_path, '["acme.consumer"]')
+        _extensions.mount_extensions(tmp_path)
+        record = steps_mod.step_for("lint.consumer")
+        walk_steps(PhaseContext(root=tmp_path, phase="lint"), (record,))
+        out = capsys.readouterr().out
+        assert "consumer ran" not in out
+        assert "  lint.consumer: skips (no provider for report)" in out
+        monkeypatch.setattr(_provenance, "workspace_root", lambda start=None: tmp_path)
+        _provenance.explain("lint.consumer")
+        explained_out = capsys.readouterr().out
+        assert "  lint.consumer" in explained_out
+        assert "    reads: report" in explained_out
+        assert "    status: skipped (no provider for report)" in explained_out
+    finally:
+        steps_mod.restore(saved)
 
 
 @pytest.mark.parametrize(

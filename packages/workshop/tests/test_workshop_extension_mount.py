@@ -869,109 +869,97 @@ def test_a_for_table_s_step_goes_into_its_target_s_phase_whatever_the_list_order
         assert _steps.steps_by_name()["book.draw"].extension == "acme.drawer"
 
 
-#: An owner's step, and a second extension's step at the same address
-#: replacing it; ``{requires}`` stands for the second's identity table.
+#: Two extensions declaring the same step address; ``{requires}`` stands for
+#: the second's identity table.
 _OWNER = '[phases.lint.acme]\nmain = "{package}._steps:noop"\n'
-_TAKER = """\
-{requires}
-[phases.lint.acme]
-main = "{package}._steps:noop"
-
-[phases.lint.acme.replaces]
-"acme.owner:lint.acme" = "it reads faster"
-"""
+_TAKER = '{requires}[phases.lint.acme]\nmain = "{package}._steps:noop"\n'
 
 
-def test_a_replacement_of_an_unrequired_extensions_step_or_file_refuses(
+def test_requiring_extension_wins_competing_step_and_single_owner_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
 ) -> None:
-    from livery.workshop._shipped_files import shipped
+    from livery.workshop._shipped_files import outputs
 
-    # The refusals first. A step replacing a step of an extension it does
-    # not require refuses at mount, whatever the list's order.
+    # Unrelated extensions declaring the same step refuse at mount, whatever
+    # the list's order.
     fake_extensions(
         tmp_path, monkeypatch, owner=_OWNER, taker=_TAKER.replace("{requires}", "")
     )
     for listed in ('["acme.owner", "acme.taker"]', '["acme.taker", "acme.owner"]'):
+        if "lint.acme" in _steps.steps_by_name():
+            _steps.unregister_step("lint.acme")
         root_contract(tmp_path, listed)
         with pytest.raises(
             _FAILURES,
             match=re.escape(
-                "extension 'acme.taker': lint.acme replaces acme.owner:lint.acme,"
-                " and acme.taker does not require acme.owner; add acme.owner to"
-                " its [extension] requires, or move the step into"
-                " [for.acme.owner]"
+                "step lint.acme is declared by both acme.owner and acme.taker;"
+                " neither requires the other"
             ),
         ):
             _mount(tmp_path)
-    # So does a package step deleting one.
-    deleter = (
-        '[phases.build.taker]\nmain = "{package}._steps:noop"\n\n'
-        '[phases.build.taker.deletes]\n"acme.owner:build.owner" = "it builds twice"\n'
-    )
-    fake_extensions(
-        tmp_path,
-        monkeypatch,
-        owner='[phases.build.owner]\nmain = "{package}._steps:noop"\n',
-        taker=deleter,
-    )
-    root_contract(tmp_path, '["acme.owner", "acme.taker"]')
-    with pytest.raises(
-        _FAILURES, match=re.escape("build.taker deletes acme.owner:build.owner, and")
-    ):
-        _mount(tmp_path)
-    # And a shipped file replaced, or deleted, without its owner required.
-    requires = '[extension]\nrequires = ["acme.owner"]\n'
-    for table in (
-        '[replaces]\n"acme.owner:x.txt" = "ours"\n',
-        '[deletes]\n"acme.owner:x.txt" = "none"\n',
-    ):
-        fake_extensions(tmp_path, monkeypatch, owner="", taker=table)
-        for name in ("owner", "taker"):
-            shipped_file = (
-                tmp_path / "site" / "acme" / name / "content" / "root" / "x.txt"
-            )
-            shipped_file.parent.mkdir(parents=True, exist_ok=True)
-            shipped_file.write_text(f"{name}\n")
-        root_contract(tmp_path, '["acme.owner", "acme.taker"]')
-        verb = table.partition("]")[0].lstrip("[")
-        with pytest.raises(
-            _FAILURES,
-            match=re.escape(
-                f"acme.taker {verb} acme.owner:x.txt in its extension.toml, and does"
-                " not require acme.owner; add acme.owner to its [extension] requires"
-            ),
-        ):
-            shipped(tmp_path)
-        # Requiring the owner, the taker's declaration stands.
-        fake_extensions(tmp_path, monkeypatch, owner="", taker=requires + table)
-        fragments, _order = shipped(tmp_path)
-        assert any(
-            fragment.owner == "acme.taker"
-            and "acme.owner:x.txt" in (fragment.replaces, fragment.deletes)
-            for fragment in fragments
-        )
-    # Requiring the owner, the step takes the address from a list naming
-    # the taker alone; a table for the owner does without requires.
+    # Requiring the owner lets the taker win the step address from a list
+    # naming the taker alone, with no replaces declaration.
+    requires = '[extension]\nrequires = ["acme.owner"]\n\n'
     fake_extensions(
         tmp_path,
         monkeypatch,
         owner=_OWNER,
         taker=_TAKER.replace("{requires}", requires),
     )
+    if "lint.acme" in _steps.steps_by_name():
+        _steps.unregister_step("lint.acme")
     root_contract(tmp_path, '["acme.taker"]')
     _mount(tmp_path)
     assert _steps.steps_by_name()["lint.acme"].extension == "acme.taker"
-    _steps.unregister_step("lint.acme")
-    grafted = (
-        '[for."acme.owner".phases.lint.acme]\nmain = "{package}._steps:noop"\n\n'
-        '[for."acme.owner".phases.lint.acme.replaces]\n'
-        '"acme.owner:lint.acme" = "it reads faster"\n'
+    # Single-owner shipped files follow the same rule: unrelated owners refuse
+    # naming both, and a requiring extension wins cleanly.
+    fake_extensions(tmp_path, monkeypatch, owner="", taker="")
+    for name in ("owner", "taker"):
+        shipped_file = tmp_path / "site" / "acme" / name / "content" / "root" / "x.txt"
+        shipped_file.parent.mkdir(parents=True, exist_ok=True)
+        shipped_file.write_text(f"{name}\n")
+    root_contract(tmp_path, '["acme.owner", "acme.taker"]')
+    with pytest.raises(
+        _FAILURES,
+        match=re.escape(
+            "x.txt has one owner, and acme.owner:x.txt and acme.taker:x.txt"
+            " both render it; neither requires the other"
+        ),
+    ):
+        outputs(tmp_path)
+    fake_extensions(tmp_path, monkeypatch, owner="", taker=requires)
+    found = {out.path: out for out in outputs(tmp_path)}
+    assert found["x.txt"].body == b"taker\n"
+    assert found["x.txt"].owners == ("acme.taker:x.txt",)
+
+
+def test_mount_refuses_unprovidable_read_statically_and_admits_installed_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_steps: None
+) -> None:
+    consumer = (
+        '[phases.lint.consumer]\nmain = "{package}._steps:noop"\nreads = ["report"]\n'
     )
-    fake_extensions(tmp_path, monkeypatch, owner=_OWNER, taker=grafted)
-    root_contract(tmp_path, '["acme.taker", "acme.owner"]')
+    producer = (
+        '[phases.lint.producer]\nmain = "{package}._steps:noop"\n'
+        'provides = { report = "path" }\n'
+    )
+    # No installed extension provides ``report`` in lint: mount refuses statically.
+    fake_extensions(tmp_path, monkeypatch, consumer=consumer)
+    root_contract(tmp_path, '["acme.consumer"]')
+    with pytest.raises(
+        _FAILURES,
+        match=re.escape(
+            "extension 'acme.consumer': lint.consumer reads report, which no"
+            " extension provides in the lint phase"
+        ),
+    ):
+        _mount(tmp_path)
+    # Once an installed extension provides ``report`` in lint, mounting
+    # ``acme.consumer`` alone succeeds (it skips at runtime when producer is absent).
+    fake_extensions(tmp_path, monkeypatch, consumer=consumer, producer=producer)
+    root_contract(tmp_path, '["acme.consumer"]')
     _mount(tmp_path)
-    assert _steps.steps_by_name()["lint.acme"].extension == "acme.taker"
+    assert "lint.consumer" in _steps.steps_by_name()
 
 
 #: An extension that judges what another measures for it: dormant until

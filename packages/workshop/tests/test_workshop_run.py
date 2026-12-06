@@ -333,8 +333,8 @@ def test_a_build_whose_steps_cannot_run_refuses_with_the_walk_s_reason(
     with pytest.raises(Failed) as raised:
         start(root, "app:serve", (), root)
     assert str(raised.value) == (
-        "packages/lib: the build phase: build.builder reads wheel, which no step"
-        " of the package provides"
+        "packages/lib: the build phase: build.builder reads wheel, which no"
+        " extension provides"
     )
     assert built() == []
     assert not (root / RECORD).exists()
@@ -513,8 +513,8 @@ def test_answers_or_a_run_phase_that_cannot_run_refuse_through_fm_run(
     with pytest.raises(Failed) as raised:
         start(root, "app:serve", (), root)
     assert str(raised.value) == (
-        "packages/app: the run phase: run.teardown reads port, which no step of"
-        " the package provides"
+        "packages/app: the run phase: run.teardown reads port, which no extension"
+        " provides"
     )
 
 

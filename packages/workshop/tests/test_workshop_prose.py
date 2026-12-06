@@ -524,9 +524,6 @@ def test_a_step_another_extension_replaces_is_listed_under_the_replacer(
 
         [phases.lint.acme]
         main = "{package}._steps:noop"
-
-        [phases.lint.acme.replaces]
-        "acme.owner:lint.acme" = "it reads faster"
         """,
     )
     # The owner comes first in composition order, since the taker
