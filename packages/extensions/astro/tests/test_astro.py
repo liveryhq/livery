@@ -169,7 +169,7 @@ def test_sync_refuses_node_without_bundled_npm(
     pkg = _make_package(tmp_path)
     (pkg.directory / "package-lock.json").write_text("{}", encoding="utf-8")
     node = _install_fake_node(tmp_path, with_npm=False)
-    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    monkeypatch.setattr(_node, "resolve_node", lambda _root=None: node)
     with pytest.raises(Failed, match="no npm beside it"):
         _node.sync_package(pkg, tmp_path)
 
@@ -186,7 +186,7 @@ def test_build_refuses_when_dist_directory_not_produced(
     pkg = _make_package(tmp_path)
     _install_fake_astro(pkg)
     node = _install_fake_node(tmp_path)
-    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    monkeypatch.setattr(_node, "resolve_node", lambda _root=None: node)
     monkeypatch.setattr(footman, "run", lambda *_a, **_kw: Result(0))
     with pytest.raises(Failed, match="produced no dist/"):
         _node.build_package(pkg, ())
@@ -257,7 +257,7 @@ def test_sync_is_idempotent_and_reruns_on_lock_change(
     lock = pkg.directory / "package-lock.json"
     lock.write_text('{"lockfileVersion": 3}', encoding="utf-8")
     node = _install_fake_node(tmp_path)
-    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    monkeypatch.setattr(_node, "resolve_node", lambda _root=None: node)
 
     calls: list[list[str]] = []
 
@@ -290,6 +290,31 @@ def test_resolve_node_and_node_env(
     node = _install_fake_node(tmp_path)
     monkeypatch.setattr(shutil, "which", lambda _name: str(node))
     assert _node.resolve_node() == node
+
+    # A root with no node receipt falls back to PATH.
+    assert _node.resolve_node(tmp_path) == node
+
+    # A receipt whose paths contain no node binary also falls back to PATH.
+    receipt = tmp_path / ".workshop" / "receipts" / "node.json"
+    receipt.parent.mkdir(parents=True)
+    empty_dir = tmp_path / "empty-dir"
+    empty_dir.mkdir()
+    receipt.write_text(
+        f'{{"paths": ["{empty_dir.as_posix()}"]}}\n',
+        encoding="utf-8",
+    )
+    assert _node.resolve_node(tmp_path) == node
+
+    # A deployed receipt naming a directory with node takes precedence over PATH.
+    deployed_dir = tmp_path / "deployed-node" / "bin"
+    deployed_dir.mkdir(parents=True)
+    deployed_node = deployed_dir / "node"
+    deployed_node.write_text("", encoding="utf-8")
+    receipt.write_text(
+        f'{{"paths": ["{deployed_dir.as_posix()}"]}}\n',
+        encoding="utf-8",
+    )
+    assert _node.resolve_node(tmp_path) == deployed_node.resolve()
 
     monkeypatch.setenv("PATH", "")
     assert _node._node_env(node)["PATH"] == str(node.parent)
@@ -333,7 +358,7 @@ def test_steps_and_answers_wire_end_to_end(
     pkg = _make_package(tmp_path)
     (pkg.directory / "package-lock.json").write_text("{}", encoding="utf-8")
     node = _install_fake_node(tmp_path)
-    monkeypatch.setattr(_node, "resolve_node", lambda: node)
+    monkeypatch.setattr(_node, "resolve_node", lambda _root=None: node)
 
     assert _answers.executables(pkg) == ("dev", "preview")
 
