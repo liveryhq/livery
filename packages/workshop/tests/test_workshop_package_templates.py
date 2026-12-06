@@ -565,8 +565,8 @@ def test_a_template_under_a_for_table_refuses_as_unknown(
     with pytest.raises(DeclarationError) as caught:
         declaration("acme.lua")
     assert (
-        "'templates': it takes categories, ci, deletes, fragments, governance,"
-        " phases, queries, replaces, toolroom"
+        "'templates': it takes categories, ci, fragments, governance, phases,"
+        " queries, toolroom"
     ) in str(caught.value)
 
 

@@ -227,9 +227,7 @@ def test_a_record_names_its_phase_and_step() -> None:
         record.reads,
         record.isolated,
         record.enabled,
-        record.replaces,
-        record.deletes,
-    ) == ((), (), None, True, (), ())
+    ) == ((), (), None, True)
 
 
 def test_an_after_naming_a_step_the_workspace_did_not_mount_orders_nothing(
@@ -350,55 +348,38 @@ def test_a_step_of_an_undeclared_phase_refuses_naming_the_declared_ones(
     assert "divination.acme" not in step_names()
 
 
-def test_two_extensions_declaring_one_step_refuse_unless_one_replaces_or_deletes_it(
-    restored_registries,
+def test_two_extensions_declaring_one_step_refuse_unless_one_requires_the_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_registries: None
 ) -> None:
     import re
 
+    from workshop_extension_fakes import fake_extensions
+
+    # Unrelated extensions declaring one step refuse naming both.
+    fake_extensions(tmp_path, monkeypatch, one="", two="")
     register_step(StepRecord("acme", "lint", _noop, extension="acme.one"))
     refusal = re.escape(
-        "step lint.acme is declared by both acme.one and acme.two; two extensions"
-        " declare one step unless acme.two names acme.one:lint.acme in replaces"
-        " or deletes, with a reason"
+        "step lint.acme is declared by both acme.one and acme.two;"
+        " neither requires the other"
     )
     with pytest.raises(_FAILURES, match=refusal):
         register_step(StepRecord("acme", "lint", _noop, extension="acme.two"))
-    # Naming another owner's step excuses nothing.
-    with pytest.raises(_FAILURES, match=refusal):
-        register_step(
-            StepRecord(
-                "acme",
-                "lint",
-                _noop,
-                extension="acme.two",
-                replaces=(("acme.other:lint.acme", "it reads faster"),),
-            )
-        )
     assert step_for("lint.acme").extension == "acme.one"
-    # Naming the registered step, in replaces or in deletes, takes the address.
-    register_step(
-        StepRecord(
-            "acme",
-            "lint",
-            _noop,
-            extension="acme.two",
-            replaces=(("acme.one:lint.acme", "it reads faster"),),
-        )
+    # When one requires the other, the requiring extension wins regardless of
+    # registration order.
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        one="",
+        two='[extension]\nrequires = ["acme.one"]\n',
     )
+    register_step(StepRecord("acme", "lint", _noop, extension="acme.two"))
     assert step_for("lint.acme").extension == "acme.two"
-    register_step(
-        StepRecord(
-            "acme",
-            "lint",
-            _noop,
-            extension="acme.three",
-            deletes=(("acme.two:lint.acme", "it reads nothing"),),
-        )
-    )
-    assert step_for("lint.acme").extension == "acme.three"
+    register_step(StepRecord("acme", "lint", _noop, extension="acme.one"))
+    assert step_for("lint.acme").extension == "acme.two"
     # The same extension registers its step again, as a mount run again does.
-    register_step(StepRecord("acme", "lint", _noop, extension="acme.three"))
-    assert step_for("lint.acme").extension == "acme.three"
+    register_step(StepRecord("acme", "lint", _noop, extension="acme.two"))
+    assert step_for("lint.acme").extension == "acme.two"
 
 
 def test_a_step_of_an_ungated_phase_stays_out_of_the_gate(

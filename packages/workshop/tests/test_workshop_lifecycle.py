@@ -360,8 +360,8 @@ def test_a_phase_whose_steps_provide_nothing_the_train_reads_refuses(
     )
     with pytest.raises(
         _FAILURES,
-        match="the build phase's steps provide no dist, which the release train"
-        " reads from the phase",
+        match="the build phase's steps provide no build output, which the release"
+        " train reads from the phase",
     ):
         build_release(package, tmp_path)
 
@@ -405,50 +405,48 @@ def _member_listing(tmp_path: Path, name: str, *extensions: str) -> Package:
     )
 
 
-def test_a_step_deleted_in_a_set_never_runs_there_and_runs_elsewhere(
+def test_a_requiring_extension_wins_a_competing_output_and_unrelated_refuse(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from livery.workshop._extensions import declaration
-    from livery.workshop._phases import PhaseContext, walk_steps
+    from livery.workshop._phases import PhaseContext, PhaseError, walk_steps
 
     build = (
         '\nmain = "{package}._steps:build"\nreads = ["epoch"]\n'
-        'provides = { dist = "path" }\n'
+        'provides = { "python-distributions" = "path" }\n'
     )
     fake_package_extensions(
         tmp_path,
         monkeypatch,
         base=PACKAGE + "\n[phases.build.base]" + build,
-        over=PACKAGE
-        + 'requires = ["acme.base"]\n'
-        + "\n[phases.build.over]"
-        + build
-        + "\n[phases.build.over.deletes]\n"
-        + '"acme.base:build.base" = "it builds the dist this one builds"\n',
+        over=PACKAGE + 'requires = ["acme.base"]\n' + "\n[phases.build.over]" + build,
+        rival=PACKAGE + "\n[phases.build.rival]" + build,
     )
-    for name in ("base", "over"):
+    for name in ("base", "over", "rival"):
         fake_steps(
             tmp_path,
             name,
             "from pathlib import Path\n\n\n"
             "def build(ctx):\n"
             f"    print('{name} built ' + ctx.member.path)\n"
-            f"    ctx.provide('dist', Path('dist-{name}'))\n",
+            f"    ctx.provide('python-distributions', Path('dist-{name}'))\n",
         )
     plain = _member_listing(tmp_path, "plain", "acme.base")
     over = _member_listing(tmp_path, "over", "acme.over")
-    # The release train's build: the set that holds the deleter leaves the
-    # deleted step out, and a set that does not runs it.
+    # The release train's build: acme.over requires acme.base, so build.over
+    # wins python-distributions without any deletes declaration; plain runs
+    # build.base.
     assert _lifecycle.build_release(over, tmp_path) == Path("dist-over")
     assert _lifecycle.build_release(plain, tmp_path) == Path("dist-base")
     said = capsys.readouterr().out
     assert "over built packages/over" in said
     assert "base built packages/plain" in said
     assert "base built packages/over" not in said
-    # A walk over the deleted step itself, as the gate walks a registered
-    # step: the package whose set deletes it skips, naming who and why.
+    # A walk over the superseded step itself, as the gate walks a registered
+    # step: the package where a requiring extension wins the output skips,
+    # naming the winner and output.
     declared = declaration("acme.base")
     assert declared is not None
     ctx = PhaseContext(root=tmp_path, packages=(plain, over), phase="build")
@@ -457,9 +455,19 @@ def test_a_step_deleted_in_a_set_never_runs_there_and_runs_elsewhere(
     assert "base built packages/plain" in said
     assert "base built packages/over" not in said
     assert (
-        "  build.base: packages/over skips (acme.over deletes it: it builds the"
-        " dist this one builds)" in said
+        "  build.base: packages/over skips (build.over provides"
+        " python-distributions)" in said
     )
+    # Two unrelated extensions providing the same output refuse naming both.
+    clash = _member_listing(tmp_path, "clash", "acme.base", "acme.rival")
+    with pytest.raises(
+        PhaseError,
+        match=re.escape(
+            "packages/clash: the build phase: build.base and build.rival both"
+            " provide python-distributions; one step of a package provides a key"
+        ),
+    ):
+        _lifecycle.build_release(clash, tmp_path)
 
 
 def test_a_package_whose_set_tests_nothing_isolated_refuses_a_leg(

@@ -699,9 +699,8 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     list. Refuses an extension declared for another workshop API
     version, one whose declaration file says something this workshop
     cannot take, a step into a phase of an extension it does not
-    require (``check_phase_declarers``), and a step that replaces or
-    deletes a step of an extension it does not require
-    (``check_replacements``).
+    require (``check_phase_declarers``), and a step that reads a key no
+    installed extension provides (``check_reads``).
     A contract without ``[workspace] extensions``, an extension no
     installed distribution declares, and one whose installed package
     ships no declaration file are named on stderr, the first of these
@@ -766,7 +765,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
                 templates = {**found.templates, **templates}
                 check_api_version(extension, found)
                 check_phase_declarers(extension, found)
-                check_replacements(extension, found)
+                check_reads(extension, found)
                 if (
                     extension not in asleep
                     and register_declared(extension, found.additions, enabled=enabled)
@@ -804,7 +803,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
         templates = {**found.templates, **templates}
         check_api_version(extension, found)
         check_phase_declarers(extension, found)
-        check_replacements(extension, found)
+        check_reads(extension, found)
         if (
             extension not in asleep
             and register_declared(extension, found.additions, enabled=enabled)
@@ -986,51 +985,51 @@ def check_phase_declarers(extension: str, found: Declaration) -> None:
             )
 
 
-def check_replacements(extension: str, found: Declaration) -> None:
-    """Refuse a step of *extension* that replaces or deletes one it cannot reach.
+def check_reads(extension: str, found: Declaration) -> None:
+    """Refuse a step of *extension* that reads a key no installed extension provides.
 
-    A step names each step it replaces or deletes as
-    ``<owner>:<phase>.<step>``. In *extension*'s top-level tables the
-    owner is the base or an extension *extension* requires, so the
-    owner's step registers first in every set that holds both; in a
-    ``[for.<target>]`` table it may also be *target*. Judged from the
-    declarations alone, whatever the lists hold or their order.
+    A step may read an engine key of its phase or an output key that some
+    installed extension (or the base) provides in that phase. A read no
+    extension of any set could provide refuses statically here; a read
+    whose provider is installed but absent from a package's set skips
+    cleanly at runtime.
 
     Raises:
-        Failed: naming the step, the one it replaces or deletes, and the
-            two ways to write it.
+        Failed: naming the extension, the step, the key and the phase.
     """
     from livery.footman import fail
+    from livery.workshop import _phases
+    from livery.workshop._declaration import installed_provides
 
-    reached = _reached(extension, found)
-    tables: list[tuple[frozenset[str], list[StepRecord]]] = [
-        (
-            reached,
-            [
-                *found.additions.steps,
-                *(record for held in found.phases.values() for record in held),
-            ],
-        )
+    specs = _phases.declared_phases()
+    providable: dict[str, set[str]] = {
+        phase: set(keys) for phase, keys in installed_provides().items()
+    }
+    records: list[StepRecord] = [
+        *found.additions.steps,
+        *(record for held in found.phases.values() for record in held),
+        *(record for additions in found.targets.values() for record in additions.steps),
     ]
-    tables += [
-        (reached | {target}, list(additions.steps))
-        for target, additions in found.targets.items()
-    ]
-    for allowed, records in tables:
-        for record in records:
-            for verb, named in (
-                ("replaces", record.replaces),
-                ("deletes", record.deletes),
-            ):
-                for address, _reason in named:
-                    owner = address.partition(":")[0]
-                    if owner not in allowed:
-                        fail(
-                            f"extension {extension!r}: {record.name} {verb}"
-                            f" {address}, and {extension} does not require {owner};"
-                            f" add {owner} to its [extension] requires, or move the"
-                            f" step into [for.{owner}]"
-                        )
+    for record in records:
+        if record.provides:
+            providable.setdefault(record.phase, set()).update(
+                key for key, _kind in record.provides
+            )
+    seen: set[tuple[str, str]] = set()
+    for record in records:
+        if not record.reads:
+            continue
+        engine = specs[record.phase].keys if record.phase in specs else {}
+        known = providable.get(record.phase, set())
+        for key in record.reads:
+            if (record.name, key) in seen:
+                continue
+            seen.add((record.name, key))
+            if key not in engine and key not in known:
+                fail(
+                    f"extension {extension!r}: {record.name} reads {key}, which no"
+                    f" extension provides in the {record.phase} phase"
+                )
 
 
 def _graft_contributions(

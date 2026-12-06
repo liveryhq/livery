@@ -18,11 +18,9 @@ How the fragments of one target combine depends on the target's type:
 
 The fragments apply in the order the caller gives: for a sync, the base
 first, then the extensions in composition order, each after the ones it
-requires, and the repository's own fragments last. An extension that
-takes over or removes a fragment that applies before its own declares
-it, with a reason, through `replaces` or `deletes`; a second owner of a
-one-owner file without that declaration refuses, and so does a
-declaration naming a fragment no listed extension ships.
+requires, and the repository's own fragments last. For a single-owner
+file, when two extensions both render it, the extension that requires
+the other wins, and unrelated owners refuse naming both.
 
 A target is a path at the root, or `package/<path>` for that path in
 every package whose extensions include the owner.
@@ -64,7 +62,7 @@ class Fragment:
     """One piece of content an extension delivers.
 
     Exactly one of *content*, *source* and *dynamic* carries the
-    template, except on a fragment that only `deletes`.
+    template.
 
     Attributes:
         owner: The extension that ships it, by its listed name.
@@ -75,11 +73,6 @@ class Fragment:
         source: A file in the extension's wheel holding the template.
         dynamic: A function of the render data returning the template
             source, for content no static template can express.
-        replaces: `<owner>:<name>` of a lower fragment this one takes
-            the place of.
-        deletes: `<owner>:<name>` of a lower fragment this one removes.
-        reason: Why the replacement or deletion is wanted; required
-            with either.
         contributes: Whether the fragment is data for its target's one
             template rather than text: its rendered content is a JSON
             object, merged by key with every other contribution to the
@@ -94,14 +87,11 @@ class Fragment:
     dynamic: Callable[[Mapping[str, Any]], str] | None = field(
         default=None, compare=False
     )
-    replaces: str = ""
-    deletes: str = ""
-    reason: str = ""
     contributes: bool = False
 
     @property
     def ref(self) -> str:
-        """The fragment as `replaces` and `deletes` name it: `<owner>:<name>`."""
+        """The fragment as errors and receipts name it: `<owner>:<name>`."""
         return f"{self.owner}:{self.name}"
 
     def template(self, data: Mapping[str, Any]) -> str:
@@ -148,8 +138,39 @@ def composition(target: str) -> Composition:
     return "whole"
 
 
+def _requires_transitive(
+    owner: str, target: str, requires: Mapping[str, Sequence[str]]
+) -> bool:
+    """Whether *owner* requires *target*, transitively, per *requires*."""
+    seen: set[str] = set()
+    pending = list(requires.get(owner, ()))
+    while pending:
+        needed = pending.pop()
+        if needed == target:
+            return True
+        if needed not in seen:
+            seen.add(needed)
+            pending.extend(requires.get(needed, ()))
+    return False
+
+
+def _nearest_owners(
+    owners: Sequence[str], requires: Mapping[str, Sequence[str]]
+) -> tuple[str, ...]:
+    """Of *owners*, those no other listed owner requires, transitively."""
+    implied: set[str] = set()
+    for owner in owners:
+        pending = list(requires.get(owner, ()))
+        while pending:
+            needed = pending.pop()
+            if needed not in implied:
+                implied.add(needed)
+                pending.extend(requires.get(needed, ()))
+    return tuple(owner for owner in dict.fromkeys(owners) if owner not in implied)
+
+
 def _resolve(fragments: Sequence[Fragment], order: Sequence[str]) -> list[Fragment]:
-    """The fragments left once every `replaces` and `deletes` has applied."""
+    """Validate *fragments* against *order* and return them."""
     rank = {owner: index for index, owner in enumerate(order)}
     by_ref: dict[str, Fragment] = {}
     for fragment in fragments:
@@ -163,33 +184,7 @@ def _resolve(fragments: Sequence[Fragment], order: Sequence[str]) -> list[Fragme
                 f"fragment {fragment.ref} is shipped twice; a name is unique per owner"
             )
         by_ref[fragment.ref] = fragment
-    gone: set[str] = set()
-    for fragment in fragments:
-        for verb, ref in (
-            ("replaces", fragment.replaces),
-            ("deletes", fragment.deletes),
-        ):
-            if not ref:
-                continue
-            if not fragment.reason:
-                fail(f"fragment {fragment.ref} {verb} {ref} without a reason; give one")
-            lower = by_ref.get(ref)
-            if lower is None:
-                fail(
-                    f"fragment {fragment.ref} {verb} {ref}, which no listed"
-                    " extension ships"
-                )
-            if rank[lower.owner] >= rank[fragment.owner]:
-                fail(
-                    f"fragment {fragment.ref} {verb} {ref}, which applies after"
-                    f" it; a fragment {verb} one that applies before it"
-                )
-            gone.add(ref)
-    return [
-        fragment
-        for fragment in fragments
-        if fragment.ref not in gone and not fragment.deletes
-    ]
+    return list(fragments)
 
 
 def _targets(fragment: Fragment, packages: Mapping[str, Sequence[str]]) -> list[str]:
@@ -278,9 +273,15 @@ def _render(fragment: Fragment, data: Mapping[str, Any]) -> str:
 
 
 def _merge(
-    into: dict[str, Any], part: Mapping[str, Any], owners: dict[str, str], ref: str
+    into: dict[str, Any],
+    part: Mapping[str, Any],
+    owners: dict[str, str],
+    ref: str,
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
-    """Merge *part* into *into* by key; two owners of one value refuse."""
+    """Merge *part* into *into* by key; requiring owner wins, unrelated refuse."""
+    reqs: Mapping[str, Sequence[str]] = requires or {}
 
     def walk(target: dict[str, Any], incoming: Mapping[str, Any], prefix: str) -> None:
         for key, value in incoming.items():
@@ -306,10 +307,18 @@ def _merge(
                     for end in range(len(path), 0, -1)
                     if ".".join(path[:end]) in owners
                 )
-                fail(
-                    f"{where} is set by both {first} and {ref}; declare"
-                    " `replaces` with a reason on the later one"
-                )
+                first_owner = first.partition(":")[0]
+                incoming_owner = ref.partition(":")[0]
+                if _requires_transitive(incoming_owner, first_owner, reqs):
+                    target[key] = value
+                    owners[where] = ref
+                elif _requires_transitive(first_owner, incoming_owner, reqs):
+                    continue
+                else:
+                    fail(
+                        f"{where} is set by both {first} and {ref};"
+                        " neither requires the other"
+                    )
 
     walk(into, part, "")
 
@@ -336,15 +345,20 @@ def _regions_apart(text: str) -> tuple[list[str], list[str]]:
     return outside, inside
 
 
-def _compose(path: str, parts: list[tuple[Fragment, str]]) -> str:
+def _compose(
+    path: str,
+    parts: list[tuple[Fragment, str]],
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     """The text of *path* from its rendered *parts*, in the order they apply."""
     kind = composition(path)
     if kind == "whole":
         if len(parts) > 1:
             names = " and ".join(fragment.ref for fragment, _text in parts)
             fail(
-                f"{path} has one owner, and {names} both render it; declare"
-                " `replaces` or `deletes` with a reason on the later one"
+                f"{path} has one owner, and {names} both render it;"
+                " neither requires the other"
             )
         return parts[0][1]
     if kind == "tables":
@@ -389,7 +403,13 @@ def _compose(path: str, parts: list[tuple[Fragment, str]]) -> str:
             fail(f"{path}: fragment {fragment.ref} is not JSON: {error}")
         if not isinstance(part, dict):
             fail(f"{path}: fragment {fragment.ref} is not a JSON object")
-        _merge(merged, cast("dict[str, Any]", part), owners, fragment.ref)
+        _merge(
+            merged,
+            cast("dict[str, Any]", part),
+            owners,
+            fragment.ref,
+            requires=requires,
+        )
     return json.dumps(merged, indent=2) + "\n"
 
 
@@ -414,7 +434,11 @@ def _entries(merged: Mapping[str, Any]) -> str:
 
 
 def _contributed(
-    path: str, contributions: list[Fragment], data: Mapping[str, Any]
+    path: str,
+    contributions: list[Fragment],
+    data: Mapping[str, Any],
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """The contributions to *path* merged by key, in the order they apply."""
     merged: dict[str, Any] = {}
@@ -427,7 +451,13 @@ def _contributed(
             fail(f"{path}: contribution {fragment.ref} is not JSON: {error}")
         if not isinstance(part, dict):
             fail(f"{path}: contribution {fragment.ref} is not a JSON object")
-        _merge(merged, cast("dict[str, Any]", part), owners, fragment.ref)
+        _merge(
+            merged,
+            cast("dict[str, Any]", part),
+            owners,
+            fragment.ref,
+            requires=requires,
+        )
     return merged
 
 
@@ -456,6 +486,7 @@ def plan(
     *,
     packages: Mapping[str, Sequence[str]] | None = None,
     package_data: Mapping[str, Mapping[str, Any]] | None = None,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Output, ...]:
     """Every file the listed fragments render, composed and with its regions kept.
 
@@ -472,17 +503,20 @@ def plan(
         package_data: Render data for one package's files, by its
             path: what differs per package, such as its name and its
             release baseline.
+        requires: Each owner to the owners it requires, used to resolve
+            single-owner file and JSON key conflicts by the
+            requiring-extension-wins rule.
 
     Returns:
         One output per file, sorted by path.
 
     Raises:
-        Failed: for a second owner of a one-owner file, a `replaces`
-            or `deletes` without a reason or naming a fragment no
-            listed extension ships, a template that does not render,
-            and parts that do not compose.
+        Failed: for two unrelated owners of a one-owner file or JSON
+            key, a template that does not render, and parts that do not
+            compose.
     """
     packaged = dict(packages or {})
+    reqs: Mapping[str, Sequence[str]] = requires or {}
     rank = {owner: index for index, owner in enumerate(order)}
     grouped: dict[str, list[Fragment]] = {}
     for fragment in _resolve(fragments, order):
@@ -505,7 +539,7 @@ def plan(
                     f"{path}: contributions need one template to render them;"
                     f" it has {len(templates)}"
                 )
-            merged = _contributed(path, contributions, seen)
+            merged = _contributed(path, contributions, seen, requires=reqs)
             seen = {
                 **seen,
                 "contributed": merged,
@@ -513,9 +547,21 @@ def plan(
             }
             text = _render(templates[0], seen)
         else:
+            if composition(path) == "whole" and len(members) > 1:
+                winners = _nearest_owners([f.owner for f in members], reqs)
+                winning = [f for f in members if f.owner in winners]
+                if len(winning) == 1:
+                    members = winning
+                else:
+                    competing = winning if winning else members
+                    names = " and ".join(fragment.ref for fragment in competing)
+                    fail(
+                        f"{path} has one owner, and {names} both render it;"
+                        " neither requires the other"
+                    )
             seen = {**seen, "contributed": {}, "contributed_entries": ""}
             parts = [(fragment, _render(fragment, seen)) for fragment in members]
-            text = _compose(path, parts)
+            text = _compose(path, parts, requires=reqs)
         committed = root / path
         if committed.is_file():
             text = _splice(text, committed.read_text(encoding="utf-8"))

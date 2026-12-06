@@ -25,33 +25,42 @@ def _plan(
 # --- the refusals ---------------------------------------------------------------
 
 
-def test_an_undeclared_clash_refuses_naming_both_owners(tmp_path: Path) -> None:
+def test_single_owner_clash_refuses_unrelated_and_requiring_extension_wins(
+    tmp_path: Path,
+) -> None:
     base = Fragment("livery.workshop", "css", "docs/site.css", "a {}\n")
     docs = Fragment("docs", "css", "docs/site.css", "b {}\n")
     with pytest.raises(Failed) as refused:
         _plan(tmp_path, base, docs)
     assert str(refused.value) == (
         "docs/site.css has one owner, and livery.workshop:css and docs:css both"
-        " render it; declare `replaces` or `deletes` with a reason on the later one"
+        " render it; neither requires the other"
     )
-    # Declared, the upper one takes the file.
-    docs = Fragment(
-        "docs",
-        "css",
-        "docs/site.css",
-        "b {}\n",
-        replaces="livery.workshop:css",
-        reason="the site's own palette",
-    )
-    (out,) = _plan(tmp_path, base, docs)
+    # When one extension requires the other (directly or transitively), the
+    # requiring extension wins the single-owner file.
+    (out,) = _plan(tmp_path, base, docs, requires={"docs": ("livery.workshop",)})
     assert out.body == b"b {}\n" and out.owners == ("docs:css",)
-    # A JSON key two owners set to different values clashes the same way.
+    cpp = Fragment("cpp", "css", "docs/site.css", "c {}\n")
+    (out,) = _plan(
+        tmp_path,
+        base,
+        docs,
+        cpp,
+        requires={"docs": ("livery.workshop",), "cpp": ("docs",)},
+    )
+    assert out.body == b"c {}\n" and out.owners == ("cpp:css",)
+    # A JSON key two unrelated owners set to different values clashes; a
+    # requiring extension wins it.
     one = Fragment("livery.workshop", "s", ".vscode/settings.json", '{"a": {"b": 1}}')
     two = Fragment("docs", "s", ".vscode/settings.json", '{"a": {"b": 2}}')
     with pytest.raises(
-        Failed, match=r"a\.b is set by both livery.workshop:s and docs:s"
+        Failed,
+        match=r"a\.b is set by both livery\.workshop:s and docs:s; neither requires"
+        r" the other",
     ):
         _plan(tmp_path, one, two)
+    (out,) = _plan(tmp_path, one, two, requires={"docs": ("livery.workshop",)})
+    assert json.loads(out.body) == {"a": {"b": 2}}
     # Tables that would define one table twice do not compose.
     one = Fragment("livery.workshop", "t", "pyproject.toml", "[tool.x]\na = 1\n")
     two = Fragment("docs", "t", "pyproject.toml", "[tool.x]\nb = 2\n")
@@ -59,34 +68,7 @@ def test_an_undeclared_clash_refuses_naming_both_owners(tmp_path: Path) -> None:
         _plan(tmp_path, one, two)
 
 
-def test_a_replace_of_a_missing_fragment_refuses(tmp_path: Path) -> None:
-    upper = Fragment(
-        "docs", "css", "site.css", "b\n", replaces="livery.workshop:css", reason="x"
-    )
-    with pytest.raises(Failed) as refused:
-        _plan(tmp_path, upper)
-    assert str(refused.value) == (
-        "fragment docs:css replaces livery.workshop:css, which no listed"
-        " extension ships"
-    )
-    gone = Fragment(
-        "docs", "drop", "site.css", deletes="livery.workshop:css", reason="x"
-    )
-    with pytest.raises(
-        Failed, match=r"docs:drop deletes livery.workshop:css, which no"
-    ):
-        _plan(tmp_path, gone)
-    # A declaration without its reason, one reaching upward, and an
-    # owner that is not listed refuse too.
-    base = Fragment("livery.workshop", "css", "site.css", "a\n")
-    bare = Fragment("docs", "css", "site.css", "b\n", replaces="livery.workshop:css")
-    with pytest.raises(Failed, match=r"replaces livery.workshop:css without a reason"):
-        _plan(tmp_path, base, bare)
-    upward = Fragment(
-        "livery.workshop", "x", "site.css", "a\n", deletes="docs:css", reason="no"
-    )
-    with pytest.raises(Failed, match=r"a fragment deletes one that applies before it"):
-        _plan(tmp_path, upward, Fragment("docs", "css", "other.css", "b\n"))
+def test_unlisted_owner_and_duplicate_fragment_refuse(tmp_path: Path) -> None:
     with pytest.raises(Failed, match=r"rust is not a listed extension"):
         _plan(tmp_path, Fragment("rust", "x", "a.txt", "a\n"))
     with pytest.raises(Failed, match=r"docs:css is shipped twice"):
