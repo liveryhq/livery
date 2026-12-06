@@ -182,7 +182,7 @@ def test_the_config_carries_the_contract_and_the_nav(tmp_path: Path) -> None:
     core = _package_entry(nav, "core")
     # Index first, then the rest sorted, all at the mount path.
     assert core["core"][0] == {"Index": "packages/core/index.md"}
-    assert core["core"][1] == {"guide": "packages/core/guide.md"}
+    assert core["core"][1] == {"Guide": "packages/core/guide.md"}
 
 
 def test_the_config_is_the_builds_and_never_a_rendered_file(tmp_path: Path) -> None:
@@ -686,7 +686,7 @@ def test_a_navless_package_keeps_the_enumerated_fallback(tmp_path: Path) -> None
     parsed = toml.loads(zensical_config(root))
     core = _package_entry(parsed["project"]["nav"], "core")["core"]
     assert core[0] == {"Index": "packages/core/index.md"}
-    assert core[1] == {"guide": "packages/core/guide.md"}
+    assert core[1] == {"Guide": "packages/core/guide.md"}
 
 
 def test_the_mount_leaves_nav_toml_behind(tmp_path: Path) -> None:
