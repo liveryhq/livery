@@ -21,7 +21,6 @@ is deferred to the tool-store port.
 
 from __future__ import annotations
 
-import json
 import shlex
 import tomllib
 from pathlib import Path
@@ -45,8 +44,8 @@ def locked_uv_version(root: Path) -> str:
     tool_lock = root / "toolroom.lock"
     if tool_lock.is_file():
         try:
-            data = json.loads(tool_lock.read_text("utf-8"))
-        except (OSError, ValueError):
+            data = tomllib.loads(tool_lock.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
             data = None
         if isinstance(data, dict):
             tools = data.get("tools")

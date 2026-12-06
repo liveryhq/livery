@@ -1206,7 +1206,7 @@ catalogue is read from, the published index's URL or a directory
 holding the index or the records that build one. The repository that
 authors the records reads them directly.
 
-`[workspace] hosts` names the hosts the workspace supports, in the
+`[toolroom] hosts` names the hosts the workspace supports, in the
 scope tokens a requirement takes after `@`: a platform (`macos`), a
 host key (`linux-arm`), and either with `!` to remove it. Without the
 key every host key is supported. The lock covers every supported host,
@@ -1215,9 +1215,16 @@ sync` on another host says so once; in CI, and from `fm toolroom.add`, it
 refuses, naming the host and the supported set.
 
 ```toml
-[workspace]
+[toolroom]
 hosts = ["macos", "linux-x64", "windows-x64"]
 ```
+
+`[toolroom] records` names a directory of repository-local `.jsonl`
+records layered over `[toolroom] index`. Any tool name colliding with
+the primary catalogue refuses unless listed in `[toolroom] overrides`;
+an override naming a tool absent from `[toolroom] records` refuses as
+well. `CODEOWNERS` automatically guards whatever path `[toolroom]
+records` (or a local `[toolroom] index`) names under root `[owners]`.
 
 uv's cache is one per machine and grows with every environment synced,
 a loop's births included: `fm doctor` measures it against

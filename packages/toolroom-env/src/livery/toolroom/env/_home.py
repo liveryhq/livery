@@ -13,11 +13,25 @@ Reach for [livery.toolroom.env.Home][] and its `open_store`.
 
 from __future__ import annotations
 
+import os
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from livery.strongroom import ManifestError, Namespace, Progress, Source, Store, silent
+from livery.strongroom import (
+    ManifestError,
+    Namespace,
+    Progress,
+    Source,
+    Store,
+    digest_of,
+    silent,
+)
+
+if TYPE_CHECKING:
+    from livery.toolroom.env._lock import Graph
 
 TOOLS = "tools"
 """The namespace of installed tools: `tools/<name>@<version>` names the
@@ -89,6 +103,42 @@ class Home:
     def locks(self) -> Path:
         """The supply locks, one file per `<name>@<version>.lock`."""
         return self.root / "locks"
+
+    @property
+    def graphs(self) -> Path:
+        """Content-addressed materialised delegated dependency graphs."""
+        return self.root / "graphs"
+
+    def materialize_graph(self, graph: Graph) -> Path:
+        """Write *graph*'s verified bytes under `self.graphs` and return its path.
+
+        PEP 751 `pylock` graphs are named `pylock.<sha256>.toml` because
+        `uv pip install --requirements` requires a PEP 751 filename.
+        `npm-lock` graphs are named `npm-<sha256>.json`.
+
+        Raises:
+            ValueError: when *graph*'s content does not match its digest.
+        """
+        raw = graph.content.encode("utf-8")
+        actual = digest_of(raw)
+        if actual != graph.digest:
+            raise ValueError(
+                f"graph digest mismatch: expected {graph.digest}, got {actual}"
+            )
+        if graph.format == "pylock":
+            filename = f"pylock.{graph.digest.encoded}.toml"
+        elif graph.format == "npm-lock":
+            filename = f"npm-{graph.digest.encoded}.json"
+        else:
+            filename = f"{graph.format}-{graph.digest.encoded}"
+        target = self.graphs / filename
+        if target.is_file() and digest_of(target.read_bytes()) == graph.digest:
+            return target
+        self.graphs.mkdir(parents=True, exist_ok=True)
+        tmp = self.graphs / f".{filename}.{uuid.uuid4().hex[:8]}"
+        tmp.write_bytes(raw)
+        os.replace(tmp, target)
+        return target
 
     def lock(self, name: str, version: str) -> Path:
         """The file a supply of *name* at *version* holds while it works."""

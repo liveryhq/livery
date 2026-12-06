@@ -101,15 +101,35 @@ def test_privileged_paths_omits_package_contracts_and_consumer_packages(
         "/pyproject.toml",
         "/uv.lock",
         "/toolroom.lock",
-        "/records/",
         "/.repo.env",
     ):
         assert expected in paths
+    # Without [toolroom] records, /records/ is not hardcoded into CODEOWNERS.
+    assert "/records/" not in paths
     # Consumer packages and per-package workshop.toml / .repo.env stay
     # outside root CODEOWNERS; drift.check guards privileged edits indirectly.
     assert "/packages/core/" not in paths
     assert "/packages/core/workshop.toml" not in paths
     assert "/packages/core/.repo.env" not in paths
+
+
+def test_privileged_paths_guards_configured_toolroom_records_and_toolroom_toml(
+    tmp_path: Path,
+) -> None:
+    root = _workspace(tmp_path)
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text(encoding="utf-8")
+        + '\n[toolroom]\nrecords = "tools/recs"\n',
+        encoding="utf-8",
+    )
+    (root / "toolroom.toml").write_text("", encoding="utf-8")
+    paths = privileged_paths(root)
+    assert "/tools/recs/" in paths
+    assert "/toolroom.toml" in paths
+    rendered = codeowners_file(root)
+    assert rendered is not None
+    assert "/tools/recs/ @alice @acme/reviewers" in rendered.content
+    assert "/toolroom.toml @alice @acme/reviewers" in rendered.content
 
 
 def test_privileged_paths_guards_driver_closure_when_self_hosting(

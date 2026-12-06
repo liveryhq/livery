@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from livery.toolroom.env import (
+    HOSTS,
     MODES,
     SCHEMA_FRAGMENT,
     TABLE,
     TableError,
+    parse_hosts,
     read_table,
 )
 
@@ -34,6 +36,66 @@ def test_a_toolroom_key_that_is_no_table_refuses_naming_the_file(
         read_table(tmp_path)
 
 
+def test_both_workshop_and_toolroom_toml_refuse_naming_both(tmp_path: Path) -> None:
+    (tmp_path / "toolroom.toml").write_text(
+        '[toolroom]\nrequires = ["ruff"]\n', encoding="utf-8"
+    )
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\n\n[toolroom]\nrequires = ["git"]\n', encoding="utf-8"
+    )
+    with pytest.raises(
+        TableError, match=r"both workshop\.toml and toolroom\.toml exist"
+    ):
+        read_table(tmp_path)
+
+
+def test_unknown_key_and_wrong_types_refuse_in_standalone_toolroom_toml(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "toolroom.toml"
+    config.write_text('[toolroom]\nunknown = "x"\n', encoding="utf-8")
+    with pytest.raises(
+        TableError, match=r"toolroom\.toml: \[toolroom\]: unknown key 'unknown'"
+    ):
+        read_table(tmp_path)
+
+    config.write_text('[toolroom]\nrequires = "ruff"\n', encoding="utf-8")
+    with pytest.raises(TableError, match=r"requires must be a list of strings"):
+        read_table(tmp_path)
+
+    config.write_text("[toolroom]\nindex = 42\n", encoding="utf-8")
+    with pytest.raises(TableError, match=r"index is int; it must be a string"):
+        read_table(tmp_path)
+
+    config.write_text('[toolroom]\nmodes = "link"\n', encoding="utf-8")
+    with pytest.raises(TableError, match=r"modes is str; it must be a table"):
+        read_table(tmp_path)
+
+    config.write_text('[toolroom.modes]\nruff = "symlink"\n', encoding="utf-8")
+    with pytest.raises(
+        TableError, match=r"modes\.ruff is 'symlink'; expected one of link, path, none"
+    ):
+        read_table(tmp_path)
+
+
+def test_explicit_config_path_reads_that_file_and_refuses_when_missing(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    custom = tmp_path / "custom.toml"
+    custom.write_text(
+        '[toolroom]\nrecords = "local/recs"\noverrides = ["git"]\n', encoding="utf-8"
+    )
+    assert read_table(tmp_path, path=custom) == {
+        "records": "local/recs",
+        "overrides": ["git"],
+    }
+    with pytest.raises(
+        TableError, match=r"missing\.toml: configuration file not found"
+    ):
+        read_table(tmp_path, path=tmp_path / "missing.toml")
+
+
 # --- the reader -----------------------------------------------------------------
 
 
@@ -47,22 +109,35 @@ def test_toolroom_toml_holds_the_table_where_there_is_no_workshop_toml(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "toolroom.toml").write_text(
-        '[toolroom]\nindex = "records"\nrequires = ["ruff>=0.16"]\n', encoding="utf-8"
+        '[toolroom]\nindex = "records"\nrequires = ["ruff>=0.16"]\n'
+        'hosts = ["macos", "linux-x64"]\n',
+        encoding="utf-8",
     )
-    assert read_table(tmp_path) == {"index": "records", "requires": ["ruff>=0.16"]}
+    assert read_table(tmp_path) == {
+        "index": "records",
+        "requires": ["ruff>=0.16"],
+        "hosts": ["macos", "linux-x64"],
+    }
 
 
-def test_workshop_toml_wins_over_toolroom_toml(tmp_path: Path) -> None:
-    (tmp_path / "toolroom.toml").write_text(
-        '[toolroom]\nrequires = ["ruff"]\n', encoding="utf-8"
+def test_parse_hosts_reads_scope_tokens_and_refuses_invalid_values() -> None:
+    assert parse_hosts({}) == HOSTS
+    assert parse_hosts({"hosts": ["macos", "linux-x64"]}) == (
+        "macos-arm",
+        "macos-x64",
+        "linux-x64",
     )
-    (tmp_path / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nrequires = ["git"]\n', encoding="utf-8"
+    assert parse_hosts({"hosts": ["!windows-arm"]}) == tuple(
+        h for h in HOSTS if h != "windows-arm"
     )
-    assert read_table(tmp_path) == {"requires": ["git"]}
-    # A workshop.toml without the table is still the one read.
-    (tmp_path / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
-    assert read_table(tmp_path) == {}
+    with pytest.raises(TableError, match="is empty"):
+        parse_hosts({"hosts": []})
+    with pytest.raises(TableError, match="must be a list of strings"):
+        parse_hosts({"hosts": "linux-x64"})
+    with pytest.raises(TableError, match="leaves no host"):
+        parse_hosts({"hosts": ["!linux", "!macos", "!windows"]})
+    with pytest.raises(TableError, match="is neither"):
+        parse_hosts({"hosts": ["bsd"]})
 
 
 # --- the schema fragment --------------------------------------------------------

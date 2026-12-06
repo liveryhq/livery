@@ -367,13 +367,13 @@ def test_the_builtin_ladder_answers_as_before(tmp_path: Path) -> None:
     nothing: frozenset[str] = frozenset()
     assert classify(tmp_path, Path("uv.lock"), emitted=nothing).channel == "toolchain"
     assert (
-        classify(tmp_path, Path(".workshop/graphs/mypy.txt"), emitted=nothing).channel
+        classify(tmp_path, Path("toolroom.lock"), emitted=nothing).channel
         == "toolchain"
     )
     assert classify_channels(
-        tmp_path, (".workshop/graphs/mypy.txt", ".workshop/state/stubs.json")
+        tmp_path, ("toolroom.lock", ".workshop/state/stubs.json")
     ) == {
-        ".workshop/graphs/mypy.txt": "toolchain",
+        "toolroom.lock": "toolchain",
         ".workshop/state/stubs.json": "checkout state",
     }
     assert (

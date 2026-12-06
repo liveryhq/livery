@@ -13,7 +13,7 @@ forge-specific knowledge in their head.
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from livery.footman import fail
@@ -102,9 +102,19 @@ _PRIVILEGED_ROOT_PATHS: tuple[str, ...] = (
     f"/{PROJECT_FILE}",
     "/uv.lock",
     "/toolroom.lock",
-    "/records/",
     "/.repo.env",
 )
+
+
+def _repo_dir_pattern(raw: str) -> str:
+    """Normalise a root-relative directory to ``/<path>/``, or empty if external."""
+    cleaned = raw.strip().replace("\\", "/")
+    if not cleaned or "://" in cleaned or cleaned.startswith("/"):
+        return ""
+    parts = [part for part in PurePosixPath(cleaned).parts if part not in ("", ".")]
+    if not parts or ".." in parts:
+        return ""
+    return f"/{'/'.join(parts)}/"
 
 
 def _driver_closure_paths(root: Path) -> tuple[str, ...]:
@@ -143,12 +153,19 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
     """
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}
+    toolroom_table = contract.get("toolroom") or {}
     paths: list[str] = ["/workshop.toml"]
+    if (root / "toolroom.toml").is_file():
+        paths.append("/toolroom.toml")
     if str(forge_table.get("kind", "")):
         rendered_path = offline_forge(root).codeowners(()).path
         paths.append(f"/{rendered_path}")
     paths.extend(_PRIVILEGED_WORKFLOW_PATHS)
     paths.extend(_PRIVILEGED_ROOT_PATHS)
+    for key in ("records", "index"):
+        pattern = _repo_dir_pattern(str(toolroom_table.get(key, "")))
+        if pattern:
+            paths.append(pattern)
     paths.extend(_driver_closure_paths(root))
     return tuple(dict.fromkeys(paths))
 

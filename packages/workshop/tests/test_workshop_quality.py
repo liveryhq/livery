@@ -607,15 +607,15 @@ def test_one_refusing_member_is_the_gate_s_verdict(
         _quality._run_check(full=True, fix=False, base="")
 
 
-def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_graphs(
+def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`caches.clear` cleans .workshop/.cache and stale root caches, keeping graphs."""
+    """`caches.clear` cleans .workshop/.cache and stale root caches, keeping state."""
     root = tmp_path / "ws"
     for rel in (
         "dist",
         ".workshop/.cache/mypy",
-        ".workshop/graphs",
+        ".workshop/state",
         ".mypy_cache",
         ".ruff_cache",
         ".pytest_cache",
@@ -623,8 +623,8 @@ def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_graph
         ".cache",
     ):
         (root / rel).mkdir(parents=True)
-    graph = root / ".workshop" / "graphs" / "mypy.txt"
-    graph.write_text("mypy==2.4.1\n", encoding="utf-8")
+    receipt = root / ".workshop" / "state" / "stubs.json"
+    receipt.write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(_quality, "workspace_root", lambda: root)
 
     _quality.caches_clear()
@@ -639,4 +639,4 @@ def test_caches_clear_removes_caches_and_legacy_root_dirs_without_touching_graph
         ".cache",
     ):
         assert not (root / gone).exists()
-    assert graph.is_file()
+    assert receipt.is_file()

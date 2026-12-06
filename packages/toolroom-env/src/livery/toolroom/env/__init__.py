@@ -28,15 +28,16 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.toolroom.env._catalogue import BUILD_FILE as BUILD_FILE
     from livery.toolroom.env._catalogue import DEFAULT_INDEX as DEFAULT_INDEX
-    from livery.toolroom.env._catalogue import LOCAL_RECORDS as LOCAL_RECORDS
     from livery.toolroom.env._catalogue import POINTER as POINTER
     from livery.toolroom.env._catalogue import Catalogue as Catalogue
     from livery.toolroom.env._catalogue import CatalogueError as CatalogueError
     from livery.toolroom.env._catalogue import Listed as Listed
     from livery.toolroom.env._catalogue import build_current as build_current
+    from livery.toolroom.env._catalogue import index_label as index_label
     from livery.toolroom.env._catalogue import index_source as index_source
     from livery.toolroom.env._catalogue import is_records as is_records
     from livery.toolroom.env._catalogue import read_pointer as read_pointer
+    from livery.toolroom.env._catalogue import records_source as records_source
     from livery.toolroom.env._engine import DEFAULT_WORKERS as DEFAULT_WORKERS
     from livery.toolroom.env._engine import LINKS as LINKS
     from livery.toolroom.env._engine import DamagedView as DamagedView
@@ -60,10 +61,15 @@ if TYPE_CHECKING:
     from livery.toolroom.env._fetch import fetch_json as fetch_json
     from livery.toolroom.env._fetch import unpack as unpack
     from livery.toolroom.env._fingerprint import tree_fingerprint as tree_fingerprint
+    from livery.toolroom.env._graph import resolve_graph as resolve_graph
+    from livery.toolroom.env._graph import resolve_npm_graph as resolve_npm_graph
+    from livery.toolroom.env._graph import resolve_pypi_graph as resolve_pypi_graph
+    from livery.toolroom.env._graph import runtime_of as runtime_of
+    from livery.toolroom.env._graph import with_graphs as with_graphs
     from livery.toolroom.env._home import TOOLS as TOOLS
     from livery.toolroom.env._home import URLS as URLS
     from livery.toolroom.env._home import Home as Home
-    from livery.toolroom.env._lock import GRAPHS as GRAPHS
+    from livery.toolroom.env._lock import GRAPH_FORMATS as GRAPH_FORMATS
     from livery.toolroom.env._lock import LOCK_FILE as LOCK_FILE
     from livery.toolroom.env._lock import Graph as Graph
     from livery.toolroom.env._lock import Lock as Lock
@@ -121,7 +127,9 @@ if TYPE_CHECKING:
     from livery.toolroom.env._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
     from livery.toolroom.env._table import TABLE as TABLE
     from livery.toolroom.env._table import TableError as TableError
+    from livery.toolroom.env._table import parse_hosts as parse_hosts
     from livery.toolroom.env._table import read_table as read_table
+    from livery.toolroom.env._table import validate_table as validate_table
     from livery.toolroom.env._trampoline import is_script_target as is_script_target
     from livery.toolroom.env._trampoline import read_trampoline as read_trampoline
     from livery.toolroom.env._trampoline import write_trampoline as write_trampoline
@@ -135,12 +143,11 @@ __all__ = [
     "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
     "FORMATS",
-    "GRAPHS",
+    "GRAPH_FORMATS",
     "HOSTS",
     "KINDS",
     "LAYOUT_KEYS",
     "LINKS",
-    "LOCAL_RECORDS",
     "LOCK_FILE",
     "MODES",
     "OPTION_KEYS",
@@ -205,19 +212,26 @@ __all__ = [
     "fetch_file",
     "fetch_json",
     "host_key",
+    "index_label",
     "index_source",
     "is_records",
     "is_script_target",
     "npm_cli",
     "observations",
+    "parse_hosts",
     "read_pointer",
     "read_table",
     "read_trampoline",
     "records_in",
+    "records_source",
     "render",
     "render_observation",
     "resolve",
+    "resolve_graph",
     "resolve_lock",
+    "resolve_npm_graph",
+    "resolve_pypi_graph",
+    "runtime_of",
     "schema",
     "silent",
     "spec_from",
@@ -225,7 +239,9 @@ __all__ = [
     "tree_fingerprint",
     "unpack",
     "validate",
+    "validate_table",
     "version_key",
+    "with_graphs",
     "write_trampoline",
 ]
 
@@ -252,14 +268,13 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "FORMATS": ("livery.toolroom.env._record", "FORMATS"),
     "FetchError": ("livery.toolroom.env._fetch", "FetchError"),
     "Fetched": ("livery.toolroom.env._engine", "Fetched"),
-    "GRAPHS": ("livery.toolroom.env._lock", "GRAPHS"),
+    "GRAPH_FORMATS": ("livery.toolroom.env._lock", "GRAPH_FORMATS"),
     "Graph": ("livery.toolroom.env._lock", "Graph"),
     "HOSTS": ("livery.toolroom.env._record", "HOSTS"),
     "Home": ("livery.toolroom.env._home", "Home"),
     "KINDS": ("livery.toolroom.env._record", "KINDS"),
     "LAYOUT_KEYS": ("livery.toolroom.env._record", "LAYOUT_KEYS"),
     "LINKS": ("livery.toolroom.env._engine", "LINKS"),
-    "LOCAL_RECORDS": ("livery.toolroom.env._catalogue", "LOCAL_RECORDS"),
     "LOCK_FILE": ("livery.toolroom.env._lock", "LOCK_FILE"),
     "Layout": ("livery.toolroom.env._record", "Layout"),
     "Listed": ("livery.toolroom.env._catalogue", "Listed"),
@@ -313,17 +328,24 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "host_key": ("livery.toolroom.env._record", "host_key"),
     "npm_cli": ("livery.toolroom.env._engine", "npm_cli"),
     "observations": ("livery.toolroom.env._record", "observations"),
+    "parse_hosts": ("livery.toolroom.env._table", "parse_hosts"),
     "read_pointer": ("livery.toolroom.env._catalogue", "read_pointer"),
     "read_table": ("livery.toolroom.env._table", "read_table"),
+    "index_label": ("livery.toolroom.env._catalogue", "index_label"),
     "index_source": ("livery.toolroom.env._catalogue", "index_source"),
     "is_records": ("livery.toolroom.env._catalogue", "is_records"),
     "is_script_target": ("livery.toolroom.env._trampoline", "is_script_target"),
     "read_trampoline": ("livery.toolroom.env._trampoline", "read_trampoline"),
     "records_in": ("livery.toolroom.env._record", "records_in"),
+    "records_source": ("livery.toolroom.env._catalogue", "records_source"),
     "render": ("livery.toolroom.env._stub", "render"),
     "render_observation": ("livery.toolroom.env._stub", "render_observation"),
     "resolve": ("livery.toolroom.env._record", "resolve"),
+    "resolve_graph": ("livery.toolroom.env._graph", "resolve_graph"),
     "resolve_lock": ("livery.toolroom.env._lock", "resolve_lock"),
+    "resolve_npm_graph": ("livery.toolroom.env._graph", "resolve_npm_graph"),
+    "resolve_pypi_graph": ("livery.toolroom.env._graph", "resolve_pypi_graph"),
+    "runtime_of": ("livery.toolroom.env._graph", "runtime_of"),
     "schema": ("livery.toolroom.env._record", "schema"),
     "silent": ("livery.toolroom.env._engine", "silent"),
     "spec_from": ("livery.toolroom.env._stub", "spec_from"),
@@ -331,7 +353,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "tree_fingerprint": ("livery.toolroom.env._fingerprint", "tree_fingerprint"),
     "unpack": ("livery.toolroom.env._fetch", "unpack"),
     "validate": ("livery.toolroom.env._record", "validate"),
+    "validate_table": ("livery.toolroom.env._table", "validate_table"),
     "version_key": ("livery.toolroom.env._record", "version_key"),
+    "with_graphs": ("livery.toolroom.env._graph", "with_graphs"),
     "write_trampoline": ("livery.toolroom.env._trampoline", "write_trampoline"),
 }
 

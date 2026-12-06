@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import ClassVar
@@ -244,8 +245,9 @@ def test_a_version_on_fewer_hosts_than_the_lock_covers_refuses_naming_the_host(
     assert "the first version that has it is 1.0.0" in str(refused.value)
     # Locking for the two hosts that have it resolves.
     (root / "workshop.toml").write_text(
-        '[workspace]\nhosts = ["linux-x64", "macos-arm"]\n\n'
+        "[workspace]\n\n"
         '[toolroom]\nindex = "records"\n'
+        'hosts = ["linux-x64", "macos-arm"]\n'
         'requires = ["tea>=1.1"]\n'
     )
     assert _tools.write_lock(root).tools["tea"].version == "1.1.0"
@@ -265,15 +267,15 @@ def test_a_contract_off_the_shape_refuses_naming_the_key(
     with pytest.raises(Failed, match=r"workshop.toml: 'ruff<1' is not a requirement"):
         _tools.requirements(root)
     (root / "workshop.toml").write_text(
-        '[workspace]\nhosts = "linux-x64"\n\n[toolroom]\nindex = "records"\n'
+        '[workspace]\n\n[toolroom]\nindex = "records"\nhosts = "linux-x64"\n'
     )
-    with pytest.raises(Failed, match=r"workspace.hosts is a string"):
+    with pytest.raises(Failed, match=r"toolroom.hosts is a string"):
         _tools.supported_hosts(root)
     # The old home of the key is no key at all.
     (root / "workshop.toml").write_text(
-        '[workspace]\n\n[toolroom]\nindex = "records"\nhosts = ["linux-x64"]\n'
+        '[workspace]\nhosts = ["linux-x64"]\n\n[toolroom]\nindex = "records"\n'
     )
-    with pytest.raises(Failed, match=r"\[toolroom\] has no key 'hosts'"):
+    with pytest.raises(Failed, match=r"\[workspace\] has no key 'hosts'"):
         _tools.supported_hosts(root)
     from livery.toolroom.env import DEFAULT_INDEX
 
@@ -517,10 +519,9 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     assert (root / ".workshop" / "receipts" / "git-cliff.json").is_file()
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0"]' in contract
-    lock = json.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
+    lock = tomllib.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
     assert lock["tools"]["git-cliff"] == {
         "version": "2.1.0",
-        "hosts": {},
         "source": "records",
     }
 
@@ -635,52 +636,55 @@ def test_a_graph_is_written_once_and_kept_until_its_version_moves(
 
     def resolve(root_: Path, name: str, package: str, version: str, **kwargs: object):
         calls.append((name, version))
-        written = _tools.graphs_dir(root_) / f"{name}.json"
-        written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_text(f"graph of {name} {version}\n", encoding="utf-8")
-        made = Graph(written.name, digest_of(written.read_bytes()), by="node 24")
+        content = f"graph of {name} {version}\n"
+        made = Graph("npm-lock", digest_of(content.encode()), content, by="node 24")
         return made, ""
 
     monkeypatch.setattr(_tools, "resolve_graph", resolve)
     locked = _tools.write_lock(root).tools["cspell"]
     mine = [c for c in calls if c[0] == "cspell"]
     assert mine == [("cspell", "3.0.0")]
-    assert locked.graph is not None and locked.graph.file == "cspell.json"
+    assert locked.graph is not None and locked.graph.format == "npm-lock"
     # A second lock resolves nothing: the version has not moved.
     assert _tools.write_lock(root).tools["cspell"].graph == locked.graph
     assert [c for c in calls if c[0] == "cspell"] == mine
-    # A graph edited by hand no longer matches its digest, so it is written again.
-    (_tools.graphs_dir(root) / "cspell.json").write_text("meddled\n", encoding="utf-8")
-    assert _tools.write_lock(root).tools["cspell"].graph == locked.graph
-    assert [c for c in calls if c[0] == "cspell"] == mine * 2
-    # The tool leaves the lock, and its graph file goes with it.
+    # A lock whose embedded graph was tampered refuses on load.
+    tampered = (
+        (root / "toolroom.lock")
+        .read_text(encoding="utf-8")
+        .replace("graph of cspell 3.0.0", "meddled")
+    )
+    (root / "toolroom.lock").write_text(tampered, encoding="utf-8")
+    with pytest.raises(Failed, match="graph content digest is"):
+        _tools.current_lock(root)
+    # Rewriting a clean lock and removing the tool drops its embedded graph.
+    (root / "toolroom.lock").unlink()
+    _tools.write_lock(root)
     (root / "workshop.toml").write_text(
         '[workspace]\n\n[toolroom]\nindex = "records"\n'
     )
     assert "cspell" not in _tools.write_lock(root).tools
-    assert not (_tools.graphs_dir(root) / "cspell.json").exists()
 
 
 def test_a_pypi_graph_names_no_path_of_the_run_that_wrote_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bytes are the resolution's alone, so an unchanged version re-locks to them.
+    """Bytes are the resolution's alone, so unchanged versions re-lock identically."""
+    from livery.toolroom.env import _graph, resolve_pypi_graph
 
-    The header would name the output path, and each annotation the
-    input file in its fresh temporary directory.
-    """
-    from livery.toolroom.tools import Result
-    from livery.toolroom.tools.testing import answers
+    seen: list[list[str]] = []
 
-    root = _workspace(tmp_path, monkeypatch)
-    target = tmp_path / "pytest.txt"
-    with answers({("uv",): Result(0)}) as calls:
-        by, why = _tools._pypi_graph(  # pyright: ignore[reportPrivateUsage]
-            root, "pytest", "9.1.1", target, runtime="python"
-        )
-    assert why == "" and by.startswith("uv")
-    argv = list(calls[0].argv)
-    assert argv[1:3] == ["pip", "compile"]
+    def fake_run(argv: list[str], cwd: Path) -> int:
+        seen.append(argv)
+        out = next(a.split("=", 1)[1] for a in argv if a.startswith("--output-file="))
+        Path(out).write_text('lock-version = "1.0"\n', encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(_graph, "run_resolver", fake_run)
+    graph, why = resolve_pypi_graph("pytest", "9.1.1", python_version="3.12")
+    assert why == "" and graph is not None and graph.format == "pylock"
+    argv = seen[0]
+    assert argv[1:5] == ["pip", "compile", "--format", "pylock.toml"]
     assert "--no-header" in argv and "--no-annotate" in argv
 
 
@@ -709,10 +713,8 @@ def test_relock_writes_a_graph_again_though_its_version_stands(
         # Every resolve writes new bytes, the way a fresh answer does.
         calls.append(name)
         resolved[0] += 1
-        written = _tools.graphs_dir(root_) / f"{name}.json"
-        written.parent.mkdir(parents=True, exist_ok=True)
-        written.write_text(f"{name} {resolved[0]}\n", encoding="utf-8")
-        return Graph(written.name, digest_of(written.read_bytes()), by="node 24"), ""
+        content = f"{name} {resolved[0]}\n"
+        return Graph("npm-lock", digest_of(content.encode()), content, by="node 24"), ""
 
     monkeypatch.setattr(_tools, "resolve_graph", resolve)
     first = _tools.write_lock(root).tools
@@ -850,8 +852,9 @@ def test_a_scope_no_locked_host_matches_locks_nothing_and_says_so(
     # A scope reaching none of the locked hosts: the tool is not locked,
     # and the lock says which requirement went unmet.
     (root / "workshop.toml").write_text(
-        '[workspace]\nhosts = ["linux-x64", "macos-arm"]\n\n'
+        "[workspace]\n\n"
         '[toolroom]\nindex = "records"\n'
+        'hosts = ["linux-x64", "macos-arm"]\n'
         'requires = ["tea@windows"]\n'
     )
     lock = _tools.write_lock(root)
@@ -1057,7 +1060,7 @@ def test_a_tool_locked_for_other_hosts_is_skipped_here_and_its_receipt_swept(
 def test_a_runner_on_an_unsupported_host_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A host outside `[workspace] hosts` refuses in CI and strict; a desk is told."""
+    """A host outside `[toolroom] hosts` refuses in CI and strict; a desk is told."""
     from livery.toolroom.env import Store, StoreError
     from workshop_hosts import HERE
 
@@ -1065,8 +1068,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
     root = _workspace(
         tmp_path,
         monkeypatch,
-        tools='requires = ["tea"]\n',
-        workspace=f'hosts = ["{elsewhere}"]\n',
+        tools=f'requires = ["tea"]\nhosts = ["{elsewhere}"]\n',
     )
     _records(root, _tea(elsewhere))
     _tools.write_lock(root)
@@ -1086,7 +1088,7 @@ def test_a_runner_on_an_unsupported_host_refuses(
     monkeypatch.setattr("livery.toolroom.env.Store", _Store)
     unsupported = (
         f"this host ({HERE}) is not one the workspace supports;"
-        f" [workspace] hosts supports {elsewhere}"
+        f" [toolroom] hosts supports {elsewhere}"
     )
     # Strict, one refusal names the host and the supported set.
     with pytest.raises(Failed) as refused:
@@ -1118,16 +1120,16 @@ def test_the_supported_hosts_read_the_scope_tokens_and_refuse_a_bad_list(
 
     def declare(hosts: str) -> None:
         (root / "workshop.toml").write_text(
-            f'[workspace]\nhosts = {hosts}\n\n[toolroom]\nindex = "records"\n'
+            f'[workspace]\n\n[toolroom]\nindex = "records"\nhosts = {hosts}\n'
         )
 
     # The refusals first: a token that is no host, an empty list, and
     # a list that removes every host.
     declare('["macos", "bsd"]')
-    with pytest.raises(Failed, match=r"\[workspace\] hosts: 'bsd' in .* is neither"):
+    with pytest.raises(Failed, match=r"\[toolroom\] hosts: 'bsd' in .* is neither"):
         _tools.supported_hosts(root)
     declare("[]")
-    with pytest.raises(Failed, match=r"\[workspace\] hosts is empty"):
+    with pytest.raises(Failed, match=r"\[toolroom\] hosts is empty"):
         _tools.supported_hosts(root)
     declare('["!linux", "!macos", "!windows"]')
     with pytest.raises(Failed, match=r"leaves no host"):
@@ -1377,17 +1379,25 @@ def test_the_lock_check_answers_without_writing(
     # A delegated entry's graph is written when its version enters the
     # lock and kept after, and a fresh resolution carries none: that is
     # no move, so the check stays current and writes nothing.
+    from dataclasses import replace as dc_replace
+
+    from livery.strongroom import digest_of
+
     lock_file = root / "toolroom.lock"
-    data = json.loads(lock_file.read_text())
-    delegated = next(
-        name for name, entry in data["tools"].items() if not entry["hosts"]
+    loaded = Lock.load(lock_file)
+    delegated = next(name for name, entry in loaded.tools.items() if not entry.hosts)
+    pylock_text = 'lock-version = "1.0"\n'
+    updated_tools = dict(loaded.tools)
+    updated_tools[delegated] = dc_replace(
+        loaded.tools[delegated],
+        graph=Graph(
+            "pylock",
+            digest_of(pylock_text.encode("utf-8")),
+            pylock_text,
+            by="uv 0.13",
+        ),
     )
-    data["tools"][delegated]["graph"] = {
-        "file": f"{delegated}.txt",
-        "digest": f"sha256:{SHA}",
-        "by": "uv 0.4",
-    }
-    lock_file.write_text(json.dumps(data, indent=2) + "\n")
+    dc_replace(loaded, tools=updated_tools).save(lock_file)
     with_graph = lock_file.read_bytes()
     _tool_tasks.tools_lock(check=True)
     assert "current" in capsys.readouterr().out
@@ -1574,7 +1584,7 @@ def test_the_allowance_rides_the_lock_and_moves_it_when_withdrawn(
     root = _allowing_tea(tmp_path, monkeypatch)
     lock = _tools.current_lock(root)
     assert lock is not None and lock.tools["tea"].allow_host
-    assert json.loads((root / "toolroom.lock").read_text())["tools"]["tea"][
+    assert tomllib.loads((root / "toolroom.lock").read_text())["tools"]["tea"][
         "allow-host"
     ]
     assert _tools.lock_is_current(root) == (True, "")

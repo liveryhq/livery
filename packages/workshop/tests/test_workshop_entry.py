@@ -93,10 +93,7 @@ def test_the_lock_pin_reaches_script_and_workflows(tmp_path: Path) -> None:
     root = _contract_root(tmp_path, "github")
     # Without toolroom.lock, uv.lock serves as the fallback pin.
     assert locked_uv_version(root) == "0.12.7"
-    tool_lock = (
-        '{"schema": 1, "hosts": ["linux-x64"],'
-        ' "tools": {"uv": {"version": "0.13.12"}}}\n'
-    )
+    tool_lock = 'schema = 1\nhosts = ["linux-x64"]\n\n[tools.uv]\nversion = "0.13.12"\n'
     # With toolroom.lock naming uv, it is the single source of truth over uv.lock.
     (root / "toolroom.lock").write_text(tool_lock)
     assert locked_uv_version(root) == "0.13.12"
@@ -108,9 +105,9 @@ def test_the_lock_pin_reaches_script_and_workflows(tmp_path: Path) -> None:
     gitlab = generate(gitlab_root)[".gitlab-ci.yml"]
     assert "ghcr.io/astral-sh/uv:0.13.12-python" in gitlab
     # Unreadable or uv-less toolroom.lock falls back cleanly without raising.
-    (root / "toolroom.lock").write_text("{not valid json")
+    (root / "toolroom.lock").write_text("[not valid toml")
     assert locked_uv_version(root) == "0.12.7"
-    (root / "toolroom.lock").write_text('{"schema": 1, "tools": {}}\n')
+    (root / "toolroom.lock").write_text("schema = 1\nhosts = []\n[tools]\n")
     assert locked_uv_version(root) == "0.12.7"
 
 

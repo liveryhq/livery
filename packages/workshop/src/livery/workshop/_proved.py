@@ -29,6 +29,7 @@ import os
 import platform as _platform
 import sys
 import threading
+import tomllib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -2688,8 +2689,8 @@ def _read_toolroom_versions(root: Path) -> dict[str, str]:
     if not lock.is_file():
         return {}
     try:
-        data = json.loads(lock.read_text("utf-8"))
-    except (OSError, ValueError):
+        data = tomllib.loads(lock.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
         return {}
     tools_table = data.get("tools")
     if not isinstance(tools_table, dict):
@@ -2756,10 +2757,7 @@ class FingerprintContext:
             for path in sorted(raw_files)
             if path != MARKER
             and not path.startswith("fm-profile")
-            and not (
-                path.startswith(".workshop/")
-                and not path.startswith(".workshop/graphs/")
-            )
+            and not path.startswith(".workshop/")
         )
         return cls(root=root, packages=packages, files=listed)
 

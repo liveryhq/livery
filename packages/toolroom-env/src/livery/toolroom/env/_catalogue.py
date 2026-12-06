@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from livery.strongroom import (
@@ -62,9 +62,6 @@ BUILD_FILE = "build.json"
 
 DEFAULT_INDEX = "https://docs.livery.sh/tools"
 """Published tool index used by default when ``[toolroom] index`` is absent."""
-
-LOCAL_RECORDS = "records"
-"""The repository-local records directory layered over the index when present."""
 
 
 class CatalogueError(ValueError):
@@ -128,7 +125,7 @@ class Catalogue:
 
     def with_source(self, source: str) -> Catalogue:
         """This catalogue tagged with portable source label *source*."""
-        return replace(self, _source=source)
+        return self if self._source == source else replace(self, _source=source)
 
     @classmethod
     def layer(
@@ -138,21 +135,31 @@ class Catalogue:
         *,
         base_source: str = "",
         overlay_source: str = "",
+        overrides: Iterable[str] = (),
     ) -> Catalogue:
-        """Layer *overlay* (local records) over *base* (the published index).
+        """Layer *overlay* (local records) over *base* (the primary catalogue).
 
         A tool present in both catalogues refuses naming the colliding
-        tools and both sources, so a local record cannot silently shadow
-        a public tool and cause two checkouts to lock differently.
+        tools and both sources unless the tool is listed in *overrides*.
+        An entry in *overrides* naming a tool absent from *overlay*
+        refuses so stale overrides do not linger silently.
         """
-        overlap = sorted(set(base.tools) & set(overlay.tools))
+        left = base_source or base._source or "the base catalogue"
+        right = overlay_source or overlay._source or "the local records"
+        override_set = set(overrides)
+        unused = sorted(override_set - set(overlay.tools))
+        if unused:
+            names = ", ".join(unused)
+            raise CatalogueError(
+                f"[toolroom] overrides names {names}, which is not in {right}"
+            )
+        overlap = sorted((set(base.tools) & set(overlay.tools)) - override_set)
         if overlap:
-            left = base_source or base._source or "the base catalogue"
-            right = overlay_source or overlay._source or "the local records"
             names = ", ".join(overlap)
             raise CatalogueError(
                 f"tool catalogue collision for {names}: present in both"
-                f" {left} and {right}"
+                f" {left} and {right}; add to [toolroom] overrides to take"
+                " the local record"
             )
         base_cat = replace(base, _source=base_source) if base_source else base
         overlay_cat = (
@@ -164,6 +171,67 @@ class Catalogue:
         }
         return cls(
             _LayeredTools(base_cat.tools, overlay_cat.tools), _delegates=delegates
+        )
+
+    @classmethod
+    def from_table(
+        cls,
+        root: Path,
+        table: Mapping[str, object],
+        *,
+        home: Home,
+        offline: bool = False,
+        index: str = "",
+        records: str = "",
+        read_catalogue: Callable[[str], Catalogue] | None = None,
+        read_records: Callable[[Path], Catalogue] | None = None,
+    ) -> Catalogue:
+        """The catalogue configured by *table* under *root*, layering local records.
+
+        Reads ``[toolroom] index`` (or *index* override, defaulting to
+        `DEFAULT_INDEX`), and when ``[toolroom] records`` (or *records*
+        override) is set, layers that directory of `.jsonl` records over
+        the primary catalogue using ``[toolroom] overrides``.
+
+        Raises:
+            CatalogueError: when ``[toolroom] overrides`` is set without
+                ``[toolroom] records``, when the records path is not a
+                directory, or when layering detects an unoverridden
+                collision or unused override.
+        """
+        primary_label = index or index_label(table)
+        if index:
+            primary = index if "://" in index else str(root / index)
+        else:
+            primary = index_source(table, root)
+        raw_records = records or str(table.get("records", ""))
+        declared_overrides = table.get("overrides", ())
+        overrides = tuple(
+            str(name) for name in cast("Iterable[object]", declared_overrides)
+        )
+        if overrides and not raw_records:
+            raise CatalogueError(
+                "[toolroom] overrides requires [toolroom] records to be configured"
+            )
+        open_primary = read_catalogue or (
+            lambda src: cls.at(src, home=home, offline=offline)
+        )
+        base = open_primary(primary).with_source(primary_label)
+        local_dir = records_source(table, root, override=records)
+        if local_dir is None:
+            return base
+        if not local_dir.is_dir():
+            raise CatalogueError(f"[toolroom] records: {local_dir} is not a directory")
+        open_records = read_records or (
+            lambda directory: cls.of_records(directory, source=raw_records)
+        )
+        overlay = open_records(local_dir).with_source(raw_records)
+        return cls.layer(
+            base,
+            overlay,
+            base_source=primary_label,
+            overlay_source=raw_records,
+            overrides=overrides,
         )
 
     def listed(self, name: str) -> Listed:
@@ -339,7 +407,7 @@ class Catalogue:
 
 
 class _LayeredTools(Mapping[str, Listed]):
-    """Read-only union of two disjoint tool mappings, preserving lazy lookup."""
+    """Read-only union of two tool mappings, overlay winning on overrides."""
 
     def __init__(
         self, base: Mapping[str, Listed], overlay: Mapping[str, Listed]
@@ -354,10 +422,14 @@ class _LayeredTools(Mapping[str, Listed]):
 
     def __iter__(self) -> Iterator[str]:
         yield from self._base
-        yield from self._overlay
+        for name in self._overlay:
+            if name not in self._base:
+                yield name
 
     def __len__(self) -> int:
-        return len(self._base) + len(self._overlay)
+        return len(self._base) + sum(
+            1 for name in self._overlay if name not in self._base
+        )
 
 
 class _LazyTools(Mapping[str, Listed]):
@@ -611,6 +683,25 @@ def is_records(source: str) -> bool:
     return not (directory / POINTER).is_file() and bool(records_in(directory))
 
 
+def records_source(
+    table: Mapping[str, object], root: Path, *, override: str = ""
+) -> Path | None:
+    """Resolved local records directory from ``[toolroom] records`` (or *override*)."""
+    raw = override or str(table.get("records", ""))
+    if not raw:
+        return None
+    candidate = Path(raw)
+    return candidate if candidate.is_absolute() else root / candidate
+
+
+def index_label(table: Mapping[str, object]) -> str:
+    """Portable label of *table*'s primary catalogue for lock and collision messages."""
+    if "index" not in table:
+        return DEFAULT_INDEX
+    declared = table["index"]
+    return declared if isinstance(declared, str) and declared else DEFAULT_INDEX
+
+
 def index_source(table: Mapping[str, object], root: Path) -> str:
     """Where a workspace reads its catalogue, as its ``[toolroom] index`` names it.
 
@@ -627,7 +718,7 @@ def index_source(table: Mapping[str, object], root: Path) -> str:
     declared = table["index"]
     if not isinstance(declared, str) or not declared:
         raise CatalogueError(
-            "workshop.toml: [toolroom] index names no source; set it to the"
+            "[toolroom] index names no source; set it to the"
             " published index's URL, a directory holding an index or records,"
             " or omit it to use the published index"
         )
