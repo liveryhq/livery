@@ -19,6 +19,10 @@ doc = "the hosts the project supports and locks tools for: platforms or host key
 types = ["str"]
 doc = "where the tool catalogue is read from: the published index's URL, or a directory of records relative to the root"
 
+[contract.root.toolroom.index-key]
+types = ["str"]
+doc = "the pinned Ed25519 root public key (ed25519:<base64>) that signs the index's pointer.json or keys.json; defaults to the published index's key"
+
 [contract.root.toolroom.modes]
 types = ["table"]
 doc = "how named tools reach PATH, over their records' and kinds' modes"

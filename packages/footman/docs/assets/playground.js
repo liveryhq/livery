@@ -307,10 +307,13 @@ def _fm_install_stubs(index_url, target=None):
     stubs_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for name, entry in pointer["tools"].items():
-        tool = entries(entry["tree"])
-        versions = json.loads(read(tool["versions"]))
+        if "surface" not in entry:
+            continue
+        core = json.loads(read(entry["core"]))
+        versions = [v["version"] for v in core.get("versions", [])]
+        surface_tree = entries(entry["surface"])
         for version in reversed(versions):
-            parts = entries(tool[version]) if version in tool else {}
+            parts = entries(surface_tree[version]) if version in surface_tree else {}
             if "observation" not in parts or "surface" not in parts:
                 continue
             about = json.loads(read(parts["observation"]))

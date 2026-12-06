@@ -529,6 +529,31 @@ def test_the_lock_round_trips_through_its_file(tmp_path):
 # --- the catalogue from the index ----------------------------------------------
 
 
+def _core_blob(store: Any, record: Record) -> Digest:
+    """Materialise *record*'s core blob (tool axis + versions + deployments)."""
+    from livery.strongroom import canonical
+
+    versions: list[dict[str, Any]] = []
+    for delta in record.deltas:
+        item: dict[str, Any] = {"version": delta.version, "date": delta.date}
+        if delta.published_at:
+            item["published-at"] = delta.published_at
+        if delta.yanked:
+            item["yanked"] = delta.yanked
+        if delta.provenance:
+            item["provenance"] = dict(delta.provenance)
+        if delta.hosts:
+            item["hosts"] = {
+                host: resolve(record, delta.version, host).to_json()
+                for host in delta.hosts
+            }
+        versions.append(item)
+    digest: Digest = store.put(
+        canonical({"tool": record.to_json(), "versions": versions})
+    )
+    return digest
+
+
 def test_the_catalogue_reads_the_same_deployments_from_the_records_and_the_index(
     tmp_path,
 ):
@@ -536,46 +561,19 @@ def test_the_catalogue_reads_the_same_deployments_from_the_records_and_the_index
 
     The deployment digests agree by construction.
     """
-    from livery.strongroom import Entry, Store, Tree, canonical
+    from livery.strongroom import Store
     from livery.toolroom.env import Home
 
     tea = _archive("tea", ("1.0.0", THREE), ("1.1.0", ("linux-x64",)))
     root = _records(tmp_path, tea, _delegated("ruff", "0.16.4"))
     from_records = Catalogue.of_records(root)
 
-    # An index laid out as the build lays it out: tool, versions, hosts.
+    # An index laid out as the build lays it out: one core blob per tool.
     index = tmp_path / "index"
     store = Store.create(index)
-
-    def blob(name: str, value: Any) -> Entry:
-        data = canonical(value)
-        return Entry(name, "blob", store.put(data), len(data))
-
-    def tree(name: str, entries: list[Entry]) -> Entry:
-        data = Tree.of(entries).encode()
-        return Entry(name, "tree", store.put(data), len(data))
-
     pointer: dict[str, object] = {}
     for record in (tea, _delegated("ruff", "0.16.4")):
-        entries = [
-            blob("tool", record.to_json()),
-            blob("versions", list(record.versions)),
-        ]
-        for delta in record.deltas:
-            parts = []
-            if delta.hosts:
-                parts.append(
-                    tree(
-                        "hosts",
-                        [
-                            blob(host, resolve(record, delta.version, host).to_json())
-                            for host in delta.hosts
-                        ],
-                    )
-                )
-            entries.append(tree(delta.version, parts))
-        top = tree(record.name, entries)
-        pointer[record.name] = {"tree": str(top.digest), "record": "x"}
+        pointer[record.name] = {"core": str(_core_blob(store, record)), "record": "x"}
     (index / "pointer.json").write_text(json.dumps({"schema": 1, "tools": pointer}))
 
     from_index = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
@@ -660,47 +658,71 @@ def _pointer(index: Path, tools: dict[str, Any]) -> None:
 def test_an_index_version_whose_reading_is_off_its_shape_is_refused(tmp_path):
     """A version listed as read still refuses when its blobs are not a reading.
 
-    The tree may lack the version's entry, a blob may not parse, or it
-    may parse to something other than an object; each names the tool,
-    the version and the fault.
+    The surface tree may lack the version's entry, a blob may not parse,
+    or it may parse to something other than an object; each names the
+    tool, the version and the fault.
     """
+    from livery.strongroom import canonical
     from livery.toolroom.env import Home
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
     axis = _delegated("ruff", "1.0.0").to_json()
+    core = store.put(
+        canonical(
+            {
+                "tool": axis,
+                "versions": [
+                    {"version": "1.0.0", "date": ""},
+                    {"version": "1.1.0", "date": ""},
+                    {"version": "1.2.0", "date": ""},
+                    {"version": "1.3.0", "date": ""},
+                ],
+            }
+        )
+    )
     raw = b"not json"
     broken = Entry("surface", "blob", store.put(raw), len(raw))
     about = {"help": "", "platforms": ["Linux"], "extractor": 1, "absent": {}}
-    top = _tree_entry(
+    surf_tree = _tree_entry(
         store,
-        "ruff",
+        "ruff.surface",
         [
-            _blob(store, "tool", axis),
-            _blob(store, "versions", ["1.0.0", "1.1.0", "1.2.0"]),
             _tree_entry(store, "1.0.0", [_blob(store, "observation", about), broken]),
             _tree_entry(
                 store,
                 "1.1.0",
                 [_blob(store, "observation", about), _blob(store, "surface", [])],
             ),
+            _tree_entry(store, "1.3.0", []),
         ],
     )
-    _pointer(index, {"ruff": {"tree": str(top.digest), "record": "x"}})
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(core),
+                "surface": str(surf_tree.digest),
+                "record": "x",
+            }
+        },
+    )
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     with pytest.raises(CatalogueError, match=r"ruff 1.0.0: the surface cannot be read"):
         catalogue.observation("ruff", "1.0.0")
     with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the surface is not one"):
         catalogue.observation("ruff", "1.1.0")
-    with pytest.raises(CatalogueError, match=r"ruff 1.2.0: the tree has no entry"):
+    with pytest.raises(CatalogueError, match=r"ruff 1.2.0: the version was never read"):
         catalogue.observation("ruff", "1.2.0")
+    with pytest.raises(CatalogueError, match=r"ruff 1.3.0: the version was never read"):
+        catalogue.observation("ruff", "1.3.0")
 
 
-def test_an_index_whose_trees_are_off_their_shape_refuses_naming_the_tool(tmp_path):
-    """Each refusal lands when the tool, or its version, is asked for.
-
-    The catalogue reads on demand, and the pointer alone opens it.
-    """
+def test_an_index_whose_core_blobs_are_off_their_shape_refuses_naming_the_tool(
+    tmp_path,
+):
+    """Each refusal lands when the tool is asked for; the pointer alone opens it."""
+    from livery.strongroom import canonical
     from livery.toolroom.env import Home
 
     store = _index_store(tmp_path)
@@ -708,101 +730,77 @@ def test_an_index_whose_trees_are_off_their_shape_refuses_naming_the_tool(tmp_pa
     home = Home(tmp_path / "home")
     missing = "sha256:" + "0" * 64
 
-    # A tree the pointer names and no source holds.
-    _pointer(index, {"ruff": {"tree": missing, "record": "x"}})
+    # Invalid pointer surface field type.
+    _pointer(index, {"ruff": {"core": missing, "surface": 123}})
     with pytest.raises(
-        CatalogueError, match=r"index ruff: the tree sha256:0+ cannot be read"
+        CatalogueError, match=r"the pointer's entry for ruff is not one"
+    ):
+        Catalogue.of_index(str(index), home=home)
+
+    # Invalid core digest string.
+    _pointer(index, {"ruff": {"core": "not-a-digest"}})
+    with pytest.raises(CatalogueError, match=r"invalid core digest"):
+        Catalogue.of_index(str(index), home=home).listed("ruff")
+
+    # A core blob the pointer names and no source holds.
+    _pointer(index, {"ruff": {"core": missing, "record": "x"}})
+    with pytest.raises(
+        CatalogueError, match=r"index ruff: the core blob sha256:0+ cannot be read"
     ):
         Catalogue.of_index(str(index), home=home).listed("ruff")
 
-    # A tool's tree with no tool or versions blob.
-    bare = _tree_entry(store, "ruff", [])
-    _pointer(index, {"ruff": {"tree": str(bare.digest), "record": "x"}})
+    # A core blob with no tool or versions key.
+    bare = store.put(canonical({}))
+    _pointer(index, {"ruff": {"core": str(bare), "record": "x"}})
     with pytest.raises(CatalogueError, match=r"names no tool or versions"):
         Catalogue.of_index(str(index), home=Home(tmp_path / "home2")).listed("ruff")
 
-    # A tool blob that is not a record's axis.
-    odd = _tree_entry(
-        store, "ruff", [_blob(store, "tool", {"nope": 1}), _blob(store, "versions", [])]
-    )
-    _pointer(index, {"ruff": {"tree": str(odd.digest), "record": "x"}})
+    # A tool axis that is not a record's axis.
+    odd = store.put(canonical({"tool": {"nope": 1}, "versions": []}))
+    _pointer(index, {"ruff": {"core": str(odd), "record": "x"}})
     with pytest.raises(CatalogueError, match=r"the tool's axis cannot be read"):
         Catalogue.of_index(str(index), home=Home(tmp_path / "home3")).listed("ruff")
 
-    # A versions blob that is not a list of strings.
+    # A versions field that is not a list, or contains a malformed version entry.
     axis = _delegated("ruff", "1.0.0").to_json()
-    listed = _tree_entry(
-        store, "ruff", [_blob(store, "tool", axis), _blob(store, "versions", [1])]
-    )
-    _pointer(index, {"ruff": {"tree": str(listed.digest), "record": "x"}})
-    with pytest.raises(
-        CatalogueError, match=r"the versions blob is not a list of strings"
-    ):
+    bad_list = store.put(canonical({"tool": axis, "versions": "nope"}))
+    _pointer(index, {"ruff": {"core": str(bad_list), "record": "x"}})
+    with pytest.raises(CatalogueError, match=r"versions is not a list"):
         Catalogue.of_index(str(index), home=Home(tmp_path / "home4")).listed("ruff")
 
-    # A version the versions blob names and the tree lacks.
-    gap = _tree_entry(
-        store, "ruff", [_blob(store, "tool", axis), _blob(store, "versions", ["1.0.0"])]
-    )
-    _pointer(index, {"ruff": {"tree": str(gap.digest), "record": "x"}})
-    with pytest.raises(CatalogueError, match=r"the tree has no entry for 1\.0\.0"):
-        Catalogue.of_index(str(index), home=Home(tmp_path / "home5")).listed(
-            "ruff"
-        ).hosts["1.0.0"]
+    bad_entry = store.put(canonical({"tool": axis, "versions": [1]}))
+    _pointer(index, {"ruff": {"core": str(bad_entry), "record": "x"}})
+    with pytest.raises(CatalogueError, match=r"a version entry is not one"):
+        Catalogue.of_index(str(index), home=Home(tmp_path / "home5")).listed("ruff")
 
-
-def test_a_deployment_the_source_cannot_serve_refuses_naming_it(tmp_path):
-    from livery.strongroom import Digest as _Digest
-    from livery.toolroom.env import Home
-
-    store = _index_store(tmp_path)
-    index = tmp_path / "index"
-    tea = _archive("tea", ("1.0.0", THREE))
-    gone = _Digest.parse("sha256:" + "1" * 64)
-    hosts = _tree_entry(
-        store,
-        "hosts",
-        [
-            _blob(store, "linux-x64", resolve(tea, "1.0.0", "linux-x64").to_json()),
-        ],
+    bad_hosts = store.put(
+        canonical({"tool": axis, "versions": [{"version": "1.0.0", "hosts": []}]})
     )
-    # The pointer's tree names a host blob the store never landed.
-    from livery.strongroom import Entry
+    _pointer(index, {"ruff": {"core": str(bad_hosts), "record": "x"}})
+    with pytest.raises(CatalogueError, match=r"hosts is not an object"):
+        Catalogue.of_index(str(index), home=Home(tmp_path / "home6")).listed("ruff")
 
-    version = _tree_entry(
-        store,
-        "1.0.0",
-        [
-            Entry(
-                "hosts",
-                "tree",
-                store.put(
-                    __import__("livery.strongroom", fromlist=["Tree"])
-                    .Tree.of([Entry("windows-x64", "blob", gone, 1)])
-                    .encode()
-                ),
-                1,
-            )
-        ],
+    bad_dep = store.put(
+        canonical(
+            {
+                "tool": axis,
+                "versions": [{"version": "1.0.0", "hosts": {"linux-x64": {"url": ""}}}],
+            }
+        )
     )
-    del hosts
-    top = _tree_entry(
-        store,
-        "tea",
-        [
-            _blob(store, "tool", tea.to_json()),
-            _blob(store, "versions", ["1.0.0"]),
-            version,
-        ],
+    _pointer(index, {"ruff": {"core": str(bad_dep), "record": "x"}})
+    with pytest.raises(CatalogueError, match=r"invalid deployment"):
+        Catalogue.of_index(str(index), home=Home(tmp_path / "home7")).listed("ruff")
+
+    # Invalid surface digest string refuses on observation().
+    good_core = store.put(
+        canonical({"tool": axis, "versions": [{"version": "1.0.0", "date": ""}]})
     )
-    _pointer(index, {"tea": {"tree": str(top.digest), "record": "x"}})
-    catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
-    assert catalogue.tools["tea"].hosts == {"1.0.0": {"windows-x64": gone}}
-    with pytest.raises(
-        CatalogueError,
-        match=r"tea 1\.0\.0 windows-x64: the deployment sha256:1+ cannot be read",
-    ):
-        catalogue.deployment("tea", "1.0.0", "windows-x64")
+    _pointer(index, {"ruff": {"core": str(good_core), "surface": "bad-digest"}})
+    with pytest.raises(CatalogueError, match=r"invalid surface digest"):
+        Catalogue.of_index(str(index), home=Home(tmp_path / "home8")).observation(
+            "ruff", "1.0.0"
+        )
 
 
 def test_a_records_directory_skips_what_is_not_a_record(tmp_path):
@@ -813,15 +811,19 @@ def test_a_records_directory_skips_what_is_not_a_record(tmp_path):
 
 
 def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monkeypatch):
-    """The pointer comes over HTTP and the objects through an HTTP source.
-
-    The pointer's fetch is faked and the source's kind asserted, since no
-    server serves the layout in a test.
-    """
+    """The pointer comes over HTTP, is signature-verified, and objects use HttpSource."""
     from livery.strongroom import HttpSource
-    from livery.toolroom.env import Home, _catalogue, _engine
+    from livery.toolroom.env import (
+        Home,
+        _catalogue,
+        _engine,
+        generate_keypair,
+        sign_document,
+    )
 
-    served = json.dumps({"schema": 1, "tools": {}}).encode("utf-8")
+    seed, pub = generate_keypair()
+    signed = sign_document({"schema": 1, "tools": {}}, seed)
+    served = json.dumps(signed).encode("utf-8")
     asked: list[str] = []
 
     def download(url: str) -> bytes:
@@ -830,15 +832,22 @@ def test_a_published_index_is_read_by_url_through_an_http_source(tmp_path, monke
 
     monkeypatch.setattr(_engine, "download", download)
     catalogue = Catalogue.of_index(
-        "https://x.test/index/", home=Home(tmp_path / "home")
+        "https://x.test/index/", home=Home(tmp_path / "home"), index_key=pub
     )
     assert catalogue.tools == {} and asked == ["https://x.test/index/pointer.json"]
     assert isinstance(_catalogue._source_of("https://x.test/index"), HttpSource)
+
+    # An unsigned HTTP pointer is refused cleanly.
+    unsigned = json.dumps({"schema": 1, "tools": {}}).encode("utf-8")
+    monkeypatch.setattr(_engine, "download", lambda url: unsigned)
+    with pytest.raises(CatalogueError, match=r"unsigned document"):
+        Catalogue.of_index("https://x.test/index/", home=Home(tmp_path / "home2"))
 
 
 def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_read(
     tmp_path,
 ):
+    from livery.strongroom import canonical
     from livery.toolroom.env import Home
 
     store = _index_store(tmp_path)
@@ -868,22 +877,33 @@ def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_r
         "extractor": 3,
         "absent": {},
     }
+    core = store.put(
+        canonical(
+            {
+                "tool": axis,
+                "versions": [
+                    {"version": "1.0.0", "date": ""},
+                    {"version": "1.1.0", "date": ""},
+                ],
+            }
+        )
+    )
     read = _tree_entry(
         store,
         "1.0.0",
         [_blob(store, "observation", about), _blob(store, "surface", surface)],
     )
-    top = _tree_entry(
-        store,
-        "ruff",
-        [
-            _blob(store, "tool", axis),
-            _blob(store, "versions", ["1.0.0", "1.1.0"]),
-            read,
-            _tree_entry(store, "1.1.0", []),  # downloaded, never read
-        ],
+    surf_tree = _tree_entry(store, "ruff.surface", [read])
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(core),
+                "surface": str(surf_tree.digest),
+                "record": "x",
+            }
+        },
     )
-    _pointer(index, {"ruff": {"tree": str(top.digest), "record": "x"}})
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
     observed = catalogue.observation("ruff", "1.0.0")
     assert observed.version == "1.0.0"
@@ -921,78 +941,51 @@ def test_an_observation_is_read_from_the_index_and_refused_for_a_version_never_r
         Catalogue.of_records(records).observation("ruff", "2.0.0")
 
 
-def test_the_index_is_read_on_demand_a_tool_and_a_version_at_a_time(tmp_path):
-    """Opening the catalogue reads the pointer alone.
-
-    A tool's tree is read when the tool is asked for and a version's
-    hosts when they are, so a version tree nobody asks for can be
-    missing without a refusal.
-    """
-    from livery.toolroom.env import Home
+def test_the_index_is_read_on_demand_a_tool_at_a_time_and_surface_only_when_asked(
+    tmp_path,
+):
+    """Opening reads the pointer alone; listing reads one core blob; surface stays unread."""
+    from livery.strongroom import canonical
+    from livery.toolroom.env import Home, read_pointer
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
-    from livery.strongroom import Link
-    from livery.toolroom.env import read_pointer
-
-    axis = _delegated("ruff", "1.0.0").to_json()
+    tea = _archive("tea", ("1.0.0", ("linux-x64",)))
     missing = "sha256:" + "2" * 64
-    # A version tree as the build lays it out, a link among the members: the
-    # observation blob is not hosts, and a link is not a host.
-    deployed = _tree_entry(
-        store,
-        "1.0.0",
-        [
-            _blob(store, "observation", {"who": "x"}),
-            _tree_entry(
-                store,
-                "hosts",
-                [_blob(store, "linux-x64", {"d": 1}), Link("aside", "linux-x64")],
-            ),
-        ],
-    )
-    top = _tree_entry(
-        store,
-        "ruff",
-        [
-            _blob(store, "tool", axis),
-            _blob(store, "versions", ["1.0.0", "1.1.0"]),
-            deployed,
-            Entry("1.1.0", "tree", Digest.parse(missing), 3),
-        ],
-    )
-    stubs = _tree_entry(
-        store, "ruff", [_blob(store, "1.0.0", "stub"), Link("latest", "1.0.0")]
-    )
+    core = _core_blob(store, tea)
     _pointer(
         index,
         {
-            "ruff": {
-                "tree": str(top.digest),
+            "tea": {
+                "core": str(core),
+                "surface": missing,  # never touched by listed() or deployment()
                 "record": "x",
-                "stubs": str(stubs.digest),
             },
-            "gone": {"tree": missing, "record": "x"},
+            "gone": {"core": missing, "record": "x"},
         },
     )
     assert read_pointer(str(index))["schema"] == 1
     with pytest.raises(CatalogueError, match=r"no pointer can be read"):
         read_pointer(str(tmp_path / "nowhere"))
     catalogue = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
-    assert sorted(catalogue.tools) == ["gone", "ruff"]  # the pointer's names
-    listed = catalogue.listed("ruff")
-    assert listed.versions == ("1.0.0", "1.1.0")
-    assert list(listed.hosts) == ["1.0.0", "1.1.0"] and len(listed.hosts) == 2
-    assert list(listed.hosts["1.0.0"]) == ["linux-x64"]  # the link is no host
-    with pytest.raises(CatalogueError, match=r"ruff 1.1.0: the tree sha256:2+ cannot"):
-        listed.hosts["1.1.0"]
-    with pytest.raises(KeyError):
-        listed.hosts["9.9.9"]
-    assert catalogue.listed("ruff") is listed  # read once
+    assert sorted(catalogue.tools) == ["gone", "tea"]  # the pointer's names
+    listed = catalogue.listed("tea")
+    assert listed.versions == ("1.0.0",)
+    assert list(listed.hosts["1.0.0"]) == ["linux-x64"]
+    assert catalogue.deployment("tea", "1.0.0", "linux-x64").url.endswith(
+        "linux-x64.zip"
+    )
+    assert catalogue.listed("tea") is listed  # read once
+    # Surface tree is only fetched on observation().
     with pytest.raises(
-        CatalogueError, match=r"gone: the tree sha256:2+ cannot be read"
+        CatalogueError, match=r"tea surface: the tree sha256:2+ cannot be read"
+    ):
+        catalogue.observation("tea", "1.0.0")
+    with pytest.raises(
+        CatalogueError, match=r"gone: the core blob sha256:2+ cannot be read"
     ):
         catalogue.listed("gone")
+    _ = canonical
 
 
 def test_the_fingerprint_moves_with_a_file_and_the_build_record_gates_on_it(tmp_path):
@@ -1088,60 +1081,43 @@ def test_the_host_allowance_rides_the_entry_and_a_lock_without_it_reads_unchange
         Lock.load(path)
 
 
-def test_a_catalogue_read_roots_the_tools_tree_so_a_sweep_keeps_it(tmp_path):
-    """The records, versions and surfaces a read fetched survive the store's sweep.
-
-    They reach the home's store by digest and nothing names them, so a
-    sweep would evict them and the next read would fetch them all again,
-    which on a runner is the entry every job paid. The read names the
-    tree under `tools/index/<name>`, and a pointer naming another tree
-    moves the ref.
-    """
+def test_a_catalogue_read_roots_the_tools_core_blob_so_a_sweep_keeps_it(tmp_path):
+    """Core blobs fetched from the index survive the store's sweep via `tools/index/<name>`."""
+    from livery.strongroom import canonical
     from livery.toolroom.env import TOOLS, Home
 
     store = _index_store(tmp_path)
     index = tmp_path / "index"
     axis = _delegated("ruff", "1.0.0").to_json()
-    about = {"help": "", "platforms": ["Linux"], "extractor": 1, "absent": {}}
 
-    def _top(versions: list[str]) -> Any:
-        return _tree_entry(
-            store,
-            "ruff",
-            [
-                _blob(store, "tool", axis),
-                _blob(store, "versions", versions),
-                *(
-                    _tree_entry(
-                        store,
-                        version,
-                        [
-                            _blob(store, "observation", about),
-                            _blob(store, "surface", []),
-                        ],
-                    )
-                    for version in versions
-                ),
-            ],
+    def _core(versions: list[str]) -> Digest:
+        digest: Digest = store.put(
+            canonical(
+                {
+                    "tool": axis,
+                    "versions": [{"version": v, "date": ""} for v in versions],
+                }
+            )
         )
+        return digest
 
-    top = _top(["1.0.0"])
-    _pointer(index, {"ruff": {"tree": str(top.digest), "record": "x"}})
+    first = _core(["1.0.0"])
+    _pointer(index, {"ruff": {"core": str(first), "record": "x"}})
     home = Home(tmp_path / "home")
     Catalogue.of_index(str(index), home=home).listed("ruff")
     kept = home.open_store()
-    assert kept.ref(TOOLS, "index/ruff") == top.digest
+    assert kept.ref(TOOLS, "index/ruff") == first
     orphan = kept.land(b"an archive nothing names").digest
     kept.sweep()
-    assert kept.state(top.digest) == "present"
+    assert kept.state(first) == "present"
     assert kept.state(orphan) != "present"
-    # The same pointer writes nothing; a pointer naming another tree moves the ref.
+    # The same pointer writes nothing; a pointer naming another core blob moves the ref.
     Catalogue.of_index(str(index), home=home).listed("ruff")
-    assert kept.ref(TOOLS, "index/ruff") == top.digest
-    moved = _top(["1.0.0", "1.1.0"])
-    _pointer(index, {"ruff": {"tree": str(moved.digest), "record": "x"}})
+    assert kept.ref(TOOLS, "index/ruff") == first
+    moved = _core(["1.0.0", "1.1.0"])
+    _pointer(index, {"ruff": {"core": str(moved), "record": "x"}})
     Catalogue.of_index(str(index), home=home).listed("ruff")
-    assert kept.ref(TOOLS, "index/ruff") == moved.digest
+    assert kept.ref(TOOLS, "index/ruff") == moved
 
 
 def test_home_open_store_survives_concurrent_create_race(
@@ -1167,12 +1143,11 @@ def test_home_open_store_survives_concurrent_create_race(
 def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -> None:
     """Re-read `pointer.json` once when an index redeploy replaces objects mid-read.
 
-    Covers all four lazy read paths (tool tree, version hosts, deployment
-    blob, and observation/surface blobs) as well as refusals when the
-    pointer has not moved, cannot be re-read, or is still missing after
-    one refresh.
+    Covers core blob, surface tree, version surface subtree, and surface
+    blob eviction, as well as refusals when the pointer has not moved or
+    cannot be re-read.
     """
-    from livery.strongroom import Digest, Entry
+    from livery.strongroom import Digest, canonical
     from livery.toolroom.env import Deployment, Home
 
     index = tmp_path / "index"
@@ -1215,20 +1190,24 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
         (),
     ).to_json()
 
-    def _build_tree(
+    def _build_entry(
         about: dict[str, Any], dep: dict[str, Any], surface: dict[str, Any]
-    ) -> tuple[Entry, ...]:
-        dep_blob = _blob(store, "linux-x64", dep)
-        hosts_tree = _tree_entry(store, "hosts", [dep_blob])
+    ) -> tuple[Digest, Entry, Entry, Entry]:
+        core = store.put(
+            canonical(
+                {
+                    "tool": axis,
+                    "versions": [
+                        {"version": "1.0.0", "date": "", "hosts": {"linux-x64": dep}}
+                    ],
+                }
+            )
+        )
         obs_blob = _blob(store, "observation", about)
         surf_blob = _blob(store, "surface", surface)
-        ver_tree = _tree_entry(store, "1.0.0", [hosts_tree, obs_blob, surf_blob])
-        top = _tree_entry(
-            store,
-            "ruff",
-            [_blob(store, "tool", axis), _blob(store, "versions", ["1.0.0"]), ver_tree],
-        )
-        return top, ver_tree, dep_blob, surf_blob
+        ver_tree = _tree_entry(store, "1.0.0", [obs_blob, surf_blob])
+        surf_tree = _tree_entry(store, "ruff.surface", [ver_tree])
+        return core, surf_tree, ver_tree, surf_blob
 
     surf_old: dict[str, Any] = {
         "old": {
@@ -1240,108 +1219,169 @@ def test_catalogue_refreshes_pointer_when_index_moves_mid_read(tmp_path: Path) -
         }
     }
     surf_new: dict[str, Any] = {}
-    old_top, _old_ver, _old_dep, _old_surf = _build_tree(about_old, dep_old, surf_old)
-    new_top, _new_ver, _new_dep, _new_surf = _build_tree(about_new, dep_new, surf_new)
+    old_core, old_surf_tree, _old_ver, _old_surf = _build_entry(
+        about_old, dep_old, surf_old
+    )
+    new_core, new_surf_tree, _new_ver, _new_surf = _build_entry(
+        about_new, dep_new, surf_new
+    )
 
     def _evict(digest: Digest) -> None:
         store.object_path(digest).unlink(missing_ok=True)
 
-    # 1. Missing tool tree -> pointer moved -> listed() refreshes and succeeds.
-    _pointer(index, {"ruff": {"tree": str(old_top.digest), "record": "old"}})
+    # 1. Missing core blob -> pointer moved -> listed() refreshes and succeeds.
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core),
+                "surface": str(old_surf_tree.digest),
+                "record": "old",
+            }
+        },
+    )
     cat = Catalogue.of_index(str(index), home=Home(tmp_path / "h1"))
-    _evict(old_top.digest)
-    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
+    _evict(old_core)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(new_core),
+                "surface": str(new_surf_tree.digest),
+                "record": "new",
+            }
+        },
+    )
     assert cat.listed("ruff").versions == ("1.0.0",)
+    assert cat.deployment("ruff", "1.0.0", "linux-x64").sha256 == "b" * 64
 
-    # 2. Tool tree already read, then version tree evicted -> _LazyHosts refreshes.
-    old_top2, old_ver2, _old_dep2, _old_surf2 = _build_tree(
-        about_old, dep_old, surf_old
+    # 2. Surface tree evicted before observation() -> refreshes on tree miss.
+    old_core2, old_st2, _old_v2, _old_sb2 = _build_entry(about_old, dep_old, surf_old)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core2),
+                "surface": str(old_st2.digest),
+                "record": "old",
+            }
+        },
     )
-    _pointer(index, {"ruff": {"tree": str(old_top2.digest), "record": "old"}})
     cat2 = Catalogue.of_index(str(index), home=Home(tmp_path / "h2"))
-    listed2 = cat2.listed("ruff")
-    _evict(old_ver2.digest)
-    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert "linux-x64" in listed2.hosts["1.0.0"]
-
-    # 3. Hosts already read, then deployment blob evicted -> deployment() refreshes.
-    old_top3, _old_ver3, old_dep3, _old_surf3 = _build_tree(
-        about_old, dep_old, surf_old
+    cat2.listed("ruff")
+    _evict(old_st2.digest)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(new_core),
+                "surface": str(new_surf_tree.digest),
+                "record": "new",
+            }
+        },
     )
-    _pointer(index, {"ruff": {"tree": str(old_top3.digest), "record": "old"}})
+    assert cat2.observation("ruff", "1.0.0").help == "new"
+
+    # 3. Version surface tree evicted before observation() -> refreshes on tree miss.
+    old_core3, old_st3, old_v3, _old_sb3 = _build_entry(about_old, dep_old, surf_old)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core3),
+                "surface": str(old_st3.digest),
+                "record": "old",
+            }
+        },
+    )
     cat3 = Catalogue.of_index(str(index), home=Home(tmp_path / "h3"))
-    assert "linux-x64" in cat3.listed("ruff").hosts["1.0.0"]
-    _evict(old_dep3.digest)
-    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert cat3.deployment("ruff", "1.0.0", "linux-x64").sha256 == "b" * 64
-
-    # 4. Version tree evicted before observation() -> refreshes on tree miss.
-    old_top4, old_ver4, _old_dep4, _old_surf4 = _build_tree(
-        about_old, dep_old, surf_old
+    cat3.listed("ruff")
+    _evict(old_v3.digest)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(new_core),
+                "surface": str(new_surf_tree.digest),
+                "record": "new",
+            }
+        },
     )
-    _pointer(index, {"ruff": {"tree": str(old_top4.digest), "record": "old"}})
+    assert cat3.observation("ruff", "1.0.0").help == "new"
+
+    # 4. Surface blob evicted before observation() -> refreshes on blob miss.
+    old_core4, old_st4, _old_v4, old_sb4 = _build_entry(about_old, dep_old, surf_old)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core4),
+                "surface": str(old_st4.digest),
+                "record": "old",
+            }
+        },
+    )
     cat4 = Catalogue.of_index(str(index), home=Home(tmp_path / "h4"))
     cat4.listed("ruff")
-    _evict(old_ver4.digest)
-    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert cat4.observation("ruff", "1.0.0").version == "1.0.0"
-
-    # 5. Surface blob evicted before observation() -> refreshes on blob miss.
-    old_top5, _old_ver5, _old_dep5, old_surf5 = _build_tree(
-        about_old, dep_old, surf_old
+    _evict(old_sb4.digest)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(new_core),
+                "surface": str(new_surf_tree.digest),
+                "record": "new",
+            }
+        },
     )
-    _pointer(index, {"ruff": {"tree": str(old_top5.digest), "record": "old"}})
-    cat5 = Catalogue.of_index(str(index), home=Home(tmp_path / "h5"))
-    cat5.listed("ruff")
-    _evict(old_surf5.digest)
-    _pointer(index, {"ruff": {"tree": str(new_top.digest), "record": "new"}})
-    assert cat5.observation("ruff", "1.0.0").version == "1.0.0"
+    assert cat4.observation("ruff", "1.0.0").help == "new"
 
-    # 6. Refusal paths: pointer unchanged or unreadable names stale-index cause.
+    # 5. Refusal paths: unchanged pointer or unreadable pointer names stale-index cause.
     missing_digest = Digest("sha256", "0" * 64)
-    broken_axis = _tree_entry(
-        store,
-        "ruff",
-        [
-            Entry("tool", "blob", missing_digest, 0),
-            _blob(store, "versions", ["1.0.0"]),
-        ],
-    )
-    _pointer(index, {"ruff": {"tree": str(broken_axis.digest), "record": "bad"}})
-    cat6 = Catalogue.of_index(str(index), home=Home(tmp_path / "h6"))
+    _pointer(index, {"ruff": {"core": str(missing_digest), "record": "bad"}})
+    cat5 = Catalogue.of_index(str(index), home=Home(tmp_path / "h5"))
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat6.listed("ruff")
+        cat5.listed("ruff")
     # Second call does not loop or re-refresh the same tool.
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat6.listed("ruff")
-
-    # Missing deployment with unchanged pointer names stale-index cause.
-    old_top7, old_ver7, old_dep7, _old_surf7 = _build_tree(about_old, dep_old, surf_old)
-    _pointer(index, {"ruff": {"tree": str(old_top7.digest), "record": "old"}})
-    cat7 = Catalogue.of_index(str(index), home=Home(tmp_path / "h7"))
-    assert "linux-x64" in cat7.listed("ruff").hosts["1.0.0"]
-    _evict(old_dep7.digest)
-    with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat7.deployment("ruff", "1.0.0", "linux-x64")
+        cat5.listed("ruff")
 
     # Missing version tree before observation() with unchanged pointer refuses cleanly.
-    _evict(old_ver7.digest)
-    cat8 = Catalogue.of_index(str(index), home=Home(tmp_path / "h8"))
-    cat8.listed("ruff")
+    old_core6, old_st6, old_v6, _old_sb6 = _build_entry(about_old, dep_old, surf_old)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core6),
+                "surface": str(old_st6.digest),
+                "record": "old",
+            }
+        },
+    )
+    cat6 = Catalogue.of_index(str(index), home=Home(tmp_path / "h6"))
+    cat6.listed("ruff")
+    _evict(old_v6.digest)
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat8.observation("ruff", "1.0.0")
+        cat6.observation("ruff", "1.0.0")
 
     # Missing surface blob with unreadable pointer on refresh refuses cleanly.
-    old_top9, _old_ver9, _old_dep9, old_surf9 = _build_tree(
-        about_old, dep_old, surf_old
+    old_core7, old_st7, _old_v7, old_sb7 = _build_entry(about_old, dep_old, surf_old)
+    _evict(old_sb7.digest)
+    _pointer(
+        index,
+        {
+            "ruff": {
+                "core": str(old_core7),
+                "surface": str(old_st7.digest),
+                "record": "old",
+            }
+        },
     )
-    _evict(old_surf9.digest)
-    _pointer(index, {"ruff": {"tree": str(old_top9.digest), "record": "old"}})
-    cat9 = Catalogue.of_index(str(index), home=Home(tmp_path / "h9"))
-    cat9.listed("ruff")
+    cat7 = Catalogue.of_index(str(index), home=Home(tmp_path / "h7"))
+    cat7.listed("ruff")
     (index / "pointer.json").write_text("{broken", encoding="utf-8")
     with pytest.raises(CatalogueError, match="the tool index may have moved"):
-        cat9.observation("ruff", "1.0.0")
+        cat7.observation("ruff", "1.0.0")
 
 
 def test_catalogue_retries_transient_http_fetches_and_stops_on_404(
@@ -1407,47 +1447,41 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
     assert not _catalogue._not_found_skip(["skipped http https://x: HTTP 503"])
     assert _catalogue._not_found_skip(["skipped http https://x: HTTP 404"])
 
-    # Build a tiny index tree in a local store and serve it behind a mocked HTTP source.
-    from livery.strongroom import Entry, Tree
+    # Build a tiny split core+surface index in a local store behind a mocked HTTP source.
+    from livery.strongroom import Entry, Tree, canonical
 
     source_store = Home(tmp_path / "remote").open_store()
-    tool_blob = source_store.land(
-        json.dumps(
+    core_blob = source_store.put(
+        canonical(
             {
-                "name": "ruff",
-                "description": "linter",
-                "kind": "pypi",
-                "hosts": ["linux-x64"],
+                "tool": {
+                    "name": "ruff",
+                    "description": "linter",
+                    "kind": "pypi",
+                    "hosts": ["linux-x64"],
+                },
+                "versions": [{"version": "1.0.0", "date": ""}],
             }
-        ).encode()
-    ).digest
-    versions_blob = source_store.land(json.dumps(["1.0.0"]).encode()).digest
+        )
+    )
     obs_blob = source_store.land(
         json.dumps(
             {"date": "2026-12-03", "platforms": ["Linux"], "help": "ruff"}
         ).encode()
     ).digest
     surf_blob = source_store.land(json.dumps({"": {"help": "ruff"}}).encode()).digest
-    hosts_tree = source_store.put(Tree(()).encode())
     ver_tree = source_store.put(
         Tree(
             (
-                Entry("hosts", "tree", hosts_tree, 0),
                 Entry("observation", "blob", obs_blob, 0),
                 Entry("surface", "blob", surf_blob, 0),
             )
         ).encode()
     )
-    tool_tree = source_store.put(
-        Tree(
-            (
-                Entry("1.0.0", "tree", ver_tree, 0),
-                Entry("tool", "blob", tool_blob, 0),
-                Entry("versions", "blob", versions_blob, 0),
-            )
-        ).encode()
-    )
-    tools_entries: dict[str, dict[str, Any]] = {"ruff": {"tree": str(tool_tree)}}
+    surf_tree = source_store.put(Tree((Entry("1.0.0", "tree", ver_tree, 0),)).encode())
+    tools_entries: dict[str, dict[str, Any]] = {
+        "ruff": {"core": str(core_blob), "surface": str(surf_tree)}
+    }
     pointer: dict[str, Any] = {"schema": 1, "tools": tools_entries}
 
     local_store = Home(tmp_path / "local").open_store()
@@ -1463,16 +1497,18 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         return source_store.object_path(digest)
 
     monkeypatch.setattr(local_store, "fetch", propagating_fetch)
-    monkeypatch.setattr(_catalogue, "_read_pointer", lambda src: pointer)
+    monkeypatch.setattr(_catalogue, "_read_verified_pointer", lambda src, key: pointer)
 
+    deployments: dict[tuple[str, str, str], Deployment] = {}
     lazy = _catalogue._LazyTools(
         local_store,
         dict(tools_entries),
         "https://index.test",
+        deployments,
         retry_http=True,
         skips=skips,
     )
-    cat = Catalogue(lazy, {}, local_store)
+    cat = Catalogue(lazy, deployments, local_store)
     observed = cat.observation("ruff", "1.0.0")
     assert observed.version == "1.0.0"
     assert attempts == 1 and pauses == [_fetch.BACKOFF]
@@ -1487,43 +1523,94 @@ def test_catalogue_retries_http_404_when_current_pointer_is_propagating(
         raise MissingObject(str(digest))
 
     monkeypatch.setattr(local_store2, "fetch", always_404)
+    deployments2: dict[tuple[str, str, str], Deployment] = {}
     lazy2 = _catalogue._LazyTools(
         local_store2,
         dict(tools_entries),
         "https://index.test",
+        deployments2,
         retry_http=True,
         skips=skips_always,
     )
-    cat2 = Catalogue(lazy2, {}, local_store2)
+    cat2 = Catalogue(lazy2, deployments2, local_store2)
     with pytest.raises(CatalogueError, match="cannot be read"):
         cat2.listed("ruff")
     assert pauses == [_fetch.BACKOFF * i for i in range(1, _fetch.TRIES)]
 
-    # `_LazyHosts` also retries when a version's hosts tree returns HTTP 404 once.
-    pauses.clear()
-    skips_hosts: list[str] = []
-    local_store3 = Home(tmp_path / "local3").open_store()
-    host_attempts = 0
 
-    def propagating_hosts(digest: Digest) -> Path:
-        nonlocal host_attempts
-        if digest == hosts_tree and host_attempts == 0:
-            host_attempts += 1
-            skips_hosts.append("skipped http https://index.test: HTTP 404")
-            raise MissingObject(str(digest))
-        return source_store.object_path(digest)
+def test_yanked_versions_are_skipped_by_lock_resolution_and_named_when_none_left(
+    tmp_path: Path,
+) -> None:
+    """Lock resolution skips yanked versions, upgrades off kept yanked versions, and names yank reasons."""
+    from livery.toolroom.env import Home
 
-    monkeypatch.setattr(local_store3, "fetch", propagating_hosts)
-    lazy3 = _catalogue._LazyTools(
-        local_store3,
-        dict(tools_entries),
-        "https://index.test",
-        retry_http=True,
-        skips=skips_hosts,
+    rec = Record(
+        "tea",
+        kind="download",
+        hosts=THREE,
+        verify={"method": "checksum"},
+        allowed_origins=("https://x/",),
+        layout=Layout(entry_points=("tea",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {h: Artifact(f"https://x/1.0/{h}.zip", SHA) for h in THREE},
+                published_at="2026-01-01T00:00:00Z",
+                provenance={"method": "checksum"},
+            ),
+            RecordDelta(
+                2,
+                "1.1.0",
+                "2026-02-01",
+                {h: Artifact(f"https://x/1.1/{h}.zip", SHA) for h in THREE},
+                published_at="2026-02-01T00:00:00Z",
+                yanked="compromised release",
+                provenance={"method": "checksum"},
+            ),
+        ),
     )
-    cat3 = Catalogue(lazy3, {}, local_store3)
-    assert dict(cat3.listed("ruff").hosts["1.0.0"]) == {}
-    assert host_attempts == 1 and pauses == [_fetch.BACKOFF]
+    cat = Catalogue.of_records(_records(tmp_path, rec))
+    assert cat.listed("tea").published_at["1.0.0"] == "2026-01-01T00:00:00Z"
+    assert cat.listed("tea").provenance["1.0.0"] == {"method": "checksum"}
+
+    # Round-trip the same metadata through an index (download-only, no surface tree).
+    store = _index_store(tmp_path)
+    index = tmp_path / "index"
+    _pointer(index, {"tea": {"core": str(_core_blob(store, rec)), "record": "x"}})
+    idx_cat = Catalogue.of_index(str(index), home=Home(tmp_path / "home"))
+    assert idx_cat.listed("tea").yanked == {"1.1.0": "compromised release"}
+    assert idx_cat.listed("tea").published_at["1.0.0"] == "2026-01-01T00:00:00Z"
+    assert idx_cat.listed("tea").provenance["1.0.0"] == {"method": "checksum"}
+    with pytest.raises(CatalogueError, match=r"the version was never read"):
+        idx_cat.observation("tea", "1.0.0")
+
+    locked = resolve_lock(cat, [Requirement("tea")], hosts=THREE)
+    assert locked.tools["tea"].version == "1.0.0"
+
+    # A lock previously holding the yanked version moves off it automatically.
+    stale = Lock(THREE, {"tea": Locked("1.1.0")})
+    refreshed = resolve_lock(cat, [Requirement("tea")], hosts=THREE, keep=stale)
+    assert refreshed.tools["tea"].version == "1.0.0"
+
+    # Optional requirements keep a valid held version and skip yanked ones.
+    opt_lock = resolve_lock(cat, [Requirement("tea", optional=True)], hosts=THREE)
+    assert opt_lock.tools["tea"].version == "1.0.0"
+    opt_kept = resolve_lock(
+        cat, [Requirement("tea", optional=True)], hosts=THREE, keep=opt_lock
+    )
+    assert opt_kept.tools["tea"].version == "1.0.0"
+    opt_stale = resolve_lock(
+        cat, [Requirement("tea", optional=True)], hosts=THREE, keep=stale
+    )
+    assert opt_stale.tools["tea"].version == "1.0.0"
+
+    # When every version matching the floor is yanked, refuse naming the reason.
+    with pytest.raises(
+        LockError, match=r"every matching version is yanked.*compromised"
+    ):
+        resolve_lock(cat, [Requirement("tea", floor="1.1.0")], hosts=THREE)
 
 
 def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_collisions(

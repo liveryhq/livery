@@ -572,11 +572,152 @@ def test_the_schema_names_the_three_lines_and_exports(tmp_path: Path) -> None:
         "paths",
         "env",
         "shims",
+        "rename",
         "exclude",
     }
+    assert "verify" in shape["$defs"]["Tool"]["properties"]
+    assert "allowed-origins" in shape["$defs"]["Tool"]["properties"]
+    assert "published-at" in shape["$defs"]["Version"]["properties"]
+    assert "yanked" in shape["$defs"]["Version"]["properties"]
+    assert "provenance" in shape["$defs"]["Version"]["properties"]
     export_schema(tmp_path / "record.schema.json")
     assert json.loads((tmp_path / "record.schema.json").read_text("utf-8")) == shape
     assert json.loads((RECORDS / "record.schema.json").read_text("utf-8")) == shape
+
+
+def test_rename_verify_origins_and_release_metadata_round_trip_and_validate(
+    tmp_path: Path,
+) -> None:
+    """New Phase 1 record fields round-trip cleanly and refuse invalid shapes."""
+    rec = Record(
+        "demo",
+        description="Demo tool.",
+        kind="download",
+        hosts=("linux-x64",),
+        verify={"method": "attestation", "repo": "acme/demo"},
+        allowed_origins=("https://github.com/acme/demo/releases/",),
+        layout=Layout(
+            entry_points=("bin/demo",),
+            paths=("bin",),
+            rename={"bin/demo-linux-amd64": "bin/demo"},
+        ),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {
+                    "linux-x64": Artifact(
+                        "https://github.com/acme/demo/releases/download/v1.0.0/demo.tar.gz",
+                        SHA,
+                    )
+                },
+                published_at="2026-01-01T12:00:00Z",
+                yanked="CVE-2026-0001",
+                provenance={"method": "attestation", "repo": "acme/demo"},
+            ),
+        ),
+    )
+    rec.save(tmp_path)
+    loaded = Record.load(tmp_path / "demo.jsonl")
+    assert loaded == rec
+    dep = resolve(loaded, "1.0.0", "linux-x64")
+    assert dep.rename == {"bin/demo-linux-amd64": "bin/demo"}
+    assert "rename" in dep.to_json()
+    assert Deployment.from_json(dep.to_json(), where="dep") == dep
+
+    # Refusals: bad verify method, bad origin, URL outside allowed-origins,
+    # bad published-at timestamp, bad provenance method, bad rename paths.
+    with pytest.raises(RecordError, match=r"verify method 'pgp'"):
+        Record("bad", verify={"method": "pgp"})
+    with pytest.raises(RecordError, match=r"allowed-origins entry 'ftp://x'"):
+        Record("bad", allowed_origins=("ftp://x",))
+    with pytest.raises(RecordError, match=r"outside allowed-origins"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            allowed_origins=("https://good.example/",),
+            layout=Layout(entry_points=("bad",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.0.0",
+                    artifacts={
+                        "linux-x64": Artifact("https://evil.example/a.zip", SHA)
+                    },
+                ),
+            ),
+        )
+    with pytest.raises(RecordError, match=r"must be an RFC 3339 UTC timestamp"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("bad",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.0.0",
+                    artifacts={"linux-x64": Artifact("https://x/a.zip", SHA)},
+                    published_at="2026-01-01",
+                ),
+            ),
+        )
+    with pytest.raises(RecordError, match=r"invalid timestamp"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("bad",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.0.0",
+                    artifacts={"linux-x64": Artifact("https://x/a.zip", SHA)},
+                    published_at="not-a-dateZ",
+                ),
+            ),
+        )
+    with pytest.raises(RecordError, match=r"provenance method 'bogus'"):
+        Record(
+            "bad",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("bad",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.0.0",
+                    artifacts={"linux-x64": Artifact("https://x/a.zip", SHA)},
+                    provenance={"method": "bogus"},
+                ),
+            ),
+        )
+    for bad_rename in (
+        {"": "bin/a"},
+        {"/abs": "bin/a"},
+        {"C:foo": "bin/a"},
+        {"../escape": "bin/a"},
+        {"bin/a": "bin/../escape"},
+    ):
+        with pytest.raises(RecordError, match=r"rename"):
+            Record(
+                "bad",
+                hosts=("linux-x64",),
+                layout=Layout(
+                    entry_points=("bin/a",), paths=("bin",), rename=bad_rename
+                ),
+                deltas=(
+                    RecordDelta(
+                        1,
+                        "1.0.0",
+                        artifacts={"linux-x64": Artifact("https://x/a.zip", SHA)},
+                    ),
+                ),
+            )
+    with pytest.raises(RecordError, match=r"verify is not an object"):
+        Record.from_json({"name": "x", "verify": "no"})
+    with pytest.raises(RecordError, match=r"provenance is not an object"):
+        Record.parse(
+            '{"name": "x"}\n{"version": "1.0.0", "provenance": "no"}\n', where="x"
+        )
 
 
 # --- this repository's records ------------------------------------------------

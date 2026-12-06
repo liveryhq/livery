@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -18,15 +19,20 @@ from livery.toolroom.env import (
     LockError,
     Record,
     RecordError,
+    SignatureError,
     Spec,
     SpecError,
     TableError,
     Toolenv,
     ToolenvError,
     ToolReceipt,
+    ed25519_public_key,
+    ed25519_sign,
+    ed25519_verify,
     mode_of,
     parse_hosts,
     resolve,
+    verify_pointer,
     version_key,
 )
 
@@ -198,3 +204,39 @@ def test_toolenv_emission_vector(
     )
     assert env.emit("posix") == case["posix"]
     assert env.emit("windows") == case["windows"]
+
+
+@pytest.mark.parametrize("case", _params("signing.json", "ed25519_vectors"))
+def test_ed25519_vector(case: dict[str, Any]) -> None:
+    seed = bytes.fromhex(case["seed_hex"])
+    pub = bytes.fromhex(case["public_key_hex"])
+    msg = bytes.fromhex(case["message_hex"])
+    sig = bytes.fromhex(case["signature_hex"])
+    assert ed25519_public_key(seed) == pub
+    assert ed25519_sign(seed, msg) == sig
+    assert ed25519_verify(pub, msg, sig) is True
+
+
+@pytest.mark.parametrize("case", _params("signing.json", "pointer_cases"))
+def test_pointer_signing_vector(case: dict[str, Any]) -> None:
+    now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    kid = verify_pointer(
+        case["pointer"],
+        case["root_key"],
+        keys_doc=case["keys_doc"],
+        now=now,
+    )
+    assert kid == case["expected_keyid"]
+
+
+@pytest.mark.parametrize("case", _params("signing.json", "pointer_refusals"))
+def test_pointer_signing_refusal_vector(case: dict[str, Any]) -> None:
+    now = datetime.fromisoformat(case["now"].replace("Z", "+00:00"))
+    with pytest.raises(SignatureError) as raised:
+        verify_pointer(
+            case["pointer"],
+            case["root_key"],
+            keys_doc=case["keys_doc"],
+            now=now,
+        )
+    assert case["reason"] in str(raised.value)
