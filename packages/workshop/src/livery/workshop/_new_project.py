@@ -411,26 +411,21 @@ def _check_answers(name: str, *, forge: str, owner: str, url: str, local: bool) 
 
 
 def _prepare(root: Path) -> None:
-    """Write what a newborn starts with, then lock and sync its environment.
+    """Deliver what a newborn starts with, then lock and sync its environment.
 
-    The seeds are the files a workspace starts with, its own from then
-    on: one that exists is never touched, so a resumed birth writes
-    only what a stopped one did not. The project file is composed from
-    the answers and the lock reads it, so the composed files are
-    written before the first lock.
+    Written-once starter files and kept composed files both arrive
+    through `deliver`: written-once files are recorded in the root
+    receipt and never rewritten on resume, and the project file is
+    composed before the first lock reads it.
     """
-    from livery.workshop._identity import project_facts
-    from livery.workshop._seeds import PROJECT, create
     from livery.workshop._shipped_files import deliver
-    from livery.workshop._templates import package_injections
     from livery.workshop._uv import run_uv
 
-    seeded = create(
-        root, root, PROJECT, {**project_facts(root), **package_injections(root)}
-    )
-    print(f"  seeds: {len(seeded)} written" if seeded else "  seeds: already written")
-    for line in deliver(root):
+    delivered = deliver(root)
+    for line in delivered:
         print(line)
+    if not delivered:
+        print("  delivery: already current")
     run_uv("lock", root=root)
     run_uv("sync", root=root)
     print("  environment: locked and synced")
@@ -722,3 +717,122 @@ def wire_member(root: Path, name: str) -> None:
     # the gate that follows finds them, as it does after a birth.
     sync_tools(root)
     print(f"  packages/{name}: seeded, wired, and installed")
+
+
+def _parse_answer(raw: str, *, kind: str = "") -> str | int | bool:
+    """Parse a CLI answer string *raw* into its scalar value."""
+    if kind == "bool":
+        lowered = raw.lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no"):
+            return False
+        fail(f"expected a bool (true or false), got {raw!r}")
+    if kind == "int":
+        try:
+            return int(raw)
+        except ValueError:
+            fail(f"expected an int, got {raw!r}")
+    if kind == "str":
+        return raw
+    if raw.lower() == "true":
+        return True
+    if raw.lower() == "false":
+        return False
+    if raw.isdigit() or (raw.startswith("-") and raw[1:].isdigit()):
+        return int(raw)
+    return raw
+
+
+def set_answer(
+    root: Path,
+    key: str,
+    value: str | int | bool,
+    *,
+    package: str = "",
+) -> list[str]:
+    """Re-answer *key* in the root's or a package's receipt and deliver.
+
+    *key* may be spelled in kebab-case or snake_case; it is stored as
+    its template variable name (snake_case). When *value* is a string
+    from the CLI and matches a declared option's type/choices, it is
+    coerced and validated against that option. Runs `deliver(root)`
+    afterwards so any `when`-guarded written-once fragments whose
+    condition now holds are delivered.
+    """
+    from livery.workshop._fragment_engine import read_answers, write_answers
+    from livery.workshop._seeds import (
+        available_templates,
+        chain_options,
+        template_chain,
+    )
+    from livery.workshop._shipped_files import deliver
+    from livery.workshop._templates import _check_member_name
+
+    variable = key.strip().replace("-", "_")
+    if not variable.isidentifier():
+        fail(f"answer name {key!r}: use letters, digits, hyphens or underscores")
+    if package:
+        _check_member_name(package)
+        directory = root / "packages" / package
+        if not (directory / "workshop.toml").is_file():
+            fail(f"packages/{package} holds no package (missing workshop.toml)")
+    else:
+        directory = root
+
+    # Validate against a declared option of the same name when one exists.
+    parsed: str | int | bool = value
+    try:
+        available = available_templates()
+    except Exception:
+        available = {}
+    for name in available:
+        try:
+            options, _fixed = chain_options(template_chain(name, available))
+        except Exception:
+            continue
+        for option in options.values():
+            if option.variable == variable:
+                if isinstance(value, str):
+                    parsed = _parse_answer(value, kind=option.type)
+                if refusal := option.refusal(parsed):
+                    fail(f"cannot set {key}: {refusal}")
+                break
+        else:
+            continue
+        break
+    else:
+        if isinstance(value, str):
+            parsed = _parse_answer(value)
+
+    current = read_answers(directory)
+    current[variable] = parsed
+    write_answers(directory, current)
+    return deliver(root)
+
+
+@new_group.task(name="answer")
+def new_answer(
+    key: Annotated[
+        str,
+        doc("the birth option name (kebab-case or snake_case) to re-answer"),
+    ],
+    value: Annotated[str, doc("the new answer value")],
+    package: Annotated[
+        str,
+        doc("package path under packages/ (e.g. foo); workspace root when omitted"),
+    ] = "",
+) -> None:
+    """Re-answer a birth option in the root's or a package's receipt and sync.
+
+    Records the updated answer in `.workshop-rendered` (`$answers`) and
+    runs delivery so any `when`-guarded written-once fragments whose
+    condition now holds are written cleanly.
+    """
+    from livery.workshop._templates import _root
+
+    lines = set_answer(_root(), key, value, package=package)
+    where = f"packages/{package}" if package else "root"
+    print(f"  answer: {where} {key.replace('-', '_')} = {value!r}")
+    for line in lines:
+        print(line)

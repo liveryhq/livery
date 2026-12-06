@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/basedpyright/__init__.py",
+    "src/livery/extensions/basedpyright/py.typed",
+    "tests/test_basedpyright_package.py"
+  ],
   "cliff.toml": "81f326dc851f508670f7b13c7d6501a0d7ffa89491b2cd24f56366c8b49949a4"
 }

@@ -85,6 +85,29 @@ def executables(package: Package) -> tuple[str, ...]:
     return _backend.scripts(package)
 
 
+def command_option(directory: Path) -> str:
+    """Read the ``command`` birth option back from ``pyproject.toml``'s scripts."""
+    import tomllib
+
+    manifest = directory / "pyproject.toml"
+    if not manifest.is_file():
+        return ""
+    try:
+        scripts = (
+            tomllib.loads(manifest.read_text("utf-8"))
+            .get("project", {})
+            .get("scripts", {})
+        )
+    except tomllib.TOMLDecodeError:
+        return ""
+    if not isinstance(scripts, dict):
+        return ""
+    for name, target in scripts.items():
+        if isinstance(target, str) and target.endswith(".__main__:main"):
+            return str(name)
+    return ""
+
+
 def registry(package: Package) -> Registry:
     """The simple index the package is released to, as a probe of its versions.
 

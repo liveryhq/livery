@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/toolroom/__init__.py",
+    "src/livery/toolroom/py.typed",
+    "tests/test_toolroom_package.py"
+  ],
   "cliff.toml": "6b988ec76dceef10f7eaf1c5812357c73a894d2fed3a73ddaaa9e87074ece7ea"
 }

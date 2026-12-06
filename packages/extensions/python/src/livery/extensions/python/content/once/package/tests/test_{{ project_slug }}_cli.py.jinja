@@ -1,4 +1,3 @@
-{% if command -%}
 # Seeded from the python-library template at
 # birth; this file is the workspace's own. Edit it directly:
 # nothing rewrites it.
@@ -36,4 +35,3 @@ def test_the_module_run_as_a_script_exits_with_main_s_code(
         runpy.run_module(MODULE, run_name="__main__")
     assert exited.value.code == 0
     assert capsys.readouterr().out == f"hello from {NAME} three\n"
-{% endif -%}

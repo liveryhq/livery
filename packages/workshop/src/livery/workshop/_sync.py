@@ -68,9 +68,9 @@ def resolve_receipts(root: Path) -> bool:
 
     from livery.workshop._fragment_engine import (
         RENDERED_MANIFEST,
-        merge_receipts,
-        receipts_from,
-        write_rendered,
+        merge_receipt_books,
+        receipts_book_from,
+        write_receipts,
     )
 
     unmerged = git.unmerged_paths(root)
@@ -80,11 +80,14 @@ def resolve_receipts(root: Path) -> bool:
         return False
     for path in unmerged:
         directory = (root / path).parent
-        merged = merge_receipts(
-            *(receipts_from(git.staged_text(root, path, stage)) for stage in (1, 2, 3)),
+        merged = merge_receipt_books(
+            *(
+                receipts_book_from(git.staged_text(root, path, stage))
+                for stage in (1, 2, 3)
+            ),
             beside=directory,
         )
-        write_rendered(directory, merged)
+        write_receipts(directory, merged)
         git.add(root, path)
         print(f"  {path}: the two sides' receipts merged, file by file")
     return True

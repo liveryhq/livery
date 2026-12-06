@@ -575,9 +575,9 @@ def test_the_base_s_templates_take_the_grammar_an_extension_declares_one_in() ->
 
     from livery.workshop._contract_keys import BASE_FILE, judge
 
-    table = tomllib.loads(BASE_FILE.read_text("utf-8"))["templates"]
+    table = tomllib.loads(BASE_FILE.read_text("utf-8"))["presets"]
     judged = judge(
-        {"templates": table}, contract="extension", where=str(BASE_FILE), listed=None
+        {"presets": table}, contract="extension", where=str(BASE_FILE), listed=None
     )
     assert judged == []
 
@@ -681,7 +681,8 @@ _FLAVOUR = "templates.lua-module.options.flavour"
         ),
         (
             'doc = "the lua"\ntype = "str"\nhelp = "x"\n',
-            f"[{_FLAVOUR}] has no key 'help': it takes choices, default, doc, type",
+            f"[{_FLAVOUR}] has no key 'help': it takes choices, default, doc,"
+            " read, type",
         ),
     ],
 )
@@ -1208,20 +1209,28 @@ def test_the_available_templates_take_these_options() -> None:
 
 
 def test_every_template_directory_the_workshop_ships_is_a_declared_template() -> None:
-    # The other distributions installed here, nanobind's among them,
-    # declare templates of their own beside the workshop's.
-    from livery.workshop._seeds import TEMPLATES, available_templates, template_files
+    # Presets that delegate all starter files to their extensions need no
+    # preset directory of their own; every shipped preset/template
+    # directory must correspond to a declared preset/template.
+    from livery.workshop._seeds import (
+        PRESETS,
+        TEMPLATES,
+        available_templates,
+        template_files,
+    )
 
     skip_unless_installed("python")
     installed = available_templates()
     declared = {template_files(template) for template in installed.values()}
-    assert all(directory.is_dir() for directory in declared)
+    assert template_files(installed["workshop-extension"]).is_dir()
     source = Path(__file__).resolve().parents[1] / "src" / "livery"
     shipped = {
         directory.resolve()
         for content in source.rglob("content")
-        if content.is_dir() and (content / TEMPLATES).is_dir()
-        for directory in (content / TEMPLATES).iterdir()
+        if content.is_dir()
+        for sub in (PRESETS, TEMPLATES)
+        if (content / sub).is_dir()
+        for directory in (content / sub).iterdir()
     }
     assert shipped <= declared
 
@@ -1378,22 +1387,119 @@ def test_python_library_with_a_command_births_a_script_fm_run_starts(
 
 
 def test_the_docs_seeds_live_once_in_the_base_tree() -> None:
-    # Every package's birth writes package-base first, the one home of
-    # the docs seeds; a copy in a template would shadow the base's and
-    # rot separately.
+    # Every package's sync delivers the base's written-once docs fragments
+    # from content/once/package/docs; a copy in a preset would shadow the
+    # base's and rot separately.
     from livery.workshop._seeds import available_templates, template_files
 
-    seeds = (
+    once = (
         Path(__file__).resolve().parents[1]
         / "src"
         / "livery"
         / "workshop"
         / "content"
-        / "seeds"
+        / "once"
     )
-    base = seeds / "package-base" / "docs"
+    base = once / "package" / "docs"
     assert (base / "nav.toml").is_file()
     assert (base / "index.md.jinja").is_file()
-    assert sorted(tree.name for tree in seeds.iterdir()) == ["package-base", "project"]
+    assert sorted(tree.name for tree in once.iterdir()) == ["package", "root"]
     for template in available_templates().values():
         assert not (template_files(template) / "docs").exists(), template.name
+
+
+# --- presets, written-once receipts, when guards, and answer persistence ---------
+
+
+def test_cpp_preset_delivers_cmake_gitignore_as_kept_and_starters_as_once(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._fragment_engine import read_answers, read_once, read_rendered
+    from livery.workshop._shipped_files import deliver, shipped_drift
+
+    skip_unless_installed("cmake", "conan")
+    root = _workspace(tmp_path / "acme", "cmake", "conan")
+    render_member(root, "geo", "cpp-package", {"package_type": "application"})
+    geo = root / "packages" / "geo"
+    # cmake's .gitignore is a kept fragment; starter files are written-once.
+    assert ".gitignore" in read_rendered(geo)
+    assert "CMakeUserPresets.json" in (geo / ".gitignore").read_text()
+    assert "src/main.cpp" in read_once(geo)
+    assert "src/geo.cpp" in read_once(geo)
+    # package_type leaves a trace in conanfile.py so it is NOT stored in $answers.
+    assert read_answers(geo) == {}
+    # Deleting a written-once starter keeps it deleted on subsequent sync.
+    (geo / "src" / "main.cpp").unlink()
+    assert deliver(root) == []
+    assert not (geo / "src" / "main.cpp").exists()
+    assert shipped_drift(root) == []
+
+
+def test_traceless_answers_are_recorded_in_package_receipt_and_reanswerable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._fragment_engine import read_answers, read_once
+    from livery.workshop._new_project import set_answer
+
+    root = _lua(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    site = tmp_path / "site" / "acme" / "lua" / "content"
+    once_pkg = site / "once" / "package"
+    once_pkg.mkdir(parents=True)
+    (once_pkg / "daemon.txt.jinja").write_text("daemon={{ daemon }}\n", "utf-8")
+    # Re-declare acme.lua with a `when = "daemon"` guard on the shipped file.
+    ext_toml = tmp_path / "site" / "acme" / "lua" / "extension.toml"
+    ext_toml.write_text(
+        ext_toml.read_text("utf-8")
+        + '\n[fragments."package/daemon.txt"]\nonce = true\nwhen = "daemon"\n',
+        "utf-8",
+    )
+    render_member(root, "svc", "lua-app", {"flavour": "lua", "daemon": False})
+    svc = root / "packages" / "svc"
+    # Traceless answers are recorded in the package's own receipt, never root's.
+    assert read_answers(svc) == {"flavour": "lua", "daemon": False}
+    assert read_answers(root) == {}
+    assert not (svc / "daemon.txt").exists()
+    assert "daemon.txt" not in read_once(svc)
+
+    # Re-answering via set_answer / `fm new.answer` updates the receipt and
+    # delivers the newly-satisfied `when`-guarded fragment.
+    lines = set_answer(root, "daemon", "true", package="svc")
+    assert "  wrote packages/svc/daemon.txt" in lines
+    assert read_answers(svc) == {"flavour": "lua", "daemon": True}
+    assert (svc / "daemon.txt").read_text() == "daemon=True\n"
+    assert "daemon.txt" in read_once(svc)
+
+
+def test_trace_backed_options_are_read_back_without_storing_in_answers(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._fragment_engine import read_answers
+    from livery.workshop._shipped_files import package_option_answers
+
+    skip_unless_installed("python", "cmake", "conan")
+    root = _workspace(tmp_path / "acme", "python", "cmake", "conan")
+    render_member(root, "cli", "python-library", {"command": "mycli"})
+    render_member(root, "ext", "workshop-extension", {"app": "myapp"})
+    render_member(root, "lib", "cpp-package", {"package_type": "header-library"})
+
+    assert read_answers(root / "packages" / "cli") == {}
+    assert read_answers(root / "packages" / "ext") == {}
+    assert read_answers(root / "packages" / "lib") == {}
+    assert (
+        package_option_answers(root / "packages" / "cli", ("python",))["command"]
+        == "mycli"
+    )
+    assert (
+        package_option_answers(root / "packages" / "ext", ("python",))["app"] == "myapp"
+    )
+    assert (
+        package_option_answers(root / "packages" / "lib", ("cmake", "conan", "cpp"))[
+            "package_type"
+        ]
+        == "header-library"
+    )
+    assert not (root / "packages" / "lib" / "src" / "lib.cpp").exists()
+    assert not (root / "packages" / "lib" / "src" / "main.cpp").exists()

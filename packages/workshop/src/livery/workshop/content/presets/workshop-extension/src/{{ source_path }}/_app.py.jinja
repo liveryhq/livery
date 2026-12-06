@@ -1,4 +1,3 @@
-{% if app -%}
 # Seeded from the workshop-extension template at
 # birth; this file is the workspace's own. Edit it directly:
 # nothing rewrites it.
@@ -25,4 +24,3 @@ def main() -> int:
         dist="{{ package_name }}",
         builtin=["livery.workshop", "{{ import_path }}"],
     ).run(sys.argv[1:])
-{% endif -%}

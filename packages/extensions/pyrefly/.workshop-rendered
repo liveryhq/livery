@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/pyrefly/__init__.py",
+    "src/livery/extensions/pyrefly/py.typed",
+    "tests/test_pyrefly_package.py"
+  ],
   "cliff.toml": "1d59b74db9ef56b7f0c5145a9229a51c1b3c3f103e056fa9ea6bc780c65af780"
 }
