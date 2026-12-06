@@ -253,17 +253,21 @@ def _active_steps(found: Declaration, targets: Sequence[str]) -> tuple[StepRecor
 def _step_owners(steps: Mapping[str, Sequence[StepRecord]]) -> dict[str, str]:
     """Each step address to the extension that declares it.
 
-    The first in composition order, unless a later one's step replaces
-    the step at that address, ``<owner>:<phase>.<step>`` in its
-    ``replaces``.
+    When two extensions declare one step address, the extension that
+    requires the other wins (`nearest_extensions`).
     """
+    from livery.workshop._composition import nearest_extensions
+    from livery.workshop._extensions import installed_declaration
+
     owners: dict[str, str] = {}
     for name, records in steps.items():
         for record in records:
-            replaces = any(
-                ref.partition(":")[2] == record.name for ref, _why in record.replaces
-            )
-            if replaces or record.name not in owners:
+            held = owners.get(record.name)
+            if held is None:
+                owners[record.name] = name
+                continue
+            winners = nearest_extensions((held, name), installed_declaration)
+            if winners == (name,):
                 owners[record.name] = name
     return owners
 

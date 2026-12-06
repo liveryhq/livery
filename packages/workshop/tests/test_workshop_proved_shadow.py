@@ -1315,7 +1315,7 @@ def test_reads_files_resolves_workspace_tests_and_candidate_units_skips_inapplic
     monkeypatch.setattr(_steps, "step_for", lambda name: records[name])
     monkeypatch.setattr(_steps, "judges_unit", lambda rec, pkg: True)
     monkeypatch.setattr(_steps, "option_value", lambda rec, pkg, key: True)
-    monkeypatch.setattr(_phases, "set_deletions", lambda pkg: {})
+    monkeypatch.setattr(_phases, "superseded_steps", lambda pkg, phase: {})
     monkeypatch.setattr(
         "livery.workshop._packages.workspace_suite",
         lambda root: Package(

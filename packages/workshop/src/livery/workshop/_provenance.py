@@ -18,7 +18,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
+
+if TYPE_CHECKING:
+    from livery.workshop._steps import StepRecord
 
 import livery.footman as footman
 from livery import git
@@ -617,6 +620,23 @@ def _tracked_paths() -> list[str]:
         return []
 
 
+def _declared_step(root: Path, name: str) -> StepRecord | None:
+    """The declared step *name* in *root*'s installed extensions, or None."""
+    from livery.workshop._extensions import installed_declaration, installed_set
+
+    phase, dot, _step = name.partition(".")
+    if not dot:
+        return None
+    for extension in installed_set(root):
+        found = installed_declaration(extension)
+        if found is None:
+            continue
+        for record in found.phases.get(phase, ()):
+            if record.name == name:
+                return record
+    return None
+
+
 @task
 def explain(
     path: Annotated[
@@ -641,10 +661,12 @@ def explain(
     from livery.workshop._steps import steps_by_name
 
     record = steps_by_name().get(path)
+    if record is None and not (root / path).exists():
+        record = _declared_step(root, path)
     if record is not None:
         from livery.workshop._words import explained
 
-        for line in explained(record):
+        for line in explained(record, root=root):
             print(line)
         return
     raw = Path(path)

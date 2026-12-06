@@ -75,12 +75,12 @@ provides = { changed = "strs" }
 main = "livery.extensions.python._steps:build"
 isolated = true
 reads = ["epoch"]
-provides = { dist = "path" }
+provides = { "python-distributions" = "path" }
 
 [phases.publish.python]
 main = "livery.extensions.python._steps:publish"
 reads = ["version", "registry-target"]
-provides = { published = "bool" }
+provides = { "python-published" = "bool" }
 
 # The built wheel in a fresh venv at the engine's resolution, its tests
 # run against the installed copy: the release's isolated test, which

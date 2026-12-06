@@ -45,16 +45,18 @@ itself, since the store's binary is linked against the host's C
 library. A build refuses a wheel tagged `none-any`: such a wheel was
 built without its extension module.
 
-The steps of python and conan that would stamp, build or release
-something else are deleted in every package whose set holds nanobind,
-each with its reason. The release's stamp is nanobind's own: it writes
-the version into `pyproject.toml` and every `__version__` and raises the
-pyproject's floors through python, and raises the recipe's floors
-through conan, since one step of a package reports the files the stamp
-changed. nanobind answers the `version-files` query with the recipe,
-the one file the step writes beyond python's, so the release keeps and
-restores it, and the local act refuses while it has changes of its
-own:
+Because nanobind requires python and conan, its steps win the shared
+outputs (`changed` in `stamp`, `python-distributions` in `build`) over
+the extensions it requires; conan's build and publish steps produce
+`conan-package` and `conan-published` only for recipes that name a
+reference, so a consumer's recipe cooperates with no overrides. The
+release's stamp is nanobind's own: it writes the version into
+`pyproject.toml` and every `__version__` and raises the pyproject's
+floors through python, and raises the recipe's floors through conan,
+since one step of a package reports the files the stamp changed.
+nanobind answers the `version-files` query with the recipe, the one
+file the step writes beyond python's, so the release keeps and restores
+it, and the local act refuses while it has changes of its own:
 
 ```toml
 [phases.stamp.nanobind]
@@ -62,20 +64,11 @@ main = "livery.extensions.nanobind._stamp:stamp"
 reads = ["version", "floors"]
 provides = { changed = "strs" }
 
-[phases.stamp.nanobind.deletes]
-"python:stamp.python" = "this step writes the version and the pyproject's floors through python's stamp, and raises the recipe's floors too"
-"conan:stamp.conan" = "the package's recipe names the requirements its extension module builds against and no version, and this step raises its floors through conan"
-
 [phases.build.nanobind]
 main = "livery.extensions.nanobind._build:build"
 isolated = true
 reads = ["epoch"]
-provides = { dist = "path" }
-
-[phases.build.nanobind.deletes]
-"python:build.python" = "uv build writes a pure wheel, and the package's wheels are platform wheels, which this step builds with the sdist"
-"conan:build.conan" = "the package's recipe creates no conan package: the provider installs its requirements while the wheels build"
-"conan:publish.conan" = "the package releases its wheels, never a conan package"
+provides = { "python-distributions" = "path" }
 ```
 
 A package whose set does not hold nanobind runs those steps as before.

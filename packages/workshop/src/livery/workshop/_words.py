@@ -390,13 +390,16 @@ def run_tool(
         fail(str(error))
 
 
-def explained(record: StepRecord) -> list[str]:
+def explained(record: StepRecord, *, root: Path | None = None) -> list[str]:
     """The lines ``fm explain <step>`` prints: what the step runs, and over what.
 
     A step in words shows each mode's command as the tool's handle
     spells it, the placeholders left for the engine to answer, then
     what the engine puts where ``{paths}`` and ``{arguments}`` stand;
-    a step that runs code names its references.
+    a step that runs code names its references. When the step declares
+    ``provides`` or ``reads``, they are shown, and with *root* any
+    workspace or package where the step is skipped for a missing input
+    provider or superseded by a requiring extension is named.
     """
     from livery.workshop._steps import PACKAGE, PACKAGES, PATHS
 
@@ -412,25 +415,101 @@ def explained(record: StepRecord) -> list[str]:
         lines.append(f"    main: {record.run} (code)")
         if record.fix is not None:
             lines.append(f"    fix: {record.fix} (code)")
+    else:
+        for mode, argv in (
+            ("main", words.judge),
+            ("fix", words.fix),
+            ("safe-fix", words.safe_fix),
+        ):
+            if argv:
+                lines.append(f"    {mode}: {' '.join(_shown(argv))}")
+        for key, values in words.matrix:
+            lines.append(f"    matrix: {key} = {', '.join(values)}, one call each")
+        for name, value in words.env:
+            lines.append(f"    env: {name}={value}")
+        if "cache" in words.placeholders():
+            lines.append(f"    {{cache}}: .workshop/.cache/{record.step}")
+        if "paths" in words.placeholders():
+            reached = "files" if record.scope == PACKAGE else "paths"
+            lines.append(
+                f"    {{paths}}: the {reached} the run reaches, a batch per call"
+            )
+        if "arguments" in words.placeholders():
+            lines.append("    {arguments}: the words after --")
+    if record.provides:
+        listed = ", ".join(f"{key} ({kind})" for key, kind in record.provides)
+        lines.append(f"    provides: {listed}")
+    if record.reads:
+        lines.append(f"    reads: {', '.join(record.reads)}")
+    if root is not None and (record.reads or record.provides):
+        lines += _explain_availability(record, root)
+    return lines
+
+
+def _explain_availability(record: StepRecord, root: Path) -> list[str]:
+    """Skip lines for *record* in *root* when superseded or missing an input."""
+    from livery.workshop._composition import extension_set
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._phases import (
+        declared_phases,
+        missing_inputs,
+        phase_steps,
+        superseded_steps,
+    )
+    from livery.workshop._steps import PACKAGE, judges_unit, steps_by_name
+
+    spec = declared_phases().get(record.phase)
+    engine = spec.keys if spec is not None else {}
+    lines: list[str] = []
+    if record.scope == PACKAGE:
+        packages = (
+            tuple(
+                package
+                for package in discover_packages(root)
+                if judges_unit(record, package)
+            )
+            if (root / "packages").is_dir()
+            else ()
+        )
+        if packages:
+            for package in packages:
+                beaten = superseded_steps(package, record.phase).get(record.name)
+                if beaten is not None:
+                    winner, key = beaten
+                    lines.append(
+                        f"    {package.path}: skipped ({winner} provides {key})"
+                    )
+                    continue
+                if not record.reads:
+                    continue
+                pkg_steps = tuple(
+                    step
+                    for step in phase_steps(
+                        record.phase, extension_set(package), installed_declaration
+                    )
+                    if record.isolated is None
+                    or step.isolated is None
+                    or step.isolated == record.isolated
+                )
+                _active, skipped = missing_inputs(pkg_steps, engine)
+                if record.name in skipped:
+                    missing = ", ".join(skipped[record.name])
+                    lines.append(
+                        f"    {package.path}: skipped (no provider for {missing})"
+                    )
+            return lines
+    if not record.reads:
         return lines
-    for mode, argv in (
-        ("main", words.judge),
-        ("fix", words.fix),
-        ("safe-fix", words.safe_fix),
-    ):
-        if argv:
-            lines.append(f"    {mode}: {' '.join(_shown(argv))}")
-    for key, values in words.matrix:
-        lines.append(f"    matrix: {key} = {', '.join(values)}, one call each")
-    for name, value in words.env:
-        lines.append(f"    env: {name}={value}")
-    if "cache" in words.placeholders():
-        lines.append(f"    {{cache}}: .workshop/.cache/{record.step}")
-    if "paths" in words.placeholders():
-        reached = "files" if record.scope == PACKAGE else "paths"
-        lines.append(f"    {{paths}}: the {reached} the run reaches, a batch per call")
-    if "arguments" in words.placeholders():
-        lines.append("    {arguments}: the words after --")
+    registered = [
+        step for step in steps_by_name().values() if step.phase == record.phase
+    ]
+    if record.name not in {step.name for step in registered}:
+        registered.append(record)
+    _active, skipped = missing_inputs(registered, engine)
+    if record.name in skipped:
+        missing = ", ".join(skipped[record.name])
+        lines.append(f"    status: skipped (no provider for {missing})")
     return lines
 
 

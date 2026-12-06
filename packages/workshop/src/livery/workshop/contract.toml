@@ -639,14 +639,6 @@ doc = "a contract the extension declares keys in: root for the workspace's works
 types = ["any"]
 doc = "a key of that contract: a table with its types, and its values and doc where it has them, and the keys beneath it"
 
-[contract.extension.deletes]
-types = ["table"]
-doc = "the shipped files of the base and of the extensions this one requires that it deletes"
-
-[contract.extension.deletes."*"]
-types = ["str"]
-doc = "a shipped file of the base or of an extension this one requires, <owner>:<name>, to the reason this one deletes it"
-
 [contract.extension.env]
 types = ["table"]
 doc = "the environment variables the extension needs, by name: the workshop sets each for every fm run, in a CI job's entry, in a pass of the loop and in the scale fixture; none when absent"
@@ -766,14 +758,6 @@ doc = "a step of the phase, by the one-word name its verb gives it; it answers t
 [contract.extension.phases."*"."*".after]
 types = ["strs"]
 doc = "the steps this one runs after in a gate, by name; an installed extension's step the workspace does not mount orders nothing; none when absent"
-
-[contract.extension.phases."*"."*".deletes]
-types = ["table"]
-doc = "the steps of the base or of an extension this one requires, in a [for.<target>] table also the target's, that never run for a package whose set holds this one, each <owner>:<phase>.<step> of an installed step that runs once per package, to the reason; none when absent"
-
-[contract.extension.phases."*"."*".deletes."*"]
-types = ["str"]
-doc = "another extension's step, <owner>:<phase>.<step>, to the reason it never runs where this one is held"
 
 [contract.extension.phases."*"."*".enabled]
 types = ["bool"]
@@ -925,7 +909,7 @@ doc = "the paths the step writes, each relative to the root, a directory ending 
 
 [contract.extension.phases."*"."*".provides]
 types = ["table"]
-doc = "the context keys the step writes inside its phase, each to its type; one step of a phase provides a key"
+doc = "the typed outputs the step writes inside its phase, each to its type; one provider per output per package, where the step of the extension that requires the other wins and unrelated providers refuse"
 
 [contract.extension.phases."*"."*".provides."*"]
 types = ["str"]
@@ -934,15 +918,7 @@ values = ["str", "int", "bool", "path", "strs", "paths", "table"]
 
 [contract.extension.phases."*"."*".reads]
 types = ["strs"]
-doc = "the context keys the step reads inside its phase, each one another step provides, which runs first"
-
-[contract.extension.phases."*"."*".replaces]
-types = ["table"]
-doc = "the steps of the base or of an extension this one requires that it replaces, in a [for.<target>] table also the target's, each <owner>:<phase>.<step> to the reason; naming the step at this one's address lets a second extension take the address; none when absent"
-
-[contract.extension.phases."*"."*".replaces."*"]
-types = ["str"]
-doc = "a step of the base or of an extension this one requires, <owner>:<phase>.<step>, to the reason this one replaces it"
+doc = "the context keys the step reads inside its phase; the step runs only when its inputs are provided, and a read no installed extension could provide refuses statically"
 
 [contract.extension.phases."*"."*".safe-fix]
 types = ["str", "strs"]
@@ -997,14 +973,6 @@ doc = "the only answers the query takes; any answer when absent"
 [contract.extension.queries."*".value]
 types = ["any"]
 doc = "the extension's literal answer to the query"
-
-[contract.extension.replaces]
-types = ["table"]
-doc = "the shipped files of the base and of the extensions this one requires that its own files replace"
-
-[contract.extension.replaces."*"]
-types = ["str"]
-doc = "a shipped file of the base or of an extension this one requires, <owner>:<name>, to the reason this one's file of that name replaces it"
 
 [contract.extension.presets]
 types = ["table"]

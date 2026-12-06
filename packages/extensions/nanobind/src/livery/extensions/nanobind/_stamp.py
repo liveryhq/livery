@@ -4,8 +4,8 @@ The stamp phase's step for a package whose set holds nanobind. The
 package carries two manifests: python's ``pyproject.toml``, which
 declares the version, and conan's recipe, which names the requirements
 its extension module builds against and no version. One step of a
-package reports the files the phase changed, so nanobind's declaration
-deletes python's and conan's stamp steps in the same set, and this
+package reports the files the phase changed: because nanobind requires
+python and conan, its stamp step wins ``changed`` over both, and this
 step does the work of both through their entry modules. The recipe is
 the one file it writes beyond python's, so nanobind names it among the
 files the stamp phase writes (`version_files`): the release keeps it

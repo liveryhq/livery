@@ -7,9 +7,7 @@ requires, the
 phases it declares and the steps it adds to a package's lifecycle
 phases and to the gate's phases, the queries it declares and the ones
 it answers, the tools it runs, its CI jobs, the contract keys it owns,
-what it adds to another extension while that one is listed, and the
-shipped files of the base and of the extensions it requires that it
-replaces or deletes. The file is
+and what it adds to another extension while that one is listed. The file is
 a contract, read as ``workshop.toml`` is: kebab-case keys, every key
 judged, every refusal naming the file. Every extension is one kind:
 the root's ``[workspace] extensions`` and a package's ``extensions``
@@ -58,14 +56,6 @@ An ``[env.<NAME>]`` table declares an environment variable the
 extension needs (``DeclaredVariable``): its ``value``, ``always``, and
 its ``doc``. A ``[for.<target>]`` table declares none, since a variable
 an extension needs does not depend on what else is listed.
-
-A step table's ``deletes`` names the steps of other extensions that
-never run for a package whose set holds this one, each
-``<owner>:<phase>.<step>`` to the reason: the base's, or those of an
-extension this one requires, or, in a ``[for.<target>]`` table, the
-target's, which the mount judges. A deletion naming no step an
-installed extension or the base declares, one naming a step that runs
-once over the workspace, and one without a reason refuse here.
 
 A step is declared at ``[phases.<phase>.<step>]`` and reads into one
 record whatever its phase's level
@@ -300,11 +290,6 @@ class Declaration:
         target_tables: Each ``[for.<target>]`` table as the file holds it.
         tables: The file's top-level tables but ``[extension]`` and
             ``[for]``, as the file holds them.
-        replaces: Each shipped file of the base or of an extension it
-            requires, ``<owner>:<name>``, its own file of that name
-            replaces, to the reason.
-        deletes: Each shipped file of the base or of an extension it
-            requires that it deletes, to the reason.
         fragments: The files its code writes, by target.
         target_fragments: The files each ``[for.<target>]`` table's code
             writes, by target; a target whose table writes none is left
@@ -347,8 +332,6 @@ class Declaration:
         default_factory=dict[str, dict[str, Any]]
     )
     tables: dict[str, Any] = field(default_factory=dict[str, Any])
-    replaces: dict[str, str] = field(default_factory=dict[str, str])
-    deletes: dict[str, str] = field(default_factory=dict[str, str])
     fragments: tuple[DeclaredOutput, ...] = ()
     target_fragments: dict[str, tuple[DeclaredOutput, ...]] = field(
         default_factory=dict[str, tuple[DeclaredOutput, ...]]
@@ -424,12 +407,6 @@ _NAMED = (
     ("for", "*", "phases", "*", "*", "fragments"),
     ("phases", "*", "*", "env"),
     ("for", "*", "phases", "*", "*", "env"),
-    ("phases", "*", "*", "replaces"),
-    ("phases", "*", "*", "deletes"),
-    ("replaces",),
-    ("for", "*", "replaces"),
-    ("deletes",),
-    ("for", "*", "deletes"),
     ("queries", "*", "default"),
     ("queries", "*", "value"),
     ("for", "*", "queries", "*", "value"),
@@ -599,8 +576,6 @@ def _read(
         tables={
             key: value for key, value in data.items() if key not in ("extension", "for")
         },
-        replaces={str(ref): str(why) for ref, why in data.get("replaces", {}).items()},
-        deletes={str(ref): str(why) for ref, why in data.get("deletes", {}).items()},
         fragments=tuple(
             reader.output(str(target), table)
             for target, table in data.get("fragments", {}).items()
@@ -882,12 +857,6 @@ class _Reader:
             )
         run, fix, words = self.step_bodies(entry, where)
         provides, reads = self.context_keys(entry, where, "another step")
-        others = {
-            key: self.other_steps(entry.get(key, {}), (*where, key))
-            for key in ("replaces", "deletes")
-        }
-        for address, _reason in others["deletes"]:
-            self.deletion(address, (*where, "deletes", address))
         record = self.record(step, phase, entry, where, run, fix, words)
         if self.specs[phase].level == PACKAGE_LEVEL:
             # The phase's level says how often the step runs: once per
@@ -921,68 +890,7 @@ class _Reader:
             provides=tuple(provides.items()),
             reads=reads,
             isolated=None if "isolated" not in entry else bool(entry["isolated"]),
-            replaces=others["replaces"],
-            deletes=others["deletes"],
         )
-
-    def other_steps(
-        self, table: dict[str, Any], where: tuple[str, ...]
-    ) -> tuple[tuple[str, str], ...]:
-        """The steps of other extensions *table* names, each to the reason it states.
-
-        A step is ``<owner>:<phase>.<step>``, and the reason is a line
-        of text; a step named with no reason refuses.
-        """
-        found: list[tuple[str, str]] = []
-        for text, reason in table.items():
-            if not _step_address(text):
-                raise self.refuse(
-                    where,
-                    f"names {text!r}; a step of another extension is"
-                    " <owner>:<phase>.<step>",
-                )
-            if not str(reason).strip():
-                raise self.refuse(
-                    (*where, text),
-                    "states no reason; a step names each step it replaces or"
-                    " deletes with the reason",
-                )
-            found.append((text, str(reason)))
-        return tuple(found)
-
-    def deletion(self, address: str, where: tuple[str, ...]) -> None:
-        """Refuse a deletion of a step nothing installed declares, or of a workspace's.
-
-        A deletion takes a step off each package whose set holds this
-        extension, so it names a step that runs once per package.
-        """
-        from livery.workshop._steps import PACKAGE
-
-        steps = installed_steps()
-        scope = steps.get(address)
-        if scope is None:
-            phase = address.partition(":")[2].partition(".")[0]
-            held = sorted(
-                other
-                for other in steps
-                if other.partition(":")[2].partition(".")[0] == phase
-            )
-            listed = (
-                f"the {phase} phase's are {', '.join(held)}"
-                if held
-                else f"the {phase} phase has none"
-            )
-            raise self.refuse(
-                where,
-                f"names no step an installed extension or the base declares; {listed}",
-            )
-        if scope != PACKAGE:
-            raise self.refuse(
-                where,
-                "names a step that runs once over the workspace; a deletion takes"
-                " a step off each package whose set holds this extension, so it"
-                " names a step that runs once per package",
-            )
 
     def record(
         self,
@@ -2180,11 +2088,57 @@ def _step_tables(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _step_address(text: str) -> bool:
-    """Whether *text* is ``<owner>:<phase>.<step>``, its step one word."""
-    owner, colon, address = text.partition(":")
-    phase, dot, step = address.partition(".")
-    return bool(owner and colon and phase and dot and step) and "." not in step
+def installed_provides() -> dict[str, frozenset[str]]:
+    """Every output key an installed extension or the base provides, by phase.
+
+    Reads builtin steps and every installed extension's ``extension.toml``
+    (top-level and ``[for.<target>]`` tables) without importing anything.
+    Used to distinguish a read no extension of any set could ever provide
+    (refused statically) from one whose provider is merely absent from a
+    given package's set (skipped cleanly at runtime and shown in
+    ``fm explain``).
+
+    Raises:
+        DeclarationError: when a declaration file does not parse.
+    """
+    from livery.footman import installed_entry_points
+    from livery.workshop._steps import snapshot
+
+    found: dict[str, set[str]] = {}
+    for record in snapshot(initial=True).values():
+        if record.provides:
+            found.setdefault(record.phase, set()).update(
+                key for key, _kind in record.provides
+            )
+    for entry in installed_entry_points("workshop.extensions"):
+        path = declaration_file(entry.value.partition(":")[0])
+        if path is None:
+            continue
+        data = _parsed(path, path.read_text("utf-8"))
+        targets = data.get("for", {})
+        tables = [data]
+        if isinstance(targets, dict):
+            tables += [
+                cast("dict[str, Any]", table)
+                for table in cast("dict[str, Any]", targets).values()
+                if isinstance(table, dict)
+            ]
+        for table in tables:
+            held = table.get("phases", {})
+            if not isinstance(held, dict):
+                continue
+            for phase, steps in cast("dict[str, Any]", held).items():
+                if not isinstance(steps, dict):
+                    continue
+                for _step, declared in _step_tables(
+                    cast("dict[str, Any]", steps)
+                ).items():
+                    provides = declared.get("provides", {})
+                    if isinstance(provides, dict) and provides:
+                        found.setdefault(phase, set()).update(
+                            cast("dict[str, Any]", provides)
+                        )
+    return {phase: frozenset(keys) for phase, keys in found.items()}
 
 
 def installed_steps() -> dict[str, str]:

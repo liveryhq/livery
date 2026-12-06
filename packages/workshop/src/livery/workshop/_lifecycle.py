@@ -65,8 +65,8 @@ def build_release(package: Package, root: Path, *, epoch: int = 0) -> Path:
 
     The release train's build: the steps *package*'s set adds to the
     build phase, run on the phase's isolated side in the ``release``
-    configuration. One of them provides the ``dist`` directory it
-    wrote.
+    configuration. One of them provides its typed build output path
+    (such as ``python-distributions`` or ``conan-package``).
 
     Args:
         package: The member to build.
@@ -81,12 +81,12 @@ def build_release(package: Package, root: Path, *, epoch: int = 0) -> Path:
         Failed: naming the package, its set and the phase, when no
             extension of the set adds a step to the build phase; and
             naming the package, when the steps that ran provide no
-            ``dist`` directory.
+            build output path.
     """
     from pathlib import Path
 
     ctx = _served(package, "build", root, {**RELEASE_BUILD, "epoch": epoch})
-    return cast("Path", _provided(ctx, "dist", Path))
+    return cast("Path", _provided_by_type(ctx, Path, "build output"))
 
 
 def current_version(package: Package) -> str:
@@ -215,7 +215,7 @@ def publish(
         "prebuilt": prebuilt,
     }
     ctx = _served(package, "publish", root, inputs)
-    return cast("bool", _provided(ctx, "published", bool))
+    return cast("bool", _provided_by_type(ctx, bool, "publish result"))
 
 
 def distributions(package: Package) -> tuple[tuple[str, str], ...]:
@@ -499,10 +499,10 @@ def _run_steps(
     """Run *phase* over *package* with the engine's *inputs*; None without steps.
 
     None when no extension of the package's set adds steps to the
-    phase. A step an extension of the set deletes is none of them. The
-    steps run through the one walk
-    ([livery.workshop._phases.walk_steps][]), the context naming the
-    package and the phase.
+    phase. When two extensions provide the same output, the step of the
+    extension that requires the other wins. The steps run through the
+    one walk ([livery.workshop._phases.walk_steps][]), the context
+    naming the package and the phase.
     """
     steps = _phase_steps(package, phase)
     if not steps:
@@ -548,7 +548,7 @@ def _isolated_tests(package: Package) -> tuple[StepRecord, ...]:
 
 
 def _phase_steps(package: Package, phase: str) -> tuple[StepRecord, ...]:
-    """The steps *package*'s set adds to *phase*, less those the set deletes.
+    """The steps *package*'s set adds to *phase*, competing outputs resolved.
 
     Empty for a package listing none.
     """
@@ -572,6 +572,29 @@ def _provided(ctx: PhaseContext, key: str, kind: type | tuple[type, ...]) -> obj
             " which the release train reads from the phase"
         )
     return value
+
+
+def _provided_by_type(
+    ctx: PhaseContext, kind: type | tuple[type, ...], label: str
+) -> object:
+    """The single value of *kind* *ctx*'s steps provided; refuses with none or many."""
+    from livery.footman import fail
+
+    found = [
+        (key, value) for key, value in ctx.provided().items() if isinstance(value, kind)
+    ]
+    if not found:
+        fail(
+            f"{ctx.member.path}: the {ctx.phase} phase's steps provide no {label},"
+            " which the release train reads from the phase"
+        )
+    if len(found) > 1:
+        names = ", ".join(key for key, _value in found)
+        fail(
+            f"{ctx.member.path}: the {ctx.phase} phase's steps provide more than"
+            f" one {label} ({names}); a release reads one"
+        )
+    return found[0][1]
 
 
 def _set_of(package: Package) -> tuple[str, ...]:
