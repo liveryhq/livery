@@ -34,7 +34,7 @@ jobs:
         run: bash setup.sh github
       - id: due
         name: Check due tasks
-        run: fm ci.due --point=tool-hosts --output="$GITHUB_OUTPUT"
+        run: fm ci.due --trigger=tool-hosts --output="$GITHUB_OUTPUT"
   tool-hosts:
     if: needs.due.outputs.tool-hosts == 'true'
     needs: [due]
@@ -63,5 +63,5 @@ jobs:
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
-          fm ci.run --point=tool-hosts --job=tool-hosts
+          fm ci.run --trigger=tool-hosts --job=tool-hosts
           --os="${{ matrix.os }}" --python="${{ matrix.python }}"

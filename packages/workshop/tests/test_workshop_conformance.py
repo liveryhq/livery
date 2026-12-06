@@ -261,13 +261,13 @@ def test_a_job_entry_naming_a_task_the_extension_does_not_define_breaks_the_clau
     package = tmp_path / "acme_kit_jobs"
     package.mkdir()
     declaration = package / "extension.toml"
-    declaration.write_text('[ci.jobs.gate.acme]\nentries = ["acme.build"]\n')
+    declaration.write_text('[ci.jobs.pull-request.acme]\nentries = ["acme.build"]\n')
     monkeypatch.syspath_prepend(str(tmp_path))
     clause = "entries-name-defined-tasks"
     # The fallback first: an extension that defines no task names none.
     assert _names(Subject("acme_kit_jobs"), clause) == [
-        "entries-name-defined-tasks: ci.jobs.gate.acme.entries: names acme.build,"
-        " and the extension defines no task"
+        "entries-name-defined-tasks: ci.jobs.pull-request.acme.entries: names"
+        " acme.build, and the extension defines no task"
     ]
     (package / "_verbs.py").write_text(
         "from livery.footman import group\n\n"
@@ -275,12 +275,12 @@ def test_a_job_entry_naming_a_task_the_extension_does_not_define_breaks_the_clau
         '@acme.task(name="build")\n'
         "def acme_build() -> None: ...\n"
     )
-    declaration.write_text('[ci.jobs.gate.acme]\nentries = ["acme.biuld"]\n')
+    declaration.write_text('[ci.jobs.pull-request.acme]\nentries = ["acme.biuld"]\n')
     assert _names(Subject("acme_kit_jobs"), clause) == [
-        "entries-name-defined-tasks: ci.jobs.gate.acme.entries: names acme.biuld,"
-        " which the extension does not define; did you mean 'acme.build'?"
+        "entries-name-defined-tasks: ci.jobs.pull-request.acme.entries: names"
+        " acme.biuld, which the extension does not define; did you mean 'acme.build'?"
     ]
-    declaration.write_text('[ci.jobs.gate.acme]\nentries = ["acme.build"]\n')
+    declaration.write_text('[ci.jobs.pull-request.acme]\nentries = ["acme.build"]\n')
     assert _names(Subject("acme_kit_jobs"), clause) == []
 
 

@@ -36,7 +36,7 @@ def records() -> tuple[StepRecord, ...]:
             "fake",
             "test",
             _test_run,
-            flags=("point",),
+            flags=("trigger",),
             narrowing=PACKAGES,
             extensions=("python",),
             tools=("fake",),

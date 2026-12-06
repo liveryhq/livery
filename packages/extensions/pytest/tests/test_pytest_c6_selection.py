@@ -349,7 +349,7 @@ def test_scheduled_audit_catches_escape_names_unit_and_file_and_puts_pkg_whole(
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: nightly_run)
 
     failures_audit = _runner.ci_item_runner(
-        "--workshop-point=nightly",
+        "--workshop-trigger=scheduled",
         dirs=("packages/demo/tests",),
         root=repo,
         env=dict(os.environ),

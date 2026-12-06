@@ -365,7 +365,7 @@ def test_a_coverage_listing_with_no_measurer_is_dormant_and_named(
         """What coverage joined to the gate point's jobs: each job and its tasks."""
         return [
             (item.job.name, tuple(entry.task for entry in item.entries))
-            for item in _points.joined_jobs("gate")
+            for item in _points.joined_jobs("pull-request")
             if item.extension == "coverage"
         ]
 
@@ -621,7 +621,7 @@ def test_pytest_hands_the_suites_to_python_s_runner(
         packages=(one,),
         subset=(one,),
         tests=tests,
-        point="merge",
+        trigger="merge",
         arguments=("-k", "name"),
     )
     registry.step_for("test.pytest").run(ctx)
@@ -666,13 +666,13 @@ def test_a_whole_run_runs_every_suite_in_one_call(
     _workspace(tmp_path, '["pytest", "python"]')
     one, two = _member(tmp_path, "one"), _member(tmp_path, "two")
     (tmp_path / "tests").mkdir()
-    ctx = PhaseContext(root=tmp_path, packages=(one, two), point="nightly")
+    ctx = PhaseContext(root=tmp_path, packages=(one, two), trigger="scheduled")
     registry.step_for("test.pytest").run(ctx)
     assert len(calls) == 1
     arguments, options = calls[0]
     assert arguments == ("--as-livery",)
     assert _paths(calls[0]) == ("packages/one", "packages/two", "tests")
-    assert options["point"] == "nightly"
+    assert options["point"] == "scheduled"
     assert options["root"] == tmp_path
 
 
@@ -850,7 +850,7 @@ def _selection(call: Call) -> dict[str, tuple[str, ...]]:
 
 
 def test_the_test_step_reads_the_shard_flag(registered: None) -> None:
-    assert registry.step_for("test.pytest").flags == ("point", "shard")
+    assert registry.step_for("test.pytest").flags == ("trigger", "shard")
 
 
 def test_an_unreadable_durations_store_leaves_every_test_file_to_the_first_shard(

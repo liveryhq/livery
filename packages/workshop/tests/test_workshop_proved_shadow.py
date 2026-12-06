@@ -1279,7 +1279,7 @@ def test_reads_files_resolves_workspace_tests_and_candidate_units_skips_inapplic
         depends=(),
         extensions=("python",),
     )
-    ctx = _phases.PhaseContext(root=clone, packages=(alpha,), point="gate")
+    ctx = _phases.PhaseContext(root=clone, packages=(alpha,), trigger="pull-request")
     cat = {
         "packages/alpha": (("src/a.py", "source"),),
         ".": (("tests/test_root.py", "test"),),
@@ -1397,7 +1397,9 @@ def test_narrowed_static_step_keeps_and_records_unproved_workspace_tests(
         ".": (("tests/test_root.py", "test"),),
     }
     ctx = replace(
-        _phases.PhaseContext(root=clone, packages=(alpha, beta), point="gate"),
+        _phases.PhaseContext(
+            root=clone, packages=(alpha, beta), trigger="pull-request"
+        ),
         catalogue=cat,
     )
     monkeypatch.setattr(_steps, "step_for", lambda name: lint_rec)

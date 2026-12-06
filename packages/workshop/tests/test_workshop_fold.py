@@ -1062,12 +1062,12 @@ def test_selection_measures_spool_in_check_and_flush_in_gate(
 ) -> None:
     """Read-only check legs spool selection measures and gate flushes them once."""
     from livery.workshop import _proved
-    from livery.workshop._ci_context import POINT_VARIABLE, RunContext
+    from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext
 
     real_origin = git.remote_url(work, "origin")
     # Break origin during check to prove record_selection_measure does not push.
     git.set_remote_url(work, "origin", str(tmp_path / "gone.git"))
-    monkeypatch.setenv(POINT_VARIABLE, "gate")
+    monkeypatch.setenv(TRIGGER_VARIABLE, "pull-request")
 
     selection = _proved.ItemSelection(
         selected=("tests/test_a.py",),

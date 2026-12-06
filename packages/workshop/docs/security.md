@@ -29,7 +29,7 @@ prints this classification for the active repository.
 | Tier | Credentials | Scope | Runtime | Exposure |
 | --- | --- | --- | --- | --- |
 | Tier 1 | `FORGE_ADMIN_TOKEN`, `PYPI_TOKEN` / OIDC, artifact-only publish jobs | Protected branches only (`govern`, `pypi`, or `protected: true` variables) | Isolated `python3 -I` (no `setup.sh`, no `packages/*/`, no `tasks.py`, no `.repo.env`) | Protected from unmerged PRs and from merged `packages/*/` code |
-| Tier 2 | `FORGE_TOKEN` (`nightly`), extension jobs that enter the workspace on `main` | Protected branches only (`bot`, or `protected: true` variables) | Normal workspace environment (`setup.sh` + `fm ci.run`) | Protected from unmerged PRs; **readable by any contributor who can merge into `packages/*/`** |
+| Tier 2 | `FORGE_TOKEN` (`scheduled`), extension jobs that enter the workspace on `main` | Protected branches only (`automation`, or `protected: true` variables) | Normal workspace environment (`setup.sh` + `fm ci.run`) | Protected from unmerged PRs; **readable by any contributor who can merge into `packages/*/`** |
 | Tier 3 | Any secret in a `pull_request` job, or any repository-level secret on GitHub | Unscoped | Pull request or any branch | Exfiltrable without merging; disallowed and flagged as a failure by `fm security.check` |
 
 Tier 2 has an explicit boundary. Any job that runs `setup.sh` or imports
@@ -156,20 +156,23 @@ under `packages/*/` are never installed in Tier 1 jobs.
 
 | Protection | GitHub | GitLab Premium/Ultimate | GitLab Free/CE | Gitea |
 | --- | --- | --- | --- | --- |
-| Branch-scoped secrets | Environments (`govern`, `bot`, `pypi`) with `protected_branches_only` | `protected: true` CI variables | `protected: true` CI variables | Unsupported (no branch-scoped Actions secrets) |
+| Branch-scoped secrets | Environments (`govern`, `automation`, `pypi`) with `protected_branches_only` | `protected: true` CI variables | `protected: true` CI variables | Unsupported (no branch-scoped Actions secrets) |
 | `CODEOWNERS` enforcement | Enforced on `main` (last-match-wins) | Enforced on `main` (`[governance]` section) | Advisory only (licence-gated) | Enforced via official reviewers (last-match-wins) |
 | Stale approval dismissal | `dismiss_stale_reviews` | `reset_approvals_on_push` | Advisory only (licence-gated) | `dismiss_stale_approvals` |
 | Tier 1 isolated `govern` and `publish` | Yes | Yes | Yes | Yes |
 | Fork PR read-only CI gate | Yes | Yes | Yes | Yes (maintainer approves first-time fork runs) |
 | Operational fallback | None required once configured | None required once configured | Restrict merge on `main` to Maintainers only | Restrict contributors to fork PRs, or keep `FORGE_ADMIN_TOKEN` off CI and run `fm workflow.configure` from a maintainer's desk |
 
-Default GitHub environment names are `govern`, `bot`, and `pypi`. Override
-them under `[ci.environments]` in `workshop.toml`:
+Default GitHub environment names are `govern`, `automation`, and `pypi`.
+Forge identity roles are `default` (ephemeral job token in CI, everyday
+token at the desk), `automation` (`FORGE_TOKEN` in the `automation`
+environment), `admin` (`FORGE_ADMIN_TOKEN` in `govern`), and `org`.
+Override environment names under `[ci.environments]` in `workshop.toml`:
 
 ```toml
 [ci.environments]
 govern = "govern"
-bot = "bot"
+automation = "automation"
 pypi = "pypi"
 ```
 

@@ -1,12 +1,12 @@
 # The core's vocabulary: triggers, trust, access, and what moves out
 
 Status: a design record, written 2026-10-23 from the discussion of
-2026-10-21 to 2026-10-23. It is not a plan and builds nothing. It
-proposes a direction, records Willem's rulings inside it, and lists the
-recorded rulings it would reopen, each for Willem to confirm or reject.
-The plans it leads to are listed at the end, in the order proposed. It
-supersedes phases 1 to 3 of `notes/20261021-forge-identities.md` once
-the reopened rulings are decided.
+2026-10-21 to 2026-10-23. On 2026-12-06 Willem ruled on the open items
+(reopening rulings 1 to 11, trigger names, role names `default` and
+`automation`, and static `--with` Tier 1 isolation with derived
+`privileged_paths`); the execution plan is
+`notes/20261206-merge-queue-and-core-vocabulary-plan.md`. It supersedes
+phases 1 to 3 of `notes/20261021-forge-identities.md`.
 
 ## The prompt (Willem)
 
@@ -452,12 +452,36 @@ in review.
 - 2026-10-23, Willem: no "occasion" and no "effect". Triggers alone
   start runs; `access` is `minimal`, `write` or `admin`, `minimal` when
   omitted.
+- 2026-12-06, Willem: yes to reopening all 11 rulings above.
+- 2026-12-06, Willem: trigger names confirmed as `pull-request`, `merge`,
+  `scheduled`, and `release`.
+- 2026-12-06, Willem: forge identity role names are `default` (implicit
+  when omitted; ephemeral job token in CI, everyday token at the desk,
+  renaming `run`), `automation` (renaming `bot`, avoiding LLM/chat bot
+  associations; `environment: automation`), `admin`, and `org`. CI tasks
+  still declare `access` (`minimal` default, `write`, `admin`), not `role`.
+- 2026-12-06, Willem: Tier 1 isolation uses `uv run --isolated --no-project`
+  under `python3 -I` (from `notes/20261205-admin-secret-isolation.md`)
+  rather than narrow-mounting inside the workspace `.venv`. `fm sync`
+  emits the exact locked `--with` closure statically into each isolated
+  job (replacing inline `uv.lock` walker heredocs), and
+  `privileged_paths(root)` derives root `CODEOWNERS` guards automatically
+  from every editable `./packages/...` member referenced by any isolated
+  job. Governance contributions from extensions stay pure static data so
+  `govern` never imports extension Python.
+- 2026-12-06, Willem: solo-maintainer velocity stays unblocked via
+  `[owners] approvals = 0` (`solo/unprotected mode`), keeping `CODEOWNERS`
+  and `privileged_paths` drift-checked without requiring manual review on
+  Tier 1 changes until contributors join.
+- 2026-12-06, Willem: Formalized Agent Sessions (`notes/20261122-sessions.md`)
+  are parked until `workshop` reaches its settled extension architecture.
 
 ## Open
 
-1. **The rulings to reopen**, 1 to 11 above. Owner: Willem.
-2. **The trigger values** `pull-request`, `merge` and `release` beside
-   the ruled `scheduled`. Owner: Willem.
-3. **The manifest's five facts**: answered or avoided, before plan 2's
-   phase that writes it. Owner: me.
-4. **The role name `bot`** (the identity plan's open 1). Owner: Willem.
+1. **The manifest's five facts** (for non-isolated `minimal` jobs, if a
+   CI manifest is still used outside Tier 1 isolated jobs; Tier 1 jobs
+   avoid them completely via static `uv run --isolated --no-project` +
+   `python3 -I`). Owner: agent implementing Track 2A.
+2. **Contract table placement for `automation`:** `[forge.automation]` vs
+   `[identity.automation]` (carried from `notes/20261021-forge-identities.md`
+   Open 2). Owner: Willem (before Track 3B).

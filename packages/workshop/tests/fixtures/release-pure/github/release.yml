@@ -5,10 +5,10 @@ name: release
 
 # The train: a workflow.release PR merges, this publishes its squash, and
 # the receipt tags are cut only after the index confirms each member. A
-# tag is a receipt, never a trigger: the merge point's dispatch job starts
-# the wave at the release squash, and a hand dispatch with --ref is the
-# recovery entry when a publish died mid-wave; --workshop names a released
-# driver for a wave whose own workshop was the fault.
+# tag is a receipt, never a trigger: the merge trigger's dispatch job
+# starts the wave at the release squash, and a hand dispatch with --ref is
+# the recovery entry when a publish died mid-wave; --workshop names a
+# released driver for a wave whose own workshop was the fault.
 on:
   workflow_dispatch:
     inputs:
@@ -51,7 +51,7 @@ jobs:
       - name: Pin the driver
         run: fm release.driver --workshop="${{ inputs.workshop }}"
       - name: Build release distributions
-        run: fm ci.run --point=release --job=build
+        run: fm ci.run --trigger=release --job=build
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: dists
@@ -64,9 +64,9 @@ jobs:
           retention-days: 1
   # The wave: verify prebuilt distributions in isolation, publish the ref,
   # and cut the receipt tags after the index confirms each member. The
-  # receipt push carries the repository's token where there is one: the
-  # job token may not push a ref whose commit carries a workflow file that
-  # differs from the tip's.
+  # receipt push carries the automation token where there is one: the
+  # default job token may not push a ref whose commit carries a workflow
+  # file that differs from the tip's.
   publish:
     needs: [build]
     permissions:

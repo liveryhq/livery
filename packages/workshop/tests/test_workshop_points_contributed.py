@@ -73,9 +73,11 @@ def _refusal(tmp_path: Path, tail: str) -> str:
 
 
 def test_a_builtin_name_is_refused(tmp_path: Path) -> None:
-    text = _refusal(tmp_path, '\n[[ci.point]]\nname = "gate"\ntask = "extensions"\n')
+    text = _refusal(
+        tmp_path, '\n[[ci.point]]\nname = "pull-request"\ntask = "extensions"\n'
+    )
     assert "packages/audit [[ci.point]] entry 1" in text
-    assert "'gate' is a builtin point" in text and "adds no job to the gate" in text
+    assert "'pull-request' is a builtin point" in text and "adds no job to the" in text
 
 
 def test_a_name_that_is_not_a_filename_is_refused(tmp_path: Path) -> None:
@@ -156,7 +158,7 @@ def test_a_contributed_point_joins_the_workspace_with_its_defaults(
     assert job.matrix == "declared"
     assert job.runners == ("ubuntu-latest",) and job.pythons == ("3.14",)
     assert job.token == "job" and not job.writes and not job.environment
-    assert _points.dispatchable(root) == ("gate", "nightly", "host-audit")
+    assert _points.dispatchable(root) == ("pull-request", "scheduled", "host-audit")
     assert _points.jobs_of(root, "host-audit") == ("host-audit",)
     entry, record = _points.entries_for(root, "host-audit", "host-audit")
     assert entry == _points.Entry(
@@ -167,13 +169,13 @@ def test_a_contributed_point_joins_the_workspace_with_its_defaults(
         "host-audit",
         "host-audit",
         "ci.metrics.record",
-        ("--point=host-audit", "--job={display}"),
+        ("--trigger=host-audit", "--job={display}"),
         last=True,
     )
-    # A root [[ci.schedule]] may attach to the contributed point too.
+    # A root [[ci.tasks]] may attach to the contributed point too.
     (root / "workshop.toml").write_text(
         (root / "workshop.toml").read_text()
-        + '\n[[ci.schedule]]\npoint = "host-audit"\ntask = "doctor"\n'
+        + '\n[[ci.tasks]]\ntrigger = "host-audit"\ntask = "doctor"\n'
     )
     assert [e.task for e in _points.entries_for(root, "host-audit", "host-audit")] == [
         "extensions",
@@ -210,7 +212,7 @@ def test_the_runner_runs_a_contributed_points_task_on_its_day(
         "hse",
         "--profile=fm-profile-ci-metrics-record.json",
         "ci.metrics.record",
-        "--point=host-audit",
+        "--trigger=host-audit",
         "--job=host-audit (windows-latest, 3.12)",
     ]
     # Off its day the task is skipped and the job still records its run.
@@ -269,7 +271,7 @@ def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
     }
     runs = " ".join(" ".join(str(s.get("run", "")).split()) for s in job["steps"])
     assert (
-        'ci.run --point=host-audit --job=host-audit --os="${{ matrix.os }}"'
+        'ci.run --trigger=host-audit --job=host-audit --os="${{ matrix.os }}"'
         ' --python="${{ matrix.python }}"' in runs
     )
     # The job token and nothing more: no grant, no environment, no
@@ -281,7 +283,7 @@ def test_the_point_renders_as_its_own_workflow_on_github_and_gitea(
     # The builtin shells are untouched by the addition.
     assert {k for k in files if "workflows" in k} == {
         f".{kind}/workflows/ci.yml",
-        f".{kind}/workflows/nightly.yml",
+        f".{kind}/workflows/scheduled.yml",
         f".{kind}/workflows/release.yml",
         f".{kind}/workflows/host-audit.yml",
     }
@@ -299,7 +301,7 @@ def test_the_point_renders_as_a_job_in_the_gitlab_document(tmp_path: Path) -> No
         '$FORGE_WORKFLOW == "host-audit.yml"',
     ]
     assert job["script"][-1] == (
-        "fm ci.run --point=host-audit --job=host-audit"
+        "fm ci.run --trigger=host-audit --job=host-audit"
         ' --os="ubuntu-latest" --python="3.12"'
     )
     assert "variables" not in job or "FORGE_ADMIN_TOKEN" not in job["variables"]

@@ -24,7 +24,7 @@ from livery.workshop._shipped_files import PROJECT_FILE
 #: Default deployment environment names for privileged CI jobs.
 DEFAULT_ENVIRONMENTS: dict[str, str] = {
     "govern": "govern",
-    "bot": "bot",
+    "automation": "automation",
     "pypi": "pypi",
 }
 

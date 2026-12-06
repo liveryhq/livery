@@ -75,7 +75,7 @@ def _step_record() -> _steps.StepRecord:
 
 def _ctx(work: Path) -> PhaseContext:
     return PhaseContext(
-        root=work, packages=discover_packages(work), point="gate", shard=ONE
+        root=work, packages=discover_packages(work), trigger="pull-request", shard=ONE
     )
 
 

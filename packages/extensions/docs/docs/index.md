@@ -112,8 +112,8 @@ loads last. A step an extension withdraws takes its lines with it.
 ## The site's CI
 
 The site's CI comes with the extension: its `extension.toml` declares
-the gate point's `docs` job, which the verdict waits for, as
-`[ci.jobs.gate.docs]` with the task it runs. A workspace that does not
+the pull-request trigger's `docs` job, which the verdict waits for, as
+`[ci.jobs.pull-request.docs]` with the task it runs. A workspace that does not
 list the extension renders no such job. The job names the function
 that lists the system packages it installs and declares the files the
 site reads, so the CI render and the shell's skip rule work without

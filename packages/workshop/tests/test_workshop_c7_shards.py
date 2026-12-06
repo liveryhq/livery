@@ -259,7 +259,8 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
         assert "permissions" not in jobs["legs"]
     run_steps = [str(step.get("run", "")) for step in jobs["legs"]["steps"]]
     assert any(
-        'ci.legs --point=gate --output="$GITHUB_OUTPUT"' in cmd for cmd in run_steps
+        'ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"' in cmd
+        for cmd in run_steps
     )
     assert jobs["check"]["if"] == "needs.legs.outputs.skip_check != 'true'"
     assert jobs["check"]["needs"] == ["legs"]

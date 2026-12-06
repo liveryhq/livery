@@ -38,11 +38,11 @@ doc = "whether fm submit arms auto-merge when neither --armed nor WORKSHOP_AUTOM
 
 [contract.root.ci.environments]
 types = ["table"]
-doc = "optional overrides for the protected deployment environment names used by privileged CI jobs (defaults: govern, bot, pypi)"
+doc = "optional overrides for the protected deployment environment names used by privileged CI jobs (defaults: govern, automation, pypi)"
 
-[contract.root.ci.environments.bot]
+[contract.root.ci.environments.automation]
 types = ["str"]
-doc = "deployment environment name holding FORGE_TOKEN for nightly runs; bot when absent"
+doc = "deployment environment name holding FORGE_TOKEN for scheduled and automation runs; automation when absent"
 
 [contract.root.ci.environments.govern]
 types = ["str"]
@@ -92,42 +92,42 @@ doc = "the check branch protection requires before a merge; gate when absent, wh
 types = ["strs"]
 doc = "the runner labels the check legs fan out to, the first one running every single-runner job; ubuntu-latest when absent"
 
-# A scheduled entry; `every` takes the cadences
+# A scheduled task entry; `every` takes the cadences
 # livery.workshop._points.CADENCES names, which a test holds equal.
-[contract.root.ci.schedule]
+[contract.root.ci.tasks]
 types = ["list"]
-doc = "the tasks the workspace adds to its points' jobs, after the builtin ones; none when absent"
+doc = "the tasks the workspace adds to its triggers' jobs, after the builtin ones; none when absent"
 
-[contract.root.ci."schedule[]"]
+[contract.root.ci."tasks[]"]
 types = ["table"]
-doc = "one scheduled task: the point and job it runs in, its arguments and its cadence"
+doc = "one CI task: the trigger and job it runs in, its arguments and its cadence"
 
-[contract.root.ci."schedule[]".args]
+[contract.root.ci."tasks[]".args]
 types = ["strs"]
 doc = "the task's arguments, each formatted with the run's facts: {display}, {label}, {os}, {python}, and a dispatch input such as {ref}; none when absent"
 
-[contract.root.ci."schedule[]".every]
+[contract.root.ci."tasks[]".every]
 types = ["str"]
-doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run of the point when absent"
+doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run of the trigger when absent"
 values = ["1w", "2w"]
 
-[contract.root.ci."schedule[]".if-changed]
+[contract.root.ci."tasks[]".if-changed]
 types = ["bool"]
-doc = "whether the task runs only when the ref's head has moved since the point last reached a verdict there, green or red; false when absent. A dispatch by hand runs regardless."
+doc = "whether the task runs only when the ref's head has moved since the trigger last reached a verdict there, green or red; false when absent. A dispatch by hand runs regardless."
 
-[contract.root.ci."schedule[]".job]
+[contract.root.ci."tasks[]".job]
 types = ["str"]
-doc = "the job of the point the task runs in; the job named after the point when absent"
+doc = "the job of the trigger the task runs in; the job named after the trigger when absent"
 
-[contract.root.ci."schedule[]".once]
+[contract.root.ci."tasks[]".once]
 types = ["bool"]
-doc = "whether the task runs on a matrix job's first leg alone, the first runner and the first Python of the nightly; every leg when absent"
+doc = "whether the task runs on a matrix job's first leg alone, the first runner and the first Python of the scheduled trigger; every leg when absent"
 
-[contract.root.ci."schedule[]".point]
+[contract.root.ci."tasks[]".trigger]
 types = ["str"]
-doc = "the point the task runs at: gate, merge, nightly, release, or a point a package contributes"
+doc = "the trigger the task runs at: pull-request, merge, scheduled, release, or a trigger a package contributes"
 
-[contract.root.ci."schedule[]".task]
+[contract.root.ci."tasks[]".task]
 types = ["str"]
 doc = "the task to run, by the dotted name the workspace mounts it under"
 
@@ -499,7 +499,7 @@ doc = "the jobs the extension adds to the builtin points, by point"
 
 [contract.extension.ci.jobs."*"]
 types = ["table"]
-doc = "a builtin point, by its name: gate, merge, nightly or release"
+doc = "a builtin trigger, by its name: pull-request, merge, scheduled or release"
 
 [contract.extension.ci.jobs."*"."*"]
 types = ["table"]
@@ -789,7 +789,7 @@ doc = "what rewrites what the step judges, run before any judge under --fix, in 
 
 [contract.extension.phases."*"."*".flags]
 types = ["strs"]
-doc = "the command-line flags the step reads: point, to select a CI point's tests; none when absent"
+doc = "the command-line flags the step reads: trigger, to select a CI trigger's tests; none when absent"
 
 [contract.extension.phases."*"."*".fragments]
 types = ["table"]

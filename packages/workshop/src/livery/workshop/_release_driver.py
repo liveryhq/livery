@@ -839,7 +839,7 @@ class ReleaseDriver:
         """The merge point dispatches the wave; follow it to its verdict.
 
         The wave's run is awaited by its id, then followed the way
-        ``ci.status --point=release --wait`` follows it, so the act
+        ``ci.status --trigger=release --wait`` follows it, so the act
         ends with the wave's own verdict and exit; the receipt tags
         say when each member is done. A wave timeout of zero reports
         the merge and names the dispatch verb as the confirmation
@@ -1048,7 +1048,7 @@ def _wave_subject() -> str:
     """What a spent budget names: the wave runs on, and the verb that follows it."""
     return (
         "the wave runs on in CI; follow it with"
-        f" `{footman.prog()} ci.status --point=release --wait`"
+        f" `{footman.prog()} ci.status --trigger=release --wait`"
     )
 
 

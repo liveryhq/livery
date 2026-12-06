@@ -57,13 +57,13 @@ main = "livery.extensions.coverage._pages:redraw_run"
 # Each check leg leaves its measured suites' parts for the leg's one
 # write, after the gate and before that write: the suites no record
 # can supply run first, measured.
-[ci.jobs.gate.check]
+[ci.jobs.pull-request.check]
 entries = ["coverage.leg"]
 
 # The gate job unions every leg's parts with the records' and judges
 # the floors before it collects the run's rows: a package below its
 # floor stops the job before the verdict and the stamp.
-[ci.jobs.gate.gate]
+[ci.jobs.pull-request.gate]
 judges = ["coverage.union"]
 
 # The record and the marks are series of the state store: the janitor

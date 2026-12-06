@@ -284,12 +284,12 @@ def test_named_files_reach_only_the_steps_whose_claims_reach_them(
     assert [p.path for p in suite["packages"]] == ["packages/one"]  # type: ignore[attr-defined]
     out = capsys.readouterr().out
     assert "layering.graph: no file it reads in the named files; not run" in out
-    # A test file: its package's whole suite, at the point asked.
+    # A test file: its package's whole suite, at the trigger asked.
     calls.clear()
-    _quality.check(str(test_file), point="nightly")
+    _quality.check(str(test_file), trigger="scheduled")
     test_call = dict(calls)["run_test"]
     assert [p.path for p in test_call["packages"]] == ["packages/one"]  # type: ignore[attr-defined]
-    assert test_call["point"] == "nightly"
+    assert test_call["point"] == "scheduled"
     # A path no claim reaches runs nothing.
     calls.clear()
     (root / "notes.md").write_text("# notes\n")

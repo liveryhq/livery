@@ -431,7 +431,7 @@ def test_inside_ci_the_tests_run_metered_and_the_gate_itself_does_not(
     )
     assert [args for args, _env in fake.calls] == [
         ("packages/thing/tests",),
-        ("packages/thing/tests", "tests", "--workshop-point=merge"),
+        ("packages/thing/tests", "tests", "--workshop-trigger=merge"),
     ]
     assert not any("--cov" in args for args, _env in fake.calls)
 

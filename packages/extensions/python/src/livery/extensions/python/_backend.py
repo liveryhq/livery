@@ -427,7 +427,7 @@ def run_test(
     from livery.workshop import WORKSPACE_TESTS
 
     if point:
-        pytest_args = (*pytest_args, f"--workshop-point={point}")
+        pytest_args = (*pytest_args, f"--workshop-trigger={point}")
     chosen = selection or {}
     picked: list[str] = []
     for package in packages:

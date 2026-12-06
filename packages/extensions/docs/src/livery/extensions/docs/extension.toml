@@ -150,7 +150,7 @@ render = "livery.extensions.docs._overrides:overrides_template"
 # The strict site build: the gate point's verdict waits for it. The
 # tags are fetched so the release view renders from the receipts; a
 # tagless clone renders its no-tags fallback page instead.
-[ci.jobs.gate.docs]
+[ci.jobs.pull-request.docs]
 entries = ["docs.build"]
 gates = true
 fetch = "tags"
@@ -165,7 +165,7 @@ coverage trees and publishes it."""
 # What the site reads: the workspace's docs, its zensical.toml and
 # README, and each package's pages, nav, assets, examples and generated
 # pages. A pull request that changes none of them skips the build.
-[ci.jobs.gate.docs.inputs]
+[ci.jobs.pull-request.docs.inputs]
 reads = [
     { category = "site" },
     { category = "readme" },

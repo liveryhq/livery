@@ -407,7 +407,7 @@ def test_explain_prints_category_channel_supplier_and_claims(
     assert lines[0] == "  packages/x/docs/examples/first.py"
     assert lines[1] == "    category: example (livery.workshop)"
     assert lines[2] == "    channel: yours (livery.workshop)"
-    assert "    claimed by: lint.fake, gate/docs" in lines
+    assert "    claimed by: lint.fake, pull-request/docs" in lines
     note = _provenance.describe(tmp_path, Path("notes/musings.md"))
     assert note[1] == "    category: notes (livery.workshop)"
     assert not any(line.startswith("    claimed by") for line in note)
@@ -481,9 +481,9 @@ def test_the_docs_job_reads_the_docs_and_the_readme_and_not_the_notes(
         "packages/x/workshop.toml",
         "packages/x/docs/examples/data.json",
     ]
-    assert [jobs_reading(tmp_path, path) for path in read] == [("gate/docs",)] * len(
-        read
-    )
+    assert [jobs_reading(tmp_path, path) for path in read] == [
+        ("pull-request/docs",)
+    ] * len(read)
     assert [jobs_reading(tmp_path, path) for path in unread] == [()] * len(unread)
 
 
@@ -565,13 +565,13 @@ def test_the_docs_job_skips_a_change_it_reads_nothing_of_and_runs_otherwise(
     monkeypatch.setattr(
         "livery.workshop._quality.ci_affected_base", lambda root, run: ""
     )
-    assert _points.unread_by_the_job(tmp_path, "gate", "docs") == ""
+    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     monkeypatch.setattr(
         "livery.workshop._quality.ci_affected_base", lambda root, run: "main"
     )
     # A diff that cannot be read runs the job and says why.
     broken.append("no network")
-    assert _points.unread_by_the_job(tmp_path, "gate", "docs") == ""
+    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     assert (
         "affected-legs: no diff against origin/main; everything is judged"
         in capsys.readouterr().out
@@ -586,11 +586,11 @@ def test_the_docs_job_skips_a_change_it_reads_nothing_of_and_runs_otherwise(
         lambda extension, packages: "packages/site" if extension == "docs" else "",
     )
     changed[:] = ["packages/site/src/acme_site/pages.py"]
-    assert _points.unread_by_the_job(tmp_path, "gate", "docs") == ""
+    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""
     changed[:] = ["notes/musings.md"]
-    assert _points.unread_by_the_job(tmp_path, "gate", "docs") == (
-        "  gate/docs: nothing the job reads changed in this run (1 path(s)"
+    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == (
+        "  pull-request/docs: nothing the job reads changed in this run (1 path(s)"
         " changed); its entries are skipped"
     )
     changed.append("docs/index.md")
-    assert _points.unread_by_the_job(tmp_path, "gate", "docs") == ""
+    assert _points.unread_by_the_job(tmp_path, "pull-request", "docs") == ""

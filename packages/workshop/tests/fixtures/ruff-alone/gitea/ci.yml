@@ -49,7 +49,7 @@ jobs:
         run: bash setup.sh github
       - name: Check
         run: >-
-          fm ci.run --point=gate --job=check
+          fm ci.run --trigger=pull-request --job=check
           --os="${{ matrix.os }}" --python="${{ matrix.python }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -68,7 +68,7 @@ jobs:
   # with the record of the tree its legs measured from, and names the two
   # commits a merge checkout joined. On a push to main the same job then
   # dispatches the release wave, runs what the extensions add to the merge
-  # point, and runs the janitor.
+  # trigger, and runs the janitor.
   gate:
     if: always()
     needs: [check]
@@ -88,7 +88,7 @@ jobs:
       - name: Verdict
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: fm ci.run --point=gate --job=gate
+        run: fm ci.run --trigger=pull-request --job=gate
   # The repository settings reconciled when the merge changed a contract
   # or the owners file. The commit's own file list decides whether
   # anything is governed; a depth of one would read a squash as a root.

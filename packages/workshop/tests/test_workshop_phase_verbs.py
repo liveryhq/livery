@@ -81,7 +81,7 @@ def _flags(group: Group, key: str) -> set[str]:
 
     flags = {p.name for p in parameters if p.kind is inspect.Parameter.KEYWORD_ONLY}
     for flag in flags:
-        assert hints[flag] is (str if flag in ("point", "shard") else bool), flag
+        assert hints[flag] is (str if flag in ("trigger", "shard") else bool), flag
     return flags
 
 
@@ -93,7 +93,7 @@ def test_a_flag_no_verb_offers_refuses(registry: None) -> None:
         _FAILURES,
         match=re.escape(
             "step 'lint.odd' reads verbose, which no verb offers; the flags are"
-            " point, shard"
+            " trigger, shard"
         ),
     ):
         register_step(StepRecord("odd", "lint", _idle, flags=("verbose",)))
@@ -283,7 +283,7 @@ def test_a_step_answers_to_its_address_and_leaves_with_its_phase(
 
 def _probes() -> None:
     register_step(StepRecord("alpha", "probe", _idle, fix=_idle))
-    register_step(StepRecord("beta", "probe", _idle, flags=("point",)))
+    register_step(StepRecord("beta", "probe", _idle, flags=("trigger",)))
     register_step(StepRecord("gamma", "quiet", _idle))
 
 
@@ -299,9 +299,9 @@ def test_each_phase_is_a_verb_and_each_step_a_sub_task_with_its_own_flags(
     assert set(quiet.tasks) == {"default", "gamma"}
     # The phase's verb offers what any of its steps reads; each step's
     # sub-task offers what that step reads and nothing more.
-    assert _flags(probe, "default") == {"fix", "safe_fix", "point"}
+    assert _flags(probe, "default") == {"fix", "safe_fix", "trigger"}
     assert _flags(probe, "alpha") == {"fix", "safe_fix"}
-    assert _flags(probe, "beta") == {"point"}
+    assert _flags(probe, "beta") == {"trigger"}
     assert _flags(quiet, "default") == set()
     assert _flags(quiet, "gamma") == set()
 
@@ -327,7 +327,7 @@ def test_a_verb_runs_its_steps_through_the_walk(
         return verb
 
     body("default")("a.py", fix=True)
-    body("beta")(point="nightly")
+    body("beta")(trigger="scheduled")
     assert calls == [
         (
             ("probe.alpha", "probe.beta"),
@@ -346,7 +346,7 @@ def test_a_verb_runs_its_steps_through_the_walk(
             {
                 "fix": False,
                 "safe_fix": False,
-                "point": "nightly",
+                "point": "scheduled",
                 "shard": "",
                 "arguments": (),
             },
@@ -374,10 +374,10 @@ def test_a_verb_offers_the_shard_where_a_step_reads_it(
 
     monkeypatch.setattr(_quality, "run_steps", run_steps)
     register_step(StepRecord("alone", "probe", _idle, flags=("shard",)))
-    register_step(StepRecord("pointed", "probe", _idle, flags=("point", "shard")))
+    register_step(StepRecord("pointed", "probe", _idle, flags=("trigger", "shard")))
     register_step(StepRecord("fixed", "probe", _idle, fix=_idle, flags=("shard",)))
     register_step(
-        StepRecord("whole", "probe", _idle, fix=_idle, flags=("point", "shard"))
+        StepRecord("whole", "probe", _idle, fix=_idle, flags=("trigger", "shard"))
     )
     register_step(StepRecord("plain", "probe", _idle, fix=_idle))
     root = Group("root")
@@ -385,13 +385,13 @@ def test_a_verb_offers_the_shard_where_a_step_reads_it(
     probe = root.groups["probe"]
     # --shard where a step reads it, beside whatever else it reads, and
     # nowhere else: a step without the flag refuses --shard as it
-    # refuses --point, since its verb does not offer it.
+    # refuses --trigger, since its verb does not offer it.
     assert _flags(probe, "alone") == {"shard"}
-    assert _flags(probe, "pointed") == {"point", "shard"}
+    assert _flags(probe, "pointed") == {"trigger", "shard"}
     assert _flags(probe, "fixed") == {"fix", "safe_fix", "shard"}
-    assert _flags(probe, "whole") == {"fix", "safe_fix", "point", "shard"}
+    assert _flags(probe, "whole") == {"fix", "safe_fix", "trigger", "shard"}
     assert _flags(probe, "plain") == {"fix", "safe_fix"}
-    assert _flags(probe, "default") == {"fix", "safe_fix", "point", "shard"}
+    assert _flags(probe, "default") == {"fix", "safe_fix", "trigger", "shard"}
     # Every body hands the shard on as it was given.
     for key in ("alone", "pointed", "fixed", "whole", "default"):
         inspect.unwrap(probe.tasks[key])(shard="2of4")
@@ -486,9 +486,9 @@ def test_the_builtin_steps_generate_the_phase_verbs(python_steps: object) -> Non
     root = Group("root")
     generate_verbs(root)
     test = root.groups["test"]
-    # --point and --shard where a step reads them, and nowhere else.
-    assert _flags(test, "default") == {"point", "shard"}
-    assert _flags(test, "fake") == {"point", "shard"}
+    # --trigger and --shard where a step reads them, and nowhere else.
+    assert _flags(test, "default") == {"trigger", "shard"}
+    assert _flags(test, "fake") == {"trigger", "shard"}
     assert _flags(root.groups["layering"], "sibling-references") == {
         "fix",
         "safe_fix",

@@ -164,8 +164,9 @@ file the runner names in the variable
 [livery.workshop.SPEED_FILE_VARIABLE][]. The plugins read three more
 names of the workshop: the speed plugin sums by the package
 [livery.workshop.package_of][] names for a test's node id, the points
-plugin selects the tests of the CI point named in
-[livery.workshop.POINT_VARIABLE][], and the layout plugin checks the
+plugin selects the tests of the CI trigger named in
+[livery.workshop.TRIGGER_VARIABLE][] (and its alias
+[livery.workshop.POINT_VARIABLE][]), and the layout plugin checks the
 tests directory of each directory
 [livery.workshop.package_directories][] lists. Each package's mark on
 each check leg, a [livery.workshop.SpeedMark][], is what
@@ -197,6 +198,7 @@ if TYPE_CHECKING:
     from livery.workshop._categories import Category as Category
     from livery.workshop._categories import category_of as category_of
     from livery.workshop._ci_context import POINT_VARIABLE as POINT_VARIABLE
+    from livery.workshop._ci_context import TRIGGER_VARIABLE as TRIGGER_VARIABLE
     from livery.workshop._ci_context import RunContext as RunContext
     from livery.workshop._ci_context import ci_run as ci_run
     from livery.workshop._ci_context import state_store as state_store
@@ -378,6 +380,7 @@ __all__ = [
     "RUN_LEGS",
     "SPEED_FILE_VARIABLE",
     "TEST_ITEMS",
+    "TRIGGER_VARIABLE",
     "VERSION_FILES",
     "WHOLE",
     "WORKSPACE_TESTS",
@@ -529,6 +532,7 @@ _EXPORTS: dict[str, str] = {
     "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
     "package_of": "livery.workshop._pytest_common",
     "POINT_VARIABLE": "livery.workshop._pytest_common",
+    "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
     "package_directories": "livery.workshop._pytest_common",
     "SpeedMark": "livery.workshop._speed",
     "speed_marks": "livery.workshop._speed",
