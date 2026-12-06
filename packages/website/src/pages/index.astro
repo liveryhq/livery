@@ -1,0 +1,299 @@
+---
+import Base from "../layouts/Base.astro";
+import Header from "../components/Header.astro";
+import HeroWorkbench from "../components/HeroWorkbench.astro";
+import AdoptionLadder from "../components/AdoptionLadder.astro";
+import WorkshopBeforeAfter from "../components/WorkshopBeforeAfter.astro";
+import AgentsAndRefusals from "../components/AgentsAndRefusals.astro";
+import ReceiptsAndEthos from "../components/ReceiptsAndEthos.astro";
+import StackExplorer from "../components/StackExplorer.astro";
+import Footer from "../components/Footer.astro";
+import { readWorkspaceFacts } from "../lib/repo";
+
+const facts = readWorkspaceFacts();
+---
+<Base
+  title="livery.sh — Typed Python tasks, typed CLI tools, and one workflow across every repository"
+  description="Start with footman, a Python task runner with 20 ms shell completion and zero runtime dependencies. Add toolroom for typed CLI handles and SHA-256 pinned binaries. Grow into workshop when you want one gate, CI, releases, and coding-agent workflow across GitHub, Gitea, and GitLab."
+>
+  <Header />
+  <main>
+    <HeroWorkbench heroTasksCode={facts.heroTasksCode} />
+    <AdoptionLadder
+      footman={facts.footman}
+      toolroom={facts.toolroom}
+      workshop={facts.workshop}
+    />
+    <WorkshopBeforeAfter />
+    <AgentsAndRefusals />
+    <ReceiptsAndEthos />
+    <StackExplorer
+      extensionCount={facts.extensionCount}
+      workshop={facts.workshop}
+      footman={facts.footman}
+      toolroom={facts.toolroom}
+      toolroomStore={facts.toolroomStore}
+      git={facts.git}
+      strongroom={facts.strongroom}
+      forge={facts.forge}
+    />
+  </main>
+  <Footer />
+
+  <script>
+    // Theme toggle (honors prefers-color-scheme until clicked, then persists)
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) {
+      const currentTheme = (): "light" | "dark" => {
+        const attr = document.documentElement.getAttribute("data-theme");
+        if (attr === "light" || attr === "dark") return attr;
+        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      };
+      const syncLabel = () => {
+        themeBtn.textContent = currentTheme() === "dark" ? "Light" : "Dark";
+      };
+      syncLabel();
+      themeBtn.addEventListener("click", () => {
+        const next = currentTheme() === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try {
+          localStorage.setItem("livery-theme", next);
+        } catch (_) {}
+        syncLabel();
+      });
+    }
+
+    // Copy install command
+    const copyBtn = document.getElementById("copy-install");
+    const copyBadge = document.getElementById("copy-badge");
+    const installCmd = document.getElementById("install-cmd");
+    if (copyBtn && copyBadge && installCmd) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText((installCmd.textContent || "").trim());
+        } catch (_) {}
+        copyBadge.textContent = "Copied";
+        window.setTimeout(() => {
+          copyBadge.textContent = "Copy";
+        }, 1400);
+      });
+    }
+
+    // Hero tabs
+    const heroMeta = document.getElementById("hero-meta");
+    const metaCopy: Record<string, string> = {
+      footman: "0 runtime deps · 20 ms completion · 5 shells",
+      toolroom: "0 runtime deps · generated from --help · SHA-256 lock",
+      workshop: "one gate · Linux / macOS / Windows · GitHub / Gitea / GitLab",
+    };
+    const installByTab: Record<string, string> = {
+      footman: "uv add --dev livery-footman",
+      toolroom: "uv add --dev livery-toolroom",
+      workshop: "fm self.add livery-workshop",
+    };
+    const heroTabs = document.querySelectorAll<HTMLButtonElement>("[data-hero-tab]");
+    heroTabs.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.heroTab;
+        if (!target) return;
+        heroTabs.forEach((b) => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
+        ["footman", "toolroom", "workshop"].forEach((name) => {
+          const panel = document.getElementById(`panel-${name}`);
+          if (panel) panel.classList.toggle("is-hidden", name !== target);
+        });
+        if (heroMeta && metaCopy[target]) heroMeta.textContent = metaCopy[target];
+        if (installCmd && installByTab[target]) installCmd.textContent = installByTab[target];
+      });
+    });
+
+    // Shell cast switcher
+    const castImg = document.getElementById("hero-cast-img") as HTMLImageElement | null;
+    const shellBtns = document.querySelectorAll<HTMLButtonElement>("[data-cast-src]");
+    shellBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const src = btn.dataset.castSrc;
+        const alt = btn.dataset.castAlt;
+        if (castImg && src) {
+          castImg.src = src;
+          if (alt) castImg.alt = alt;
+        }
+        shellBtns.forEach((b) => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
+      });
+    });
+
+    // Toolroom call inspector
+    const trCalls: Record<string, { sig: string; argv: string; note: string }> = {
+      ruff: {
+        sig: "ruff.check(*files: str, fix: bool = False, select: list[str] | None = None, ...)",
+        argv: '["ruff", "check", "src", "--fix", "--select", "E", "--select", "F"]',
+        note: "Stub generated from ruff --help. Routes through footman run() when hosted.",
+      },
+      cmake: {
+        sig: "cmake.build(dir: str, parallel: int | None = None, target: str | None = None, ...)",
+        argv: '["cmake", "--build", "build", "--parallel", "8"]',
+        note: "Stub generated from cmake --help. Runs standalone via subprocess or hosted in footman.",
+      },
+      terraform: {
+        sig: "Dynamic handle (no stub required)",
+        argv: '["terraform", "plan", "--var-file", "prod.tfvars"]',
+        note: "Any binary on PATH works immediately. Keyword args translate mechanically.",
+      },
+    };
+    const trInspect = document.getElementById("tr-inspect");
+    const trButtons = document.querySelectorAll<HTMLButtonElement>("[data-tr-call]");
+    function renderToolroom(key: string) {
+      const info = trCalls[key];
+      if (!trInspect || !info) return;
+      trInspect.replaceChildren();
+      const rows: Array<[string, string, string]> = [
+        ["Editor hover:", info.sig, "#93c5fd"],
+        ["Resolved argv:", info.argv, "#c3e88d"],
+        ["", info.note, "#8a93a6"],
+      ];
+      rows.forEach(([label, val, color], idx) => {
+        if (label) {
+          const l = document.createElement("div");
+          l.style.color = "#8a93a6";
+          if (idx > 0) l.style.marginTop = "6px";
+          l.textContent = label;
+          trInspect.appendChild(l);
+        }
+        const v = document.createElement("div");
+        v.style.color = color;
+        if (!label) v.style.marginTop = "6px";
+        v.textContent = val;
+        trInspect.appendChild(v);
+      });
+      trButtons.forEach((b) =>
+        b.setAttribute("aria-selected", b.dataset.trCall === key ? "true" : "false"),
+      );
+    }
+    trButtons.forEach((b) => {
+      b.addEventListener("click", () => {
+        if (b.dataset.trCall) renderToolroom(b.dataset.trCall);
+      });
+    });
+    renderToolroom("ruff");
+
+    // Taught refusals switcher
+    const refusals = [
+      {
+        cmd: "$ fm deploy produ",
+        err: "fm: deploy: <target> must be one of dev|staging|prod (got 'produ') — did you mean 'prod'?",
+        detail: 'Validated eagerly from Literal["dev", "staging", "prod"] before running a single line of task code.',
+        note: "Exit code 64 · nothing executed · fix printed on stderr",
+      },
+      {
+        cmd: "$ fm lint --mode strict test",
+        err: "fm: lint: --mode takes a value with '=' (got 'strict' after space) — did you mean '--mode=strict'?",
+        detail: 'Chain parsing is deterministic without separators because option values attach with "=".',
+        note: "Exit code 64 · unambiguous chain grammar",
+      },
+      {
+        cmd: "$ fm new.package.cpp-package math",
+        err: "fm: new.package.cpp-package requires extensions not listed in workshop.toml: cmake (livery-extensions-cmake), conan (livery-extensions-conan).\nAdd them to [workspace] extensions, run `fm sync`, then create the package.",
+        detail: "Refuses before writing any file and prints the exact sequence to resolve it.",
+        note: "Exit code 1 · zero partial files written",
+      },
+    ];
+    const refusalOut = document.getElementById("refusal-output");
+    const refusalNote = document.getElementById("refusal-note");
+    const refusalBtns = document.querySelectorAll<HTMLButtonElement>("[data-refusal]");
+    function renderRefusal(idx: number) {
+      const r = refusals[idx];
+      if (!refusalOut || !refusalNote || !r) return;
+      refusalOut.replaceChildren();
+      const cmdEl = document.createElement("div");
+      cmdEl.style.color = "#93c5fd";
+      cmdEl.style.marginBottom = "10px";
+      cmdEl.textContent = r.cmd;
+      const errEl = document.createElement("div");
+      errEl.style.color = "#f87171";
+      errEl.style.whiteSpace = "pre-line";
+      errEl.style.marginBottom = "14px";
+      errEl.textContent = r.err;
+      const detEl = document.createElement("div");
+      detEl.style.color = "#94a3b8";
+      detEl.style.fontFamily = "var(--sans)";
+      detEl.style.fontSize = "0.84rem";
+      detEl.textContent = r.detail;
+      refusalOut.append(cmdEl, errEl, detEl);
+      refusalNote.textContent = r.note;
+      refusalBtns.forEach((b) =>
+        b.setAttribute("aria-selected", Number(b.dataset.refusal) === idx ? "true" : "false"),
+      );
+    }
+    refusalBtns.forEach((b) => {
+      b.addEventListener("click", () => renderRefusal(Number(b.dataset.refusal)));
+    });
+    renderRefusal(0);
+
+    // Stack architecture explorer
+    const stackDetail = document.getElementById("stack-detail");
+    const stackBtns = document.querySelectorAll<HTMLButtonElement>("[data-node]");
+    if (stackDetail && stackDetail.dataset.stack) {
+      const nodes = JSON.parse(stackDetail.dataset.stack) as Record<
+        string,
+        { name: string; badge: string; deps: string; role: string; fact: string }
+      >;
+      const renderNode = (key: string) => {
+        const n = nodes[key];
+        if (!n) return;
+        stackDetail.replaceChildren();
+
+        const head = document.createElement("div");
+        head.style.cssText =
+          "display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.75rem;";
+        const title = document.createElement("span");
+        title.className = "mono";
+        title.style.cssText = "font-size:1rem; font-weight:600;";
+        title.textContent = n.name;
+        const badge = document.createElement("span");
+        badge.className = "badge muted";
+        badge.textContent = n.badge;
+        head.append(title, badge);
+
+        const role = document.createElement("p");
+        role.className = "muted";
+        role.style.cssText = "font-size:0.88rem; margin:0 0 1rem;";
+        role.textContent = n.role;
+
+        const foot = document.createElement("div");
+        foot.style.cssText =
+          "padding-top:1rem; border-top:1px solid var(--border); font-size:0.78rem; display:flex; flex-direction:column; gap:0.65rem;";
+        const dWrap = document.createElement("div");
+        const dLbl = document.createElement("div");
+        dLbl.className = "mono muted";
+        dLbl.style.marginBottom = "0.15rem";
+        dLbl.textContent = "Dependencies";
+        const dVal = document.createElement("div");
+        dVal.className = "mono";
+        dVal.style.fontWeight = "500";
+        dVal.textContent = n.deps;
+        dWrap.append(dLbl, dVal);
+
+        const fWrap = document.createElement("div");
+        const fLbl = document.createElement("div");
+        fLbl.className = "mono muted";
+        fLbl.style.marginBottom = "0.15rem";
+        fLbl.textContent = "Invariant";
+        const fVal = document.createElement("div");
+        fVal.className = "muted";
+        fVal.textContent = n.fact;
+        fWrap.append(fLbl, fVal);
+
+        foot.append(dWrap, fWrap);
+        stackDetail.append(head, role, foot);
+
+        stackBtns.forEach((b) =>
+          b.setAttribute("aria-pressed", b.dataset.node === key ? "true" : "false"),
+        );
+      };
+      stackBtns.forEach((b) => {
+        b.addEventListener("click", () => {
+          if (b.dataset.node) renderNode(b.dataset.node);
+        });
+      });
+    }
+  </script>
+</Base>

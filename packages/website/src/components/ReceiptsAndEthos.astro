@@ -1,0 +1,126 @@
+---
+import { DOCS_ORIGIN } from "../lib/repo";
+---
+<section id="receipts" class="band">
+  <div class="container section-pad">
+    <div class="section-head-row">
+      <div>
+        <div class="eyebrow">Receipts, not vibes</div>
+        <h2 class="section-title">Two structural facts that survive any benchmark.</h2>
+        <p class="section-lead">
+          Measured head-to-head on CPython 3.14 (M-series Mac) against duty, invoke, poe, and typer on the same seven-task surface. Reproducible from the repository.
+        </p>
+      </div>
+      <a href={`${DOCS_ORIGIN}/packages/footman/comparison/`} class="accent" style="font-size:0.8rem; font-weight:500; text-decoration:none;">
+        Full comparison &amp; methodology &#8599;
+      </a>
+    </div>
+
+    <div class="grid-2" style="margin-bottom: 1.75rem;">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.25rem;">
+          <h3 style="margin:0; font-size:0.9rem;">Shell completion latency per &lt;Tab&gt;</h3>
+          <span class="mono ok" style="font-size:0.75rem;">0 ms import delta</span>
+        </div>
+        <p class="muted" style="margin:0 0 1.25rem; font-size:0.78rem;">
+          Median of 40 cold processes with a 250 ms project import cost. Lower is better.
+        </p>
+        <div class="bench-list">
+          <div>
+            <div class="bench-row-head">
+              <span><strong>footman</strong> <span class="muted">(cached manifest)</span></span>
+              <span class="tabular ok" style="font-weight:600;">20 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill bar-fill-win" style="width:6%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>poe <span class="muted">(reads TOML)</span></span>
+              <span class="tabular muted">45 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:13%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>invoke <span class="muted">(re-imports project)</span></span>
+              <span class="tabular muted">336 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:96%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>duty <span class="muted">(re-imports project)</span></span>
+              <span class="tabular muted">349 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.25rem;">
+          <h3 style="margin:0; font-size:0.9rem;">Four-step <code class="mono">check</code> wall time</h3>
+          <span class="mono ok" style="font-size:0.75rem;">parallel by default</span>
+        </div>
+        <p class="muted" style="margin:0 0 1.25rem; font-size:0.78rem;">
+          Four independent 0.5 s I/O-bound steps composed the way each runner expects. Lower is better.
+        </p>
+        <div class="bench-list">
+          <div>
+            <div class="bench-row-head">
+              <span><strong>footman</strong> <span class="muted">(pre-deps, default parallel)</span></span>
+              <span class="tabular ok" style="font-weight:600;">592 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill bar-fill-win" style="width:27%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>poe <span class="muted">(explicit parallel task)</span></span>
+              <span class="tabular muted">617 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:28%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>typer <span class="muted">(sequential)</span></span>
+              <span class="tabular muted">2080 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:94%;"></div></div>
+          </div>
+          <div>
+            <div class="bench-row-head">
+              <span>duty / invoke <span class="muted">(sequential pre-tasks)</span></span>
+              <span class="tabular muted">2131-2210 ms</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:100%;"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card-subtle">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:1.1rem;">
+        <span class="mono" style="font-size:0.75rem; font-weight:600; text-transform:uppercase; letter-spacing:0.06em;">From the ethos</span>
+        <a href={`${DOCS_ORIGIN}/ethos/`} class="accent" style="font-size:0.78rem; font-weight:500; text-decoration:none;">Read the full Ethos &#8599;</a>
+      </div>
+      <div class="grid-4" style="font-size:0.8rem;">
+        <div class="card" style="padding:1rem;">
+          <div style="font-weight:600; margin-bottom:0.3rem;">Taste is an option. Correctness is not.</div>
+          <div class="muted">Style choices are settings with defaults. Mechanisms that reliability depends on are fixed and documented.</div>
+        </div>
+        <div class="card" style="padding:1rem;">
+          <div style="font-weight:600; margin-bottom:0.3rem;">Rules are held by machines.</div>
+          <div class="muted">Layering, public names, doc links, drift, and type completeness are checked by <code class="mono">fm check</code>, not memory.</div>
+        </div>
+        <div class="card" style="padding:1rem;">
+          <div style="font-weight:600; margin-bottom:0.3rem;">Nothing skips silently.</div>
+          <div class="muted">A narrowed gate prints what it left out and why. Failures print the failing tool's own words verbatim.</div>
+        </div>
+        <div class="card" style="padding:1rem;">
+          <div style="font-weight:600; margin-bottom:0.3rem;">Zero dependency creep.</div>
+          <div class="muted"><code class="mono">footman</code>, <code class="mono">toolroom</code>, <code class="mono">forge</code>, and <code class="mono">strongroom</code> import only the Python standard library at runtime.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

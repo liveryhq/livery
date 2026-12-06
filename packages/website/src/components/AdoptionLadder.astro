@@ -1,0 +1,104 @@
+---
+import { DOCS_ORIGIN, type PackageFacts } from "../lib/repo";
+
+interface Props {
+  footman: PackageFacts;
+  toolroom: PackageFacts;
+  workshop: PackageFacts;
+}
+
+const { footman, toolroom, workshop } = Astro.props;
+---
+<section id="ladder" class="band">
+  <div class="container section-pad">
+    <div class="section-head">
+      <div class="eyebrow">Progressive adoption</div>
+      <h2 class="section-title">Take one piece, or take the whole workshop.</h2>
+      <p class="section-lead">
+        Every layer works standalone. You never adopt an ecosystem to try a task runner, and an unlisted extension costs zero imports and zero CI time.
+      </p>
+    </div>
+
+    <div class="grid-3">
+      <article class="card card-flex">
+        <div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; margin-bottom:0.75rem;">
+            <span class="mono muted" style="font-size:0.74rem;">01 &middot; TASK RUNNER</span>
+            <span class="badge ok">{footman.status} &middot; {footman.minor}</span>
+          </div>
+          <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">footman</h3>
+          <p class="muted" style="margin:0; font-size:0.88rem;">
+            Typed Python signatures become flags, positionals, <code class="mono">--help</code>, and 20 ms shell completion across bash, zsh, fish, PowerShell, and nushell without importing your code.
+          </p>
+          <div class="code-box">
+            <div style="color:var(--term-muted);"># install alone</div>
+            <div>uv add --dev {footman.distribution}</div>
+            <div style="color:var(--term-muted); margin-top:0.45rem;"># parallel chain, no separator</div>
+            <div>fm format lint --fix test</div>
+          </div>
+        </div>
+        <div class="card-foot">
+          <div class="muted"><strong style="color:var(--fg);">Stop here?</strong> Yes. Zero runtime deps; imports no other livery package.</div>
+          <div class="link-row">
+            <a href={`${DOCS_ORIGIN}/packages/footman/`} class="accent" style="font-weight:500;">Docs &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/footman/playground/`} class="muted">Playground &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/footman/comparison/`} class="muted">Comparison &#8599;</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card card-flex">
+        <div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; margin-bottom:0.75rem;">
+            <span class="mono muted" style="font-size:0.74rem;">02 &middot; TYPED CLI &amp; PINS</span>
+            <span class="badge warn">{toolroom.status} &middot; {toolroom.minor}</span>
+          </div>
+          <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">toolroom</h3>
+          <p class="muted" style="margin:0; font-size:0.88rem;">
+            Call any CLI program as typed Python with stubs generated from <code class="mono">--help</code>, plus a machine-wide SHA-256 pinned binary store shared across checkouts.
+          </p>
+          <div class="code-box">
+            <div style="color:var(--term-muted);"># works in any script or test</div>
+            <div>uv add --dev {toolroom.distribution}</div>
+            <div style="color:var(--term-muted); margin-top:0.45rem;"># mechanical flag translation</div>
+            <div>ruff.check("src", fix=True)</div>
+          </div>
+        </div>
+        <div class="card-foot">
+          <div class="muted"><strong style="color:var(--fg);">Stop here?</strong> Yes. Zero runtime deps; auto-integrates if footman is present.</div>
+          <div class="link-row">
+            <a href={`${DOCS_ORIGIN}/packages/toolroom/`} class="accent" style="font-weight:500;">Docs &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/toolroom/playground/`} class="muted">Playground &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/toolroom-store/`} class="muted">Tool store &#8599;</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card card-flex">
+        <div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem; margin-bottom:0.75rem;">
+            <span class="mono muted" style="font-size:0.74rem;">03 &middot; REPO DEVKIT</span>
+            <span class="badge muted">{workshop.status} &middot; {workshop.minor}</span>
+          </div>
+          <h3 class="mono" style="margin:0 0 0.4rem; font-size:1.2rem;">workshop</h3>
+          <p class="muted" style="margin:0; font-size:0.88rem;">
+            Composes <code class="mono">footman</code>, <code class="mono">toolroom</code>, <code class="mono">forge</code>, and opt-in language extensions into one gate, CI matrix, release train, docs site, and coding-agent workflow.
+          </p>
+          <div class="code-box">
+            <div style="color:var(--term-muted);"># try locally without a forge</div>
+            <div>fm new.project demo --local</div>
+            <div style="color:var(--term-muted); margin-top:0.45rem;"># add a package and gate it</div>
+            <div>fm new.package.python-library core</div>
+          </div>
+        </div>
+        <div class="card-foot">
+          <div class="muted"><strong style="color:var(--fg);">Built for scale:</strong> Dogfooded daily on livery itself across 3 OSes and 3 forges.</div>
+          <div class="link-row">
+            <a href={`${DOCS_ORIGIN}/packages/workshop/getting-started/`} class="accent" style="font-weight:500;">5-min quickstart &#8599;</a>
+            <a href={`${DOCS_ORIGIN}/packages/workshop/reference/`} class="muted">Reference &#8599;</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>

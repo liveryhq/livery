@@ -151,6 +151,7 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
     # hold.
     assert extension_names(ROOT) == (
         "agents",
+        "astro",
         "basedpyright",
         "changelog",
         "clang-format",

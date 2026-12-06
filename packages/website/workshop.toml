@@ -1,0 +1,11 @@
+# Seeded from the astro-site template at birth; this file is the
+# workspace's own. Edit it directly: nothing rewrites it.
+extensions = ["astro"]
+name = "livery-website"
+description = "The livery.sh landing page: an Astro static site reading live package metadata, tested examples, and CI-recorded terminal casts from this workspace."
+
+[docs]
+api = false
+
+[owners]
+users = ["willemkokke"]

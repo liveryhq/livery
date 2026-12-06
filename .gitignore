@@ -17,6 +17,9 @@ packages/**/src/**/_docs/
 # Finder writes .DS_Store into any directory it opens; a workflow verb
 # refuses a dirty tree, so the file is never a change.
 .DS_Store
+# Astro package dependencies and generated caches.
+packages/**/node_modules/
+packages/**/.astro/
 # The coverage pages drawn from the measured data; the parts and the
 # union live under .workshop/, which the base ignores.
 packages/**/htmlcov/
