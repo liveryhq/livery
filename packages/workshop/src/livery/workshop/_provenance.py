@@ -350,12 +350,18 @@ def emitted_paths(root: Path) -> frozenset[str]:
     [livery.workshop._provenance.classify][].
     """
     from livery.workshop._ci_generate import generate
-    from livery.workshop._governance import codeowners_file
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        codeowners_file,
+        governance_manifest_file,
+    )
 
     generated = set(generate(root))
     owners = codeowners_file(root)
     if owners is not None:
         generated.add(owners.path)
+    if governance_manifest_file(root) is not None:
+        generated.add(GOVERNANCE_MANIFEST)
     return frozenset(generated)
 
 

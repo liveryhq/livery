@@ -207,7 +207,11 @@ def project_drift(root: Path) -> list[str]:
     """
     drift: list[str] = []
     from livery.workshop._ci_generate import generated_files
-    from livery.workshop._governance import codeowners_file
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        codeowners_file,
+        governance_manifest_file,
+    )
 
     generated = dict(generated_files(root))
     rendered_owners = codeowners_file(root)
@@ -216,6 +220,16 @@ def project_drift(root: Path) -> list[str]:
 
         generated[root / rendered_owners.path] = (
             generated_header("#") + rendered_owners.content
+        )
+    rendered_manifest = governance_manifest_file(root)
+    manifest_path = root / GOVERNANCE_MANIFEST
+    if rendered_manifest is not None:
+        from livery.workshop._provenance import generated_header
+
+        generated[manifest_path] = generated_header("#") + rendered_manifest
+    elif manifest_path.is_file():
+        drift.append(
+            f"{GOVERNANCE_MANIFEST}: retired, still present; the apply deletes it"
         )
     for path, content in generated.items():
         relative_generated = path.relative_to(root).as_posix()
@@ -294,7 +308,11 @@ def apply_generated(root: Path) -> list[str]:
     """
     changed: list[str] = []
     from livery.workshop._ci_generate import generated_files
-    from livery.workshop._governance import codeowners_file
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        codeowners_file,
+        governance_manifest_file,
+    )
 
     generated = dict(generated_files(root))
     rendered_owners = codeowners_file(root)
@@ -304,6 +322,15 @@ def apply_generated(root: Path) -> list[str]:
         generated[root / rendered_owners.path] = (
             generated_header("#") + rendered_owners.content
         )
+    rendered_manifest = governance_manifest_file(root)
+    manifest_path = root / GOVERNANCE_MANIFEST
+    if rendered_manifest is not None:
+        from livery.workshop._provenance import generated_header
+
+        generated[manifest_path] = generated_header("#") + rendered_manifest
+    elif manifest_path.is_file():
+        manifest_path.unlink()
+        changed.append(f"{GOVERNANCE_MANIFEST} (retired)")
     for path, content in generated.items():
         body = _lf(content.encode())
         if not path.is_file() or _lf(path.read_bytes()) != body:

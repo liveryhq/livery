@@ -1126,3 +1126,151 @@ def test_submit_restores_main_when_push_fails(
     assert git.current_branch(work) == "main"
     assert git.head_sha(work) == main
     assert git.is_clean(work)
+
+
+# --- ci.balance.proposals query and Contract 7 -------------------------------
+
+
+def test_policy_proposal_refuses_auto_merge_true() -> None:
+    with pytest.raises(ValueError, match="never silently auto-merges"):
+        _balance.Proposal(
+            name="main-check",
+            summary="set [ci] main-check = never",
+            apply=lambda _root: None,
+            needs_sync=True,
+            auto_merge=True,
+            kind="policy",
+        )
+    perf = _balance.Proposal("shards", "tune shards", lambda _r: None, True, True)
+    policy = _balance.Proposal(
+        "main-check", "skip main check", lambda _r: None, True, False, kind="policy"
+    )
+    unarmed_perf = _balance.Proposal("custom", "custom", lambda _r: None, False, False)
+    assert _balance.allows_auto_merge([perf]) is True
+    assert _balance.allows_auto_merge([policy]) is False
+    assert _balance.allows_auto_merge([perf, policy]) is False
+    assert _balance.allows_auto_merge([perf, unarmed_perf]) is False
+    assert _balance.allows_auto_merge([]) is False
+
+
+def test_balance_proposals_query_enforces_unarmed_for_policy_even_with_auto_balance(
+    work: Path,
+    forge: tuple[FakeForge, Any, list[Path]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.workshop import _queries
+
+    _fake, repo, synced = forge
+    _contract_text(work, CONTRACT.replace("[ci]\n", "[ci]\nauto-balance = true\n", 1))
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "chore: enable auto-balance")
+    _git(work, "push", "-q", "origin", "main")
+    _store(work, _measures_files(SHAPES))
+
+    seen_rows: list[int] = []
+
+    def _apply_policy(root: Path) -> None:
+        (root / "policy-note.txt").write_text("main-check = never\n", encoding="utf-8")
+
+    def _policy_proposer(root: Path, rows: Any) -> tuple[_balance.Proposal, ...]:
+        del root
+        seen_rows.append(len(rows))
+        return (
+            _balance.Proposal(
+                name="main-check",
+                summary="set [ci] main-check = never",
+                apply=_apply_policy,
+                needs_sync=False,
+                auto_merge=False,
+                detail="20 consecutive merge runs skipped check",
+                kind="policy",
+            ),
+        )
+
+    real_answer = _queries.answer
+
+    def _patched_answer(subject: Any, query: Any, **kwargs: Any) -> Any:
+        if query == _queries.BALANCE_PROPOSALS:
+            return (_policy_proposer,)
+        return real_answer(subject, query, **kwargs)
+
+    monkeypatch.setattr(_queries, "answer", _patched_answer)
+
+    # Combined with builtin shard proposal under [ci] auto-balance = true:
+    # Contract 7 forces the PR unarmed because a policy proposal is included.
+    _balance.submit(work, on=DAY)
+    out = capsys.readouterr().out.splitlines()
+    assert seen_rows and seen_rows[-1] > 0
+    assert any(
+        "proposal (main-check): set [ci] main-check = never [unarmed]" in line
+        for line in out
+    )
+    assert any(
+        "policy proposal (main-check), which never auto-merges" in line for line in out
+    )
+    assert "  submitted unarmed: PR #1 waits for a person" in out
+    pr = repo.pr.get(1)
+    assert pr is not None and not pr.merged and not repo.pr.is_armed(pr.number)
+    assert synced == [work]
+    changed = _git(work, "show", "--name-only", "--format=", BRANCH).split()
+    assert "policy-note.txt" in changed
+    assert "workshop.toml" in changed
+
+
+def test_balance_proposals_needs_sync_false_skips_sync_when_alone(
+    work: Path,
+    forge: tuple[FakeForge, Any, list[Path]],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.workshop import _ci_tasks, _queries
+
+    _fake, repo, synced = forge
+    _contract_text(work, CONTRACT.replace("[ci]\n", "[ci]\nauto-balance = true\n", 1))
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "chore: enable auto-balance")
+    _git(work, "push", "-q", "origin", "main")
+    # No metrics rows -> builtin shard balancer proposes nothing; only the
+    # contributed needs_sync=False policy proposal runs.
+
+    def _apply_only(root: Path) -> None:
+        (root / "policy-only.txt").write_text("tuned\n", encoding="utf-8")
+
+    def _proposer(_root: Path, _rows: Any) -> tuple[_balance.Proposal, ...]:
+        return (
+            _balance.Proposal(
+                name="policy-only",
+                summary="apply policy note",
+                apply=_apply_only,
+                needs_sync=False,
+                auto_merge=False,
+                kind="policy",
+            ),
+        )
+
+    real_answer = _queries.answer
+    monkeypatch.setattr(
+        _queries,
+        "answer",
+        lambda subject, query, **kwargs: (
+            (_proposer,)
+            if query == _queries.BALANCE_PROPOSALS
+            else real_answer(subject, query, **kwargs)
+        ),
+    )
+
+    # balance_flow --write applies the proposal without printing sync advice.
+    _ci_tasks.balance_flow(work, cap=4, write=True)
+    out = capsys.readouterr().out
+    assert "proposal (policy-only): apply policy note [unarmed]" in out
+    assert (work / "policy-only.txt").is_file()
+    (work / "policy-only.txt").unlink()
+
+    # submit skips sync_checkout (needs_sync=False) and stays unarmed.
+    _balance.submit(work, on=DAY)
+    out = capsys.readouterr().out
+    assert "submitted unarmed: PR #1 waits for a person" in out
+    assert synced == []
+    pr = repo.pr.get(1)
+    assert pr is not None and not repo.pr.is_armed(pr.number)

@@ -555,6 +555,19 @@ def _probe_head(root: Path, pr: PullRequest, *, own: bool) -> str:
     return git.sha_of(root, pr.head_sha) or git.sha_of(root, f"origin/{pr.head_branch}")
 
 
+def _extension_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | None:
+    """Ask listed extensions' ``status.verdict`` classifiers for *pr*."""
+    if not (root / "workshop.toml").is_file():
+        return None
+    from livery.workshop._queries import STATUS_VERDICT, answer
+
+    for contributor in answer(root, STATUS_VERDICT):
+        verdict = contributor(repo, root, pr)
+        if verdict is not None:
+            return verdict
+    return None
+
+
 def classify(
     repo: Repository,
     branch: str,
@@ -660,6 +673,9 @@ def classify(
                 pr.number,
             )
     if state in ("pending", "none"):
+        contributed = _extension_verdict(repo, root, pr)
+        if contributed is not None:
+            return contributed
         return Verdict("in-flight", 0, f"CI {state} for {pr.head_sha[:10]}", pr.number)
     # Green. A conflict blocks the merge whatever the arming state, so
     # it is classified first; behind matters only once an armed pull
@@ -688,6 +704,9 @@ def classify(
             f"PR #{pr.number} conflicts with {pr.base_branch}",
             pr.number,
         )
+    contributed = _extension_verdict(repo, root, pr)
+    if contributed is not None:
+        return contributed
     if not repo.pr.is_armed(pr.number):
         # Forge evidence (livery PR #21): a merge in flight consumes the
         # schedule between the open-PR read and this one, so an armed

@@ -371,3 +371,105 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
     assert uploaded == [("livery-core", "https://upload.example/pypi", "pypi-secret")]
     tags = _git(root, "tag", "-l").splitlines()
     assert "packages/core/v0.2.0" in tags
+
+
+def test_isolated_govern_reconciles_queue_label_without_installing_or_importing_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated govern reconciles queue's ci:queued label without queue installed."""
+    from livery.forge.testing import FakeForge
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        governance_manifest_file,
+    )
+
+    root = tmp_path / "ws"
+    _init_repo(root)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 0\n',
+        encoding="utf-8",
+    )
+    # Materialise static .workshop-governance.toml as `fm sync` does.
+    manifest = governance_manifest_file(root)
+    assert manifest is not None
+    (root / GOVERNANCE_MANIFEST).write_text(manifest, encoding="utf-8")
+    _git(root, "add", "workshop.toml", GOVERNANCE_MANIFEST)
+    _git(root, "commit", "-m", "chore: enable queue")
+
+    # Simulate an isolated govern environment where livery-extensions-queue is
+    # neither installed (zero workshop.extensions entry points) nor importable.
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _g: ())
+    for mod in [m for m in sys.modules if m.startswith("livery.extensions.queue")]:
+        monkeypatch.delitem(sys.modules, mod)
+
+    class _BlockQueueImport:
+        def find_spec(
+            self, fullname: str, path: object = None, target: object = None
+        ) -> None:
+            del path, target
+            if fullname.startswith("livery.extensions.queue"):
+                raise AssertionError(f"isolated govern must never import {fullname!r}")
+            return None
+
+    blocker = _BlockQueueImport()
+    monkeypatch.setattr(sys, "meta_path", [blocker, *sys.meta_path])
+
+    fake = FakeForge()
+    fake.create_repo("acme", "ws", private=True, description="t")
+    fake.set_members("acme", ("alice",))
+    repo = fake.repository("acme", "ws")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-token")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _r: (repo, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _r: (fake, "FORGE_ADMIN_TOKEN"),
+    )
+
+    run_govern(root, if_changed=True, in_ci=True)
+
+    assert not any(m.startswith("livery.extensions.queue") for m in sys.modules)
+    # Verify FakeForge recorded the ci:queued label from repo.configure().
+    reconciled_labels = fake._repos[("acme", "ws")].labels
+    assert "ci:queued" in reconciled_labels
+    assert reconciled_labels["ci:queued"].color == "0e8a16"
+
+    # Also verify under a fresh isolated `python3 -I` subprocess with queue blocked.
+    script = (
+        "import importlib.abc, sys\n"
+        "from pathlib import Path\n"
+        "import livery.footman as fm\n"
+        "from livery.forge.testing import FakeForge\n"
+        "import livery.workshop._forge_lane as fl\n"
+        "from livery.workshop._govern_entry import run_govern\n"
+        "class Block(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname.startswith('livery.extensions.queue'):\n"
+        "            raise AssertionError(f'imported {fullname}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Block())\n"
+        "fm.installed_entry_points = lambda _g: ()\n"
+        "fake = FakeForge()\n"
+        "fake.create_repo('acme', 'ws', private=True, description='t')\n"
+        "fake.set_members('acme', ('alice',))\n"
+        "repo = fake.repository('acme', 'ws')\n"
+        "fl.admin_repository = lambda _r: (repo, 'FORGE_ADMIN_TOKEN')\n"
+        "fl.admin_forge = lambda _r: (fake, 'FORGE_ADMIN_TOKEN')\n"
+        f"run_govern(Path({str(root)!r}), if_changed=True, in_ci=True)\n"
+        "assert not any(m.startswith('livery.extensions.queue') for m in sys.modules)\n"
+        "assert 'ci:queued' in fake._repos[('acme', 'ws')].labels\n"
+    )
+    env = {**os.environ, "FORGE_ADMIN_TOKEN": "admin-token"}
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", script],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

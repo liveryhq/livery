@@ -610,6 +610,32 @@ def _arm_and_say(
     )
 
 
+def _arm_handler(root: Path) -> Callable[..., None] | None:
+    """Return the workspace's ``submit.arm`` handler if an extension provides one."""
+    if not (root / "workshop.toml").is_file():
+        return None
+    from livery.workshop._queries import SUBMIT_ARM, answer
+
+    return answer(root, SUBMIT_ARM)
+
+
+def _arm_for_merge(
+    repo: Repository, root: Path, number: int, *, title: str, message: str
+) -> None:
+    """Arm *number* via the workspace's ``submit.arm`` seam, else ``repo.pr.arm``."""
+    handler = _arm_handler(root)
+    if handler is not None:
+        handler(repo, root, number, title=title, message=message)
+        return
+    _arm_and_say(
+        repo,
+        number,
+        title=title,
+        message=message,
+        kind=_contract_forge_kind(root),
+    )
+
+
 def _disarm_and_say(repo: Repository, number: int) -> bool:
     """Take auto-merge off *number*, printing that it did; whether one was set."""
     if not repo.pr.disarm(number):
@@ -903,12 +929,12 @@ def push_and_pr(
     if every_runner:
         label_every_runner(repo, pr.number)
     if armed:
-        _arm_and_say(
+        _arm_for_merge(
             repo,
+            root,
             pr.number,
             title=_merge_title(repo, plan, head_repo=head_repo),
             message=body,
-            kind=_contract_forge_kind(root),
         )
     return pr.number
 
@@ -1689,6 +1715,10 @@ def arm_flow(repo: Repository, root: Path, pr: PullRequest) -> None:
     aims at: each line says so, and neither is an error.
     """
     if _merged_already(pr):
+        return
+    handler = _arm_handler(root)
+    if handler is not None:
+        handler(repo, root, pr.number, title=pr.title.strip(), message=pr.body)
         return
     if repo.pr.is_armed(pr.number):
         print(f"  PR #{pr.number} is armed already; nothing changed")
