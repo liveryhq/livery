@@ -1,0 +1,26 @@
+# The queue extension: a deterministic, cross-forge serial merge queue.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "Cross-forge serial merge queue: orders labelled pull requests FIFO, keeps the head up to date with base, evicts conflicts and red CI, and merges green entries."
+api-version = 1
+# The footman plugin that carries the `fm queue.*` verbs.
+plugin = "livery.extensions.queue"
+
+# The root contract's [queue] table: how this workspace runs its merge queue.
+[contract.root.queue]
+types = ["table"]
+doc = "the serial merge queue's settings for this workspace"
+
+[contract.root.queue.label]
+types = ["str"]
+doc = "the pull request label that marks membership in the merge queue; \"ci:queued\" when absent"
+
+[contract.root.queue.mode]
+types = ["str"]
+values = ["serial"]
+doc = "the queue execution mode: \"serial\"; \"serial\" when absent"
+
+[contract.root.queue.poll-seconds]
+types = ["int"]
+doc = "seconds between polls in `fm queue.watch`; 15 when absent"

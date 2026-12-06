@@ -56,7 +56,11 @@ answers for the running install.
   pull request's number answers None. `pr.add_labels` writes through
   the issue labels endpoint, which creates a label it does not know,
   so the repository's labels are read first and a stranger is refused
-  by name before the write.
+  by name before the write. `pr.remove_label` calls
+  `DELETE /repos/:owner/:repo/issues/:number/labels/:name` and treats
+  404 as an idempotent no-op. `pr.update_branch` calls
+  `PUT /repos/:owner/:repo/pulls/:number/update-branch` and normalises
+  a 422 merge conflict to status 409.
 - `issue.search` matches text client-side over the complete listing:
   GitHub's search API indexes asynchronously, and a probe that can
   miss what was just created is not a probe. Issue listings

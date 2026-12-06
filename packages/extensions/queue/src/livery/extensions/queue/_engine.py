@@ -1,0 +1,647 @@
+"""Pure deterministic serial merge queue state machine over ``livery.forge``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, TypeAlias
+
+from livery.forge import (
+    ForgeError,
+    PullRequest,
+    Repository,
+    ReviewState,
+    Run,
+    classify_github_mergeable_state,
+    classify_gitlab_detailed_status,
+    classify_merge_refusal,
+)
+from livery.workshop import read_contract
+
+#: Default label marking pull requests queued for serial merge.
+DEFAULT_LABEL = "ci:queued"
+
+#: Default queue execution mode.
+DEFAULT_MODE = "serial"
+
+#: Default interval in seconds between polls in ``fm queue.watch``.
+DEFAULT_POLL_SECONDS = 15
+
+#: Default required CI check context name.
+DEFAULT_REQUIRED_CONTEXT = "gate"
+
+QueueAction: TypeAlias = Literal[
+    "merged",
+    "updated",
+    "waiting",
+    "held",
+    "evicted-conflict",
+    "evicted-red",
+]
+"""What [livery.extensions.queue.queue_tick][] did with one queued pull request."""
+
+QueueState: TypeAlias = Literal[
+    "ready",
+    "behind",
+    "waiting",
+    "held",
+    "conflict",
+    "red",
+]
+"""Read-only state of a queued PR from [livery.extensions.queue.queue_status][]."""
+
+#: Merge-state vocabulary members representing a review or governance hold.
+_HOLD_STATES = frozenset(
+    {
+        "approvals-missing",
+        "changes-requested",
+        "draft",
+        "discussions-open",
+        "blocked-by-dependency",
+        "hooks-refused",
+        "blocked",
+    }
+)
+
+#: Merge-state vocabulary members indicating the forge has not finished computing.
+_COMPUTING_STATES = frozenset(
+    {
+        "computing",
+        "approvals-syncing",
+        "contexts-settling",
+    }
+)
+
+#: Forge-agnostic map for published hold tokens when ``forge_kind`` is empty.
+_NEUTRAL_HOLDS: dict[str, str] = {
+    "dirty": "conflict",
+    "conflict": "conflict",
+    "behind": "behind",
+    "need_rebase": "behind",
+    "unknown": "computing",
+    "checking": "computing",
+    "unchecked": "computing",
+    "preparing": "computing",
+    "approvals_syncing": "approvals-syncing",
+    "unstable": "ci-running",
+    "ci_still_running": "ci-running",
+    "ci_must_pass": "checks-red",
+    "draft": "draft",
+    "draft_status": "draft",
+    "not_approved": "approvals-missing",
+    "requested_changes": "changes-requested",
+    "discussions_not_resolved": "discussions-open",
+    "blocked_status": "blocked-by-dependency",
+    "blocked": "blocked",
+    "has_hooks": "hooks-refused",
+}
+
+
+@dataclass(frozen=True)
+class QueueConfig:
+    """Workspace merge queue configuration read from ``workshop.toml``.
+
+    Attributes:
+        label: Label marking pull requests in the queue.
+        mode: Execution mode (currently ``"serial"``).
+        poll_seconds: Polling cadence for ``fm queue.watch``.
+        required_context: Required check context name (from ``[ci]``).
+        forge_kind: Forge backend kind (``github``, ``gitea``, ``gitlab``, or ``""``).
+    """
+
+    label: str = DEFAULT_LABEL
+    mode: str = DEFAULT_MODE
+    poll_seconds: int = DEFAULT_POLL_SECONDS
+    required_context: str = DEFAULT_REQUIRED_CONTEXT
+    forge_kind: str = ""
+
+
+@dataclass(frozen=True)
+class QueueEntry:
+    """One action taken by [livery.extensions.queue.queue_tick][] on a pull request.
+
+    Attributes:
+        pr_number: The pull request number acted on.
+        action: The transition recorded for the pull request.
+        detail: One concise line explaining the decision.
+        head_sha: The pull request's head commit when evaluated.
+    """
+
+    pr_number: int
+    action: QueueAction
+    detail: str
+    head_sha: str = ""
+
+
+@dataclass(frozen=True)
+class QueueTickResult:
+    """The deterministic outcome of one [livery.extensions.queue.queue_tick][] call.
+
+    Attributes:
+        actions: Ordered actions taken during this tick (empty when the queue is empty).
+        remaining: Pull request numbers still waiting in the queue after this tick,
+            in FIFO order.
+    """
+
+    actions: tuple[QueueEntry, ...] = ()
+    remaining: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class QueueStatusEntry:
+    """One queued PR's read-only status from [livery.extensions.queue.queue_status][].
+
+    Attributes:
+        position: 1-based FIFO position in the queue.
+        pr_number: Pull request number.
+        title: Pull request title.
+        head_sha: Pull request head commit SHA.
+        state: Current classified queue state.
+        detail: One concise explanation of ``state``.
+    """
+
+    position: int
+    pr_number: int
+    title: str
+    head_sha: str
+    state: QueueState
+    detail: str
+
+
+def read_queue_config(root: Path) -> QueueConfig:
+    """Read ``[queue]`` settings from *root*'s ``workshop.toml`` with defaults.
+
+    Args:
+        root: Workspace root directory containing ``workshop.toml``.
+
+    Returns:
+        The resolved [livery.extensions.queue.QueueConfig][].
+    """
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return QueueConfig()
+    contract = read_contract(root)
+    queue_table = contract.get("queue")
+    ci_table = contract.get("ci")
+    forge_table = contract.get("forge")
+    label = DEFAULT_LABEL
+    mode = DEFAULT_MODE
+    poll_seconds = DEFAULT_POLL_SECONDS
+    if isinstance(queue_table, dict):
+        if isinstance(queue_table.get("label"), str) and queue_table["label"]:
+            label = queue_table["label"]
+        if isinstance(queue_table.get("mode"), str) and queue_table["mode"]:
+            mode = queue_table["mode"]
+        raw_poll = queue_table.get("poll-seconds")
+        if (
+            isinstance(raw_poll, int)
+            and not isinstance(raw_poll, bool)
+            and raw_poll > 0
+        ):
+            poll_seconds = raw_poll
+    required_context = DEFAULT_REQUIRED_CONTEXT
+    if isinstance(ci_table, dict) and isinstance(ci_table.get("required-context"), str):
+        required_context = ci_table["required-context"] or DEFAULT_REQUIRED_CONTEXT
+    forge_kind = ""
+    if isinstance(forge_table, dict) and isinstance(forge_table.get("kind"), str):
+        forge_kind = forge_table["kind"]
+    return QueueConfig(
+        label=label,
+        mode=mode,
+        poll_seconds=poll_seconds,
+        required_context=required_context,
+        forge_kind=forge_kind,
+    )
+
+
+def _queued_prs(
+    repo: Repository, *, label: str, base_branch: str
+) -> tuple[PullRequest, ...]:
+    """Open PRs carrying *label* targeting *base_branch*, FIFO (lowest first)."""
+    queued = [
+        pr
+        for pr in repo.pr.list(state="open")
+        if label in pr.labels and (not base_branch or pr.base_branch == base_branch)
+    ]
+    queued.sort(key=lambda pr: pr.number)
+    return tuple(queued)
+
+
+def _classify_hold(hold: str, *, forge_kind: str = "") -> str:
+    """Map a verbatim ``merge_hold`` token onto the neutral merge-state vocabulary."""
+    if hold in ("", "clean", "mergeable"):
+        return ""
+    if forge_kind == "github":
+        if hold == "blocked":
+            return "blocked"
+        return classify_github_mergeable_state(hold).state
+    if forge_kind == "gitlab":
+        return classify_gitlab_detailed_status(hold).state
+    return _NEUTRAL_HOLDS.get(hold, "")
+
+
+def _deciding_runs(runs: tuple[Run, ...]) -> tuple[Run, ...]:
+    """The newest run of each workflow at a commit."""
+    newest: dict[str, Run] = {}
+    for run in runs:
+        held = newest.get(run.workflow)
+        if held is None or run.id > held.id:
+            newest[run.workflow] = run
+    return tuple(newest.values())
+
+
+def _check_verdict(
+    repo: Repository,
+    head_sha: str,
+    *,
+    required_context: str,
+) -> tuple[Literal["green", "pending", "red"], str]:
+    """Evaluate CI checks for *head_sha*: green, pending, or red with evidence."""
+    status = repo.checks.status(head_sha)
+    if status.state == "failure":
+        deciding = _deciding_runs(repo.checks.runs(head_sha=head_sha))
+        for run in deciding:
+            for job in repo.checks.jobs(run.id):
+                if job.conclusion in ("failure", "cancelled"):
+                    return "red", f"{run.workflow}: {job.name} ({job.conclusion})"
+            if run.conclusion in ("failure", "cancelled"):
+                return "red", f"{run.workflow} ({run.conclusion})"
+        if not deciding:
+            return "red", f"{required_context} failed"
+        if any(run.status != "completed" for run in deciding):
+            return "pending", f"waiting for {required_context} (re-run in progress)"
+        return "green", ""
+    if status.state in ("pending", "none"):
+        short = head_sha[:10] if head_sha else "unknown"
+        return "pending", f"CI {status.state} for {short} ({required_context})"
+    return "green", ""
+
+
+def _review_hold(
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    hold_state: str,
+    hold_raw: str,
+) -> str:
+    """Return a non-empty hold reason when reviews or governance block *pr*."""
+    if hold_state in _HOLD_STATES:
+        suffix = f" ({hold_raw})" if hold_raw and hold_raw != hold_state else ""
+        return f"held by {hold_state}{suffix}"
+    try:
+        protection = repo.protection(pr.base_branch)
+    except ForgeError:
+        return ""
+    if protection is None:
+        return ""
+    if protection.required_approvals <= 0 and not protection.block_on_rejected:
+        return ""
+    try:
+        reviews = repo.pr.reviews(pr.number)
+    except ForgeError:
+        return ""
+    latest: dict[str, ReviewState] = {}
+    for review in reviews:
+        if review.state in ("approved", "changes_requested"):
+            latest[review.author] = review.state
+    if protection.block_on_rejected:
+        rejectors = sorted(
+            author for author, state in latest.items() if state == "changes_requested"
+        )
+        if rejectors:
+            return f"changes requested by {', '.join(rejectors)}"
+    if protection.required_approvals > 0:
+        approvers = [author for author, state in latest.items() if state == "approved"]
+        missing = protection.required_approvals - len(approvers)
+        if missing > 0:
+            word = "approval" if missing == 1 else "approvals"
+            return (
+                f"awaiting {missing} {word}"
+                f" ({len(approvers)}/{protection.required_approvals})"
+            )
+    return ""
+
+
+def _evict_conflict(
+    repo: Repository, pr: PullRequest, *, label: str, reason: str
+) -> QueueEntry:
+    """Comment on *pr*, remove *label*, and return the ``evicted-conflict`` entry."""
+    repo.pr.comment(
+        pr.number,
+        f"Removed `{label}` from PR #{pr.number}: merge conflict with"
+        f" `{pr.base_branch}` ({reason}). Resolve conflicts and re-queue.",
+    )
+    repo.pr.remove_label(pr.number, label)
+    return QueueEntry(
+        pr_number=pr.number,
+        action="evicted-conflict",
+        detail=reason,
+        head_sha=pr.head_sha,
+    )
+
+
+def _evict_red(
+    repo: Repository, pr: PullRequest, *, label: str, failing: str
+) -> QueueEntry:
+    """Comment naming *failing* on *pr*, remove *label*, and return ``evicted-red``."""
+    repo.pr.comment(
+        pr.number,
+        f"Removed `{label}` from PR #{pr.number}: required check failed"
+        f" ({failing}). Fix the failure and re-queue.",
+    )
+    repo.pr.remove_label(pr.number, label)
+    return QueueEntry(
+        pr_number=pr.number,
+        action="evicted-red",
+        detail=failing,
+        head_sha=pr.head_sha,
+    )
+
+
+def _is_conflict_error(exc: ForgeError) -> bool:
+    """Whether *exc* reports a merge or rebase conflict."""
+    return exc.status == 409 or "conflict" in str(exc).lower()
+
+
+def _update_or_evict(repo: Repository, pr: PullRequest, *, label: str) -> QueueEntry:
+    """Update *pr*'s branch onto base, or evict it when the update conflicts."""
+    try:
+        repo.pr.update_branch(pr.number)
+    except ForgeError as exc:
+        if _is_conflict_error(exc):
+            return _evict_conflict(repo, pr, label=label, reason=str(exc))
+        raise
+    return QueueEntry(
+        pr_number=pr.number,
+        action="updated",
+        detail=f"updated branch onto {pr.base_branch}; waiting for CI",
+        head_sha=pr.head_sha,
+    )
+
+
+def queue_tick(
+    repo: Repository,
+    *,
+    label: str = DEFAULT_LABEL,
+    required_context: str = DEFAULT_REQUIRED_CONTEXT,
+    base_branch: str = "main",
+    forge_kind: str = "",
+) -> QueueTickResult:
+    """Advance the serial merge queue by one deterministic tick.
+
+    Lists open pull requests carrying *label* targeting *base_branch* in FIFO
+    order (lowest PR number first) and evaluates from the head:
+
+    - **Conflict** -> comments explaining the conflict, removes *label*,
+      records ``evicted-conflict``, and continues to the next queued PR.
+    - **Behind base** -> calls ``repo.pr.update_branch``, records ``updated``,
+      and stops so CI can run on the new head. If the update itself reports a
+      conflict, evicts the PR as ``evicted-conflict`` and continues.
+    - **CI pending / running** -> records ``waiting`` and stops.
+    - **CI failed / red** -> comments naming the failing context or job,
+      removes *label*, records ``evicted-red``, and continues to the next PR.
+    - **Review or governance hold** -> records ``held`` and stops without
+      removing the label.
+    - **Up-to-date and green** -> calls ``repo.pr.merge_now``, records
+      ``merged``, and continues to evaluate (and typically update) the next
+      queued PR in the same tick.
+
+    Args:
+        repo: Forge repository handle.
+        label: Label marking queue membership.
+        required_context: Required CI check context name.
+        base_branch: Target base branch to filter queued PRs by.
+        forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
+
+    Returns:
+        A [livery.extensions.queue.QueueTickResult][] describing every action
+        taken and the remaining queued pull request numbers.
+    """
+    queued = _queued_prs(repo, label=label, base_branch=base_branch)
+    if not queued:
+        return QueueTickResult(actions=(), remaining=())
+
+    actions: list[QueueEntry] = []
+    for index, pr in enumerate(queued):
+        hold_raw = repo.pr.merge_hold(pr.number)
+        hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
+
+        if hold_state == "conflict":
+            reason = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
+            actions.append(_evict_conflict(repo, pr, label=label, reason=reason))
+            continue
+
+        if hold_state == "behind":
+            entry = _update_or_evict(repo, pr, label=label)
+            actions.append(entry)
+            if entry.action == "evicted-conflict":
+                continue
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        if hold_state in _COMPUTING_STATES:
+            actions.append(
+                QueueEntry(
+                    pr_number=pr.number,
+                    action="waiting",
+                    detail=f"forge computing mergeability ({hold_raw})",
+                    head_sha=pr.head_sha,
+                )
+            )
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        ci_state, ci_detail = _check_verdict(
+            repo, pr.head_sha, required_context=required_context
+        )
+        if ci_state == "red":
+            actions.append(_evict_red(repo, pr, label=label, failing=ci_detail))
+            continue
+
+        if ci_state == "pending" or hold_state == "ci-running":
+            actions.append(
+                QueueEntry(
+                    pr_number=pr.number,
+                    action="waiting",
+                    detail=ci_detail or f"waiting for {required_context}",
+                    head_sha=pr.head_sha,
+                )
+            )
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        hold_reason = _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
+        if hold_reason:
+            actions.append(
+                QueueEntry(
+                    pr_number=pr.number,
+                    action="held",
+                    detail=hold_reason,
+                    head_sha=pr.head_sha,
+                )
+            )
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        try:
+            repo.pr.merge_now(pr.number, title=pr.title, message=pr.body)
+        except ForgeError as exc:
+            outcome = _handle_merge_refusal(
+                repo,
+                pr,
+                exc,
+                label=label,
+                required_context=required_context,
+                forge_kind=forge_kind,
+            )
+            actions.append(outcome)
+            if outcome.action in ("merged", "evicted-conflict", "evicted-red"):
+                continue
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        actions.append(
+            QueueEntry(
+                pr_number=pr.number,
+                action="merged",
+                detail=f"merged into {pr.base_branch}",
+                head_sha=pr.head_sha,
+            )
+        )
+
+    return QueueTickResult(actions=tuple(actions), remaining=())
+
+
+def _handle_merge_refusal(
+    repo: Repository,
+    pr: PullRequest,
+    exc: ForgeError,
+    *,
+    label: str,
+    required_context: str,
+    forge_kind: str,
+) -> QueueEntry:
+    """Classify a ``merge_now`` refusal into its deterministic queue transition."""
+    if _is_conflict_error(exc):
+        return _evict_conflict(repo, pr, label=label, reason=str(exc))
+    combined = repo.checks.status(pr.head_sha)
+    current = repo.pr.get(pr.number) or pr
+    hold = repo.pr.merge_hold(pr.number)
+    classified = classify_merge_refusal(
+        forge_kind,
+        str(exc),
+        combined=combined,
+        item_state=current.state,
+        merged=current.merged,
+        hold=hold,
+    )
+    if classified.state == "merged":
+        return QueueEntry(
+            pr_number=pr.number,
+            action="merged",
+            detail=f"merged into {pr.base_branch}",
+            head_sha=pr.head_sha,
+        )
+    if classified.state == "conflict":
+        return _evict_conflict(repo, pr, label=label, reason=classified.message)
+    if classified.state == "behind":
+        return _update_or_evict(repo, pr, label=label)
+    if classified.state == "checks-red":
+        _, failing = _check_verdict(
+            repo, pr.head_sha, required_context=required_context
+        )
+        return _evict_red(repo, pr, label=label, failing=failing or classified.message)
+    if classified.category == "in-progress":
+        return QueueEntry(
+            pr_number=pr.number,
+            action="waiting",
+            detail=classified.message,
+            head_sha=pr.head_sha,
+        )
+    if classified.state in _HOLD_STATES:
+        return QueueEntry(
+            pr_number=pr.number,
+            action="held",
+            detail=classified.message,
+            head_sha=pr.head_sha,
+        )
+    raise exc
+
+
+def queue_status(
+    repo: Repository,
+    *,
+    label: str = DEFAULT_LABEL,
+    required_context: str = DEFAULT_REQUIRED_CONTEXT,
+    base_branch: str = "main",
+    forge_kind: str = "",
+) -> tuple[QueueStatusEntry, ...]:
+    """Read-only view of queued pull requests in FIFO order and their states.
+
+    Args:
+        repo: Forge repository handle.
+        label: Label marking queue membership.
+        required_context: Required CI check context name.
+        base_branch: Target base branch to filter queued PRs by.
+        forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
+
+    Returns:
+        Tuple of [livery.extensions.queue.QueueStatusEntry][] records, oldest first.
+    """
+    queued = _queued_prs(repo, label=label, base_branch=base_branch)
+    entries: list[QueueStatusEntry] = []
+    for position, pr in enumerate(queued, start=1):
+        hold_raw = repo.pr.merge_hold(pr.number)
+        hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
+        state: QueueState
+        detail: str
+        if hold_state == "conflict":
+            state = "conflict"
+            detail = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
+        elif hold_state == "behind":
+            state = "behind"
+            detail = f"behind {pr.base_branch}"
+        elif hold_state in _COMPUTING_STATES:
+            state = "waiting"
+            detail = f"forge computing mergeability ({hold_raw})"
+        else:
+            ci_state, ci_detail = _check_verdict(
+                repo, pr.head_sha, required_context=required_context
+            )
+            if ci_state == "red":
+                state = "red"
+                detail = ci_detail
+            elif ci_state == "pending" or hold_state == "ci-running":
+                state = "waiting"
+                detail = ci_detail or f"waiting for {required_context}"
+            else:
+                hold_reason = _review_hold(
+                    repo, pr, hold_state=hold_state, hold_raw=hold_raw
+                )
+                if hold_reason:
+                    state = "held"
+                    detail = hold_reason
+                else:
+                    state = "ready"
+                    detail = f"green and up to date with {pr.base_branch}"
+        entries.append(
+            QueueStatusEntry(
+                position=position,
+                pr_number=pr.number,
+                title=pr.title,
+                head_sha=pr.head_sha,
+                state=state,
+                detail=detail,
+            )
+        )
+    return tuple(entries)

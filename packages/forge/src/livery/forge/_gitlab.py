@@ -1396,6 +1396,48 @@ class _GitlabPullRequests:
             data={"add_labels": ",".join(names)},
         )
 
+    def remove_label(self, number: int, name: str) -> None:
+        """Remove *name* from merge request *number* (``remove_labels`` on update).
+
+        Idempotent: GitLab ignores a label not currently on the merge request.
+        """
+        self._client.request(
+            f"{self._base}/merge_requests/{number}",
+            method="PUT",
+            data={"remove_labels": name},
+        )
+
+    def update_branch(self, number: int) -> None:
+        """Rebase merge request *number* onto its target branch server-side.
+
+        A rebase conflict arrives as 409, as a 422 whose body names a
+        conflict or rebase refusal, or as a ``merge_error`` field in the
+        response; all normalise to status 409 carrying the server's words.
+        """
+        endpoint = f"{self._base}/merge_requests/{number}/rebase"
+        try:
+            answer = self._client.request(endpoint, method="PUT")
+        except ForgeError as exc:
+            lowered = exc.detail.lower()
+            if exc.status == 422 and ("conflict" in lowered or "rebase" in lowered):
+                raise ForgeError(
+                    str(exc),
+                    status=409,
+                    method=exc.method,
+                    endpoint=exc.endpoint,
+                    detail=exc.detail,
+                ) from exc
+            raise
+        if isinstance(answer, dict) and answer.get("merge_error"):
+            detail = str(answer["merge_error"])
+            raise ForgeError(
+                f"PUT {endpoint}: {detail}",
+                status=409,
+                method="PUT",
+                endpoint=endpoint,
+                detail=detail,
+            )
+
 
 def _matches(pr: PullRequest, wanted: StateFilter) -> bool:
     """Whether *pr* passes the protocol's state filter."""

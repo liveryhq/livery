@@ -51,7 +51,10 @@ cancel endpoints. Capabilities: `auto_merge`, `force_cancel`,
 - Labels resolve names to ids at the boundary; issue creation and
   `pr.add_labels` (the issue labels endpoint, by id) with a label the
   repository does not carry are refused with the instruction to
-  configure it first.
+  configure it first. `pr.remove_label` resolves the label id and
+  deletes it on the issue (missing label or 404 is an idempotent
+  no-op). `pr.update_branch` calls `POST /repos/:owner/:repo/pulls/:index/update`
+  and normalises a conflict refusal to status 409.
 - Releases and tags with `/` in the name travel URL-encoded whole.
 - `members` and `teams` speak the org endpoints; on a personal
   namespace they 404, and the fallback answers the login itself and
