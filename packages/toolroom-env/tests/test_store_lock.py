@@ -1674,3 +1674,51 @@ def test_layered_catalogue_resolves_disjoint_tools_records_sources_and_refuses_c
     )
     assert overridden.source_of("ruff") == "custom-base"
     assert overridden.source_of("solo") == "custom-overlay"
+
+    # Catalogue.from_table with explicit index override, missing records dir, and defaults.
+    from livery.toolroom.env import DEFAULT_INDEX, index_label, records_source
+
+    assert index_label({}) == DEFAULT_INDEX
+    assert records_source({}, tmp_path) is None
+    explicit_idx = Catalogue.from_table(tmp_path, {}, home=home, index=str(base_dir))
+    assert explicit_idx.source_of("ruff") == str(base_dir)
+    with pytest.raises(CatalogueError, match="is not a directory"):
+        Catalogue.from_table(
+            tmp_path, {"index": str(base_dir), "records": "no-such-dir"}, home=home
+        )
+
+
+def test_lock_and_home_edge_cases_for_full_coverage(tmp_path: Path) -> None:
+    from livery.strongroom import digest_of
+    from livery.toolroom.env import Home
+
+    # Empty hosts and empty tools round-trip cleanly.
+    empty = Lock((), {})
+    lock_file = tmp_path / "empty.lock"
+    empty.save(lock_file)
+    assert Lock.load(lock_file) == empty
+
+    # Missing lock file raises LockError.
+    with pytest.raises(LockError, match="not a lock"):
+        Lock.load(tmp_path / "missing.lock")
+
+    # Unknown keys at root, tool, and graph levels refuse clearly.
+    with pytest.raises(LockError, match="unknown key"):
+        Lock.loads("schema = 1\nhosts = []\nextra = 1\n[tools]\n")
+    with pytest.raises(LockError, match="unknown key"):
+        Lock.loads('schema = 1\nhosts = []\n[tools.ruff]\nversion = "1"\nextra = 1\n')
+    with pytest.raises(LockError, match="the entry for ruff is not one"):
+        Lock.loads('schema = 1\nhosts = []\n[tools.ruff]\nversion = "1"\nhosts = 5\n')
+    with pytest.raises(LockError, match="unknown graph key"):
+        Graph.from_table({"format": "pylock", "bogus": 1}, where="w")
+    with pytest.raises(LockError, match="the graph is not one"):
+        Graph.from_table({"format": "pylock", "digest": 1, "content": ""}, where="w")
+
+    # Home.materialize_graph idempotency, unknown format fallback, and mismatch refusal.
+    home = Home(tmp_path / "home")
+    custom = Graph("custom", digest_of(b"abc"), "abc")
+    first = home.materialize_graph(custom)
+    assert first.name == f"custom-{custom.digest.encoded}"
+    assert home.materialize_graph(custom) == first
+    with pytest.raises(ValueError, match="graph digest mismatch"):
+        home.materialize_graph(Graph("pylock", digest_of(b"a"), "b"))

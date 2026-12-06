@@ -74,14 +74,12 @@ def _validate_value(value: object, spec: dict[str, Any], *, where: str) -> None:
         ):
             raise TableError(f"{where} must be a list of strings")
         return
-    if "table" in types:
-        if not isinstance(value, dict):
-            raise TableError(f"{where} is {type(value).__name__}; it must be a table")
-        wildcard = spec.get("*")
-        if isinstance(wildcard, dict):
-            for child_key, child_value in value.items():
-                _validate_value(child_value, wildcard, where=f"{where}.{child_key}")
-        return
+    if not isinstance(value, dict):
+        raise TableError(f"{where} is {type(value).__name__}; it must be a table")
+    wildcard = spec.get("*")
+    if isinstance(wildcard, dict):  # pragma: no branch - contract tables declare "*"
+        for child_key, child_value in value.items():
+            _validate_value(child_value, wildcard, where=f"{where}.{child_key}")
 
 
 def validate_table(

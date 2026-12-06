@@ -169,3 +169,57 @@ def test_resolve_graph_unsupported_kind_and_with_graphs_keeps_or_relocks(
     assert calls == ["cspell"]
     assert third.tools["cspell"].graph != first.tools["cspell"].graph
     assert third.tools["eslint"].graph == first.tools["eslint"].graph
+
+
+def test_graph_helpers_and_edge_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    surface = Surface(platforms=("Linux",), extractor=1, help="", verbs={})
+    cat = _records(
+        tmp_path,
+        Record(
+            "ruff",
+            kind="pypi",
+            deltas=(RecordDelta(1, "1.0.0", "2026-01-01", {}, surface=surface),),
+        ),
+        Record(
+            "cspell",
+            kind="npm",
+            deltas=(RecordDelta(1, "2.0.0", "2026-01-01", {}, surface=surface),),
+        ),
+    )
+    assert runtime_of(cat.listed("ruff")) == ""
+
+    # _run_resolver and _probe_version real subprocess + missing binary.
+    assert _graph._run_resolver([sys.executable, "-c", "pass"], tmp_path) == 0
+    assert _graph._run_resolver(["/nonexistent-binary-toolroom-xyz"], tmp_path) == -1
+    assert _graph._probe_version([sys.executable, "--version"]) != ""
+    assert _graph._probe_version(["/nonexistent-binary-toolroom-xyz"]) == ""
+
+    # resolve_graph dispatches both pypi and npm.
+    monkeypatch.setattr(_graph, "run_resolver", lambda argv, cwd: 1)
+    assert resolve_graph("ruff", "1.0.0", kind="pypi")[0] is None
+    assert resolve_graph("cspell", "2.0.0", kind="npm")[0] is None
+
+    # with_graphs handles unknown catalogue tool, corrupted kept graph, and failure.
+    bad_kept = Lock(
+        ("linux-x64",),
+        {
+            "ruff": Locked(
+                "1.0.0",
+                graph=Graph("pylock", digest_of(b"other"), "mismatched"),
+            ),
+            "ghost": Locked("1.0.0"),
+        },
+    )
+    out, notes = with_graphs(
+        bad_kept,
+        cat,
+        kept=bad_kept,
+        resolver=lambda *a, **k: (None, "offline"),
+    )
+    assert out.tools["ruff"].graph is None
+    assert out.tools["ghost"] == bad_kept.tools["ghost"]
+    assert any("offline" in n for n in notes)
