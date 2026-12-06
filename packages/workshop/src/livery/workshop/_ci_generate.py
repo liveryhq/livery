@@ -1067,6 +1067,12 @@ def _pages_job(answers: dict[str, Any], point: Point, job: Job, other: Point) ->
     """
     first = str(next(iter(answers.get("runners", ["ubuntu-latest"]))))
     condition = _condition(point, other)
+    # The joined gate job runs under ``always()`` so it executes even when
+    # ``check`` is skipped on a proved tree; without ``always()`` here,
+    # GitHub Actions propagates that transitive skip and skips ``pages``
+    # even though ``gate`` succeeded and uploaded the pages artifact.
+    gate_ok = f"always() && needs.{job.name}.result == 'success'"
+    pages_if = f"{gate_ok} && {condition}" if condition else gate_ok
     return (
         _comment(
             f"The forge's pages deploy of the site the {job.name} job uploaded:"
@@ -1074,7 +1080,7 @@ def _pages_job(answers: dict[str, Any], point: Point, job: Job, other: Point) ->
             "  ",
         )
         + "  pages:\n"
-        + (f"    if: {condition}\n" if condition else "")
+        + f"    if: {pages_if}\n"
         + f"    needs: [{job.name}]\n"
         + _PAGES_GRANT
         + f"    runs-on: {first}\n    steps:\n"

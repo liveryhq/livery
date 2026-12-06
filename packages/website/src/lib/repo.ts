@@ -10,13 +10,6 @@ export interface PackageFacts {
   readonly description: string;
 }
 
-export interface ShellCast {
-  readonly id: string;
-  readonly label: string;
-  readonly src: string;
-  readonly alt: string;
-}
-
 const REPO_ROOT = path.resolve(process.cwd(), "..", "..");
 export const DOCS_ORIGIN = "https://docs.livery.sh";
 
@@ -98,38 +91,10 @@ export function readWorkspaceFacts(): {
   };
 }
 
-const CAST_ALT =
-  "Animated terminal session: fm Tab lists every task with its summary, deploy --branch Tab completes to real git branches, and --region Tab offers values from Literal";
-
-export const SHELL_CASTS: readonly ShellCast[] = [
-  {
-    id: "fish",
-    label: "fish",
-    src: `${DOCS_ORIGIN}/packages/footman/shots/hero-fish-cast.svg`,
-    alt: CAST_ALT,
-  },
-  {
-    id: "zsh",
-    label: "zsh",
-    src: `${DOCS_ORIGIN}/packages/footman/shots/hero-zsh-cast.svg`,
-    alt: CAST_ALT,
-  },
-  {
-    id: "bash",
-    label: "bash",
-    src: `${DOCS_ORIGIN}/packages/footman/shots/hero-bash-cast.svg`,
-    alt: CAST_ALT,
-  },
-  {
-    id: "pwsh",
-    label: "PowerShell",
-    src: `${DOCS_ORIGIN}/packages/footman/shots/hero-pwsh-cast.svg`,
-    alt: CAST_ALT,
-  },
-  {
-    id: "nushell",
-    label: "nushell",
-    src: `${DOCS_ORIGIN}/packages/footman/shots/hero-nushell-cast.svg`,
-    alt: CAST_ALT,
-  },
+export const SUPPORTED_SHELLS: readonly string[] = [
+  "fish",
+  "zsh",
+  "bash",
+  "PowerShell",
+  "nushell",
 ];

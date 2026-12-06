@@ -1,6 +1,6 @@
 ---
 import { Code } from "astro:components";
-import { DOCS_ORIGIN, SHELL_CASTS } from "../lib/repo";
+import { DOCS_ORIGIN, SUPPORTED_SHELLS } from "../lib/repo";
 
 interface Props {
   heroTasksCode: string;
@@ -106,35 +106,53 @@ const TOOLROOM_LOCK = `{
 
         <div class="term-pane">
           <div class="term-head">
-            <div class="shell-tabs" role="tablist" aria-label="Shell completion recordings">
-              <span class="mono">Shell:</span>
-              {SHELL_CASTS.map((cast, i) => (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={i === 0 ? "true" : "false"}
-                  data-cast-src={cast.src}
-                  data-cast-alt={cast.alt}
-                  class="shell-btn"
-                >
-                  {cast.label}
-                </button>
-              ))}
+            <div class="shell-tabs" role="tablist" aria-label="Tab completion examples">
+              <span class="mono">Try &lt;Tab&gt;:</span>
+              <button type="button" role="tab" aria-selected="true" data-tab-demo="tasks" class="shell-btn">
+                fm &lt;Tab&gt;
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab-demo="branch" class="shell-btn">
+                --branch=&lt;Tab&gt;
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab-demo="region" class="shell-btn">
+                --region=&lt;Tab&gt;
+              </button>
             </div>
             <span class="mono" style="color: #4ade80;">20 ms &middot; 0 ms import</span>
           </div>
 
-          <div class="cast-frame">
-            <img
-              id="hero-cast-img"
-              src={SHELL_CASTS[0].src}
-              alt={SHELL_CASTS[0].alt}
-              loading="eager"
-              decoding="async"
-            />
+          <div id="tab-demo-box" class="tab-demo-box mono">
+            <div class="tab-prompt">
+              <span style="color: #4ade80;">$</span>
+              <span>fm </span><span class="tab-key">&lt;Tab&gt;</span>
+            </div>
+            <div class="tab-menu">
+              <div class="tab-row is-active">
+                <span class="tab-item">deploy</span>
+                <span class="tab-desc">Ship a branch to a region.</span>
+              </div>
+              <div class="tab-row">
+                <span class="tab-item">build</span>
+                <span class="tab-desc">Compile and bundle.</span>
+              </div>
+              <div class="tab-row">
+                <span class="tab-item">test</span>
+                <span class="tab-desc">Run the test suite.</span>
+              </div>
+            </div>
+            <div class="tab-source">
+              Source: cached task manifest &middot; zero project imports on keystroke
+            </div>
+          </div>
+
+          <div class="shell-strip mono">
+            <span>Works natively in:</span>
+            {SUPPORTED_SHELLS.map((shell) => (
+              <span class="shell-chip">{shell}</span>
+            ))}
           </div>
           <p class="cast-caption">
-            Recorded from real shells on every docs build, never a mock-up. Completion answers from a cached manifest without importing your project.
+            Every task, flag, and completion candidate comes directly from your typed Python signatures. Completion answers from a cached manifest without importing your project.
           </p>
         </div>
       </div>
