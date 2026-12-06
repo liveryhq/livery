@@ -6,6 +6,7 @@
 
 namespace {{ project_slug }} {
 
+{% set package_type = package_type | default("library") -%}
 {% if package_type == "header-library" -%}
 // The library's version, which the header defines.
 inline const char* version() { return "0.0.0"; }

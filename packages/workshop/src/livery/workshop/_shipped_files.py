@@ -394,10 +394,10 @@ def package_option_answers(
     except Exception:
         available = {}
     for name, preset in available.items():
-        if not (
-            (preset.extension != SELF and preset.extension in held)
-            or set(preset.extensions).issubset(held)
-        ):
+        exact = (preset.extension != SELF and preset.extension in held) or set(
+            preset.extensions
+        ).issubset(held)
+        if not (exact or bool(set(preset.extensions) & held)):
             continue
         try:
             options, fixed = chain_options(template_chain(name, available))
@@ -413,8 +413,9 @@ def package_option_answers(
                     traced = None
                 if traced is not None:
                     answers[option.variable] = traced
-        for opt_name, val in fixed.items():
-            answers.setdefault(opt_name.replace("-", "_"), val)
+        if exact:
+            for opt_name, val in fixed.items():
+                answers.setdefault(opt_name.replace("-", "_"), val)
     stored = read_answers(directory)
     if stored:
         answers.update(stored)
@@ -663,7 +664,7 @@ def relocate(root: Path) -> list[str]:
             continue
         text = rendered.split("\n")
         text[regions[0].last - 1 : regions[0].last - 1] = added
-        target.write_text("\n".join(text), encoding="utf-8")
+        target.write_text("\n".join(text), encoding="utf-8", newline="\n")
     return lines
 
 
@@ -707,7 +708,7 @@ def settle_package(member: Path, extensions: tuple[str, ...]) -> list[str]:
     conformance kit and a birth's probe settle a package directory this
     way. *extensions* is the set the package holds, its list completed.
     """
-    return apply(member, _package_outputs(member, extensions))
+    return apply(member, _package_outputs(member, extensions), write_local=False)
 
 
 def judge_package(member: Path, extensions: tuple[str, ...]) -> list[str]:

@@ -961,6 +961,7 @@ def apply(
     outputs: Sequence[Output],
     *,
     packages: Sequence[str] = (),
+    write_local: bool = True,
 ) -> list[str]:
     """Write *outputs*, withdraw what is gone, and say what changed.
 
@@ -981,11 +982,19 @@ def apply(
         outputs: What `plan` rendered.
         packages: The package paths whose receipts the engine keeps,
             relative to the root.
+        write_local: Whether to write checkout-local outputs and
+            `.workshop/rendered/receipts.json`. Pass `False` when
+            applying into a package directory rather than a workspace
+            root.
 
     Returns:
         One line per file written, removed or kept, in path order.
     """
-    lines = _apply_local(root, [output for output in outputs if output.local])
+    lines = (
+        _apply_local(root, [output for output in outputs if output.local])
+        if write_local
+        else []
+    )
     outputs = [output for output in outputs if not output.local]
     homes = ["", *sorted(packages, key=len, reverse=True)]
 

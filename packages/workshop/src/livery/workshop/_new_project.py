@@ -384,7 +384,7 @@ def new_project(
         'runners = ["ubuntu-latest"]',
         'required-context = "gate"',
     ]
-    contract.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    contract.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print("  workshop.toml: seeded")
 
     _prepare(root)
@@ -602,7 +602,7 @@ def _add_extension(root: Path, extension: str) -> None:
         listed = canonical_extensions([*named, import_path])
         written = ", ".join(f'"{entry}"' for entry in listed)
         text = text[: match.start()] + f"extensions = [{written}]" + text[match.end() :]
-        contract.write_text(text, encoding="utf-8")
+        contract.write_text(text, encoding="utf-8", newline="\n")
         print(f"  extensions: {import_path} self-hosted")
     # The stack changed: re-deliver content and re-render through the
     # composed source, so the home's files carry its own overlay.

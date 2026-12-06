@@ -841,7 +841,7 @@ def create(
             when_map=dict(template.when),
         )
     outputs = engine_plan(destination, fragments, full_order, data, overrides=overrides)
-    lines = engine_apply(destination, outputs)
+    lines = engine_apply(destination, outputs, write_local=False)
     return [
         line.strip().split(" ", 1)[1]
         for line in lines
@@ -906,7 +906,7 @@ def _write_package_contract(
     text = "\n".join(lines) + "\n"
     if extras:
         text += "\n" + "\n\n".join(extras) + "\n"
-    target.write_text(text, encoding="utf-8")
+    target.write_text(text, encoding="utf-8", newline="\n")
     return True
 
 
@@ -1091,7 +1091,7 @@ def create_package(
             fragments.append(frag)
 
     outputs = engine_plan(destination, fragments, full_order, full, overrides=overrides)
-    lines = engine_apply(destination, outputs)
+    lines = engine_apply(destination, outputs, write_local=False)
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("wrote "):

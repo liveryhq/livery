@@ -1,0 +1,15 @@
+{
+  "$once": [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "LICENSE",
+    "README.md",
+    "conanfile.py",
+    "docs/index.md",
+    "docs/nav.toml",
+    "src/archive.cpp",
+    "src/archive.hpp",
+    "tests/test_archive.cpp"
+  ],
+  ".gitignore": "df3b411e9d57e6c8621e1f43dc361aaeb46bac9a1b4f528aafbf365a97e9b3ac"
+}

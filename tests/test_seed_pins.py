@@ -293,7 +293,7 @@ MOUNTED = (
     "ruff",
 )
 
-#: Every file a sync writes into the three seeds' workspace and git
+#: Every kept file a sync writes into the three seeds' workspace and git
 #: tracks, with the fragments that compose it, or ``generated`` for a
 #: file generated from the contract.
 COMPOSED = (
@@ -313,9 +313,11 @@ COMPOSED = (
     "mypy.ini: mypy:mypy.ini",
     "packages/lib/.clang-format: clang-format:step format.clang-format packages/lib",
     "packages/lib/.clang-tidy: clang-tidy:step lint.clang-tidy packages/lib",
+    "packages/lib/.gitignore: cmake:.gitignore",
     "packages/native/.clang-format:"
     " clang-format:step format.clang-format packages/native",
     "packages/native/.clang-tidy: clang-tidy:step lint.clang-tidy packages/native",
+    "packages/native/.gitignore: nanobind:.gitignore",
     "pyproject.toml: livery.workshop:pyproject.toml",
     "pyrightconfig.json: basedpyright:pyrightconfig.json",
     "pytest.toml: pytest:pytest.toml",
@@ -356,7 +358,7 @@ def test_a_workspace_of_the_three_seeds_composes_these_files(tmp_path: Path) -> 
         [
             f"{output.path}: {', '.join(output.owners)}"
             for output in outputs(root)
-            if not output.local
+            if not output.local and not output.once
         ]
         + [f"{path}: generated" for path in generate(root)]
     )
@@ -1087,6 +1089,7 @@ def test_the_compositions_present_guidance_for_the_three_seeds(
 #: extension whose rule says so.
 NANOBIND_CATEGORIES = {
     ".gitignore": ("configuration", "livery.workshop"),
+    ".workshop-rendered": ("configuration", "livery.workshop"),
     "CMakeLists.txt": ("configuration", "livery.workshop"),
     "CMakePresets.json": ("configuration", "livery.workshop"),
     "LICENSE": ("configuration", "livery.workshop"),

@@ -1,0 +1,16 @@
+{
+  "$once": [
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/acme/brand/__init__.py",
+    "src/acme/brand/_app.py",
+    "src/acme/brand/_tasks.py",
+    "src/acme/brand/content/fragments/rules.brand.md",
+    "src/acme/brand/extension.toml",
+    "src/acme/brand/py.typed",
+    "tests/test_brand_package.py"
+  ]
+}
