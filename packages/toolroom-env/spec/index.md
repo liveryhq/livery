@@ -1,53 +1,128 @@
-# Tool index and local-record layering
+# Tool index, signing, and local-record layering
 
 Clients resolve tools through a `Catalogue`, opened from an index
-(local directory or HTTP(S) base URL), a directory of `.jsonl` records,
-or a layered combination of an index and local records.
+(local directory or HTTP(S) base URL, defaulting to
+`https://tools.livery.sh`), a directory of `.jsonl` records, or a
+layered combination of an index and local records.
 
-## Index layout
+## Index layout (`schema = 1`)
 
-An index is a strongroom store with a root `pointer.json` document:
+An index is a strongroom store with a root `pointer.json` document, an
+optional `keys.json` delegation document, and a `THIRD-PARTY-LICENSES`
+file:
 
 ```json
 {
+  "algorithm": "sha256",
   "schema": 1,
   "tools": {
     "<name>": {
-      "tree": "sha256:<digest>",
-      "record": "<fingerprint>"
+      "core": "sha256:<core-blob-digest>",
+      "record": "sha256:<record-digest>",
+      "surface": "sha256:<surface-tree-digest>"
     }
-  }
+  },
+  "signatures": [
+    {
+      "alg": "ed25519",
+      "keyid": "sha256:<key-id>",
+      "sig": "<base64-ed25519-signature>"
+    }
+  ]
 }
 ```
 
-Each tool's `tree` is a strongroom tree containing:
+Core tool data and CLI surface/stub data are strictly separated:
 
-- `tool` (blob): canonical JSON of the tool axis.
-- `versions` (blob): canonical JSON array of version strings in record
-  order.
-- `<version>` (tree, one per version):
-  - `hosts` (tree, optional): one blob per host key holding canonical
-    JSON of the resolved `Deployment`.
-  - `observation` (blob, optional): metadata of the CLI surface reading
-    (`date`, `help`, `platforms`, `extractor`, `absent`).
-  - `surface` (blob, optional): resolved verb/option tree for the
-    version.
+1. **Core blob (`tools[name]["core"]`, required):** one strongroom blob
+   per tool containing canonical JSON:
+
+   ```json
+   {
+     "tool": { "...": "Record.to_json() tool axis" },
+     "versions": [
+       {
+         "version": "1.0.0",
+         "date": "2026-01-01",
+         "published-at": "2026-01-01T12:00:00Z",
+         "yanked": "",
+         "provenance": {},
+         "hosts": {
+           "linux-x64": { "...": "Deployment.to_json()" }
+         }
+       }
+     ]
+   }
+   ```
+
+   Optional per-version fields (`published-at`, `yanked`, `provenance`,
+   `hosts`) are omitted when empty. One HTTP GET per tool supplies
+   `Listed` and every host `Deployment`.
+
+2. **Surface tree (`tools[name]["surface"]`, optional):** one strongroom
+   tree mapping `<version>` to a subtree containing:
+   - `observation` (blob): reading metadata (`date`, `help`,
+     `platforms`, `extractor`, `absent`).
+   - `surface` (blob): resolved verb/option tree for that version.
+
+   Omitted for download-only records with no surface observations. Never
+   fetched by `toolroom lock` or `toolroom create`; fetched only on
+   `Catalogue.observation(name, version)` (one version's subtree at a
+   time).
+
+## Immutability
+
+Published versions are immutable. Building an index against a previous
+published index refuses any change to an existing `(tool, version,
+host)` artifact SHA-256 digest, naming the tool, version, host, and both
+digests. Compromised releases are marked `yanked` with a reason rather
+than mutated.
+
+## Pointer signing and two-level key hierarchy
+
+Public keys use the algorithm-prefixed string format
+`ed25519:<base64-32-bytes>`. A key's `keyid` is
+`sha256:<hex(sha256(ascii(public_key_string)))>`.
+
+Signatures live in an algorithm-tagged multi-signature envelope
+`signatures: [{alg, keyid, sig}]` computed over the canonical JSON
+(`canonical()`) of the document with the `signatures` key removed.
+Unknown `alg` entries are ignored so future post-quantum algorithms can
+dual-sign without breaking existing clients.
+
+Two-level key delegation:
+
+1. An offline root key (pinned in the client for
+   `https://tools.livery.sh` or configured via `[toolroom] index-key`)
+   signs `keys.json` delegating one or more rotating online `pointer`
+   keys with RFC 3339 UTC `expires` timestamps.
+2. Each publish signs `pointer.json` with an active delegated key (or
+   directly with the root key).
+3. On HTTP(S) indexes, or whenever `[toolroom] index-key` is configured,
+   clients verify `pointer.json` (fetching `keys.json` when a signature
+   references a delegated `keyid`) and refuse unsigned, tampered,
+   expired, or wrong-key pointers. Local filesystem directories without
+   `index-key` remain unsigned for authoring and testing.
 
 ## HTTP layout and on-demand fetching
 
-Over HTTP(S), objects sit at:
+Over HTTP(S), static files sit at:
 
 ```text
 <base>/pointer.json
+<base>/keys.json
+<base>/THIRD-PARTY-LICENSES
 <base>/objects/<algorithm>/<hex[0:2]>/<hex[2:]>
 ```
 
-Opening a catalogue fetches `pointer.json` alone. Each tool tree, host
-tree, deployment blob, and observation/surface blob is fetched on demand
-into the machine's strongroom store and verified against its digest
-before use. Transient HTTP errors (`429`, `5xx`, timeouts, connection
-resets) retry with linear backoff; a missing object on an HTTP index
-re-reads `pointer.json` once to recover when the published index moved.
+Opening a catalogue fetches and verifies `pointer.json` (and `keys.json`
+when delegated) alone. Each tool's core blob is fetched on demand into
+the machine's strongroom store and verified against its digest before
+use; surface trees are fetched only when stubs are generated. Transient
+HTTP errors (`429`, `5xx`, timeouts, connection resets) retry with
+linear backoff; a missing object on an HTTP index re-reads and
+re-verifies `pointer.json` once to recover when the published index
+moved.
 
 ## Records-directory detection
 
@@ -69,3 +144,8 @@ When `[toolroom] records` is configured alongside `[toolroom] index`:
 4. For every merged tool, `Catalogue.source_of(name)` records which
    catalogue supplied it, and `toolroom.lock` records that `source`
    string on the locked entry.
+
+## Vectors
+
+Golden Ed25519 and two-level pointer signing vectors live in
+[vectors/signing.json](vectors/signing.json).

@@ -128,48 +128,43 @@ def test_a_directory_holding_another_layout_is_refused(tmp_path):
 # --- the layout ------------------------------------------------------------------
 
 
-def test_a_tool_lands_as_one_tree_of_its_versions_hosts_and_verbs(tmp_path):
+def test_a_tool_lands_as_core_blob_and_optional_surface_tree(tmp_path):
     record = _installable()
     root = _records(tmp_path, record)
     built = _index.build(root, tmp_path / "index")
     assert built.rebuilt == ("tool",) and built.reused == () and built.dropped == ()
     store = _index.open_index(tmp_path / "index")
-    tree = _tree(store, Digest.parse(built.tools["tool"]))
-    assert [e.name for e in tree.entries] == ["1.0.0", "1.1.0", "tool", "versions"]
-    assert _read(store, tree, "tool") == record.to_json()
-    assert _read(store, tree, "versions") == ["1.0.0", "1.1.0"]
 
-    # The read version: its observation, its one host, its surface whole.
-    one = _tree(store, _entry(store, tree, "1.0.0").digest)
-    assert [e.name for e in one.entries] == ["hosts", "observation", "surface"]
-    assert _read(store, tree, "1.0.0", "observation") == {
+    # Core blob holds the tool axis, versions, and every host deployment.
+    core = json.loads(store.read(Digest.parse(built.tools["tool"])))
+    assert core["tool"] == record.to_json()
+    assert [v["version"] for v in core["versions"]] == ["1.0.0", "1.1.0"]
+    v1, v2 = core["versions"]
+    assert list(v1["hosts"]) == ["linux-x64"]
+    resolved = resolve(record, "1.0.0", "linux-x64")
+    assert v1["hosts"]["linux-x64"]["url"] == resolved.url
+    assert v1["hosts"]["linux-x64"]["entry_points"] == ["tool"]
+    assert v1["hosts"]["linux-x64"]["paths"] == ["."]
+    assert v2["hosts"]["windows-x64"]["entry_points"] == ["tool.exe"]
+    assert store.ref(_index.INDEX, "tool") == Digest.parse(built.tools["tool"])
+
+    # Surface tree holds only observed versions (1.0.0, never 1.1.0).
+    assert "tool" in built.surfaces
+    surf_tree = _tree(store, Digest.parse(built.surfaces["tool"]))
+    assert [e.name for e in surf_tree.entries] == ["1.0.0"]
+    assert _read(store, surf_tree, "1.0.0", "observation") == {
         "date": "2026-01-01",
         "help": "A demo tool.",
         "platforms": ["Linux"],
         "extractor": _surfaces.EXTRACTOR,
         "absent": {},
     }
-    assert [
-        e.name
-        for e in _tree(store, _entry(store, tree, "1.0.0", "hosts").digest).entries
-    ] == ["linux-x64"]
-    deployment = _read(store, tree, "1.0.0", "hosts", "linux-x64")
-    resolved = resolve(record, "1.0.0", "linux-x64")
-    assert deployment["url"] == resolved.url
-    assert deployment["entry_points"] == ["tool"]
-    assert deployment["paths"] == ["."]
-    surface = _read(store, tree, "1.0.0", "surface")
+    surface = _read(store, surf_tree, "1.0.0", "surface")
     assert list(surface) == [""]  # the tool's own options, under the root verb
     assert sorted(surface[""]["options"]) == ["fork", "quiet"]
     assert surface == (_surfaces.at(record, "1.0.0") or {})["verbs"]
-
-    # The installed-only version: hosts alone, one per host, no reading.
-    two = _tree(store, _entry(store, tree, "1.1.0").digest)
-    assert [e.name for e in two.entries] == ["hosts"]
-    assert _read(store, tree, "1.1.0", "hosts", "windows-x64")["entry_points"] == [
-        "tool.exe"
-    ]
-    assert store.ref(_index.INDEX, "tool") == Digest.parse(built.tools["tool"])
+    assert store.ref(_index.SURFACES, "tool") == Digest.parse(built.surfaces["tool"])
+    assert (tmp_path / "index" / _index.LICENSES_FILE).is_file()
 
 
 def test_the_pointer_names_every_tool_and_the_record_it_was_built_from(tmp_path):
@@ -181,7 +176,8 @@ def test_the_pointer_names_every_tool_and_the_record_it_was_built_from(tmp_path)
     assert pointer["schema"] == _index.SCHEMA and pointer["algorithm"] == "sha256"
     assert list(pointer["tools"]) == ["other", "tool"]
     assert pointer["tools"]["tool"] == {
-        "tree": built.tools["tool"],
+        "core": built.tools["tool"],
+        "surface": built.surfaces["tool"],
         "record": str(_index.record_digest(root / "tool.jsonl")),
     }
     assert _index.read_pointer(tmp_path / "nowhere") is None
@@ -215,7 +211,6 @@ def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     before = _index.build(root, into)
     store = _index.open_index(into)
     was = set(store.objects())
-    old_tree = Digest.parse(before.tools["other"])
 
     # One new version of `other`, its verb widened; `tool` did not move.
     grown = _surfaces.place(
@@ -231,15 +226,20 @@ def test_a_new_delta_writes_only_the_objects_it_reaches(tmp_path):
     after = _index.build(root, into)
     assert after.rebuilt == ("other",) and after.reused == ("tool",)
     assert after.tools["tool"] == before.tools["tool"]
-    new_tree = Digest.parse(after.tools["other"])
+    new_core = Digest.parse(after.tools["other"])
+    old_surf = Digest.parse(before.surfaces["other"])
+    new_surf = Digest.parse(after.surfaces["other"])
     written = set(store.objects()) - was
-    assert written == set(store.reachable(new_tree)) - set(store.reachable(old_tree))
-    # The unchanged version's subtree is shared: the new tree reaches it
-    # as it was, and none of its blobs was written again.
-    shared = _entry(store, _tree(store, old_tree), "2.0.0").digest
-    assert shared in set(store.reachable(new_tree))
-    assert shared == _entry(store, _tree(store, new_tree), "2.0.0").digest
-    assert store.ref(_index.INDEX, "other") == new_tree
+    expected_new = {new_core} | (
+        set(store.reachable(new_surf)) - set(store.reachable(old_surf))
+    )
+    assert written == expected_new
+    # The unchanged version's surface subtree is shared.
+    shared = _entry(store, _tree(store, old_surf), "2.0.0").digest
+    assert shared in set(store.reachable(new_surf))
+    assert shared == _entry(store, _tree(store, new_surf), "2.0.0").digest
+    assert store.ref(_index.INDEX, "other") == new_core
+    assert store.ref(_index.SURFACES, "other") == new_surf
 
     # From genesis lands the same result, every tool rebuilt.
     again = _index.build(root, into, from_genesis=True)
@@ -396,3 +396,118 @@ def test_a_build_after_which_nothing_moved_reads_no_record(tmp_path, monkeypatch
     assert loads  # genesis always reads
     loads.clear()
     assert _index.build(root, into).reused == ("other", "ruff") and loads == []
+
+
+def test_index_build_refuses_mutating_a_published_artifact_digest(tmp_path):
+    """Mutating a published SHA-256 refuses naming tool, version, and both digests."""
+    other_sha = "e" * 64
+    original = _installable()
+    root = _records(tmp_path, original)
+    into = tmp_path / "index"
+    _index.build(root, into)
+
+    mutated = Record(
+        "tool",
+        description="A tool.",
+        kind="download",
+        hosts=("linux-x64", "windows-x64"),
+        layout=Layout(entry_points=("tool",), paths=(".",)),
+        host_layouts={"windows-x64": Layout(entry_points=("tool.exe",))},
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {"linux-x64": Artifact("https://x/1/linux.zip", other_sha)},
+            ),
+            RecordDelta(
+                2,
+                "1.1.0",
+                "2026-02-01",
+                {
+                    "linux-x64": Artifact("https://x/1.1/linux.zip", SHA),
+                    "windows-x64": Artifact("https://x/1.1/win.zip", SHA),
+                },
+            ),
+        ),
+    )
+    mutated.save(root)
+    with pytest.raises(
+        _index.ImmutabilityError,
+        match=rf"tool 1\.0\.0 \(linux-x64\).*{SHA}.*{other_sha}",
+    ):
+        _index.build(root, into)
+    # Even --from-genesis against an existing published index refuses mutation.
+    with pytest.raises(_index.ImmutabilityError, match=r"tool 1\.0\.0"):
+        _index.build(root, tmp_path / "fresh", from_genesis=True, previous_index=into)
+
+
+def test_index_build_supports_download_only_records_and_two_level_signing(tmp_path):
+    """Download-only records omit surfaces; signed pointers verify in Catalogue."""
+    from livery.toolroom.env import (
+        KEYS_FILE,
+        Catalogue,
+        CatalogueError,
+        DelegatedKey,
+        Home,
+        generate_keypair,
+        sign_keys_document,
+    )
+
+    download_only = Record(
+        "jq",
+        description="JSON processor.",
+        kind="download",
+        hosts=("linux-x64",),
+        verify={"method": "attestation", "repo": "jqlang/jq"},
+        allowed_origins=("https://github.com/jqlang/jq/releases/",),
+        layout=Layout(entry_points=("jq",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.7.1",
+                "2024-01-01",
+                {
+                    "linux-x64": Artifact(
+                        "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq.tar.gz",
+                        SHA,
+                    )
+                },
+                published_at="2024-01-01T00:00:00Z",
+                provenance={"method": "attestation", "repo": "jqlang/jq"},
+            ),
+        ),
+    )
+    root = _records(tmp_path, download_only)
+    into = tmp_path / "index"
+    root_seed, root_pub = generate_keypair()
+    ci_seed, ci_pub = generate_keypair()
+    keys_doc = sign_keys_document(
+        root_seed, [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z")]
+    )
+    built = _index.build(
+        root,
+        into,
+        sign_seed=ci_seed,
+        keys_doc=keys_doc,
+        extra_licenses=("Upstream License Text",),
+    )
+    assert "jq" not in built.surfaces
+    pointer = _index.read_pointer(into)
+    assert pointer is not None and "surface" not in pointer["tools"]["jq"]
+    assert (into / KEYS_FILE).is_file()
+    licenses = (into / _index.LICENSES_FILE).read_text(encoding="utf-8")
+    assert "Upstream License Text" in licenses
+
+    cat = Catalogue.of_index(
+        str(into), home=Home(tmp_path / "home"), index_key=root_pub
+    )
+    listed = cat.listed("jq")
+    assert listed.published_at == {"1.7.1": "2024-01-01T00:00:00Z"}
+    assert listed.provenance == {
+        "1.7.1": {"method": "attestation", "repo": "jqlang/jq"}
+    }
+    assert listed.verify == {"method": "attestation", "repo": "jqlang/jq"}
+    assert listed.allowed_origins == ("https://github.com/jqlang/jq/releases/",)
+    with pytest.raises(CatalogueError, match=r"never read"):
+        cat.observation("jq", "1.7.1")

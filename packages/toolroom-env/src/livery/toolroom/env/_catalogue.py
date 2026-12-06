@@ -1,15 +1,12 @@
 """The catalogue: what a consumer resolves against, from the index or the records.
 
-A consumer never replays a record. It reads the index, one tree per
-tool with the versions in order, each host's deployment and each
-version's stub, and resolves against that; the authoring site, which
-holds the records that build the index, reads them directly and gets
-the same catalogue. An index is read on demand: the pointer first, a
-tool's tree when the tool is asked for, a version's hosts when a lock
-needs them, so listing eleven locked tools costs eleven trees and
-never every version of every tool. Either way a deployment's digest is the digest of
-its canonical JSON, so a lock written against the records names the
-same deployment a consumer fetches from the index.
+A consumer never replays a record. It reads the index, one core blob per
+tool with its axis, versions, release metadata, and every host's
+deployment, and an optional surface tree per tool holding each observed
+version's CLI surface. Opening a catalogue reads and verifies the
+pointer; asking for a tool fetches its single core blob; asking for a
+version's CLI surface fetches only that tool's surface tree and that
+version's blobs, so locking and installing never touch surface data.
 
 Reach for [livery.toolroom.env.Catalogue.of_records][] and
 [livery.toolroom.env.Catalogue.of_index][].
@@ -35,6 +32,7 @@ from livery.strongroom import (
     Source,
     StoreError,
     Tree,
+    Unreachable,
     canonical,
     digest_of,
 )
@@ -51,9 +49,16 @@ from livery.toolroom.env._record import (
     resolve,
     surface_at,
 )
+from livery.toolroom.env._signing import (
+    KEYS_FILE,
+    SIGNATURE_ALG,
+    SignatureError,
+    key_id,
+    verify_pointer,
+)
 
 POINTER = "pointer.json"
-"""The pointer document at an index's root, naming each tool's tree."""
+"""The pointer document at an index's root, naming each tool's core and surface."""
 
 POINTER_SCHEMA = 1
 """The pointer document's shape this reader understands."""
@@ -61,8 +66,11 @@ POINTER_SCHEMA = 1
 BUILD_FILE = "build.json"
 """The build's record beside the pointer: what it fingerprinted, so a gate can ask."""
 
-DEFAULT_INDEX = "https://docs.livery.sh/tools"
+DEFAULT_INDEX = "https://tools.livery.sh"
 """Published tool index used by default when ``[toolroom] index`` is absent."""
+
+DEFAULT_INDEX_KEY = "ed25519:xut3YHF0O4eMnra9aquA2Sh9vVLM9fIUGCnzrnDm2fM="
+"""Pinned Ed25519 root public key for `DEFAULT_INDEX`."""
 
 
 class CatalogueError(ValueError):
@@ -85,6 +93,11 @@ class Listed:
             orders them.
         hosts: Per version, the host keys the version has an artifact
             for, with the digest of each host's deployment.
+        yanked: Version string to yank reason for every yanked version.
+        published_at: Version string to RFC 3339 UTC publication timestamp.
+        provenance: Version string to ingestion verification provenance.
+        verify: Tool-level upstream verification rule.
+        allowed_origins: Tool-level allowed artifact URL prefixes.
     """
 
     name: str
@@ -96,6 +109,11 @@ class Listed:
     mode: str = ""
     min_version: str = ""
     runtime: str = ""
+    yanked: Mapping[str, str] = field(default_factory=dict)
+    published_at: Mapping[str, str] = field(default_factory=dict)
+    provenance: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    verify: Mapping[str, Any] = field(default_factory=dict)
+    allowed_origins: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -183,6 +201,7 @@ class Catalogue:
         home: Home,
         offline: bool = False,
         index: str = "",
+        index_key: str = "",
         records: str = "",
         read_catalogue: Callable[[str], Catalogue] | None = None,
         read_records: Callable[[Path], Catalogue] | None = None,
@@ -190,7 +209,8 @@ class Catalogue:
         """The catalogue configured by *table* under *root*, layering local records.
 
         Reads ``[toolroom] index`` (or *index* override, defaulting to
-        `DEFAULT_INDEX`), and when ``[toolroom] records`` (or *records*
+        `DEFAULT_INDEX`), ``[toolroom] index-key`` (or *index_key*
+        override), and when ``[toolroom] records`` (or *records*
         override) is set, layers that directory of `.jsonl` records over
         the primary catalogue using ``[toolroom] overrides``.
 
@@ -205,6 +225,7 @@ class Catalogue:
             primary = index if "://" in index else str(root / index)
         else:
             primary = index_source(table, root)
+        key = index_key or str(table.get("index-key", ""))
         raw_records = records or str(table.get("records", ""))
         declared_overrides = table.get("overrides", ())
         overrides = tuple(
@@ -215,7 +236,7 @@ class Catalogue:
                 "[toolroom] overrides requires [toolroom] records to be configured"
             )
         open_primary = read_catalogue or (
-            lambda src: cls.at(src, home=home, offline=offline)
+            lambda src: cls.at(src, home=home, offline=offline, index_key=key)
         )
         base = open_primary(primary).with_source(primary_label)
         local_dir = records_source(table, root, override=records)
@@ -251,55 +272,33 @@ class Catalogue:
     def deployment(self, name: str, version: str, host: str) -> Deployment:
         """The deployment of *name* at *version* on *host*.
 
-        From the records it is resolved; from the index it is the blob
-        the tool's tree names, fetched through the sources.
+        From the records it is resolved; from the index it is carried
+        inside the tool's core blob and populated when the tool is
+        listed.
 
         Raises:
-            CatalogueError: when the version has no such host, or the
-                blob cannot be read.
+            CatalogueError: when the version has no such host.
         """
         owner = self._delegates.get(name)
         if owner is not None:
             return owner.deployment(name, version, host)
         listed = self.listed(name)
-        digest = listed.hosts.get(version, {}).get(host)
-        if digest is None:
+        if host not in listed.hosts.get(version, {}):
             has = ", ".join(listed.hosts.get(version, {})) or "none"
             raise CatalogueError(
                 f"{name} {version}: no host {host}; the version has {has}"
             )
         held = self._deployments.get((name, version, host))
-        if held is not None:
-            return held
-        if self._store is None:  # pragma: no cover - records fill every deployment
+        if held is None:  # pragma: no cover - listing fills every deployment
             raise CatalogueError(f"{name} {version} {host}: no deployment was read")
-        tools = self.tools
-        retry_http = isinstance(tools, _LazyTools) and tools.retry_http
-        skips = tools.skips if isinstance(tools, _LazyTools) else []
-        try:
-            raw = _read_object(self._store, digest, retry_http=retry_http, skips=skips)
-            data = json.loads(raw)
-        except Exception as error:
-            if (
-                isinstance(error, MissingObject)
-                and isinstance(tools, _LazyTools)
-                and tools.refresh(name)
-            ):
-                return self.deployment(name, version, host)
-            raise CatalogueError(
-                f"{name} {version} {host}: the deployment {digest} cannot be read"
-                f"{_hint(error)}: {error}"
-            ) from error
-        found = Deployment.from_json(data, where=f"{name} {version} {host}")
-        self._deployments[(name, version, host)] = found
-        return found
+        return held
 
     def observation(self, name: str, version: str) -> Observation:
         """The CLI surface observation of *name* at *version*.
 
         From the records the surface is the version's resolved
-        observation; from the index it is the version's `observation`
-        and `surface` blobs.
+        observation; from the index it is read on demand from the tool's
+        separate surface tree (`observation` and `surface` blobs).
 
         Raises:
             CatalogueError: when the version was never read, or its
@@ -324,7 +323,14 @@ class Catalogue:
         return tools.observation(name, version)
 
     @classmethod
-    def at(cls, source: str, *, home: Home, offline: bool = False) -> Catalogue:
+    def at(
+        cls,
+        source: str,
+        *,
+        home: Home,
+        offline: bool = False,
+        index_key: str = "",
+    ) -> Catalogue:
         """The catalogue at *source*, whichever it holds: records, or an index.
 
         A directory with no pointer file and record files in it is the
@@ -334,7 +340,7 @@ class Catalogue:
         """
         if is_records(source):
             return cls.of_records(Path(source))
-        return cls.of_index(source, home=home, offline=offline)
+        return cls.of_index(source, home=home, offline=offline, index_key=index_key)
 
     @classmethod
     def of_records(cls, directory: Path, *, source: str = "") -> Catalogue:
@@ -350,8 +356,17 @@ class Catalogue:
             record = Record.load(path)
             records[record.name] = record
             hosts: dict[str, dict[str, Digest]] = {}
+            yanked: dict[str, str] = {}
+            published_at: dict[str, str] = {}
+            provenance: dict[str, dict[str, Any]] = {}
             for delta in record.deltas:
                 hosts[delta.version] = {}
+                if delta.yanked:
+                    yanked[delta.version] = delta.yanked
+                if delta.published_at:
+                    published_at[delta.version] = delta.published_at
+                if delta.provenance:
+                    provenance[delta.version] = dict(delta.provenance)
                 for host in delta.hosts:
                     deployment = resolve(record, delta.version, host)
                     deployments[(record.name, delta.version, host)] = deployment
@@ -366,40 +381,57 @@ class Catalogue:
                 mode=record.mode,
                 min_version=record.min_version,
                 runtime=record.runtime,
+                yanked=yanked,
+                published_at=published_at,
+                provenance=provenance,
+                verify=dict(record.verify),
+                allowed_origins=record.allowed_origins,
             )
         return cls(tools, deployments, None, records, _source=source)
 
     @classmethod
     def of_index(
-        cls, source: str, *, home: Home, offline: bool = False, label: str = ""
+        cls,
+        source: str,
+        *,
+        home: Home,
+        offline: bool = False,
+        label: str = "",
+        index_key: str = "",
     ) -> Catalogue:
         """The catalogue of the index at *source*, a directory or an HTTP base URL.
 
-        The pointer is read from the source; a tool's tree is fetched
-        into the home's store through the source when the tool is first
-        asked for, and a version's hosts when they are, so a second read
-        answers from the machine and a read touches only what it needs.
+        The pointer is read from the source and its Ed25519 signature is
+        verified whenever *index_key* is given or *source* is an HTTP(S)
+        URL (using `DEFAULT_INDEX_KEY` when *index_key* is empty). Local
+        filesystem directories stay unsigned unless *index_key* is
+        passed explicitly. Each tool's core blob is fetched into *home*'s
+        store on first access; its surface tree is fetched only when an
+        observation is requested.
 
         Raises:
-            CatalogueError: when the pointer cannot be read or is not
-                one; a tree the pointer names and cannot be fetched
-                refuses when its tool is asked for.
+            CatalogueError: when the pointer cannot be read, fails
+                signature verification, or is malformed.
         """
-        pointer = _read_pointer(source)
+        verify_key = _effective_index_key(source, index_key)
+        pointer = _read_verified_pointer(source, verify_key)
         entries = _parse_pointer_entries(source, pointer)
         tier = _source_of(source)
         skips: list[str] = []
         store = home.open_store(sources=(tier,), offline=offline, progress=skips.append)
         portable = label or (source if "://" in source else "")
+        deployments: dict[tuple[str, str, str], Deployment] = {}
         return cls(
             _LazyTools(
                 store,
                 entries,
                 source,
+                deployments,
+                verify_key=verify_key,
                 retry_http=isinstance(tier, HttpSource),
                 skips=skips,
             ),
-            {},
+            deployments,
             store,
             _source=portable,
         )
@@ -432,35 +464,40 @@ class _LayeredTools(Mapping[str, Listed]):
 
 
 class _LazyTools(Mapping[str, Listed]):
-    """The pointer's tools, each listed from its tree on first access."""
+    """The pointer's tools, each listed from its core blob on first access."""
 
     def __init__(
         self,
         store: ObjectStore,
         entries: dict[str, dict[str, Any]],
         source: str,
+        deployments: dict[tuple[str, str, str], Deployment],
         *,
+        verify_key: str = "",
         retry_http: bool = False,
         skips: list[str] | None = None,
     ) -> None:
         self._store = store
         self._entries = entries
         self._source = source
+        self._deployments = deployments
+        self._verify_key = verify_key
         self.retry_http = retry_http
         self.skips = skips if skips is not None else []
         self._read: dict[str, Listed] = {}
-        self._members: dict[str, dict[str, Any]] = {}
+        self._surface_members: dict[str, dict[str, Entry]] = {}
         self._refreshed: set[str] = set()
         self._propagation_retries: dict[str, int] = {}
 
     def refresh(self, name: str) -> bool:
-        """Re-read the pointer when *name*'s tree moved, or retry HTTP 404 propagation.
+        """Re-read the pointer when *name* moved, or retry HTTP 404 propagation.
 
-        When the pointer at the source moved to a new tree for *name*,
-        replaces the snapshot once and returns True. When the current
-        live pointer on an HTTP index names an object that returned
-        HTTP 404 (CDN or deploy propagation lag), backs off for up to
-        `_fetch.TRIES - 1` retries so the caller re-attempts the fetch.
+        When the pointer at the source moved to a new core blob or
+        surface tree for *name*, replaces the snapshot once and returns
+        True. When the current live pointer on an HTTP index names an
+        object that returned HTTP 404 (CDN or deploy propagation lag),
+        backs off for up to `_fetch.TRIES - 1` retries so the caller
+        re-attempts the fetch.
         """
         from livery.toolroom.env import _fetch
 
@@ -468,16 +505,19 @@ class _LazyTools(Mapping[str, Listed]):
             self._refreshed.add(name)
             try:
                 fresh = _parse_pointer_entries(
-                    self._source, _read_pointer(self._source)
+                    self._source,
+                    _read_verified_pointer(self._source, self._verify_key),
                 )
             except CatalogueError:
                 return False
-            if fresh.get(name, {}).get("tree") != self._entries.get(name, {}).get(
-                "tree"
+            old = self._entries.get(name, {})
+            new = fresh.get(name, {})
+            if new.get("core") != old.get("core") or new.get("surface") != old.get(
+                "surface"
             ):
                 self._entries = fresh
                 self._read.pop(name, None)
-                self._members.pop(name, None)
+                self._surface_members.pop(name, None)
                 return True
         if not self.retry_http or not _not_found_skip(self.skips):
             return False
@@ -488,40 +528,26 @@ class _LazyTools(Mapping[str, Listed]):
         _fetch.sleep(_fetch.BACKOFF * attempt)
         return True
 
-    def _refresh_members(self, name: str) -> dict[str, Any] | None:
-        if not self.refresh(name):
-            return None
-        if name not in self._members:
-            self._load(name)
-        return self._members.get(name)
-
     def _load(self, name: str) -> Listed:
         entry = self._entries[name]
         where = f"{self._source} {name}"
-        digest = Digest.parse(entry["tree"])
         try:
-            tree = _tree(
-                self._store,
-                digest,
-                where=where,
-                retry_http=self.retry_http,
-                skips=self.skips,
+            digest = Digest.parse(entry["core"])
+        except ValueError as error:
+            raise CatalogueError(f"{where}: invalid core digest ({error})") from None
+        try:
+            raw = _read_object(
+                self._store, digest, retry_http=self.retry_http, skips=self.skips
             )
-            _root(self._store, name, digest, self._source)
-            self._members[name] = {member.name: member for member in tree.entries}
-            held = _listed(
-                self._store,
-                name,
-                tree,
-                where=where,
-                retry_http=self.retry_http,
-                skips=self.skips,
-                refresh=lambda: self._refresh_members(name),
-            )
-        except CatalogueError as error:
-            if isinstance(error.__cause__, MissingObject) and self.refresh(name):
+            data = json.loads(raw)
+        except Exception as error:
+            if isinstance(error, MissingObject) and self.refresh(name):
                 return self._load(name)
-            raise
+            raise CatalogueError(
+                f"{where}: the core blob {digest} cannot be read{_hint(error)}: {error}"
+            ) from error
+        held = _parse_core(name, data, self._deployments, where=where)
+        _root(self._store, name, digest, self._source)
         self._read[name] = held
         return held
 
@@ -531,8 +557,35 @@ class _LazyTools(Mapping[str, Listed]):
             held = self._load(name)
         return held
 
+    def _load_surface_members(self, name: str) -> dict[str, Entry]:
+        cached = self._surface_members.get(name)
+        if cached is not None:
+            return cached
+        entry = self._entries[name]
+        surface_raw = entry.get("surface")
+        where = f"{self._source} {name}"
+        if not isinstance(surface_raw, str):
+            return {}
+        try:
+            digest = Digest.parse(surface_raw)
+        except ValueError as error:
+            raise CatalogueError(f"{where}: invalid surface digest ({error})") from None
+        tree = _tree(
+            self._store,
+            digest,
+            where=f"{where} surface",
+            retry_http=self.retry_http,
+            skips=self.skips,
+        )
+        _root(self._store, f"{name}.surface", digest, self._source)
+        members = {
+            member.name: member for member in tree.entries if isinstance(member, Entry)
+        }
+        self._surface_members[name] = members
+        return members
+
     def observation(self, name: str, version: str) -> Observation:
-        """The version's observation, its surface read from the index.
+        """The version's observation, its surface read from the index's surface tree.
 
         Raises:
             CatalogueError: when the version was never read, or its
@@ -545,9 +598,15 @@ class _LazyTools(Mapping[str, Listed]):
                 f"{name} {version}: never read; the versions read are {read}"
             )
         where = f"{self._source} {name} {version}"
-        member = self._members[name].get(version)
-        if not isinstance(member, Entry):
-            raise CatalogueError(f"{where}: the tree has no entry for {version}")
+        try:
+            members = self._load_surface_members(name)
+        except CatalogueError as error:
+            if isinstance(error.__cause__, MissingObject) and self.refresh(name):
+                return self.observation(name, version)
+            raise
+        member = members.get(version)
+        if member is None:
+            raise CatalogueError(f"{where}: the version was never read")
         try:
             parts = {
                 p.name: p
@@ -613,62 +672,6 @@ class _LazyTools(Mapping[str, Listed]):
 
     def __len__(self) -> int:
         return len(self._entries)
-
-
-class _LazyHosts(Mapping[str, Mapping[str, Digest]]):
-    """Per version the hosts' deployment digests; a version's tree is read on access."""
-
-    def __init__(
-        self,
-        store: ObjectStore,
-        members: dict[str, Any],
-        versions: tuple[str, ...],
-        where: str,
-        *,
-        retry_http: bool,
-        skips: list[str],
-        refresh: Callable[[], dict[str, Any] | None],
-    ) -> None:
-        self._store = store
-        self._members = members
-        self._versions = versions
-        self._where = where
-        self._retry_http = retry_http
-        self._skips = skips
-        self._refresh = refresh
-        self._read: dict[str, dict[str, Digest]] = {}
-
-    def __getitem__(self, version: str) -> Mapping[str, Digest]:
-        if version not in self._versions:
-            raise KeyError(version)
-        held = self._read.get(version)
-        if held is None:
-            while True:
-                try:
-                    held = _hosts_of(
-                        self._store,
-                        self._members,
-                        version,
-                        where=self._where,
-                        retry_http=self._retry_http,
-                        skips=self._skips,
-                    )
-                    break
-                except CatalogueError as error:
-                    if isinstance(error.__cause__, MissingObject):
-                        fresh = self._refresh()
-                        if fresh is not None:
-                            self._members = fresh
-                            continue
-                    raise
-            self._read[version] = held
-        return held
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._versions)
-
-    def __len__(self) -> int:
-        return len(self._versions)
 
 
 def is_records(source: str) -> bool:
@@ -777,6 +780,15 @@ def build_current(index: Path) -> bool:
     return bool(tree_fingerprint([records["path"]]) == records.get("fingerprint"))
 
 
+def _effective_index_key(source: str, index_key: str) -> str:
+    """The pinned root public key required for *source*, or empty for unsigned local."""
+    if index_key:
+        return index_key
+    if urlparse(source).scheme in ("http", "https"):
+        return DEFAULT_INDEX_KEY
+    return ""
+
+
 def _read_pointer(source: str) -> dict[str, Any]:
     parsed = urlparse(source)
     try:
@@ -787,7 +799,7 @@ def _read_pointer(source: str) -> dict[str, Any]:
         else:
             text = (Path(source) / POINTER).read_text(encoding="utf-8")
         found = json.loads(text)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, Unreachable) as error:
         raise CatalogueError(f"{source}: no pointer can be read ({error})") from None
     if (
         not isinstance(found, dict)
@@ -800,16 +812,130 @@ def _read_pointer(source: str) -> dict[str, Any]:
     return found
 
 
-def _root(store: ObjectStore, name: str, digest: Digest, source: str) -> None:
-    """Name the tool's index tree under ``tools/index/<name>``, so a sweep keeps it.
+def _read_keys(source: str) -> dict[str, Any] | None:
+    """Read optional `keys.json` beside `pointer.json`, or `None` when absent."""
+    parsed = urlparse(source)
+    try:
+        if parsed.scheme in ("http", "https"):
+            from livery.toolroom.env._engine import download
 
-    A tree the catalogue fetched is reached by nothing else: the next
-    sweep would evict it with the record, the versions and the surfaces
-    inside it, and the next read would fetch them all again. The ref
-    moves by compare-and-swap when the pointer names another tree. A
-    ref that cannot be written leaves the read standing; the next read
-    roots it.
-    """
+            try:
+                text = download(source.rstrip("/") + "/" + KEYS_FILE).decode("utf-8")
+            except (OSError, Unreachable):
+                return None
+        else:
+            path = Path(source) / KEYS_FILE
+            if not path.is_file():
+                return None
+            text = path.read_text(encoding="utf-8")
+        found = json.loads(text)
+    except (OSError, ValueError) as error:
+        raise CatalogueError(
+            f"{source}: {KEYS_FILE} cannot be read ({error})"
+        ) from None
+    if not isinstance(found, dict):
+        raise CatalogueError(f"{source}: {KEYS_FILE} is not a JSON object")
+    return found
+
+
+def _needs_keys_doc(pointer: Mapping[str, Any], root_key: str) -> bool:
+    """Whether *pointer* carries a signature from a key other than *root_key*."""
+    sigs = pointer.get("signatures")
+    if not isinstance(sigs, list):
+        return False
+    root_kid = key_id(root_key)
+    for entry in sigs:
+        if (
+            isinstance(entry, dict)
+            and entry.get("alg") == SIGNATURE_ALG
+            and entry.get("keyid") != root_kid
+        ):
+            return True
+    return False
+
+
+def _read_verified_pointer(source: str, verify_key: str) -> dict[str, Any]:
+    """Read `pointer.json` from *source* and verify its signature when keyed."""
+    pointer = _read_pointer(source)
+    if not verify_key:
+        return pointer
+    try:
+        keys_doc = _read_keys(source) if _needs_keys_doc(pointer, verify_key) else None
+        verify_pointer(pointer, verify_key, keys_doc=keys_doc)
+    except SignatureError as error:
+        raise CatalogueError(f"{source}: {error}") from error
+    return pointer
+
+
+def _parse_core(
+    name: str,
+    data: Any,
+    deployments: dict[tuple[str, str, str], Deployment],
+    *,
+    where: str,
+) -> Listed:
+    """Decode one tool's core blob into `Listed` and populate *deployments*."""
+    if not isinstance(data, dict) or "tool" not in data or "versions" not in data:
+        raise CatalogueError(f"{where}: the core blob names no tool or versions")
+    try:
+        record = Record.from_json(data["tool"], where=f"{where} tool")
+    except RecordError as error:
+        raise CatalogueError(
+            f"{where}: the tool's axis cannot be read: {error}"
+        ) from error
+    raw_versions = data["versions"]
+    if not isinstance(raw_versions, list):
+        raise CatalogueError(f"{where}: versions is not a list")
+    versions: list[str] = []
+    hosts: dict[str, dict[str, Digest]] = {}
+    yanked: dict[str, str] = {}
+    published_at: dict[str, str] = {}
+    provenance: dict[str, dict[str, Any]] = {}
+    for entry in raw_versions:
+        if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
+            raise CatalogueError(f"{where}: a version entry is not one")
+        version = entry["version"]
+        versions.append(version)
+        if isinstance(entry.get("yanked"), str) and entry["yanked"]:
+            yanked[version] = entry["yanked"]
+        if isinstance(entry.get("published-at"), str) and entry["published-at"]:
+            published_at[version] = entry["published-at"]
+        if isinstance(entry.get("provenance"), dict) and entry["provenance"]:
+            provenance[version] = dict(entry["provenance"])
+        raw_hosts = entry.get("hosts", {})
+        if not isinstance(raw_hosts, dict):
+            raise CatalogueError(f"{where} {version}: hosts is not an object")
+        version_hosts: dict[str, Digest] = {}
+        for host, raw_dep in raw_hosts.items():
+            try:
+                dep = Deployment.from_json(raw_dep, where=f"{where} {version} {host}")
+            except RecordError as error:
+                raise CatalogueError(
+                    f"{where} {version} {host}: invalid deployment: {error}"
+                ) from error
+            deployments[(name, version, str(host))] = dep
+            version_hosts[str(host)] = dep.digest()
+        hosts[version] = version_hosts
+    return Listed(
+        name,
+        record.kind,
+        record.description,
+        tuple(versions),
+        hosts,
+        package=record.package,
+        mode=record.mode,
+        min_version=record.min_version,
+        runtime=record.runtime,
+        yanked=yanked,
+        published_at=published_at,
+        provenance=provenance,
+        verify=dict(record.verify),
+        allowed_origins=record.allowed_origins,
+    )
+
+
+def _root(store: ObjectStore, name: str, digest: Digest, source: str) -> None:
+    """Name a tool's fetched index object under ``tools/index/<name>`` to keep it."""
     from livery.toolroom.env._engine import BY
     from livery.toolroom.env._home import TOOLS
 
@@ -839,7 +965,9 @@ def _parse_pointer_entries(
 ) -> dict[str, dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
     for name, entry in sorted(pointer["tools"].items()):
-        if not isinstance(entry, dict) or not isinstance(entry.get("tree"), str):
+        if not isinstance(entry, dict) or not isinstance(entry.get("core"), str):
+            raise CatalogueError(f"{source}: the pointer's entry for {name} is not one")
+        if "surface" in entry and not isinstance(entry["surface"], str):
             raise CatalogueError(f"{source}: the pointer's entry for {name} is not one")
         entries[str(name)] = entry
     return entries
@@ -911,91 +1039,3 @@ def _tree(
         raise CatalogueError(
             f"{where}: the tree {digest} cannot be read{_hint(error)}: {error}"
         ) from error
-
-
-def _listed(
-    store: ObjectStore,
-    name: str,
-    tree: Tree,
-    *,
-    where: str,
-    retry_http: bool,
-    skips: list[str],
-    refresh: Callable[[], dict[str, Any] | None],
-) -> Listed:
-    by_name = {member.name: member for member in tree.entries}
-    axis = by_name.get("tool")
-    order = by_name.get("versions")
-    if not isinstance(axis, Entry) or not isinstance(order, Entry):
-        raise CatalogueError(f"{where}: the tool's tree names no tool or versions")
-    try:
-        record = Record.from_json(
-            json.loads(
-                _read_object(store, axis.digest, retry_http=retry_http, skips=skips)
-            ),
-            where=f"{where} tool",
-        )
-        versions = json.loads(
-            _read_object(store, order.digest, retry_http=retry_http, skips=skips)
-        )
-    except (MissingObject, RecordError, ValueError, OSError) as error:
-        raise CatalogueError(
-            f"{where}: the tool's axis cannot be read{_hint(error)}: {error}"
-        ) from error
-    if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
-        raise CatalogueError(f"{where}: the versions blob is not a list of strings")
-    hosts = _LazyHosts(
-        store,
-        dict(by_name),
-        tuple(versions),
-        where,
-        retry_http=retry_http,
-        skips=skips,
-        refresh=refresh,
-    )
-    return Listed(
-        name,
-        record.kind,
-        record.description,
-        tuple(versions),
-        hosts,
-        package=record.package,
-        mode=record.mode,
-        min_version=record.min_version,
-        runtime=record.runtime,
-    )
-
-
-def _hosts_of(
-    store: ObjectStore,
-    members: dict[str, Any],
-    version: str,
-    *,
-    where: str,
-    retry_http: bool,
-    skips: list[str],
-) -> dict[str, Digest]:
-    """The hosts' deployment digests of *version*, from its tree under the tool's."""
-    member = members.get(version)
-    if not isinstance(member, Entry):
-        raise CatalogueError(f"{where}: the tree has no entry for {version}")
-    found: dict[str, Digest] = {}
-    version_tree = _tree(
-        store,
-        member.digest,
-        where=f"{where} {version}",
-        retry_http=retry_http,
-        skips=skips,
-    )
-    for part in version_tree.entries:
-        if part.name == "hosts" and isinstance(part, Entry):
-            for host in _tree(
-                store,
-                part.digest,
-                where=f"{where} {version} hosts",
-                retry_http=retry_http,
-                skips=skips,
-            ).entries:
-                if isinstance(host, Entry):
-                    found[host.name] = host.digest
-    return found

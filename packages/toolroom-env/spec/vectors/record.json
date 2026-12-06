@@ -43,6 +43,41 @@
           "digest": "sha256:f30102a4759cbbfd9ac17eebbee0dc9a0b9c5f291c825e1ad80276852236281b"
         }
       }
+    },
+    {
+      "id": "rename-and-trust-anchor-download",
+      "lines": [
+        {
+          "name": "demo",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "verify": { "method": "attestation", "repo": "acme/demo" },
+          "allowed-origins": ["https://github.com/acme/demo/releases/"],
+          "layout": {
+            "entry_points": ["bin/demo"],
+            "paths": ["bin"],
+            "rename": { "bin/demo-linux-amd64": "bin/demo" }
+          }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "published-at": "2026-01-01T12:00:00Z",
+          "provenance": { "method": "attestation", "repo": "acme/demo" },
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://github.com/acme/demo/releases/download/v1.0.0/demo.tar.gz",
+              "sha256": "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"
+            }
+          }
+        }
+      ],
+      "deployments": {
+        "linux-x64": {
+          "canonical": "{\"entry_points\":[\"bin/demo\"],\"env\":{},\"exclude\":[],\"file\":\"\",\"format\":\"\",\"paths\":[\"bin\"],\"rename\":{\"bin/demo-linux-amd64\":\"bin/demo\"},\"root\":\"\",\"sha256\":\"d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620\",\"shims\":{},\"url\":\"https://github.com/acme/demo/releases/download/v1.0.0/demo.tar.gz\"}",
+          "digest": "sha256:45033285180b76bff4d235e6c13ac7a2866912ba92c44e5038966200ad073e2e"
+        }
+      }
     }
   ],
   "refusals": [
@@ -120,6 +155,29 @@
         }
       ],
       "reason": "was added before"
+    },
+    {
+      "id": "url-outside-allowed-origins",
+      "lines": [
+        {
+          "name": "pinned",
+          "kind": "download",
+          "hosts": ["linux-x64"],
+          "allowed-origins": ["https://github.com/acme/pinned/releases/"],
+          "layout": { "entry_points": ["pinned"], "paths": ["."] }
+        },
+        {
+          "version": "1.0.0",
+          "date": "2026-01-01",
+          "artifacts": {
+            "linux-x64": {
+              "url": "https://evil.example/pinned.tar.gz",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        }
+      ],
+      "reason": "outside allowed-origins"
     }
   ]
 }

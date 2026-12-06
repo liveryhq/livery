@@ -8,25 +8,47 @@ optional CLI surface deltas.
 
 1. **Line 1 — Tool axis**: one JSON object with `name`, `kind`, and
    optional `description`, `package`, `mode`, `min_version`, `prime`,
-   `runtime`, `hosts`, `layout`, and `host_layouts`.
+   `runtime`, `hosts`, `verify`, `allowed-origins`, `layout`, and
+   `host_layouts`.
 2. **Version lines**: one JSON object per version in ascending
-   `version_key` order, carrying `version`, `date`, optional `artifacts`
-   (mapping host key to `{url, sha256}`), optional `layout`, optional
-   `host_layouts`, and optional `read` (`platforms`, `extractor`,
-   `help`).
+   `version_key` order, carrying `version`, `date`, optional
+   `published-at` (RFC 3339 UTC timestamp), optional `yanked` (non-empty
+   reason string), optional `provenance` (ingestion verification record),
+   optional `artifacts` (mapping host key to `{url, sha256}`), optional
+   `layout`, optional `host_layouts`, and optional `read` (`platforms`,
+   `extractor`, `help`).
 3. **Statement lines** (optional, under a version line with `read`):
    incremental CLI surface changes (option additions/updates, verb
    updates, `gone` withdrawals, and platform `absent` records).
 
-## Supported kinds, modes, runtimes, and hosts
+## Supported kinds, modes, runtimes, hosts, and verification methods
 
-- `KINDS`: `download`, `archive`, `binary`, `pypi`, `npm`, `dotnet`,
-  `system-check`.
-- `DOWNLOAD_KINDS`: `download`, `archive`, `binary`.
+- `KINDS`: `download`, `pypi`, `python`, `npm`, `dotnet`, `system-check`.
+- `DOWNLOAD_KINDS`: `download`.
 - `MODES`: `link`, `path`, `none`.
 - `RUNTIMES`: `node`, `bun`, `dotnet`.
 - `HOSTS`: `macos-arm`, `macos-x64`, `linux-x64`, `linux-arm`,
   `windows-x64`, `windows-arm`.
+- `VERIFY_METHODS`: `attestation`, `cosign`, `minisign`, `checksum`,
+  `pin-on-first-sight`.
+
+## Trust anchors and release metadata
+
+- `verify`: optional tool-level object declaring the upstream
+  verification rule enforced by the registry at ingestion time. Must
+  carry `method` in `VERIFY_METHODS`.
+- `allowed-origins`: optional list of `https://` or `http://` URL
+  prefixes. When present, every artifact URL on every version must start
+  with one of these prefixes.
+- `published-at`: optional RFC 3339 UTC timestamp (`...Z`) recording
+  when the version was published or admitted.
+- `yanked`: optional non-empty reason string. Lock resolution skips
+  yanked versions and upgrades off kept yanked versions automatically;
+  if every matching version is yanked, resolution refuses naming the
+  yank reason.
+- `provenance`: optional object recording the ingestion verification
+  evidence for the version (if `method` is present, it must be in
+  `VERIFY_METHODS`).
 
 ## Four-layer layout inheritance
 
@@ -39,7 +61,13 @@ through four layers, most specific winning:
 4. Version `host_layouts[host]`
 
 Layout keys (`LAYOUT_KEYS`): `root`, `file`, `format` (`zip`, `tar`,
-`file`), `entry_points`, `paths`, `env`, `shims`, `exclude`.
+`file`), `entry_points`, `paths`, `env`, `shims`, `rename`, `exclude`.
+
+`rename` maps install-relative source paths to install-relative
+destination paths (neither empty, absolute, nor containing `..`),
+applied after unpacking and before shims, entry-point checks, and mode
+annotation. When `rename` is empty, the key is omitted from canonical
+`Deployment` JSON.
 
 Rules:
 

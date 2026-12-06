@@ -888,6 +888,7 @@ class Store:
         try:
             self.stage(name, kind, version, deployment, scratch)
             self._progress(Event(name, version, "install", str(digest)))
+            _apply_renames(name, version, deployment, scratch)
             _apply_shims(deployment, scratch)
             _require_entry_points(name, version, self.host, deployment, scratch)
             _annotate_modes(deployment, scratch)
@@ -1689,6 +1690,26 @@ def _annotate_modes(deployment: Deployment, into: Path) -> None:
         mode = path.stat().st_mode
         if mode & 0o111:
             path.chmod(mode & ~0o111)
+
+
+def _apply_renames(name: str, version: str, deployment: Deployment, into: Path) -> None:
+    """Rename unpacked files inside *into* according to ``deployment.rename``."""
+    root = into.resolve()
+    for src_rel, dst_rel in deployment.rename.items():
+        source = (root / src_rel).resolve()
+        target = (root / dst_rel).resolve()
+        if not source.is_relative_to(root) or not target.is_relative_to(root):
+            raise StoreError(
+                f"{name} {version}: rename {src_rel!r} -> {dst_rel!r} escapes the"
+                " install directory"
+            )
+        if not source.exists():
+            raise StoreError(
+                f"{name} {version}: rename source {src_rel!r} is missing from the"
+                " unpacked artifact"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(target))
 
 
 def _apply_shims(deployment: Deployment, into: Path) -> None:

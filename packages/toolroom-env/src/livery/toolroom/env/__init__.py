@@ -28,6 +28,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.toolroom.env._catalogue import BUILD_FILE as BUILD_FILE
     from livery.toolroom.env._catalogue import DEFAULT_INDEX as DEFAULT_INDEX
+    from livery.toolroom.env._catalogue import DEFAULT_INDEX_KEY as DEFAULT_INDEX_KEY
     from livery.toolroom.env._catalogue import POINTER as POINTER
     from livery.toolroom.env._catalogue import Catalogue as Catalogue
     from livery.toolroom.env._catalogue import CatalogueError as CatalogueError
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     from livery.toolroom.env._record import RUNTIMES as RUNTIMES
     from livery.toolroom.env._record import SURFACE_PLATFORMS as SURFACE_PLATFORMS
     from livery.toolroom.env._record import VERB_KEYS as VERB_KEYS
+    from livery.toolroom.env._record import VERIFY_METHODS as VERIFY_METHODS
     from livery.toolroom.env._record import VERSION_VAR as VERSION_VAR
     from livery.toolroom.env._record import Artifact as Artifact
     from livery.toolroom.env._record import Delta as RecordDelta
@@ -119,6 +121,25 @@ if TYPE_CHECKING:
     from livery.toolroom.env._requirement import Scope as Scope
     from livery.toolroom.env._requirement import Spec as Spec
     from livery.toolroom.env._requirement import SpecError as SpecError
+    from livery.toolroom.env._signing import KEY_PREFIX as KEY_PREFIX
+    from livery.toolroom.env._signing import KEYS_FILE as KEYS_FILE
+    from livery.toolroom.env._signing import KEYS_SCHEMA as KEYS_SCHEMA
+    from livery.toolroom.env._signing import SIGNATURE_ALG as SIGNATURE_ALG
+    from livery.toolroom.env._signing import DelegatedKey as DelegatedKey
+    from livery.toolroom.env._signing import SignatureError as SignatureError
+    from livery.toolroom.env._signing import decode_public_key as decode_public_key
+    from livery.toolroom.env._signing import ed25519_public_key as ed25519_public_key
+    from livery.toolroom.env._signing import ed25519_sign as ed25519_sign
+    from livery.toolroom.env._signing import ed25519_verify as ed25519_verify
+    from livery.toolroom.env._signing import encode_public_key as encode_public_key
+    from livery.toolroom.env._signing import generate_keypair as generate_keypair
+    from livery.toolroom.env._signing import key_id as key_id
+    from livery.toolroom.env._signing import sign_document as sign_document
+    from livery.toolroom.env._signing import sign_keys_document as sign_keys_document
+    from livery.toolroom.env._signing import (
+        verify_keys_document as verify_keys_document,
+    )
+    from livery.toolroom.env._signing import verify_pointer as verify_pointer
     from livery.toolroom.env._table import CONFIG_FILES as CONFIG_FILES
     from livery.toolroom.env._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
     from livery.toolroom.env._table import TABLE as TABLE
@@ -145,12 +166,16 @@ __all__ = [
     "BUILD_FILE",
     "CONFIG_FILES",
     "DEFAULT_INDEX",
+    "DEFAULT_INDEX_KEY",
     "DEFAULT_TOOLENV",
     "DEFAULT_WORKERS",
     "DOWNLOAD_KINDS",
     "FORMATS",
     "GRAPH_FORMATS",
     "HOSTS",
+    "KEYS_FILE",
+    "KEYS_SCHEMA",
+    "KEY_PREFIX",
     "KINDS",
     "LAYOUT_KEYS",
     "LINKS",
@@ -164,17 +189,20 @@ __all__ = [
     "RECORD_SUFFIX",
     "RUNTIMES",
     "SCHEMA_FRAGMENT",
+    "SIGNATURE_ALG",
     "SURFACE_PLATFORMS",
     "TABLE",
     "TOOLENV_META",
     "TOOLS",
     "URLS",
     "VERB_KEYS",
+    "VERIFY_METHODS",
     "VERSION_VAR",
     "Artifact",
     "Catalogue",
     "CatalogueError",
     "DamagedView",
+    "DelegatedKey",
     "Delta",
     "Deployment",
     "Ensured",
@@ -196,6 +224,7 @@ __all__ = [
     "RecordError",
     "Requirement",
     "Scope",
+    "SignatureError",
     "Spec",
     "SpecError",
     "Store",
@@ -213,16 +242,23 @@ __all__ = [
     "artifact_format",
     "build_current",
     "bun_global_project",
+    "decode_public_key",
     "default_mode",
+    "ed25519_public_key",
+    "ed25519_sign",
+    "ed25519_verify",
+    "encode_public_key",
     "export_schema",
     "fetch_bytes",
     "fetch_file",
     "fetch_json",
+    "generate_keypair",
     "host_key",
     "index_label",
     "index_source",
     "is_records",
     "is_script_target",
+    "key_id",
     "mode_of",
     "npm_cli",
     "observations",
@@ -240,6 +276,8 @@ __all__ = [
     "resolve_pypi_graph",
     "runtime_of",
     "schema",
+    "sign_document",
+    "sign_keys_document",
     "silent",
     "source_mark",
     "sources_from_table",
@@ -248,6 +286,8 @@ __all__ = [
     "unpack",
     "validate",
     "validate_table",
+    "verify_keys_document",
+    "verify_pointer",
     "version_key",
     "with_graphs",
     "write_trampoline",
@@ -266,12 +306,14 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Catalogue": ("livery.toolroom.env._catalogue", "Catalogue"),
     "CatalogueError": ("livery.toolroom.env._catalogue", "CatalogueError"),
     "DEFAULT_INDEX": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX"),
+    "DEFAULT_INDEX_KEY": ("livery.toolroom.env._catalogue", "DEFAULT_INDEX_KEY"),
     "DEFAULT_TOOLENV": ("livery.toolroom.env._toolenv", "DEFAULT_TOOLENV"),
     "DEFAULT_WORKERS": ("livery.toolroom.env._engine", "DEFAULT_WORKERS"),
     "DOWNLOAD_KINDS": ("livery.toolroom.env._record", "DOWNLOAD_KINDS"),
     "Delta": ("livery.toolroom.env._engine", "Delta"),
     "Deployment": ("livery.toolroom.env._record", "Deployment"),
     "DamagedView": ("livery.toolroom.env._engine", "DamagedView"),
+    "DelegatedKey": ("livery.toolroom.env._signing", "DelegatedKey"),
     "Ensured": ("livery.toolroom.env._engine", "Ensured"),
     "Event": ("livery.toolroom.env._engine", "Event"),
     "FORMATS": ("livery.toolroom.env._record", "FORMATS"),
@@ -281,6 +323,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Graph": ("livery.toolroom.env._lock", "Graph"),
     "HOSTS": ("livery.toolroom.env._record", "HOSTS"),
     "Home": ("livery.toolroom.env._home", "Home"),
+    "KEYS_FILE": ("livery.toolroom.env._signing", "KEYS_FILE"),
+    "KEYS_SCHEMA": ("livery.toolroom.env._signing", "KEYS_SCHEMA"),
+    "KEY_PREFIX": ("livery.toolroom.env._signing", "KEY_PREFIX"),
     "KINDS": ("livery.toolroom.env._record", "KINDS"),
     "LAYOUT_KEYS": ("livery.toolroom.env._record", "LAYOUT_KEYS"),
     "LINKS": ("livery.toolroom.env._engine", "LINKS"),
@@ -309,7 +354,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "Spec": ("livery.toolroom.env._requirement", "Spec"),
     "SpecError": ("livery.toolroom.env._requirement", "SpecError"),
     "SCHEMA_FRAGMENT": ("livery.toolroom.env._table", "SCHEMA_FRAGMENT"),
+    "SIGNATURE_ALG": ("livery.toolroom.env._signing", "SIGNATURE_ALG"),
     "SURFACE_PLATFORMS": ("livery.toolroom.env._record", "SURFACE_PLATFORMS"),
+    "SignatureError": ("livery.toolroom.env._signing", "SignatureError"),
     "Store": ("livery.toolroom.env._engine", "Store"),
     "StoreError": ("livery.toolroom.env._engine", "StoreError"),
     "SupplyRequest": ("livery.toolroom.env._engine", "SupplyRequest"),
@@ -325,17 +372,25 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "URLS": ("livery.toolroom.env._home", "URLS"),
     "UnpackError": ("livery.toolroom.env._fetch", "UnpackError"),
     "VERB_KEYS": ("livery.toolroom.env._record", "VERB_KEYS"),
+    "VERIFY_METHODS": ("livery.toolroom.env._record", "VERIFY_METHODS"),
     "VERSION_VAR": ("livery.toolroom.env._record", "VERSION_VAR"),
     "api_headers": ("livery.toolroom.env._fetch", "api_headers"),
     "artifact_format": ("livery.toolroom.env._record", "artifact_format"),
     "build_current": ("livery.toolroom.env._catalogue", "build_current"),
     "bun_global_project": ("livery.toolroom.env._engine", "bun_global_project"),
+    "decode_public_key": ("livery.toolroom.env._signing", "decode_public_key"),
     "default_mode": ("livery.toolroom.env._record", "default_mode"),
+    "ed25519_public_key": ("livery.toolroom.env._signing", "ed25519_public_key"),
+    "ed25519_sign": ("livery.toolroom.env._signing", "ed25519_sign"),
+    "ed25519_verify": ("livery.toolroom.env._signing", "ed25519_verify"),
+    "encode_public_key": ("livery.toolroom.env._signing", "encode_public_key"),
     "export_schema": ("livery.toolroom.env._record", "export_schema"),
     "fetch_bytes": ("livery.toolroom.env._fetch", "fetch_bytes"),
     "fetch_file": ("livery.toolroom.env._fetch", "fetch_file"),
     "fetch_json": ("livery.toolroom.env._fetch", "fetch_json"),
+    "generate_keypair": ("livery.toolroom.env._signing", "generate_keypair"),
     "host_key": ("livery.toolroom.env._record", "host_key"),
+    "key_id": ("livery.toolroom.env._signing", "key_id"),
     "npm_cli": ("livery.toolroom.env._engine", "npm_cli"),
     "observations": ("livery.toolroom.env._record", "observations"),
     "parse_hosts": ("livery.toolroom.env._table", "parse_hosts"),
@@ -357,6 +412,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "resolve_pypi_graph": ("livery.toolroom.env._graph", "resolve_pypi_graph"),
     "runtime_of": ("livery.toolroom.env._graph", "runtime_of"),
     "schema": ("livery.toolroom.env._record", "schema"),
+    "sign_document": ("livery.toolroom.env._signing", "sign_document"),
+    "sign_keys_document": ("livery.toolroom.env._signing", "sign_keys_document"),
     "silent": ("livery.toolroom.env._engine", "silent"),
     "source_mark": ("livery.toolroom.env._catalogue", "source_mark"),
     "sources_from_table": ("livery.toolroom.env._catalogue", "sources_from_table"),
@@ -365,6 +422,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "unpack": ("livery.toolroom.env._fetch", "unpack"),
     "validate": ("livery.toolroom.env._record", "validate"),
     "validate_table": ("livery.toolroom.env._table", "validate_table"),
+    "verify_keys_document": ("livery.toolroom.env._signing", "verify_keys_document"),
+    "verify_pointer": ("livery.toolroom.env._signing", "verify_pointer"),
     "version_key": ("livery.toolroom.env._record", "version_key"),
     "with_graphs": ("livery.toolroom.env._graph", "with_graphs"),
     "write_trampoline": ("livery.toolroom.env._trampoline", "write_trampoline"),

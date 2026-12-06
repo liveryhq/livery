@@ -55,6 +55,12 @@
             "type": "string"
           }
         },
+        "rename": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "exclude": {
           "type": "array",
           "items": {
@@ -152,6 +158,32 @@
           },
           "uniqueItems": true
         },
+        "verify": {
+          "type": "object",
+          "required": [
+            "method"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "attestation",
+                "cosign",
+                "minisign",
+                "checksum",
+                "pin-on-first-sight"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "allowed-origins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "layout": {
           "$ref": "#/$defs/Layout"
         },
@@ -187,6 +219,29 @@
         "date": {
           "type": "string",
           "default": ""
+        },
+        "published-at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "yanked": {
+          "type": "string"
+        },
+        "provenance": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": [
+                "attestation",
+                "cosign",
+                "minisign",
+                "checksum",
+                "pin-on-first-sight"
+              ]
+            }
+          },
+          "additionalProperties": true
         },
         "artifacts": {
           "type": "object",

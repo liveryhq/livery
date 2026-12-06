@@ -2951,20 +2951,24 @@ def index_build(
     from_genesis: Annotated[
         bool, doc("ignore the build already there and materialise every tool")
     ] = False,
+    previous: Annotated[
+        str,
+        doc(
+            "previous published index directory to enforce digest immutability against"
+        ),
+    ] = "",
 ) -> _index.Built:
     """Materialise every record into the index: a strongroom store and its pointer.
 
-    The index is a strongroom store served as static files, one tree per
-    tool holding the tool axis, each version's deployment per host and
-    its surface as one blob, and beside it `pointer.json` naming each
-    tool's current tree. A build into a directory that already
-    holds one reads its pointer and reuses every tool whose record did
-    not move; `--from-genesis` ignores the pointer and rebuilds every
-    tool, and two builds from genesis land the same objects and the same
-    pointer.
-
-    Declared as a docs generator, so the site's build writes the index
-    under `docs/tools` and the site's deploy serves it at `tools/`.
+    The index is a strongroom store served as static files, one core
+    blob per tool holding the tool axis, versions, and every host's
+    resolved deployment, plus a separate optional surface tree for tools
+    with CLI surface observations, and beside it `pointer.json` and
+    `THIRD-PARTY-LICENSES`. A build into a directory that already holds
+    one reads its pointer and reuses every tool whose record did not
+    move; `--from-genesis` ignores cached reuse and rebuilds every tool,
+    while still refusing any mutation of a previously published artifact
+    digest.
     """
     if into:
         target = Path(into).expanduser().resolve()
@@ -2973,7 +2977,10 @@ def index_build(
     else:
         workspace = project_root() or Path(__file__).resolve().parents[6]
         target = workspace / "docs" / "tools"
-    built = _index.build(_records_dir(), target, from_genesis=from_genesis)
+    prev_path = Path(previous).expanduser().resolve() if previous else None
+    built = _index.build(
+        _records_dir(), target, from_genesis=from_genesis, previous_index=prev_path
+    )
     for name in built.rebuilt:
         print(f"built {name} {built.tools[name]}")
     if built.reused:

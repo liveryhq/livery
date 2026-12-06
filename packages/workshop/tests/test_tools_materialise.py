@@ -1070,7 +1070,7 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One read of the pointer serves the process until the pointer moves."""
-    from livery.strongroom import Entry, Tree, canonical
+    from livery.strongroom import canonical
     from livery.toolroom.env import POINTER, _catalogue
 
     root = tmp_path / "ws"
@@ -1093,21 +1093,17 @@ def test_an_index_is_read_once_per_process_until_its_pointer_moves(
     index = root / "index"
     store = ObjectStore.create(index)
     record = Record("ruff", kind="pypi", deltas=_read("1.0.0"))
-    tool_bytes = canonical(record.to_json())
-    vers_bytes = canonical(["1.0.0"])
-    ver_tree = Tree.of([]).encode()
-    top = Tree.of(
-        [
-            Entry("tool", "blob", store.put(tool_bytes), len(tool_bytes)),
-            Entry("versions", "blob", store.put(vers_bytes), len(vers_bytes)),
-            Entry("1.0.0", "tree", store.put(ver_tree), len(ver_tree)),
-        ]
-    ).encode()
+    core_bytes = canonical(
+        {
+            "tool": record.to_json(),
+            "versions": [{"version": "1.0.0", "date": ""}],
+        }
+    )
     (index / POINTER).write_text(
         json.dumps(
             {
                 "schema": 1,
-                "tools": {"ruff": {"tree": str(store.put(top)), "record": "x"}},
+                "tools": {"ruff": {"core": str(store.put(core_bytes)), "record": "x"}},
             }
         )
     )

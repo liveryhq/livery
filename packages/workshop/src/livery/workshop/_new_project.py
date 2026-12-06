@@ -41,10 +41,9 @@ if TYPE_CHECKING:
 _PUBLIC_HOSTS = {"github": "https://github.com", "gitlab": "https://gitlab.com"}
 
 
-#: The catalogue a newborn resolves its tools against: this extension's own
-#: published index, a strongroom store served as static files under the
-#: site the extension publishes. Hardcoded, and it moves when the site does.
-PUBLISHED_INDEX = "https://docs.livery.sh/tools/"
+#: The catalogue a newborn resolves its tools against: the published
+#: central toolroom index.
+PUBLISHED_INDEX = "https://tools.livery.sh/"
 
 
 def _sync_tools(root: Path) -> None:

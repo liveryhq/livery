@@ -2004,3 +2004,80 @@ def test_run_subprocess_flushes_stdout_and_stderr(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "only-err\n"
+
+
+def test_rename_layout_installs_links_and_refuses_missing_or_escaping_paths(
+    home: Home, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`rename` moves unpacked assets before entry-point checks, linking, and collection."""
+    from livery.toolroom.env import Deployment
+
+    # Archive ships a platform-suffixed binary; rename lands it under its command name.
+    raw_name = f"mytool-linux-amd64{EXE}"
+    cmd_name = f"mytool{EXE}"
+    archive = make_zip({f"bin/{raw_name}": b"#!/bin/sh\necho ok\n"})
+    record = Record(
+        "mytool",
+        kind="download",
+        hosts=(HOST,),
+        layout=Layout(
+            entry_points=(f"bin/{cmd_name}",),
+            paths=("bin",),
+            rename={f"bin/{raw_name}": f"bin/{cmd_name}"},
+        ),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {HOST: Artifact("https://origin.test/mytool.zip", sha(archive))},
+            ),
+        ),
+    )
+    monkeypatch.setattr(_engine, "download", lambda url: archive)
+    store = Store(home, host=HOST)
+    ensured = store.ensure(record, "1.0.0")
+    assert ensured.installed
+    assert (ensured.tool_dir / "bin" / cmd_name).is_file()
+    assert not (ensured.tool_dir / "bin" / raw_name).exists()
+
+    # Linking exposes the renamed executable under its command name on POSIX and Windows.
+    bin_dir = tmp_path / "bin"
+    store.link([ensured], bin_dir)
+    assert (bin_dir / cmd_name).exists()
+
+    # Missing rename source refuses clearly.
+    bad_src = Deployment(
+        "https://origin.test/mytool.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        (f"bin/{cmd_name}",),
+        ("bin",),
+        {},
+        {},
+        (),
+        rename={"bin/no-such-binary": f"bin/{cmd_name}"},
+    )
+    with pytest.raises(
+        StoreError, match=r"rename source 'bin/no-such-binary' is missing"
+    ):
+        store.supply("mytool-miss", "download", "1.0.0", deployment=bad_src)
+
+    # Path traversal escape in _apply_renames refuses clearly.
+    escaping = Deployment(
+        "https://origin.test/mytool.zip",
+        sha(archive),
+        "",
+        "",
+        "zip",
+        (f"bin/{cmd_name}",),
+        ("bin",),
+        {},
+        {},
+        (),
+        rename={"../outside": f"bin/{cmd_name}"},
+    )
+    with pytest.raises(StoreError, match=r"escapes the install directory"):
+        _engine._apply_renames("mytool-esc", "1.0.0", escaping, tmp_path / "scratch")

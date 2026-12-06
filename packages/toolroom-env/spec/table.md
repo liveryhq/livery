@@ -28,7 +28,8 @@ and key.
 | --- | --- | --- |
 | `requires` | `list[str]` | Tool requirement specs (`name[opts]?>=floor@scope`). |
 | `hosts` | `list[str]` | Target hosts or platforms locked in `toolroom.lock`; default is all supported hosts (`macos-arm`, `macos-x64`, `linux-x64`, `linux-arm`, `windows-x64`, `windows-arm`). |
-| `index` | `str` | Primary catalogue source: HTTP(S) base URL or local directory (index or records). Defaults to the published index URL when omitted. |
+| `index` | `str` | Primary catalogue source: HTTP(S) base URL or local directory (index or records). Defaults to `https://tools.livery.sh` when omitted. |
+| `index-key` | `str` | Pinned Ed25519 root public key (`ed25519:<base64>`) verifying the index's `pointer.json` or `keys.json`. Defaults to the official registry key for remote HTTP(S) indexes; bypassed for unsigned local directories when omitted. |
 | `records` | `str` | Optional local directory of `.jsonl` tool records layered over `index`, resolved relative to the project root. |
 | `overrides` | `list[str]` | Tool names permitted to exist in both `index` and `records`, with `records` winning. Empty by default. |
 | `sources` | `list[str]` | Strongroom mirror tiers (local folder paths relative to project root, or HTTP(S) URLs) consulted in order before origin URLs. |
