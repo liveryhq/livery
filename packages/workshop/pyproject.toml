@@ -35,11 +35,6 @@ dependencies = [
     # The tool records, the catalogue and the lock: what `fm tools.*`
     # resolves against.
     "livery-toolroom-env>=0.5.1",
-    # The digest grammar and the registry of algorithms that may name
-    # bytes. Already installed through the tool store's own edge; the
-    # floor is the one that edge carries, since raising one is a
-    # decision and the release's lowest-direct leg proves it.
-    "livery-strongroom>=0.5.1",
     # The fragment engine's renderer: one compiled template per
     # fragment content, over the subset the engine declares.
     "minijinja>=2.24",
@@ -53,6 +48,9 @@ dependencies = [
 # under a current Cython. The workspace's dev group installs the member
 # as `livery-workshop[dev]`.
 dev = ["pyyaml>=6.0.3", "types-pyyaml"]
+# The members this package's tests need beyond its dependencies, one
+# for each test edge of its workshop.toml, at the edge's floor.
+test = ["livery-strongroom>=0.5.1"]
 
 [project.entry-points."footman.tasks"]
 "livery.workshop" = "livery.workshop._mount"

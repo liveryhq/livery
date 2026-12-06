@@ -20,8 +20,8 @@ from typing import Any
 import pytest
 
 from livery.footman import _globals
-from livery.toolroom.env import NameCollision, Option, ToolSpec, Verb, render
 from livery.toolroom.registry import _drivers, _toolhelp, _toolspec
+from livery.toolroom.tools.stub import NameCollision, Option, ToolSpec, Verb, render
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 CLAP = """\
@@ -1119,8 +1119,8 @@ def test_color_probes_git_as_flag_forced(capsys):
 
 
 def test_colorprobe_categorises_git_and_unprobed():
-    from livery.toolroom.env import ToolSpec
     from livery.toolroom.registry import _colorprobe, _drivers
+    from livery.toolroom.tools.stub import ToolSpec
 
     git = _drivers._resolve("git")
     assert git is not None
@@ -2030,7 +2030,7 @@ def test_click_arguments_give_the_shape_exactly():
 
 
 def test_stub_renders_positional_only_and_keyword_only():
-    from livery.toolroom.env import Option
+    from livery.toolroom.tools.stub import Option
 
     # A keyword-only verb (positional="none") with an option forbids positionals
     # via `*,`; the option must be passed by keyword.
@@ -2066,7 +2066,7 @@ def test_stub_renders_positional_only_and_keyword_only():
 
 
 def test_stub_falls_back_when_the_lead_collides_with_an_option():
-    from livery.toolroom.env import Option
+    from livery.toolroom.tools.stub import Option
 
     verb = Verb(
         name="pip_install",

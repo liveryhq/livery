@@ -214,7 +214,7 @@ def tools_current(root: Path) -> str:
     import platform
 
     from livery.toolroom.env import LOCK_FILE, Lock, LockError, host_key
-    from livery.workshop._tools import TYPINGS, tool_receipts
+    from livery.workshop._tools import tool_artifacts_current, tool_receipts
 
     if not (root / LOCK_FILE).is_file():
         return ""
@@ -235,9 +235,7 @@ def tools_current(root: Path) -> str:
             return f"{name} is at {receipt.version}, the lock holds {locked}"
         if receipt.tool_dir and not Path(receipt.tool_dir).is_dir():
             return f"the store no longer holds {name}"
-    if lock.on_host(host) and not (root / TYPINGS).is_dir():
-        return f"no stubs in {TYPINGS}/"
-    return ""
+    return tool_artifacts_current(root)
 
 
 def _say(message: str) -> None:

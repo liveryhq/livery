@@ -516,7 +516,7 @@ def test_add_declares_at_the_project_site_and_locks_with_no_network(
     # The base's uv, the step's pytest, and this one.
     assert "git-cliff 2.1.0" in out and "toolroom.lock: 3 tool(s)" in out
     assert "git-cliff 2.1.0: installed at" in out and "receipt written" in out
-    assert (root / ".workshop" / "receipts" / "git-cliff.json").is_file()
+    assert (root / ".toolenv" / "receipts" / "git-cliff.json").is_file()
     contract = (root / "workshop.toml").read_text(encoding="utf-8")
     assert 'requires = ["git-cliff>=2.0"]' in contract
     lock = tomllib.loads((root / "toolroom.lock").read_text(encoding="utf-8"))
@@ -819,7 +819,9 @@ def test_a_dotnet_tool_locks_its_sdk_and_is_supplied_after_it(
     listing = _tools.catalogue(root)
     assert _tools.runtime_of(listing.listed("dotnet_coverage")) == "dotnet"
     assert _tools.runtime_of(listing.listed("dotnet")) == ""
-    assert _tools._runtimes_first(("dotnet_coverage",), lock, listing) == (
+    from livery.toolroom.env._toolenv import _runtimes_first
+
+    assert _runtimes_first(("dotnet_coverage",), lock, listing) == (
         "dotnet",
         "dotnet_coverage",
     )
@@ -1726,7 +1728,7 @@ def test_the_sync_names_the_host_served_tools_and_the_copies_passed_over(
     )
     monkeypatch.setattr(_tools, "current_lock", lambda root: object())
     monkeypatch.setattr(_tools, "materialise", lambda root, **kwargs: outcomes)
-    monkeypatch.setattr(_tools, "stub_lines", lambda root, **kwargs: [])
+    monkeypatch.setattr(_tools, "post_sync_tools", lambda root, **kwargs: [])
     assert _sync.materialise_tools(tmp_path) == [
         "  tools: 2 receipt(s), installed ninja, from the host: cmake 4.5.0",
         "  tools: ninja: not on PATH; the store's 1.13.0 serves",

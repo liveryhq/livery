@@ -1270,16 +1270,12 @@ def sweep_tool_store(environ: dict[str, str] | None = None) -> str:
         return (
             "tool store: kept whole; this runner shares it across jobs and saves none"
         )
-    from livery.strongroom import LockTimeout, StoreError
     from livery.workshop._tools import _home  # pyright: ignore[reportPrivateUsage]
 
-    try:
-        report = _home().open_store().sweep()
-    except (LockTimeout, StoreError, OSError) as error:
+    removed, error = _home().sweep()
+    if error:
         return f"tool store: sweep failed ({error}); the archive saves unswept"
-    return (
-        f"tool store: {len(report.removed)} unreached object(s) swept before the save"
-    )
+    return f"tool store: {removed} unreached object(s) swept before the save"
 
 
 def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:

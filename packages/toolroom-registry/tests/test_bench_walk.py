@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from livery.toolroom.env import Option, ToolSpec, Verb
+from livery.toolroom.tools.stub import Option, ToolSpec, Verb
 from toolroom_registry_readings import (
     chain_of,
     gathered,

@@ -365,6 +365,22 @@ Reached = Mapping[str, tuple[str, tuple[str, ...]]]
 #: they name, with its dependents.
 REACHES: Query[tuple[Callable[[Changes], Reached], ...]] = Query("reaches")
 
+#: Post-sync hooks run after tool materialisation or lock writes (e.g.
+#: Python `.pyi` stub refresh).
+TOOLROOM_POST_SYNC: Query[tuple[Callable[..., list[str]], ...]] = Query(
+    "toolroom.post-sync"
+)
+
+#: Verification hooks run during `fm env.check` for extension-owned tool
+#: artifacts (returning ``(ok_lines, problem_lines)``).
+TOOLROOM_CHECK: Query[tuple[Callable[[Path], tuple[list[str], list[str]]], ...]] = (
+    Query("toolroom.check")
+)
+
+#: Fast local currency hooks run during checkout reconciliation for
+#: extension-owned tool artifacts.
+TOOLROOM_CURRENT: Query[tuple[Callable[[Path], str], ...]] = Query("toolroom.current")
+
 
 @functools.cache
 def base_queries() -> dict[str, QuerySpec]:

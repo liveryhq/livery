@@ -23,10 +23,35 @@ from __future__ import annotations
 import re
 import textwrap
 from collections.abc import Iterable, Mapping
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
-from livery.toolroom.env._record import Observation, class_name
-from livery.toolroom.env._spec import Option, ToolSpec, Verb
+from livery.toolroom.tools.stub._spec import Option, ToolSpec, Verb
+
+
+class SurfaceObservation(Protocol):
+    """Structural contract for one observed CLI surface version."""
+
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def platforms(self) -> tuple[str, ...]: ...
+
+    @property
+    def help(self) -> str: ...
+
+    @property
+    def verbs(self) -> Mapping[str, Any]: ...
+
+
+def class_name(name: str) -> str:
+    """The class a tool's stub declares: `ruff_format` is `RuffFormat`.
+
+    Each part of the name, split on `_` and `-`, is title-cased and the
+    parts are joined.
+    """
+    return "".join(part.title() for part in name.replace("-", "_").split("_"))
+
 
 _HEADER = """\
 # Rendered from the tool's record. Do not edit by hand.
@@ -716,7 +741,7 @@ def platforms_phrase(platforms: Iterable[str]) -> str:
     return f"{', '.join(listed[:-1])} and {listed[-1]}"
 
 
-def render_observation(name: str, observation: Observation) -> str:
+def render_observation(name: str, observation: SurfaceObservation) -> str:
     """The stub of *name* at one observed version, exactly as that version read.
 
     The verbs and options are the version's own, no history folded in,

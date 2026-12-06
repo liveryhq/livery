@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from livery.toolroom.env import Catalogue, Record, observations, records_in
+from livery.toolroom.tools.stub import render_observation
 
 GOLDENS = Path(__file__).resolve().parent / "goldens"
 
@@ -56,7 +57,9 @@ def test_the_goldens_cover_what_the_renderer_must_keep_deliberate():
 def test_a_golden_record_renders_to_its_checked_in_stub(name: str, version: str):
     path = golden_path(name, version)
     assert path.is_file(), f"{path} is missing; run `fm toolroom.goldens` and commit it"
-    rendered = Catalogue.of_records(GOLDENS / "records").stub(name, version)
+    rendered = render_observation(
+        name, Catalogue.of_records(GOLDENS / "records").observation(name, version)
+    )
     assert rendered == path.read_text(encoding="utf-8"), (
         f"the renderer moved for {name} {version}: run `fm toolroom.goldens` and"
         " commit the goldens in the same change"
@@ -64,6 +67,6 @@ def test_a_golden_record_renders_to_its_checked_in_stub(name: str, version: str)
 
 
 def test_every_checked_in_golden_belongs_to_a_version():
-    """A golden nobody renders is a stale claim; the set is exactly the versions read."""
+    """A golden nobody renders is stale; the set is exactly the versions read."""
     expected = {golden_path(name, version) for name, version in _cases()}
     assert set((GOLDENS / "stubs").rglob("*.pyi.golden")) == expected

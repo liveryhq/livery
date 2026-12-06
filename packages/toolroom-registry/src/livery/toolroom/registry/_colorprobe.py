@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from livery.toolroom.env import ToolSpec
+    from livery.toolroom.tools.stub import ToolSpec
 
 import contextlib
 import os

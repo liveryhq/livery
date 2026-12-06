@@ -3,6 +3,7 @@
 # which is the repository's own; an edit anywhere else is drift.
 dist/
 .venv/
+.toolenv/
 __pycache__/
 fm-profile*.json
 fm-gate.json

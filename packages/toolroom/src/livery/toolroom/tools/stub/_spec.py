@@ -1,12 +1,12 @@
 """What a command-line tool accepts, as data: the spec a stub is rendered from.
 
-An [livery.toolroom.env.Option][] is one option of one verb as the
-tool describes it, a [livery.toolroom.env.Verb][] a subcommand with
-its options and positional shape, and a [livery.toolroom.env.ToolSpec][]
-the tool whole. The bench extracts these from the tools themselves and
+An [livery.toolroom.tools.stub.Option][] is one option of one verb as the
+tool describes it, a [livery.toolroom.tools.stub.Verb][] a subcommand with
+its options and positional shape, and a [livery.toolroom.tools.stub.ToolSpec][]
+the tool whole. The registry extracts these from the tools themselves and
 records them; a consumer rebuilds them from a record or from the index
-with [livery.toolroom.env.spec_from][] and renders a stub with
-[livery.toolroom.env.render][]. Nothing here runs a tool.
+with [livery.toolroom.tools.stub.spec_from][] and renders a stub with
+[livery.toolroom.tools.stub.render][]. Nothing here runs a tool.
 """
 
 from __future__ import annotations

@@ -162,10 +162,16 @@ def strip_header(text: str, path: Path, *, size: int = 3) -> str:
 
 
 def _materialised(root: Path, relative: Path) -> Provenance | None:
-    """The answer for a path under ``.workshop/``, this checkout's state, or None."""
+    """The answer for a path under ``.workshop/`` or ``.toolenv/``, or None."""
     del root
     prog = footman.prog()
     parts = relative.parts
+    if parts[0] == ".toolenv":
+        return Provenance(
+            "checkout state",
+            f"written by `{prog} sync` for this checkout alone",
+            "nothing to edit here; delete it and the next sync writes it again",
+        )
     if parts[0] == ".workshop":
         if parts[1:2] == ("graphs",):
             return None
@@ -693,6 +699,9 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     for path in paths:
         relative = Path(path)
         parts = relative.parts
+        if parts and parts[0] == ".toolenv":
+            result[path] = "checkout state"
+            continue
         if parts and parts[0] == ".workshop":
             if parts[1:2] == ("graphs",):
                 result[path] = "toolchain"

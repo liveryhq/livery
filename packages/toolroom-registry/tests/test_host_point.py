@@ -14,15 +14,13 @@ from livery.toolroom.env import (
     Artifact,
     Ensured,
     Layout,
-    Option,
     Record,
     RecordDelta,
     StoreError,
-    ToolSpec,
-    Verb,
     resolve,
 )
 from livery.toolroom.registry import _tasks
+from livery.toolroom.tools.stub import Option, ToolSpec, Verb
 from toolroom_registry_readings import repository_records  # noqa: F401
 
 SHA = "d8b96221828ad6f97ac7ac0ab7e95872341af763001e8803e8267652c2652620"

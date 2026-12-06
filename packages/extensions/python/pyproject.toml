@@ -26,9 +26,16 @@ dependencies = [
     # The store's uv and pytest, through their toolroom handles, so the
     # versions are the ones the checkout's lock pins.
     "livery-toolroom>=0.12.1",
+    # Tool catalogue and lock reading for Python typing stub generation.
+    "livery-toolroom-env>=0.5.1",
     # The base.
     "livery-workshop>=0.12.0",
 ]
+
+[project.optional-dependencies]
+# The members this package's tests need beyond its dependencies, one
+# for each test edge of its workshop.toml, at the edge's floor.
+test = ["livery-strongroom>=0.5.1"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

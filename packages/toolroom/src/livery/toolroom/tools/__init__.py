@@ -1293,14 +1293,14 @@ cmd = Tool("cmd", "/c", version_argv=("/c", "ver"))  # no --version; `ver` is it
 
 def __getattr__(name: str) -> Tool:
     # Any executable is a tool: `tools.terraform("plan")` needs no declaration.
-    if name == "testing":
-        # The one attribute that is a module, not a tool. `from livery.toolroom.tools
-        # import testing` consults this hook *before* the import system
+    if name in ("testing", "stub"):
+        # Public submodules, not tools. `from livery.toolroom.tools import
+        # testing` / `stub` consults this hook *before* the import system
         # falls back to the submodule, so without the redirect it would
-        # mint a Tool("testing") and quietly shadow the test helpers.
+        # mint a Tool and quietly shadow the submodule.
         import importlib
 
-        return _cast("Tool", importlib.import_module("livery.toolroom.tools.testing"))
+        return _cast("Tool", importlib.import_module(f"livery.toolroom.tools.{name}"))
     if name.startswith("_"):
         raise AttributeError(name)
     return Tool(name.replace("_", "-"))

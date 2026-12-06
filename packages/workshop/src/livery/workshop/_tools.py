@@ -21,29 +21,20 @@ from: the published index by URL, a directory holding one, or the
 records that build one.
 
 Entering the environment materialises the bundle the sites require, on
-`fm sync` and on `fm toolroom.add`: each locked tool is supplied through
-the machine's store in one of three modes, its entry points linked
-into the checkout's bin directory, its own directories on PATH, or no
-PATH at all, and a receipt under `.workshop/receipts/` records the
-exact version, the host, the deployment's digest and what reached
-PATH. A receipt is a checkout's statement of what it installed, as the
-release train's receipt is a release's; `fm env.check` reads them
+`fm sync` and on `fm toolroom.add`, into `.toolenv/` beside `.venv/`:
+each locked tool is supplied through the machine's store in one of three
+modes, its entry points linked into `.toolenv/bin/`, its own directories
+on PATH, or no PATH at all, and a receipt under `.toolenv/receipts/`
+records the exact version, the host, the deployment's digest and what
+reached PATH. A receipt is a checkout's statement of what it installed,
+as the release train's receipt is a release's; `fm env.check` reads them
 back and names the drift when the lock's deployment has moved under
 one.
 
-The stubs the type checkers read are materialised too, into `typings/`
-at the root, pyright's default stub path and a search path the rendered
-configuration hands the other three checkers: one rendering per tool
-the lock holds, at the locked version, as `livery.toolroom.stubs`
-modules with `livery.toolroom.handles` beside them declaring each
-handle, which the installed tools package's index imports. Both live
-under the `livery.toolroom` namespace package, beside the tools package
-and never inside its directory: a tree inside it would shadow the
-package for a checker run on explicit paths. The store renders each
-stub from the locked version's own surface, from the records or from
-the index, so no source holds a stub. A tool the workspace does not
-deploy gets no stub. `fm toolroom.restub` writes them, and so do `fm sync`
-and every lock verb.
+Language extensions may register workspace-level hooks on
+`toolroom.post-sync`, `toolroom.check`, and `toolroom.current` to
+materialise and verify language-specific tool artifacts (such as Python
+type stubs) without coupling the workshop core to any language.
 """
 
 from __future__ import annotations
@@ -52,30 +43,40 @@ import functools
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from livery.strongroom import Source
     from livery.toolroom.env import (
         Catalogue,
-        Deployment,
-        Ensured,
         Graph,
         Home,
         Listed,
         Lock,
         Locked,
         Requirement,
+        Toolenv,
     )
     from livery.workshop._packages import Package
 
-import hashlib
-import json
 import os
-import shutil
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
-from livery.footman import Failed, fail, prog
+from livery.footman import fail, prog
+from livery.toolroom.env import (
+    DEFAULT_TOOLENV,
+)
+from livery.toolroom.env import (
+    RECEIPT_SCHEMA as RECEIPT_SCHEMA,
+)
+from livery.toolroom.env import (
+    Materialised as Materialised,
+)
+from livery.toolroom.env import (
+    ToolReceipt as ToolReceipt,
+)
+from livery.toolroom.env import (
+    receipt_gap as receipt_gap,
+)
 from livery.workshop._contract import load_contract
 from livery.workshop._packages import discover_packages
 
@@ -91,12 +92,6 @@ PINNED_TOOLS = ("uv",)
 
 BASE_SITE = "the base"
 """The site of the base's own requirements, the ones every workspace has."""
-
-TYPINGS = "typings"
-"""The directory under the root the stubs are written into, pyright's default."""
-
-TYPINGS_PACKAGE = ("livery", "toolroom")
-"""The namespace package the stubs and handles live under, beside the tools package."""
 
 
 def tools_table(path: Path) -> dict[str, object]:
@@ -399,59 +394,6 @@ def has_index(root: Path) -> bool:
         return True
     declared = table["index"]
     return isinstance(declared, str) and bool(declared)
-
-
-def receipt_gap(tool: str, receipt: ToolReceipt, bin_dir: Path) -> str:
-    """Why what *receipt* claims does not hold here; empty when it does.
-
-    A receipt is the store's own record of what it installed for this
-    checkout, so it is the thing to check: looking for an executable by
-    a tool's name instead answers a different question, and answers it
-    wrongly for a tool that is not a program.
-
-    What a receipt claims depends on how the tool was supplied. One
-    that puts directories on PATH claims they exist and that each entry
-    point runs from one of them, the venv's own bin, or PATH, since a
-    name is not always a binary's (``git_cliff`` installs
-    ``git-cliff``). One that carries environment values claims each
-    value that is a path is there: the cmake-conan provider is a file
-    CMake reads, and no program by that name exists anywhere. One that
-    claims nothing was verified on the host rather than installed, so
-    the host must still answer for it.
-
-    Returns:
-        The first claim that does not hold, as a line to print after
-        the tool's name, or empty when every claim does.
-    """
-    for spelled in receipt.paths:
-        if not Path(spelled).is_dir():
-            return f"MISSING (the receipt's path {spelled} is not there)"
-    for name in receipt.entry_points:
-        if not _entry_point_runs(name, receipt, bin_dir):
-            return f"MISSING (the receipt names {name}, which does not run)"
-    for key, value in sorted(receipt.env.items()):
-        # A value that is a path is checked, and a path is judged by
-        # `is_absolute`: a Windows receipt names `C:\...`, which starts
-        # with a drive and not a slash.
-        named = Path(value)
-        if named.is_absolute() and not named.exists():
-            return f"MISSING ({key} names {value}, which is not there)"
-    # A receipt claiming nothing was verified on the host rather than
-    # installed, so the host has to answer for the tool now.
-    claims_nothing = not (receipt.paths or receipt.entry_points or receipt.env)
-    if claims_nothing and not (shutil.which(tool) or (bin_dir / tool).is_file()):
-        return "MISSING (verified on the host, and not on PATH now)"
-    return ""
-
-
-def _entry_point_runs(name: str, receipt: ToolReceipt, bin_dir: Path) -> bool:
-    """Whether *name* runs: from the receipt's paths, the venv's bin, or PATH."""
-    own = (Path(spelled) / name for spelled in receipt.paths)
-    return (
-        any(candidate.is_file() for candidate in own)
-        or (bin_dir / name).is_file()
-        or bool(shutil.which(name))
-    )
 
 
 def store_cannot_supply(root: Path) -> str:
@@ -984,156 +926,34 @@ def declare(root: Path, text: str) -> bool:
 
 # --- receipts and materialisation -------------------------------------------------
 
-RECEIPTS = ".workshop/receipts"
+RECEIPTS = f"{DEFAULT_TOOLENV}/receipts"
 """Where a checkout keeps its receipts, one file per tool, gitignored."""
 
-BIN = ".workshop/bin"
+BIN = f"{DEFAULT_TOOLENV}/bin"
 """The checkout's bin directory: the entry points of every tool in `link` mode."""
 
-RECEIPT_SCHEMA = 1
-"""A receipt's shape. Bumped when a reader must know."""
 
+def toolenv(root: Path) -> Toolenv:
+    """The checkout's toolenv under *root*: ``<root>/.toolenv``."""
+    from livery.toolroom.env import Toolenv
 
-@dataclass(frozen=True)
-class ToolReceipt:
-    """What this checkout installed of one tool, as its file records it.
-
-    `fm sync` writes one receipt per tool under the checkout's
-    ``.workshop/receipts/``; [livery.workshop.tool_receipts][] reads
-    them all.
-
-    Attributes:
-        tool: The tool's name.
-        version: The exact version installed, the lock's.
-        host: The host key it was installed for, this machine's.
-        kind: The installer kind.
-        mode: How it reached PATH, one of
-            [livery.toolroom.env.MODES][].
-        deployment: The digest of the deployment installed; empty for a
-            delegated kind, whose installer resolves the host.
-        tool_dir: Where the tool is, under the machine's store home
-            ([livery.workshop.store_home][]).
-        paths: The absolute directories the tool puts on PATH in `path`
-            mode; empty otherwise.
-        env: The variables the tool sets, resolved against its directory.
-        entry_points: The executables' names the tool puts on PATH:
-            linked into the checkout's bin directory in `link` mode,
-            found on `paths` in `path` mode; empty in `none` mode. A
-            check resolves the tool by these, never by its name, since
-            a name (`git_cliff`) is not always a binary (`git-cliff`).
-        source: `store` for a tool the store supplied, `host` for a
-            copy already on the machine that served under the
-            allowance; `version` is the lock's either way, what the
-            stubs render for and the drift check speaks of.
-        answered: The version the host's copy printed when it served;
-            empty for a store install.
-        stamp: The host copy's identity when it served: its `path`,
-            `size` and `mtime`, so a sync that finds the same file
-            probes nothing; empty for a store install.
-    """
-
-    tool: str
-    version: str
-    host: str
-    kind: str
-    mode: str
-    deployment: str = ""
-    tool_dir: str = ""
-    paths: tuple[str, ...] = ()
-    env: dict[str, str] = field(default_factory=dict)
-    entry_points: tuple[str, ...] = ()
-    source: str = "store"
-    answered: str = ""
-    stamp: dict[str, str] = field(default_factory=dict)
-
-    def to_json(self) -> dict[str, Any]:
-        """The receipt as a JSON object."""
-        return {
-            "schema": RECEIPT_SCHEMA,
-            "tool": self.tool,
-            "version": self.version,
-            "host": self.host,
-            "kind": self.kind,
-            "mode": self.mode,
-            "deployment": self.deployment,
-            "tool_dir": self.tool_dir,
-            "paths": list(self.paths),
-            "env": dict(self.env),
-            "entry_points": list(self.entry_points),
-            "source": self.source,
-            "answered": self.answered,
-            "stamp": dict(self.stamp),
-        }
-
-    @classmethod
-    def load(cls, path: Path) -> ToolReceipt:
-        """The receipt at *path*.
-
-        Raises:
-            ValueError: for a file that is not a receipt of this schema,
-                naming the file.
-        """
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise ValueError(f"{path}: not a receipt ({error})") from None
-        if not isinstance(data, dict) or data.get("schema") != RECEIPT_SCHEMA:
-            raise ValueError(f"{path}: not a receipt of schema {RECEIPT_SCHEMA}")
-        try:
-            return cls(
-                str(data["tool"]),
-                str(data["version"]),
-                str(data["host"]),
-                str(data["kind"]),
-                str(data["mode"]),
-                str(data.get("deployment", "")),
-                str(data.get("tool_dir", "")),
-                tuple(str(p) for p in data.get("paths", [])),
-                {str(k): str(v) for k, v in data.get("env", {}).items()},
-                tuple(str(e) for e in data.get("entry_points", [])),
-                str(data.get("source", "store")),
-                str(data.get("answered", "")),
-                {str(k): str(v) for k, v in data.get("stamp", {}).items()},
-            )
-        except (KeyError, TypeError, AttributeError) as error:
-            raise ValueError(f"{path}: not a receipt ({error})") from None
-
-
-def _runtimes_first(
-    wanted: tuple[str, ...], lock: Lock, listing: Catalogue
-) -> tuple[str, ...]:
-    """*wanted* with each runtime ahead of the tools that run on it.
-
-    An `npm` tool is installed through its runtime's executable, so the
-    runtime is supplied first and its path handed on; a runtime the
-    lock holds joins a narrowed *wanted* that names such a tool without
-    it.
-    """
-    needed: list[str] = []
-    for name in wanted:
-        runtime = runtime_of(listing.listed(name))
-        if runtime and runtime not in needed:
-            needed.append(runtime)
-    if not needed:
-        return wanted
-    rest = tuple(name for name in wanted if name not in needed)
-    return (*(runtime for runtime in needed if runtime in lock.tools), *rest)
+    return Toolenv.for_project(root)
 
 
 def receipts_dir(root: Path) -> Path:
-    """The checkout's receipts directory."""
-    return root / RECEIPTS
+    """The checkout's receipts directory (``.toolenv/receipts``)."""
+    return toolenv(root).receipts_dir
 
 
 def bin_dir(root: Path) -> Path:
-    """The checkout's bin directory."""
-    return root / BIN
+    """The checkout's bin directory (``.toolenv/bin``)."""
+    return toolenv(root).bin_dir
 
 
 def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
     """What the checkout at *root* installed of each tool, by the tool's name.
 
-    The receipts the last sync wrote, each a
+    The receipts the last sync wrote under ``.toolenv/receipts/``, each a
     [livery.workshop.ToolReceipt][]: a receipt names the version the
     lock pins and where the tool is on this machine. Empty for a
     checkout no sync has supplied.
@@ -1142,109 +962,41 @@ def tool_receipts(root: Path) -> dict[str, ToolReceipt]:
         ValueError: for a file under the receipts directory that is not
             a receipt, naming it.
     """
-    directory = receipts_dir(root)
-    if not directory.is_dir():
-        return {}
-    found = {}
-    for path in sorted(directory.glob("*.json")):
-        receipt = ToolReceipt.load(path)
-        found[receipt.tool] = receipt
-    return found
+    return toolenv(root).receipts()
 
 
 def mode_of(
     root: Path, name: str, kind: str, declared: str = "", *, paths: tuple[str, ...] = ()
 ) -> str:
-    """The mode *name* materialises in: the project's say, the record's, the kind's.
-
-    *paths* are the deployment's, which decide a download's default.
-    Raises a refusal naming the override when it is not one of `MODES`.
-    """
-    from livery.toolroom.env import MODES, default_mode
+    """The mode *name* materialises in: the project's say, the record's, the kind's."""
+    from livery.toolroom.env import ToolenvError
+    from livery.toolroom.env import mode_of as env_mode_of
 
     overrides = cast(
         "dict[str, str]", tools_table(root / "workshop.toml").get("modes", {})
     )
-    chosen = overrides.get(name, declared) or default_mode(kind, paths)
-    if chosen not in MODES:
-        fail(
-            f"workshop.toml: [toolroom] modes names {chosen!r} for {name}; the modes"
-            f" are {', '.join(MODES)}"
+    try:
+        return env_mode_of(
+            overrides,
+            name,
+            kind,
+            declared,
+            paths=paths,
+            where="workshop.toml: [toolroom] modes",
         )
-    return str(chosen)
+    except ToolenvError as error:
+        fail(str(error))
 
 
-def sources(root: Path) -> tuple[Source, ...]:
+def sources(root: Path) -> tuple[Any, ...]:
     """The tiers consulted before an origin, `[toolroom] sources`: folders or URLs."""
-    from livery.strongroom import FolderSource, HttpSource
+    from livery.toolroom.env import sources_from_table
 
-    declared = cast("list[str]", tools_table(root / "workshop.toml").get("sources", []))
-    found: list[Source] = []
-    for entry in declared:
-        if "://" in entry:
-            found.append(HttpSource(entry))
-        else:
-            found.append(FolderSource(root / entry))
-    return tuple(found)
-
-
-@dataclass(frozen=True)
-class Materialised:
-    """What one materialisation did to one tool.
-
-    Attributes:
-        receipt: The receipt written, or `None` when the tool could not
-            be supplied and *strict* was off.
-        installed: Whether the store installed it on this call.
-        failure: Why the tool could not be supplied; empty when it was.
-        note: What the sync should say beyond the receipt: why a host
-            copy was passed over for the store's version; empty
-            otherwise.
-    """
-
-    receipt: ToolReceipt | None
-    installed: bool
-    failure: str = ""
-    note: str = ""
-
-
-def _stamp(found: Path) -> dict[str, str]:
-    """The identity of *found* a later sync compares before probing; empty when gone."""
-    try:
-        stat = found.stat()
-    except OSError:
-        return {}
-    return {
-        "path": str(found),
-        "size": str(stat.st_size),
-        "mtime": str(stat.st_mtime_ns),
-    }
-
-
-def _fresh_host_receipt(root: Path, name: str) -> ToolReceipt | None:
-    """*name*'s receipt when a host copy served and the same file is still there."""
-    path = receipts_dir(root) / f"{name}.json"
-    if not path.is_file():
-        return None
-    try:
-        receipt = ToolReceipt.load(path)
-    except ValueError:
-        return None
-    if receipt.source != "host" or not receipt.stamp.get("path"):
-        return None
-    if _stamp(Path(receipt.stamp["path"])) != receipt.stamp:
-        return None
-    return receipt
+    return sources_from_table(tools_table(root / "workshop.toml"), root)
 
 
 def site_floors(root: Path) -> dict[str, tuple[str, str]]:
-    """The highest floor the sites declare per tool, with the site that asked.
-
-    A tool no site floors is absent. The lock already honours these
-    floors when it chooses a version; the check of a system tool on a
-    machine honours them here, since the machine's own copy is never
-    the locked version.
-    """
+    """The highest floor the sites declare per tool, with the site that asked."""
     from livery.toolroom.env import version_key
 
     highest: dict[str, tuple[str, str]] = {}
@@ -1264,59 +1016,18 @@ def materialise(
     offline: bool = False,
     strict: bool = True,
 ) -> tuple[Materialised, ...]:
-    """Supply every locked tool, or *names* alone, and write their receipts.
-
-    The bundle is what the sites require: every tool the lock holds
-    for this host; one locked for other hosts alone is skipped, and
-    named it refuses. A downloaded kind is supplied from the
-    catalogue's deployment for
-    this host through the store's sources and the origin; a delegated
-    kind through its installer. A system tool is the machine's own,
-    held to the highest of the record's floor and the sites' floors;
-    the refusal names the site whose floor it is under. A tool the
-    lock marks `allow-host` is looked for on PATH first: a copy that
-    satisfies the floor serves, its receipt saying `host` and the
-    version that answered, and the store installs nothing for it; a
-    copy that is absent or below the floor is passed over with a
-    note, and the locked version is supplied as for any other tool. A
-    host receipt whose file is unchanged since it was written is
-    reused without a probe. Tools in
-    `link` mode are linked into the checkout's bin directory together,
-    so a name two tools offer goes to the first. A receipt is written
-    per tool supplied, and on a materialise of the whole bundle the
-    receipt of a tool the lock no longer holds is removed, so its
-    paths leave the environment with it.
-
-    Raises a refusal naming the tool when the lock does not hold it.
-    A tool the store cannot supply refuses too, naming the reason,
-    unless *strict* is off: then it is reported in its outcome and the
-    others are supplied, which is what `sync` wants, since one tool's
-    origin being unreachable must not stop the environment from
-    entering. A tool the lock marks optional is reported and never
-    refused, strict or not: the verbs that need it name its absence
-    when they run.
-    """
-    from livery.toolroom.env import (
-        DOWNLOAD_KINDS,
-        LOCK_FILE,
-        RUNTIMES,
-        CatalogueError,
-        Store,
-        StoreError,
-        SupplyRequest,
-        version_key,
-    )
+    """Supply every locked tool, or *names* alone, into ``.toolenv/`` via `Toolenv`."""
+    import livery.toolroom.env as _env
 
     lock = current_lock(root)
     if lock is None:
-        fail(f"no {LOCK_FILE}: lock the tools first with `{prog()} toolroom.lock`")
+        fail(f"no {_env.LOCK_FILE}: lock the tools first with `{prog()} toolroom.lock`")
     listing = catalogue(root, offline=offline)
-    store = Store(_home(), sources=sources(root), offline=offline)
-    host = store.host
+    env_sources = sources(root)
+    probe_store = _env.Store(_home(), sources=env_sources, offline=offline)
+    host = probe_store.host
     supported = supported_hosts(root)
     if host not in supported:
-        # A runner's label is free text on every forge, so the host
-        # itself is where an unsupported runner can be told apart.
         reason = (
             f"this host ({host}) is not one the workspace supports;"
             f" [toolroom] hosts supports {', '.join(supported)}"
@@ -1325,7 +1036,6 @@ def materialise(
             fail(reason)
         print(f"  {reason}")
     here = lock.on_host(host)
-    wanted = names or here
     if not names:
         for name, entry in sorted(lock.tools.items()):
             if entry.optional and name not in here:
@@ -1333,446 +1043,65 @@ def materialise(
                     f"  {name}: optional, and not locked for this host ({host});"
                     " the verbs that need it say so"
                 )
-    for name in wanted:
-        if name not in lock.tools:
-            fail(
-                f"{name} is not in {LOCK_FILE}; the lock holds"
-                f" {', '.join(sorted(lock.tools)) or 'nothing'}"
-            )
-        if name not in here:
-            fail(
-                f"{name} is locked for {', '.join(lock.tools[name].on)} and not"
-                f" for this host ({host}); the sites require it there alone"
-            )
-    floors = site_floors(root)
-    done_by_name: dict[str, Materialised] = {}
-    linked: list[tuple[ToolReceipt, Ensured]] = []
-    wanted = _runtimes_first(wanted, lock, listing)
-    runtimes: dict[str, Path] = {}
-    requests: list[SupplyRequest] = []
-    pending_meta: dict[str, tuple[str, str, Deployment | None, str]] = {}
-    for name in wanted:
-        locked = lock.tools[name]
-        listed = listing.listed(name)
-        floor, site = listed.min_version, ""
-        asked = floors.get(name) if listed.kind == "system-check" else None
-        if asked is not None and (
-            not floor or version_key(asked[0]) > version_key(floor)
-        ):
-            floor, site = asked
-        note = ""
-        if locked.allow_host:
-            fresh = _fresh_host_receipt(root, name)
-            if fresh is not None:
-                if name in RUNTIMES:
-                    runtimes[name] = Path(fresh.stamp["path"])
-                done_by_name[name] = Materialised(fresh, False)
-                continue
-            asked = floors.get(name)
-            host_floor = asked[0] if asked is not None else listed.min_version
-            try:
-                served = store.supply(
-                    name, "system-check", locked.version, None, min_version=host_floor
-                )
-            except StoreError as error:
-                note = f"{error}; the store's {locked.version} serves"
-            else:
-                found = served.tool_dir / exe(name)
-                if name in RUNTIMES:
-                    runtimes[name] = found
-                receipt = ToolReceipt(
-                    name,
-                    locked.version,
-                    host,
-                    listed.kind,
-                    "none",
-                    tool_dir=str(served.tool_dir),
-                    source="host",
-                    answered=served.answered,
-                    stamp=_stamp(found),
-                )
-                done_by_name[name] = Materialised(receipt, False)
-                continue
-        deployment: Deployment | None = None
-        if listed.kind in DOWNLOAD_KINDS:
-            try:
-                deployment = listing.deployment(name, locked.version, host)
-            except CatalogueError as error:
-                # A host outside the lock's set, or one the version has
-                # no build for: the tool is reported and the others are
-                # supplied, as any tool the store cannot supply is.
-                reason = f"{name} {locked.version}: not locked for {host}: {error}"
-                if strict and not locked.optional:
-                    fail(reason)
-                done_by_name[name] = Materialised(None, False, reason)
-                continue
-        pending_meta[name] = (floor, site, deployment, note)
-        requests.append(
-            SupplyRequest(
-                name,
-                listed.kind,
-                locked.version,
-                deployment,
-                package=listed.package,
-                min_version=floor,
-                runtime=listed.runtime,
-                runtime_exe=runtimes.get(runtime_of(listed)),
-                graph=_graph_path(locked),
-            )
-        )
-    supplied = {result.name: result for result in store.supply_many(requests)}
-    done: list[Materialised] = []
-    for name in wanted:
-        already = done_by_name.get(name)
-        if already is not None:
-            done.append(already)
-            continue
-        locked = lock.tools[name]
-        listed = listing.listed(name)
-        floor, site, deployment, note = pending_meta[name]
-        outcome = supplied[name]
-        if outcome.ensured is None:
-            reason = outcome.error
-            if site and "below the floor" in reason:
-                reason += f"; {site} requires {name}>={floor}"
-            # An optional tool the host cannot supply is named, never
-            # refused: the verbs that need it say so when they run.
-            if strict and not locked.optional:
-                fail(reason)
-            done.append(Materialised(None, False, reason))
-            continue
-        ensured = outcome.ensured
-        mode = mode_of(
-            root,
-            name,
-            listed.kind,
-            listed.mode,
-            paths=deployment.paths if deployment is not None else (),
-        )
-        receipt = ToolReceipt(
-            name,
-            locked.version,
-            host,
-            listed.kind,
-            mode,
-            str(deployment.digest()) if deployment is not None else "",
-            str(ensured.tool_dir),
-            tuple(str(p) for p in ensured.paths) if mode == "path" else (),
-            ensured.env,
-            tuple(Path(e).name for e in ensured.deployment.entry_points)
-            if mode in ("link", "path")
-            else (),
-        )
-        if mode == "link":
-            linked.append((receipt, ensured))
-        done.append(Materialised(receipt, ensured.installed, note=note))
-    if linked or bin_dir(root).is_dir():
-        store.link([ensured for _, ensured in linked], bin_dir(root))
-    receipts_dir(root).mkdir(parents=True, exist_ok=True)
-    for made in done:
-        if made.receipt is None:
-            continue
-        path = receipts_dir(root) / f"{made.receipt.tool}.json"
-        path.write_text(
-            json.dumps(made.receipt.to_json(), indent=2) + "\n", encoding="utf-8"
-        )
-    if not names:
-        # A tool that left the lock, or is locked for other hosts
-        # alone, leaves the environment: a receipt kept past its tool
-        # would keep the tool's directory on PATH ahead of whatever
-        # replaced it.
-        for stale in receipts_dir(root).glob("*.json"):
-            if stale.stem not in here:
-                stale.unlink()
-    return tuple(done)
-
-
-def typings_dir(root: Path) -> Path:
-    """The typings directory the stubs are written under."""
-    return root / TYPINGS
-
-
-def stubs_dir(root: Path) -> Path:
-    """The `stubs` package under the typings directory's `livery.toolroom`."""
-    return typings_dir(root).joinpath(*TYPINGS_PACKAGE) / "stubs"
-
-
-def stubs_present(root: Path) -> int:
-    """How many tool stubs the typings directory holds."""
-    return sum(1 for p in stubs_dir(root).glob("*.pyi") if p.stem != "__init__")
-
-
-@dataclass(frozen=True)
-class Stubbed:
-    """What `write_stubs` did.
-
-    Attributes:
-        written: The tools whose stub changed on disk, or was new.
-        kept: The tools whose stub was already what the catalogue holds.
-        skipped: Per tool the catalogue lists and no stub was written
-            for, why.
-        removed: Stubs of tools the catalogue no longer lists.
-    """
-
-    written: tuple[str, ...]
-    kept: tuple[str, ...]
-    skipped: dict[str, str]
-    removed: tuple[str, ...]
-
-
-def _no_command(listing: Catalogue, name: str, version: str) -> bool:
-    """Whether *name* is a download with no entry point: no command, so no stub."""
-    import platform
-
-    from livery.toolroom.env import CatalogueError, RecordError, host_key
-
-    if listing.listed(name).kind != "download":
-        return False
+    modes = cast("dict[str, str]", tools_table(root / "workshop.toml").get("modes", {}))
     try:
-        deployment = listing.deployment(
-            name, version, host_key(platform.system(), platform.machine())
+        return toolenv(root).create(
+            lock,
+            listing,
+            home=_home(),
+            sources=env_sources,
+            offline=offline,
+            strict=strict,
+            modes=modes,
+            modes_where="workshop.toml: [toolroom] modes",
+            floors=site_floors(root),
+            names=names,
+            lock_path=lock_path(root),
+            config_path=root / "workshop.toml",
         )
-    except (CatalogueError, RecordError):
-        return False
-    return not deployment.entry_points
+    except _env.ToolenvError as error:
+        fail(str(error))
 
 
-def write_stubs(root: Path, *, offline: bool = False) -> Stubbed:
-    """Write the stubs of the locked tools into the typings directory.
+def post_sync_tools(
+    root: Path, *, offline: bool = False, strict: bool = True
+) -> list[str]:
+    """Run extension-declared ``toolroom.post-sync`` hooks and collect status lines."""
+    from livery.workshop._queries import TOOLROOM_POST_SYNC, answer
 
-    One stub per tool `toolroom.lock` holds, rendered by the store from the
-    locked version's own surface, from the records or from the index:
-    a tool the workspace does not deploy gets no stub, and its handle
-    types as a bare `Tool`. The `handles` module beside the stubs
-    declares the handles, one import and one `name: Class[Result]` per
-    stub written, and the installed tools package's index imports every
-    name from it. The handles cannot live in the stubs package's own
-    index: a package's index binds its submodules, and `uv` would name
-    `uv.pyi` rather than the handle. Nothing is written inside the
-    tools package's own directory, and a tree left there is removed:
-    it shadows the package for a checker run on explicit paths. Without
-    a lock nothing is written.
-
-    A receipt under `.workshop/state/` names the lock and the source
-    the last write rendered from, a records directory by its stat
-    fingerprint and an index by its pointer. When both stand and every file it
-    wrote is there, nothing is read and nothing is written, which is
-    the steady state of every sync; otherwise a stub already on disk
-    as the source renders it is kept, so a checker's cache stands.
-    """
-    from livery.toolroom.env import CatalogueError, records_source
-
-    source = index_source(root)
-    local = records_source(tools_table(root / "workshop.toml"), root)
-    lock = current_lock(root)
-    locked = dict(lock.tools) if lock is not None else {}
-    shutil.rmtree(
-        typings_dir(root).joinpath(*TYPINGS_PACKAGE, "tools"), ignore_errors=True
-    )
-    directory = stubs_dir(root)
-    directory.mkdir(parents=True, exist_ok=True)
-    seen = None
-    if locked:
-        try:
-            seen = source_mark(source)
-            if local is not None:
-                seen = f"{seen}+{source_mark(str(local))}"
-        except CatalogueError as error:
-            fail(str(error))
-        standing = _stubs_standing(root, seen, sorted(locked))
-        if standing is not None:
-            return standing
-    listing = catalogue(root, offline=offline) if locked else None
-    written: list[str] = []
-    kept: list[str] = []
-    skipped: dict[str, str] = {}
-    declared: list[str] = []
-    for name in sorted(locked):
-        version = locked[name].version
-        assert listing is not None
-        if _no_command(listing, name, version):
-            continue
-        try:
-            text = listing.stub(name, version)
-        except CatalogueError as error:
-            # A tool/version genuinely never observed has no underlying
-            # cause and is skipped; an unreadable object in the index
-            # (missing blob/tree, transport error) fails closed rather
-            # than silently falling back to a bare stub and writing a
-            # standing receipt.
-            if error.__cause__ is not None:
-                fail(str(error))
-            skipped[name] = str(error)
-            continue
-        path = directory / f"{name}.pyi"
-        if path.is_file() and path.read_text(encoding="utf-8") == text:
-            kept.append(name)
-        else:
-            path.write_text(text, encoding="utf-8")
-            written.append(name)
-        declared.append(name)
-    removed: list[str] = []
-    for stale in sorted(directory.glob("*.pyi")):
-        if stale.stem != "__init__" and stale.stem not in declared:
-            stale.unlink()
-            removed.append(stale.stem)
-    _write_if_changed(directory / "__init__.pyi", "")
-    _write_if_changed(handles_path(root), handles_index(declared))
-    if seen is not None:
-        _write_stubs_receipt(root, seen, sorted(locked), declared)
-    return Stubbed(tuple(written), tuple(kept), skipped, tuple(removed))
-
-
-def source_mark(source: str) -> str:
-    """What the catalogue source is right now, in one digest, without reading it whole.
-
-    A directory of records is its stat fingerprint; an index, by
-    directory or URL, is the digest of its pointer document.
-    """
-    from livery.strongroom import canonical, digest_of
-    from livery.toolroom.env import is_records, read_pointer, tree_fingerprint
-
-    if is_records(source):
-        return tree_fingerprint([source])
-    return str(digest_of(canonical(read_pointer(source))))
-
-
-STUBS_RECEIPT = ".workshop/state/stubs.json"
-"""The receipt naming the lock and the source the last stub write rendered from.
-
-Under `state/` rather than `receipts/`: that directory is the tool
-receipts, which `tool_receipts()` reads as a set and refuses a file of
-another shape in. Each kind of thing under `.workshop/` keeps its own
-directory, so no walk of one kind can reach another.
-"""
-
-
-def _stubs_receipt_path(root: Path) -> Path:
-    return root / STUBS_RECEIPT
-
-
-def _lock_digest(root: Path) -> str:
-    return "sha256:" + hashlib.sha256(lock_path(root).read_bytes()).hexdigest()
-
-
-def _stubs_standing(root: Path, stubs: str, locked: list[str]) -> Stubbed | None:
-    """The last write's answer when the lock, the source and the files stand."""
-    try:
-        held = json.loads(_stubs_receipt_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(held, dict) or held.get("schema") != 1:
-        return None
-    if held.get("source") != stubs or held.get("lock") != _lock_digest(root):
-        return None
-    if held.get("locked") != locked:
-        return None
-    written = held.get("written")
-    if not isinstance(written, list) or not all(isinstance(n, str) for n in written):
-        return None
-    # A locked tool with no stub is named on every write, so a write that
-    # skipped one is never answered from the receipt.
-    if written != locked:
-        return None
-    present = {p.stem for p in stubs_dir(root).glob("*.pyi")} - {"__init__"}
-    if present != set(written) or not handles_path(root).is_file():
-        return None
-    return Stubbed((), tuple(written), {}, ())
-
-
-def _write_stubs_receipt(
-    root: Path, stubs: str, locked: list[str], written: list[str]
-) -> None:
-    path = _stubs_receipt_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    document = {
-        "schema": 1,
-        "source": stubs,
-        "lock": _lock_digest(root),
-        "locked": locked,
-        "written": written,
-    }
-    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-
-
-def handles_path(root: Path) -> Path:
-    """The `handles.pyi` module beside the stubs, declaring the typed handles."""
-    return typings_dir(root).joinpath(*TYPINGS_PACKAGE) / "handles.pyi"
-
-
-def handles_index(names: list[str]) -> str:
-    """The `handles` module declaring the handles of *names*, in order.
-
-    The installed tools package's own index imports every name from
-    this module, so the handle `uv` types as `Uv[Result]` exactly
-    when `stubs/uv.pyi` is beside it.
-    """
-    from livery.toolroom.env import class_name
-
-    lines = [
-        f"# Rendered by `{prog()} toolroom.restub`: the handles this workspace",
-        "# locks. Do not edit by hand.",
-        "from livery.toolroom.tools import Result",
-    ]
-    lines += [
-        f"from livery.toolroom.stubs.{name} import"
-        f" {class_name(name)} as {class_name(name)}"
-        for name in names
-    ]
-    lines.append("")
-    lines += [f"{name}: {class_name(name)}[Result]" for name in names]
-    return "\n".join(lines) + "\n"
-
-
-def _write_if_changed(path: Path, text: str) -> None:
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
-        return
-    path.write_text(text, encoding="utf-8")
-
-
-def stub_lines(root: Path, *, offline: bool = False, strict: bool = True) -> list[str]:
-    """Write the stubs and say what happened, as `sync` and the lock verbs print it.
-
-    A refusal is raised when *strict*; otherwise it is the one line
-    returned, naming the reason, since a lock written or a bundle
-    materialised stands whether or not the stubs could follow.
-    """
-    if strict:
-        made = write_stubs(root, offline=offline)
-    else:
-        try:
-            made = write_stubs(root, offline=offline)
-        except Failed as refusal:
-            return [f"  stubs: not written: {refusal}"]
-    held = len(made.written) + len(made.kept)
-    line = f"  stubs: {held} in {TYPINGS}/"
-    if made.written:
-        line += f", wrote {len(made.written)}"
-    if made.removed:
-        line += f", removed {', '.join(made.removed)}"
-    lines = [line]
-    lines += [f"  stubs: {name}: {why}" for name, why in made.skipped.items()]
+    lines: list[str] = []
+    for hook in answer(root, TOOLROOM_POST_SYNC):
+        lines.extend(hook(root, offline=offline, strict=strict))
     return lines
 
 
-def emission(root: Path) -> tuple[tuple[str, ...], dict[str, str]]:
-    """What the receipts add to an entered shell: PATH entries and variables.
+def check_tool_artifacts(root: Path) -> tuple[list[str], list[str]]:
+    """Run extension-declared ``toolroom.check`` hooks for `fm env.check`."""
+    from livery.workshop._queries import TOOLROOM_CHECK, answer
 
-    The checkout's bin directory first when any receipt links into it,
-    then each `path` receipt's directories in tool order, then the
-    variables, a later receipt's value winning.
-    """
-    held = tool_receipts(root)
-    paths: list[str] = []
-    env: dict[str, str] = {}
-    if any(r.mode == "link" for r in held.values()):
-        paths.append(str(bin_dir(root)))
-    for receipt in held.values():
-        for entry in receipt.paths:
-            if entry not in paths:
-                paths.append(entry)
-        env.update(receipt.env)
-    return tuple(paths), env
+    ok_lines: list[str] = []
+    problems: list[str] = []
+    for hook in answer(root, TOOLROOM_CHECK):
+        ok, missing = hook(root)
+        ok_lines.extend(ok)
+        problems.extend(missing)
+    return ok_lines, problems
+
+
+def tool_artifacts_current(root: Path) -> str:
+    """Run extension-declared ``toolroom.current`` hooks; first gap or empty."""
+    from livery.workshop._queries import TOOLROOM_CURRENT, answer
+
+    for hook in answer(root, TOOLROOM_CURRENT):
+        why = hook(root)
+        if why:
+            return why
+    return ""
+
+
+def emission(root: Path) -> tuple[tuple[str, ...], dict[str, str]]:
+    """What the receipts add to an entered shell: PATH entries and variables."""
+    return toolenv(root).emission()
 
 
 def drift(root: Path) -> dict[str, str]:

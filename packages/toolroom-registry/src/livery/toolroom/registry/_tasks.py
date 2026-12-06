@@ -44,9 +44,10 @@ from livery.toolroom.registry import _artifacts, _drivers, _index, _surfaces
 if TYPE_CHECKING:
     from types import ModuleType
 
-    from livery.toolroom.env import Ensured, Record, Store, ToolSpec
+    from livery.toolroom.env import Ensured, Record, Store
     from livery.toolroom.registry import _provision, _toolfetch
     from livery.toolroom.tools import Result
+    from livery.toolroom.tools.stub import ToolSpec
 
 import livery.toolroom.tools as _tools
 from livery.footman import (
@@ -430,7 +431,7 @@ def _stub_from(
     this machine's: the file says what was read, and a prime run elsewhere
     must not rewrite that claim.
     """
-    from livery.toolroom.env import render
+    from livery.toolroom.tools.stub import render
 
     newest = _surfaces.versions(record)[0]
     spec = _surfaces.union(record, name=driver.name, in_process=in_process)
@@ -522,7 +523,7 @@ def _today() -> str:
 
 
 def _render(driver: _drivers.Driver, spec: ToolSpec) -> str:
-    from livery.toolroom.env import render
+    from livery.toolroom.tools.stub import render
 
     return render(
         spec,
@@ -538,7 +539,7 @@ def _mode(driver: _drivers.Driver, spec: ToolSpec) -> str:
 
 
 def _class_name(key: str) -> str:
-    from livery.toolroom.env import class_name
+    from livery.toolroom.tools.stub import class_name
 
     return class_name(key)
 
@@ -872,8 +873,8 @@ def color(
 def _color_probe_and_write(
     only: str, write: bool, on: bool, root: Path | None = None
 ) -> None:
-    from livery.toolroom.env import ToolSpec
     from livery.toolroom.registry import _colorprobe
+    from livery.toolroom.tools.stub import ToolSpec
 
     installed: list[tuple[str, str, str, ToolSpec]] = []
     for driver in _drivers.DRIVERS:
@@ -2984,9 +2985,9 @@ def index_build(
 
 
 # The golden records and the stubs they render to, checked in beside the
-# store's tests, since the store renders. A render change fails the gate
-# until `fm toolroom.goldens` moves them in the same change.
-_GOLDENS = Path(__file__).resolve().parents[5] / "toolroom-env" / "tests" / "goldens"
+# registry's tests. A render change fails the gate until
+# `fm toolroom.goldens` moves them in the same change.
+_GOLDENS = Path(__file__).resolve().parents[4] / "tests" / "goldens"
 
 
 def golden_records() -> list[Record]:
@@ -3016,6 +3017,7 @@ def goldens(
     writes nothing.
     """
     from livery.toolroom.env import Catalogue, export_schema
+    from livery.toolroom.tools.stub import render_observation
 
     wrote: list[str] = []
     unchanged: list[str] = []
@@ -3034,7 +3036,9 @@ def goldens(
     for record in golden_records():
         for version in _surfaces.versions(record):
             path = golden_path(record, version)
-            text = catalogue.stub(record.name, version)
+            text = render_observation(
+                record.name, catalogue.observation(record.name, version)
+            )
             if path.is_file() and path.read_text(encoding="utf-8") == text:
                 unchanged.append(f"{record.name} {version}")
                 continue

@@ -35,6 +35,8 @@ from livery.strongroom import (
     Source,
     StoreError,
     Tree,
+    canonical,
+    digest_of,
 )
 from livery.strongroom import Store as ObjectStore
 from livery.toolroom.env._fingerprint import tree_fingerprint
@@ -49,7 +51,6 @@ from livery.toolroom.env._record import (
     resolve,
     surface_at,
 )
-from livery.toolroom.env._stub import render_observation
 
 POINTER = "pointer.json"
 """The pointer document at an index's root, naming each tool's tree."""
@@ -293,14 +294,12 @@ class Catalogue:
         self._deployments[(name, version, host)] = found
         return found
 
-    def stub(self, name: str, version: str) -> str:
-        """The stub of *name* at *version*, rendered from the version's surface.
+    def observation(self, name: str, version: str) -> Observation:
+        """The CLI surface observation of *name* at *version*.
 
         From the records the surface is the version's resolved
         observation; from the index it is the version's `observation`
-        and `surface` blobs. Either way the text is the same rendering,
-        the version's own verbs and options, exactly what a workspace
-        locking that version types against.
+        and `surface` blobs.
 
         Raises:
             CatalogueError: when the version was never read, or its
@@ -308,7 +307,7 @@ class Catalogue:
         """
         owner = self._delegates.get(name)
         if owner is not None:
-            return owner.stub(name, version)
+            return owner.observation(name, version)
         self.listed(name)
         record = self._records.get(name)
         if record is not None:
@@ -318,11 +317,11 @@ class Catalogue:
                 raise CatalogueError(
                     f"{name} {version}: never read; the versions read are {read}"
                 )
-            return render_observation(name, found)
+            return found
         tools = self.tools
         if not isinstance(tools, _LazyTools):  # pragma: no cover - records fill it
             raise CatalogueError(f"{name} {version}: no surface was read")
-        return render_observation(name, tools.observation(name, version))
+        return tools.observation(name, version)
 
     @classmethod
     def at(cls, source: str, *, home: Home, offline: bool = False) -> Catalogue:
@@ -700,6 +699,25 @@ def index_label(table: Mapping[str, object]) -> str:
         return DEFAULT_INDEX
     declared = table["index"]
     return declared if isinstance(declared, str) and declared else DEFAULT_INDEX
+
+
+def sources_from_table(table: Mapping[str, object], root: Path) -> tuple[Source, ...]:
+    """The mirror tiers from ``[toolroom] sources``: folders under *root* or URLs."""
+    declared = cast("list[str]", table.get("sources", ()))
+    found: list[Source] = []
+    for entry in declared:
+        if "://" in entry:
+            found.append(HttpSource(entry))
+        else:
+            found.append(FolderSource(root / entry))
+    return tuple(found)
+
+
+def source_mark(source: str) -> str:
+    """One-digest fingerprint of *source* (records tree or index pointer)."""
+    if is_records(source):
+        return tree_fingerprint([source])
+    return str(digest_of(canonical(read_pointer(source))))
 
 
 def index_source(table: Mapping[str, object], root: Path) -> str:

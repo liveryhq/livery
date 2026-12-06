@@ -26,6 +26,11 @@ path = "packages/toolroom"
 kind = "runtime"
 floor = "0.12.1"
 
+[[depends]]
+path = "packages/toolroom-env"
+kind = "runtime"
+floor = "0.5.1"
+
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
 # suite grows, lower it only deliberately.
@@ -42,3 +47,8 @@ users = ["willemkokke"]
 
 [tests]
 selection = "on"
+
+[[depends]]
+path = "packages/strongroom"
+kind = "test"
+floor = "0.5.1"

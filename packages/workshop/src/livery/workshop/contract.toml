@@ -1386,6 +1386,28 @@ combine = "livery.workshop._queries:merged"
 level = "workspace"
 combine = "union"
 
+# Post-sync hooks extensions run after tool materialisation or lock updates
+# (for example generating Python typing stubs in `typings/`). Each callable
+# takes ``(root: Path, *, offline: bool = False, strict: bool = True)`` and
+# returns status lines.
+[queries."toolroom.post-sync"]
+level = "workspace"
+combine = "union"
+
+# Checks extensions run during `fm env.check` for extension-owned tool
+# artifacts. Each callable takes ``(root: Path)`` and returns
+# ``(ok_lines, problem_lines)``.
+[queries."toolroom.check"]
+level = "workspace"
+combine = "union"
+
+# Fast local currency checks extensions contribute to checkout reconciliation.
+# Each callable takes ``(root: Path)`` and returns why the artifact is missing
+# or stale, or empty when current.
+[queries."toolroom.current"]
+level = "workspace"
+combine = "union"
+
 # The base's templates, in the grammar an extension declares one in
 # under the same table of its extension.toml; their files live under
 # content/templates/<name>/ beside this file. The extension format is
