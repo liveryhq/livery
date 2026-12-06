@@ -41,9 +41,13 @@ def stamp(ctx: PhaseContext) -> None:
 def build(ctx: PhaseContext) -> None:
     """Build the package into the conan cache; its ``build`` directory.
 
-    Conan writes its own metadata, so the step reads no epoch.
+    Conan writes its own metadata, so the step reads no epoch. A
+    consumer's recipe (one naming no reference) creates no conan
+    package, so the step leaves it alone.
     """
-    ctx.provide("dist", _package.build(ctx.member, ctx.root))
+    if not _package.names_a_reference(ctx.member):
+        return
+    ctx.provide("conan-package", _package.build(ctx.member, ctx.root))
 
 
 def publish(ctx: PhaseContext) -> None:
@@ -52,8 +56,11 @@ def publish(ctx: PhaseContext) -> None:
     A package a job of the run built, which the engine gives as
     ``prebuilt``, is restored into this job's conan cache from every
     host's file the run collected before the upload reads it, so the
-    upload sends every host's binary.
+    upload sends every host's binary. A consumer's recipe releases no
+    conan package, so the step leaves it alone.
     """
+    if not _package.names_a_reference(ctx.member):
+        return
     from livery.workshop import RegistryTarget
 
     version = cast("str", ctx.read("version"))
@@ -67,4 +74,4 @@ def publish(ctx: PhaseContext) -> None:
         target=target,
         prebuilt=cast("bool", ctx.read("prebuilt")),
     )
-    ctx.provide("published", published)
+    ctx.provide("conan-published", published)

@@ -27,12 +27,14 @@ phase's registered steps through it over the workspace, and
 first removing what a step that stopped running declared it writes.
 Each step receives the one context, [livery.workshop.PhaseContext][].
 
-A step table's ``deletes`` names steps of other extensions, each
-``<owner>:<phase>.<step>`` with its reason, that never run for a
-package whose set holds the deleting extension: the set's steps leave
-them out, and the walk skips such a package for a registered step it
-deletes, saying why. A package whose set does not hold the deleting
-extension runs them.
+A step's ``provides`` names the typed outputs it writes inside its
+phase (such as ``python-distributions`` or ``conan-package``). One
+provider per output per package: when two extensions provide the same
+output for a package, the step of the extension that requires the other
+wins, and unrelated providers refuse naming both. A step runs only when
+every key it ``reads`` is provided; a read no installed extension could
+provide refuses statically, and a step skipped for a missing provider
+shows in ``fm explain``.
 
 The engine running a walk gives each phase its keys, by phase. The
 train builds on the isolated side in the ``release`` configuration and
@@ -475,6 +477,10 @@ class PhaseContext:
         values = self._shared.values.get(self._unit(), {})
         return values.get(key, self._given.get(self.phase, {}).get(key))
 
+    def provided(self) -> Mapping[str, object]:
+        """Every key steps provided for this context's unit, in write order."""
+        return dict(self._shared.values.get(self._unit(), {}))
+
     def _running(self) -> StepRecord:
         """The running step's record; refuses outside a walk's step."""
         record = self._steps.get(self.step)
@@ -499,59 +505,133 @@ class PhaseContext:
         return self.package.path if self.package is not None else ""
 
 
+def resolve_providers(
+    steps: Sequence[StepRecord], lookup: Lookup
+) -> tuple[tuple[StepRecord, ...], dict[str, tuple[str, str]]]:
+    """Resolve competing providers in *steps* by the requiring-extension-wins rule.
+
+    For each phase, when multiple steps declare the same step name or provide
+    the same output key, the extensions that no other competing provider
+    requires win ([livery.workshop._composition.nearest_extensions][]). Any
+    step whose extension is required by a competing provider is dropped and
+    recorded in ``superseded`` as ``step_name -> (winner_step_name, key)``.
+    Unrelated competing providers are both kept so `phase_problems` refuses
+    them naming both.
+    """
+    from livery.workshop._composition import nearest_extensions
+
+    dropped: set[int] = set()
+    superseded: dict[str, tuple[str, str]] = {}
+
+    by_step: dict[str, list[int]] = {}
+    for idx, record in enumerate(steps):
+        by_step.setdefault(record.name, []).append(idx)
+    for name, indices in by_step.items():
+        if len(indices) < 2:
+            continue
+        winners = nearest_extensions([steps[i].extension for i in indices], lookup)
+        if not winners:
+            continue
+        winning = [i for i in indices if steps[i].extension in winners]
+        if len(winning) == 1:
+            winner = steps[winning[0]]
+            for i in indices:
+                if i not in winning:
+                    dropped.add(i)
+                    superseded.setdefault(steps[i].name, (winner.name, name))
+
+    by_key: dict[tuple[str, str], list[int]] = {}
+    for idx, record in enumerate(steps):
+        if idx in dropped:
+            continue
+        for key, _kind in record.provides:
+            by_key.setdefault((record.phase, key), []).append(idx)
+    for (_phase, key), indices in by_key.items():
+        if len(indices) < 2:
+            continue
+        winners = nearest_extensions([steps[i].extension for i in indices], lookup)
+        if not winners:
+            continue
+        winning = [i for i in indices if steps[i].extension in winners]
+        for i in indices:
+            if steps[i].extension not in winners:
+                dropped.add(i)
+                superseded.setdefault(steps[i].name, (steps[winning[0]].name, key))
+
+    kept = tuple(record for idx, record in enumerate(steps) if idx not in dropped)
+    return kept, superseded
+
+
 def phase_steps(
     phase: str, members: tuple[str, ...], lookup: Lookup
 ) -> tuple[StepRecord, ...]:
     """The steps the extensions *members* add to *phase*, in their order.
 
     Each member's steps in declaration order, the members in the order
-    given, which for a package's set is its composition order. A step
-    one of *members* deletes is left out, so it never runs for the set
-    (`deletions`).
+    given, which for a package's set is its composition order. When two
+    extensions provide the same output (or declare the same step name),
+    the step of the extension that requires the other wins
+    (`resolve_providers`); unrelated competing providers are both kept
+    so `phase_problems` refuses naming both.
     """
-    deleted = deletions(members, lookup)
     found: list[StepRecord] = []
     for name in members:
         declared = lookup(name)
         if declared is not None:
-            found += [
-                record
-                for record in declared.phases.get(phase, ())
-                if step_address(record) not in deleted
-            ]
-    return tuple(found)
+            found += list(declared.phases.get(phase, ()))
+    kept, _superseded = resolve_providers(found, lookup)
+    return kept
 
 
-def step_address(record: StepRecord) -> str:
-    """*record*'s address among every extension's steps: ``<owner>:<phase>.<step>``."""
-    return f"{record.extension}:{record.name}"
-
-
-def deletions(members: Iterable[str], lookup: Lookup) -> dict[str, tuple[str, str]]:
-    """The steps the extensions *members* delete, by address, to the deleter and why.
-
-    An address is ``<owner>:<phase>.<step>``, as a step table's
-    ``deletes`` names it; the first of *members* to delete a step is
-    its deleter.
-    """
-    found: dict[str, tuple[str, str]] = {}
-    for name in members:
-        declared = lookup(name)
-        if declared is None:
-            continue
-        for records in declared.phases.values():
-            for record in records:
-                for address, reason in record.deletes:
-                    found.setdefault(address, (name, reason))
-    return found
-
-
-def set_deletions(package: Package) -> dict[str, tuple[str, str]]:
-    """The steps *package*'s set deletes, by address, to the deleter and why."""
+def superseded_steps(package: Package, phase: str) -> dict[str, tuple[str, str]]:
+    """The steps superseded for *package* in *phase*, to ``(winner_step, key)``."""
+    if not package.extensions:
+        return {}
     from livery.workshop._composition import extension_set
     from livery.workshop._extensions import installed_declaration
 
-    return deletions(extension_set(package), installed_declaration)
+    found: list[StepRecord] = []
+    for name in extension_set(package):
+        declared = installed_declaration(name)
+        if declared is not None:
+            found += list(declared.phases.get(phase, ()))
+    _kept, superseded = resolve_providers(found, installed_declaration)
+    return superseded
+
+
+def missing_inputs(
+    steps: Sequence[StepRecord], engine_keys: Iterable[str]
+) -> tuple[tuple[StepRecord, ...], dict[str, tuple[str, ...]]]:
+    """Filter *steps* to those whose declared ``reads`` are all provided.
+
+    A step runs only when every key in its ``reads`` is either an engine key
+    of the phase (*engine_keys*) or provided by an active step of *steps*
+    (computed to a fixed point so transitive consumers skip too). Returns
+    ``(active, skipped)`` where ``skipped`` maps each skipped step's name to
+    the missing keys it reads, in declaration order.
+    """
+    engine = set(engine_keys)
+    active = list(steps)
+    while True:
+        provided = set(engine)
+        for record in active:
+            provided.update(key for key, _kind in record.provides)
+        next_active = [
+            record for record in active if all(key in provided for key in record.reads)
+        ]
+        if len(next_active) == len(active):
+            break
+        active = next_active
+    provided = set(engine)
+    for record in active:
+        provided.update(key for key, _kind in record.provides)
+    active_names = {record.name for record in active}
+    skipped = {
+        record.name: tuple(key for key in record.reads if key not in provided)
+        for record in steps
+        if record.name not in active_names
+    }
+    return tuple(active), skipped
 
 
 #: The engine key that names a phase's side: true for the isolated one.
@@ -644,20 +724,30 @@ def phase_order(
     return tuple(by_name[name] for name in done)
 
 
-def phase_problems(phase: str, steps: Iterable[StepRecord]) -> list[str]:
+def phase_problems(
+    phase: str,
+    steps: Iterable[StepRecord],
+    *,
+    lookup: Lookup | None = None,
+    known_provides: Iterable[str] | None = None,
+) -> list[str]:
     """Why *steps* cannot run as *phase*; empty when they can.
 
-    Two extensions declaring one step, two steps providing one key, a
-    step providing a key the phase's engine gives, a step declaring a
-    side of a phase whose declaration gives no ``isolated``, a key a
-    step reads and no step provides, and an order with no start.
+    Two unrelated extensions declaring one step, two unrelated steps
+    providing one key, a step providing a key the phase's engine gives,
+    a step declaring a side of a phase whose declaration gives no
+    ``isolated``, a key a step reads that no installed extension of any
+    set could provide, and an order with no start.
 
     Raises:
         PhaseError: when no extension declares *phase*.
     """
     from livery.workshop._composition import OrderCycle
+    from livery.workshop._declaration import installed_provides
+    from livery.workshop._extensions import installed_declaration
 
-    records = tuple(steps)
+    resolver = installed_declaration if lookup is None else lookup
+    records, _superseded = resolve_providers(tuple(steps), resolver)
     problems: list[str] = []
     engine = phase_spec(phase).keys
     owners: dict[str, list[str]] = {}
@@ -689,12 +779,18 @@ def phase_problems(phase: str, steps: Iterable[StepRecord]) -> list[str]:
             for record in records
             if record.isolated is not None
         ]
+    providable = (
+        set(known_provides)
+        if known_provides is not None
+        else set(installed_provides().get(phase, ()))
+    )
+    providable.update(providers)
     for record in records:
         for key in record.reads:
-            if key not in providers and key not in engine:
+            if key not in providable and key not in engine:
                 problems.append(
-                    f"the {phase} phase: {record.name} reads {key}, which no step of"
-                    " the package provides"
+                    f"the {phase} phase: {record.name} reads {key}, which no"
+                    " extension provides"
                 )
     try:
         phase_order(records)
@@ -784,9 +880,10 @@ def walk_steps(
     ([livery.workshop._phases.serves][]), and a step serving the other
     side is not run. A workspace step runs once. A package step runs
     once per package in scope (the context's ``judged``) it judges:
-    one whose set holds an extension the step names and none that
-    deletes the step, that has not turned the step off, that has a
-    file the step's claims reach, and whose change is not confined to
+    one whose set holds an extension the step names and no requiring
+    extension supersedes the step, that has not turned the step off,
+    that has a file the step's claims reach, whose declared inputs all
+    have an active provider, and whose change is not confined to
     its tests unless the step is tests-only; each other package is
     said and not run. Independent
     steps run concurrently, and a step starts once the steps it names
@@ -814,6 +911,7 @@ def walk_steps(
         Exception: the first failing step's, raised again once every
             step ran.
     """
+    from livery.workshop._extensions import installed_declaration
     from livery.workshop._packages import workspace_suite
     from livery.workshop._steps import (
         PACKAGE,
@@ -825,6 +923,8 @@ def walk_steps(
     )
 
     records = tuple(steps)
+    if ctx.package is not None:
+        records, _superseded = resolve_providers(records, installed_declaration)
     where = f"{ctx.package.path}: " if ctx.package is not None else ""
     given = {phase: dict(keys) for phase, keys in (inputs or {}).items()}
     if ctx.phase:
@@ -844,7 +944,7 @@ def walk_steps(
         ctx, _steps={record.name: record for record in records}, _given=given
     )
     units: list[_Unit] = []
-    removed: dict[str, dict[str, tuple[str, str]]] = {}
+    superseded_cache: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
     for record in ordered:
         if (record.fix if fixing else record.run) is None:
             continue
@@ -892,14 +992,14 @@ def walk_steps(
                 continue
             if skip_units and f"{record.name}@{package.path}" in skip_units:
                 continue
-            if package.path not in removed:
-                removed[package.path] = set_deletions(package)
-            deleted = removed[package.path].get(step_address(record))
-            if deleted is not None:
-                deleter, reason = deleted
+            cache_key = (package.path, record.phase)
+            if cache_key not in superseded_cache:
+                superseded_cache[cache_key] = superseded_steps(package, record.phase)
+            beaten = superseded_cache[cache_key].get(record.name)
+            if beaten is not None:
+                winner, key = beaten
                 print(
-                    f"  {record.name}: {package.path} skips ({deleter} deletes it:"
-                    f" {reason})"
+                    f"  {record.name}: {package.path} skips ({winner} provides {key})"
                 )
                 if outcomes is not None:
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
@@ -918,6 +1018,7 @@ def walk_steps(
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 continue
             units.append(_Unit(record, package))
+    units = _filter_missing_inputs(units, outcomes=outcomes)
     _link(units, ordered, after=not fixing)
     bodies = [_resolved(unit, fixing) for unit in units]
     try:
@@ -1241,6 +1342,42 @@ def _judge_inputs(given: Mapping[str, Mapping[str, object]], where: str) -> None
                     f"{where}the engine gives {key} to the {phase} phase as"
                     f" {type(value).__name__}, which the phase takes as {engine[key]}"
                 )
+
+
+def _filter_missing_inputs(
+    units: list[_Unit], *, outcomes: list[StepOutcome] | None = None
+) -> list[_Unit]:
+    """Drop units whose declared ``reads`` lack an active provider in their phase."""
+    grouped: dict[tuple[str, str], list[_Unit]] = {}
+    for unit in units:
+        unit_key = unit.package.path if unit.package is not None else ""
+        grouped.setdefault((unit.record.phase, unit_key), []).append(unit)
+    dropped: set[int] = set()
+    for (phase, _unit_key), group in grouped.items():
+        if not any(unit.record.reads for unit in group):
+            continue
+        engine_keys = phase_spec(phase).keys
+        _active, skipped = missing_inputs([unit.record for unit in group], engine_keys)
+        for unit in group:
+            missing = skipped.get(unit.record.name)
+            if missing is None:
+                continue
+            dropped.add(id(unit))
+            if unit.package is not None:
+                print(
+                    f"  {unit.record.name}: {unit.package.path} skips"
+                    f" (no provider for {', '.join(missing)})"
+                )
+                target = unit.package.path
+            else:
+                print(
+                    f"  {unit.record.name}: skips"
+                    f" (no provider for {', '.join(missing)})"
+                )
+                target = "."
+            if outcomes is not None:
+                outcomes.append(StepOutcome(unit.record, target, "skipped"))
+    return [unit for unit in units if id(unit) not in dropped]
 
 
 def _link(units: list[_Unit], ordered: tuple[StepRecord, ...], *, after: bool) -> None:

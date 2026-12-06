@@ -63,7 +63,7 @@ provides = { changed = "strs" }
 [phases.build.conan]
 main = "livery.extensions.conan._steps:build"
 isolated = true
-provides = { dist = "path" }
+provides = { "conan-package" = "path" }
 
 # A package a job of the run built (prebuilt) is restored into this
 # job's conan cache from every host's file the run collected before the
@@ -71,7 +71,7 @@ provides = { dist = "path" }
 [phases.publish.conan]
 main = "livery.extensions.conan._steps:publish"
 reads = ["version", "registry-target", "prebuilt"]
-provides = { published = "bool" }
+provides = { "conan-published" = "bool" }
 
 # The conan workspace at the root, written while a package's set holds
 # conan: each member resolves its siblings from their sources through it.

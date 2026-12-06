@@ -314,3 +314,39 @@ def test_computed_outputs_refuse_a_second_writer_and_write_what_renders_answer(
         (".acme/a.txt", b"A", ("acme.agent:.acme/",), None, True),
         (".acme/linked", b"", ("acme.agent:.acme/",), linked, True),
     ]
+
+
+def test_single_owner_shipped_file_requiring_extension_wins_and_unrelated_refuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._shipped_files import outputs
+    from workshop_extension_fakes import fake_extensions, root_contract
+
+    # Unrelated extensions shipping the same single-owner file refuse naming both.
+    fake_extensions(tmp_path, monkeypatch, owner="", taker="")
+    for name in ("owner", "taker"):
+        shipped_file = tmp_path / "site" / "acme" / name / "content" / "root" / "x.txt"
+        shipped_file.parent.mkdir(parents=True, exist_ok=True)
+        shipped_file.write_text(f"{name}\n")
+    root = tmp_path / "ws"
+    root.mkdir()
+    root_contract(root, '["acme.owner", "acme.taker"]')
+    with pytest.raises(
+        Failed,
+        match=(
+            r"x\.txt has one owner, and acme\.owner:x\.txt and acme\.taker:x\.txt"
+            r" both render it; neither requires the other"
+        ),
+    ):
+        outputs(root)
+    # When taker requires owner, taker's single-owner file wins without any
+    # replaces declaration.
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        owner="",
+        taker='[extension]\nrequires = ["acme.owner"]\n',
+    )
+    found = {out.path: out for out in outputs(root)}
+    assert found["x.txt"].body == b"taker\n"
+    assert found["x.txt"].owners == ("acme.taker:x.txt",)
