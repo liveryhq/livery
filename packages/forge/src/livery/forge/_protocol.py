@@ -268,6 +268,26 @@ class PullRequests(Protocol):
         """
         ...
 
+    def remove_label(self, number: int, name: str) -> None:
+        """Remove the label *name* from pull request *number*.
+
+        Idempotent: removing a label the pull request does not carry
+        (or a label that does not exist on the repository) is a no-op,
+        so re-running is the recovery procedure.
+        """
+        ...
+
+    def update_branch(self, number: int) -> None:
+        """Bring pull request *number*'s head up to date with its base branch.
+
+        Triggers the forge's server-side update (merging base into head
+        on GitHub and Gitea, or rebasing onto target on GitLab). Raises
+        [livery.forge.ForgeError][] when the update is refused, with
+        status 409 on a merge conflict and the forge's own words in the
+        message, or 404 when *number* names no pull request.
+        """
+        ...
+
 
 class Checks(Protocol):
     """One repository's CI: the combined verdict, runs, jobs, and logs.

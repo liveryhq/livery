@@ -116,6 +116,8 @@ reached on (see `quirks.md`).
 | `schedule_events(number)` | the merge-scheduling history, oldest first; capability-gated (`schedule_events`) |
 | `comment(number, body)` | the evidence channel |
 | `add_labels(number, names)` | puts the named labels on the pull request, idempotent; a name the repository does not carry is refused by name before anything is written, on every backend, since GitHub and GitLab would otherwise create it. `PullRequest.labels` reads them back |
+| `remove_label(number, name)` | removes *name* from the pull request; idempotent when the pull request or repository does not carry it |
+| `update_branch(number)` | brings the pull request's head up to date with its base branch server-side; raises `ForgeError` with status 409 on a merge conflict |
 
 The arming contract: pushing to an armed pull request races the
 server-side merge, and the merge can take the pre-push head. Disarm,

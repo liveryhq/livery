@@ -1022,6 +1022,45 @@ class _GiteaPullRequests:
             data={"labels": [ids[name] for name in names]},
         )
 
+    def remove_label(self, number: int, name: str) -> None:
+        """Remove *name* from pull request *number* (by resolved label id).
+
+        Idempotent: a label absent from the repository or not present on
+        the pull request is a no-op.
+        """
+        ids = _label_ids(self._client, self._base)
+        label_id = ids.get(name)
+        if label_id is None:
+            return
+        self._client.request(
+            f"{self._base}/issues/{number}/labels/{label_id}",
+            method="DELETE",
+            none_on=(404,),
+        )
+
+    def update_branch(self, number: int) -> None:
+        """Merge base into pull request *number*'s head server-side.
+
+        Gitea serves ``POST /repos/{owner}/{repo}/pulls/{index}/update``
+        and answers 409 (or 422 naming a conflict) when the branches
+        conflict; both normalise to status 409 carrying the server's words.
+        """
+        try:
+            self._client.request(
+                f"{self._base}/pulls/{number}/update",
+                method="POST",
+            )
+        except ForgeError as exc:
+            if exc.status == 422 and "conflict" in exc.detail.lower():
+                raise ForgeError(
+                    str(exc),
+                    status=409,
+                    method=exc.method,
+                    endpoint=exc.endpoint,
+                    detail=exc.detail,
+                ) from exc
+            raise
+
 
 class _GiteaChecks:
     """The CI operations of one Gitea repository."""

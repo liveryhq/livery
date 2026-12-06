@@ -171,6 +171,9 @@ class _PullRequestState:
     merged_sha: str = ""
     labels: list[str] = field(default_factory=list)
     head_repo: str = ""
+    base_sha: str = ""
+    conflict: bool = False
+    hold: str = ""
 
 
 @dataclass
@@ -380,6 +383,18 @@ class FakeForge:
         """Test helper: record a submitted review on a pull request."""
         pr = self._require_pr(self._require_repo(owner, name), number)
         pr.reviews.append(Review(author=author, state=state))
+
+    def set_conflict(
+        self, owner: str, name: str, number: int, conflicting: bool = True
+    ) -> None:
+        """Test helper: mark pull request *number* as conflicting with its base."""
+        pr = self._require_pr(self._require_repo(owner, name), number)
+        pr.conflict = conflicting
+
+    def set_merge_hold(self, owner: str, name: str, number: int, hold: str) -> None:
+        """Test helper: set the verbatim merge hold returned by ``merge_hold``."""
+        pr = self._require_pr(self._require_repo(owner, name), number)
+        pr.hold = hold
 
     def set_failure_reason(self, owner: str, name: str, job: int, reason: str) -> None:
         """Test helper: set a job's structured failure reason (GitLab-style)."""
@@ -1009,6 +1024,7 @@ class _FakePullRequests:
             head_sha=head_state.branches[head],
             base_branch=base,
             head_repo=fork_owner,
+            base_sha=state.branches[base],
         )
         state.next_pr += 1
         state.prs[pr.number] = pr
@@ -1092,6 +1108,23 @@ class _FakePullRequests:
             return
         if pr.state != "open":
             raise ForgeError(f"pull request {number} is not open", status=405)
+        if pr.conflict:
+            raise ForgeError(
+                f"pull request {number}: merge conflict between {pr.base_branch}"
+                f" and {pr.head_branch}",
+                status=409,
+            )
+        protection = state.protections.get(pr.base_branch)
+        if (
+            protection is not None
+            and protection.block_on_outdated
+            and pr.base_sha
+            and state.branches.get(pr.base_branch, "") != pr.base_sha
+        ):
+            raise ForgeError(
+                f"pull request {number}: head branch is behind {pr.base_branch}",
+                status=405,
+            )
         if self._fake.faults.merge_405_window > 0:
             self._fake.faults.merge_405_window -= 1
             # Gitea's own words for the recompute window, so a
@@ -1123,6 +1156,23 @@ class _FakePullRequests:
             )
         if pr.state != "open":
             raise ForgeError(f"pull request {number} is not open", status=405)
+        if pr.conflict:
+            raise ForgeError(
+                f"pull request {number}: merge conflict between {pr.base_branch}"
+                f" and {pr.head_branch}",
+                status=409,
+            )
+        protection = state.protections.get(pr.base_branch)
+        if (
+            protection is not None
+            and protection.block_on_outdated
+            and pr.base_sha
+            and state.branches.get(pr.base_branch, "") != pr.base_sha
+        ):
+            raise ForgeError(
+                f"pull request {number}: head branch is behind {pr.base_branch}",
+                status=405,
+            )
         if self._fake.faults.merge_405_window > 0:
             # The real endpoint is the merge endpoint, so the
             # recompute window refuses the arm the same way.
@@ -1155,8 +1205,19 @@ class _FakePullRequests:
         return number in state.armed and pr.state == "open"
 
     def merge_hold(self, number: int) -> str:
-        """Empty: the fake speaks Gitea's words, which carry the hold in prose."""
-        self._fake._require_pr(self._state(), number)
+        """Published hold state, or empty when nothing holds the pull request."""
+        state = self._state()
+        pr = self._fake._require_pr(state, number)
+        if pr.hold:
+            return pr.hold
+        if pr.conflict:
+            return "conflict"
+        if (
+            pr.state == "open"
+            and pr.base_sha
+            and state.branches.get(pr.base_branch, "") != pr.base_sha
+        ):
+            return "behind"
         return ""
 
     def reviews(self, number: int) -> tuple[Review, ...]:
@@ -1184,6 +1245,46 @@ class _FakePullRequests:
         for name in names:
             if name not in pr.labels:
                 pr.labels.append(name)
+
+    def remove_label(self, number: int, name: str) -> None:
+        """Remove *name* from pull request *number*; absent label is a no-op."""
+        pr = self._fake._require_pr(self._state(), number)
+        if name in pr.labels:
+            pr.labels.remove(name)
+
+    def update_branch(self, number: int) -> None:
+        """Advance pull request *number* onto its base; refuse conflicts with 409."""
+        state = self._state()
+        pr = self._fake._require_pr(state, number)
+        if pr.state != "open":
+            raise ForgeError(f"pull request {number} is not open", status=405)
+        if pr.conflict:
+            raise ForgeError(
+                f"pull request {number}: merge conflict between {pr.base_branch}"
+                f" and {pr.head_branch}",
+                status=409,
+            )
+        current_base = state.branches.get(pr.base_branch, "")
+        if pr.base_sha == current_base:
+            return
+        head_state = (
+            self._fake._repos.get((pr.head_repo, self._name), state)
+            if pr.head_repo
+            else state
+        )
+        new_sha = self._fake._sha()
+        head_state.branches[pr.head_branch] = new_sha
+        pr.head_sha = new_sha
+        pr.base_sha = current_base
+        pr.events.append(ScheduleEvent(kind="pushed", actor="fake-user"))
+        self._fake._start_run(
+            state,
+            new_sha,
+            workflow="ci.yml",
+            event="pull_request",
+            outcome="success",
+            ref=pr.head_branch,
+        )
 
 
 class _FakeChecks:
