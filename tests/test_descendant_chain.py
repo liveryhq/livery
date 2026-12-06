@@ -577,7 +577,7 @@ def _chain(
     added = (AGENT, *TEMPLATED, *NATIVE) if resumed else ()
     assert _spelled(_canonical([*BORN, *added])) in child_contract
     gate = (child / ".gitea" / "workflows" / "ci.yml").read_text()
-    assert f"{BRAND} ci.run --point=gate --job=check" in gate
+    assert f"{BRAND} ci.run --trigger=pull-request --job=check" in gate
     # The brand's replacement reached the child's composed file.
     assert "brandx-build/" in (child / ".gitignore").read_text()
     if not resumed:

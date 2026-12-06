@@ -74,7 +74,7 @@ def _context(
         fix=fix,
         files=files,
         safe=safe,
-        point=point,
+        trigger=point,
         shard=shard,
         changes=changes,
         arguments=arguments,
@@ -244,7 +244,7 @@ def _flush_proved(ctx: PhaseContext, outcomes: Sequence[Any]) -> None:
             return
         base = _proved.leg_base(run)
         leg = _proved.leg_key(run)
-        if trigger in ("gate", "merge"):
+        if trigger in ("pull-request", "merge"):
             spooled_all = [*immediate, *deferred]
             if spooled_all:
                 _proved.spool_proved_observations(
@@ -533,7 +533,9 @@ def check(
         bool, doc("fix, removing no code: safe for an edit in flight")
     ] = False,
     base: Annotated[str, doc("the branch the chain's root is taken from")] = "main",
-    point: Annotated[str, doc("run the tests of this CI point, nightly say")] = "",
+    trigger: Annotated[
+        str, doc("run the tests of this CI trigger, scheduled say")
+    ] = "",
     shard: Annotated[
         str,
         doc("run this shard's share of a sharded check leg: <i>of<n>, such as 2of4"),
@@ -546,8 +548,8 @@ def check(
     over them and no other, a step without claims does not run, and
     nothing is recorded as proved. ``--safe-fix`` runs the fixers in
     their in-flight mode, which removes no code, and refuses beside
-    ``--fix``. ``--point`` hands a CI point to the test phase, which
-    selects that point's tests instead of the gate's.
+    ``--fix``. ``--trigger`` hands a CI trigger to the test phase, which
+    selects that trigger's tests instead of ``pull-request``'s.
 
     ``--shard`` names the shard of a sharded check leg this run is,
     ``2of4``: a step that reads the shard runs its share, every other
@@ -595,7 +597,7 @@ def check(
         fail(arguments_refusal(verb, _steps.steps_by_name().values()))
     if paths:
         _check_files(
-            paths, fix=fix or safe_fix, safe=safe_fix, point=point, shard=chosen
+            paths, fix=fix or safe_fix, safe=safe_fix, point=trigger, shard=chosen
         )
         return
     root = workspace_root()
@@ -609,7 +611,7 @@ def check(
             full=full,
             fix=fix or safe_fix,
             base=base,
-            point=point,
+            point=trigger,
             safe=safe_fix,
             shard=chosen,
         )
@@ -840,16 +842,16 @@ def _run_check(
     run = run_context()
     if root_for_ci is not None and run is not None:
         _leave_empty_share(root_for_ci, shard, attempt=run.attempt)
-    # The nightly point and a manual dispatch pay the whole gate: the
+    # The scheduled trigger and a manual dispatch pay the whole gate: the
     # proved record is set aside so a scheduled audit or an explicit
     # dispatch proves the checkout fresh.
-    nightly = _current_point() == "nightly"
+    scheduled = _current_point() == "scheduled"
     dispatched = run is not None and run.event == "workflow_dispatch"
-    if nightly:
-        print("  nightly: the whole gate, the proved record set aside")
+    if scheduled:
+        print("  scheduled: the whole gate, the proved record set aside")
     elif dispatched:
         print("  dispatched: the whole gate, the proved record set aside")
-    if not (nightly or dispatched) and root_for_ci is not None and run is not None:
+    if not (scheduled or dispatched) and root_for_ci is not None and run is not None:
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
         decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
         if decided is not None or sibling is not None:
@@ -1022,12 +1024,12 @@ def _run_check(
 
 
 def _current_point() -> str:
-    """The point this process runs at, as the job runner named it; gate outside CI."""
+    """The trigger this process runs at; pull-request outside CI."""
     import os
 
-    from livery.workshop._ci_context import POINT_VARIABLE
+    from livery.workshop._ci_context import TRIGGER_VARIABLE
 
-    return os.environ.get(POINT_VARIABLE, "gate")
+    return os.environ.get(TRIGGER_VARIABLE, "pull-request")
 
 
 def _leave_empty_share(root: Path, shard: Shard, *, attempt: str = "") -> None:

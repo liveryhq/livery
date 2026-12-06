@@ -1,35 +1,35 @@
-"""CI as points: what each point is, what it runs, and the verb that runs it.
+"""CI as triggers: what each trigger is, what it runs, and the verb that runs it.
 
-A consumer never thinks about CI. They reason about a named point in
-the process and attach a task to it. The four points are ``gate``
-(a pull request, or a dispatch by hand), ``merge`` (main after a
-merge), ``nightly`` (the clock), and ``release`` (dispatched by the
-merge point). A point is a declaration, [livery.workshop._points.Point][]:
-its workflow file, its events, and its jobs, each job stating what it
-needs in the workshop's words ([livery.workshop._points.Job][]); each
-forge's renderer says those in its own. The emitted workflow is a
-static shell, one ``fm ci.run --point=<p> --job=<j>`` per job, with
-``--shard=<i>of<n>`` on a check leg the contract splits, and what a
-job does is data: the builtin schedule below, plus the
-``[[ci.schedule]]`` entries a workspace declares in ``workshop.toml``.
-The matrix shape belongs to a point's job, never to a task.
+A consumer never thinks about CI. They reason about a named trigger in
+the process and attach a task to it. The four triggers are
+``pull-request`` (a pull request, or a dispatch by hand), ``merge``
+(main after a merge), ``scheduled`` (the clock), and ``release``
+(dispatched by the merge trigger). A trigger is a declaration,
+[livery.workshop._points.Point][]: its workflow file, its events, and
+its jobs, each job stating what it needs in the workshop's words
+([livery.workshop._points.Job][]); each forge's renderer says those in
+its own. The emitted workflow is a static shell, one
+``fm ci.run --trigger=<t> --job=<j>`` per job, with ``--shard=<i>of<n>``
+on a check leg the contract splits, and what a job does is data: the
+builtin schedule below, plus the ``[[ci.tasks]]`` entries a workspace
+declares in ``workshop.toml``.
 
 Reach for [livery.workshop._points.run_point][] to run a job's
 entries, and `schedule` to see them. Every entry runs as a child of
 the runner's own command, so a scheduled task is any task the
 workspace mounts, and the child's exit is the entry's.
 
-The merge point inherits the gate's jobs: a push to main runs the
-same checks, plus the jobs only a merge has (the docs deploy, the
-governance reconcile). A shell spells ``--point=gate`` on the shared
-jobs and the verb promotes the point on a push, so the YAML carries
-no decision.
+The merge trigger inherits the pull-request trigger's jobs: a push to
+main runs the same checks, plus the jobs only a merge has (the docs
+deploy, the governance reconcile). A shell spells
+``--trigger=pull-request`` on the shared jobs and the verb promotes
+the trigger on a push, so the YAML carries no decision.
 
-A package contributes a point of its own through ``[[ci.point]]`` in
-its ``workshop.toml``: a scheduled point with a dispatch entry, one
+A package contributes a trigger of its own through ``[[ci.point]]`` in
+its ``workshop.toml``: a scheduled trigger with a dispatch entry, one
 job on the runners and Pythons it names, running the task it names
-with the job token and nothing more. `points` is every point a
-workspace has, the builtin four first; every reader takes that set.
+with the default job token and nothing more. `points` is every trigger
+a workspace has, the builtin four first; every reader takes that set.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ import livery.footman as footman
 from livery.footman import Tasks, fail
 from livery.workshop._ci_context import (
     LEG_VARIABLE,
-    POINT_VARIABLE,
+    TRIGGER_VARIABLE,
     run_context,
     state_store,
 )
@@ -64,9 +64,9 @@ if TYPE_CHECKING:
 EVENT_NAMES = ("pull_request", "push", "schedule", "workflow_dispatch")
 
 
-#: The nightly's dispatch input naming the scheduled tasks a run takes,
+#: The scheduled trigger's dispatch input naming the tasks a run takes,
 #: comma-separated; empty runs the whole schedule. A rehearsal names the
-#: loop alone, ``fm ci.dispatch --point=nightly --only=ci.e2e``.
+#: loop alone, ``fm ci.dispatch --trigger=scheduled --only=ci.e2e``.
 ONLY = "only"
 
 
@@ -246,15 +246,15 @@ class Point:
     note: str = ""
 
 
-#: When the clock starts a scheduled point, UTC: the nightly's hour,
-#: and every contributed point's, whose cadence is judged on the
-#: runner by `due` rather than by a cron of its own.
+#: When the clock starts a scheduled trigger, UTC: the scheduled
+#: workflow's hour, and every contributed trigger's, whose cadence is
+#: judged on the runner by `due` rather than by a cron of its own.
 CLOCK = "17 4 * * *"
 
-#: The four builtin points, in the order a change meets them.
+#: The four builtin triggers, in the order a change meets them.
 DECLARED: tuple[Point, ...] = (
     Point(
-        "gate",
+        "pull-request",
         "ci.yml",
         ("pull_request", "workflow_dispatch"),
         note=(
@@ -304,7 +304,7 @@ DECLARED: tuple[Point, ...] = (
                     " measured from, and names the two commits a merge"
                     " checkout joined. On a push to main the same job then"
                     " dispatches the release wave, runs what the extensions"
-                    " add to the merge point, and runs the janitor."
+                    " add to the merge trigger, and runs the janitor."
                 ),
             ),
         ),
@@ -313,7 +313,7 @@ DECLARED: tuple[Point, ...] = (
         "merge",
         "ci.yml",
         ("push",),
-        inherits="gate",
+        inherits="pull-request",
         jobs=(
             Job(
                 "govern",
@@ -331,8 +331,8 @@ DECLARED: tuple[Point, ...] = (
         ),
     ),
     Point(
-        "nightly",
-        "nightly.yml",
+        "scheduled",
+        "scheduled.yml",
         ("schedule", "workflow_dispatch"),
         inputs=(
             Input(
@@ -343,26 +343,26 @@ DECLARED: tuple[Point, ...] = (
         ),
         cron=CLOCK,
         note=(
-            "The nightly point: the clock and a dispatch entry, one call per"
+            "The scheduled trigger: the clock and a dispatch entry, one call per"
             " Python. What runs is the workshop's builtin schedule plus"
-            " [[ci.schedule]] in workshop.toml, and the tests that declare"
-            " the nightly point are selected in."
+            " [[ci.tasks]] in workshop.toml, and the tests that declare"
+            " the scheduled trigger are selected in."
         ),
         jobs=(
             Job(
-                "nightly",
+                "scheduled",
                 matrix="pythons",
                 fetch="full",
                 token="repository",
                 writes=True,
                 pushes=True,
-                environment="bot",
+                environment="automation",
                 note=(
                     "A verification checks the tree out at a release tag. A pull"
-                    " request a scheduled task opens with the job token starts"
-                    " no workflow and cannot push a workflow file, so the"
-                    " repository's token carries the checkout and the nightly"
-                    " where there is one. The job's profile trace rides the"
+                    " request a scheduled task opens with the default job token"
+                    " starts no workflow and cannot push a workflow file, so the"
+                    " automation token carries the checkout and the scheduled"
+                    " run where there is one. The job's profile trace rides the"
                     " state store at its end, which needs the write grant as"
                     " the check legs' puts do."
                 ),
@@ -399,7 +399,7 @@ DECLARED: tuple[Point, ...] = (
             "The train: a workflow.release PR merges, this publishes its"
             " squash, and the receipt tags are cut only after the index"
             " confirms each member. A tag is a receipt, never a trigger: the"
-            " merge point's dispatch job starts the wave at the release"
+            " merge trigger's dispatch job starts the wave at the release"
             " squash, and a hand dispatch with --ref is the recovery entry"
             " when a publish died mid-wave; --workshop names a released"
             " driver for a wave whose own workshop was the fault."
@@ -439,9 +439,9 @@ DECLARED: tuple[Point, ...] = (
                     "The wave: verify prebuilt distributions in isolation,"
                     " publish the ref, and cut the receipt tags after the index"
                     " confirms each member. The receipt push carries the"
-                    " repository's token where there is one: the job token may"
-                    " not push a ref whose commit carries a workflow file that"
-                    " differs from the tip's."
+                    " automation token where there is one: the default job token"
+                    " may not push a ref whose commit carries a workflow file"
+                    " that differs from the tip's."
                 ),
             ),
         ),
@@ -964,11 +964,11 @@ def points(root: Path | None) -> tuple[Point, ...]:
 def emitted_points(root: Path) -> tuple[Point, ...]:
     """`points`, plus a job for each name only the contract's entries give.
 
-    A ``[[ci.schedule]]`` entry in the root contract may name a job its
-    point does not declare (`jobs_of` lists it); the shell needs that
+    A ``[[ci.tasks]]`` entry in the root contract may name a job its
+    trigger does not declare (`jobs_of` lists it); the shell needs that
     job to call it. The job runs on one runner, the newest gate
     Python, with the checkout depth, token and write grant of the
-    point's first job: the root contract is where a grant is decided,
+    trigger's first job: the root contract is where a grant is decided,
     so this widens nothing a package could reach.
     """
     everything = points(root)
@@ -990,7 +990,7 @@ def emitted_points(root: Path) -> tuple[Point, ...]:
                     token=model.token,
                     writes=model.writes,
                     note=(
-                        f"The {entry.job} job: the [[ci.schedule]] entries"
+                        f"The {entry.job} job: the [[ci.tasks]] entries"
                         " that name it, on one runner."
                     ),
                 )
@@ -1599,40 +1599,46 @@ RECORD_TASK = "ci.metrics.record"
 BUILTIN: tuple[Entry, ...] = (
     # The walk takes the leg's shard when the leg is one of several, so
     # the steps that split run their share; an unsplit leg calls it bare.
-    Entry("gate", "check", "check", sharded=True),
+    Entry("pull-request", "check", "check", sharded=True),
     # The leg's one write, after whatever the extensions add to the
     # job: its timing row and every file their entries left go on its
     # per-run ref together.
-    Entry("gate", "check", "ci.leg", ("--job={display}",), last=True),
+    Entry("pull-request", "check", "ci.leg", ("--job={display}",), last=True),
     # The title check first: it reads the pull request's title from
     # the event payload, is green off a release branch, and refuses a
     # release title the changelogs do not match before anything else
     # is judged. It runs here so the legs never wait for a job of
     # its own. The judges the extensions add run after it, before the
     # collect, so what they leave rides the run's row.
-    Entry("gate", "gate", "workflow.release.check-title"),
+    Entry("pull-request", "gate", "workflow.release.check-title"),
     # The fold next, before any judge reads the run's refs: a platform
     # that ran as shards has one ref per shard, and the judges, the
     # collect and the stamp read one leg per platform.
-    Entry("gate", "gate", "ci.fold"),
-    Entry("gate", "gate", COLLECT),
+    Entry("pull-request", "gate", "ci.fold"),
+    Entry("pull-request", "gate", COLLECT),
     # The speed judge reads the run's row the collect just put: a
     # suite over its mark for the second run in a row is red here,
     # before the verdict, so the record never names a slow tree green.
-    Entry("gate", "gate", "speed.judge"),
+    Entry("pull-request", "gate", "speed.judge"),
     # The verdict waits for the check and for every contributed job that
     # gates; `schedule` writes the composed list into this entry.
-    Entry("gate", "gate", "ci.verdict", ("--needs=check",)),
+    Entry("pull-request", "gate", "ci.verdict", ("--needs=check",)),
     # After a green verdict, so the forge's merge follows it as closely as
     # it can: a release pull request whose base moved under its set is
     # refused before the merge, where the publish would refuse it after.
     # Green off a release branch.
-    Entry("gate", "gate", "workflow.release.check-fresh"),
+    Entry("pull-request", "gate", "workflow.release.check-fresh"),
     # Last of all, after a green verdict and whatever the extensions
     # add: the legs' per-run refs go only once this job has nothing
     # left to read from them, so a red attempt leaves them for its
     # re-run, which runs this job again without its legs.
-    Entry("gate", "gate", DROP_TASK, ("--point=gate", "--job={display}"), last=True),
+    Entry(
+        "pull-request",
+        "gate",
+        DROP_TASK,
+        ("--trigger=pull-request", "--job={display}"),
+        last=True,
+    ),
     Entry("merge", "govern", "workflow.configure", ("--if-changed",)),
     # The wave is dispatched from the gate job itself, right after
     # main's own verdict: the verb reads the manifest at HEAD and the
@@ -1640,21 +1646,21 @@ BUILTIN: tuple[Entry, ...] = (
     # unpublished. A job of its own cost a runner's entry for a second
     # of work.
     Entry("merge", "gate", "workflow.release.dispatch"),
-    # The janitor after the stamp, on the merge point alone, and after
+    # The janitor after the stamp, on the merge trigger alone, and after
     # whatever the extensions add to the job: every merge tidies the
     # remote store, and a pull request's run writes nothing it does
     # not own.
     Entry("merge", "gate", "janitor", last=True),
-    # The clock's point: the doctor first, so the night's record opens
+    # The clock's trigger: the doctor first, so the scheduled record opens
     # with the runner's and the forge's state, mending what footman
     # can (a runner that keeps its caches across jobs holds the scratch
     # of processes that died there; a finding that stands after the
     # mend is still red), then the whole check with the tests that
-    # declare the nightly point selected in, on every python of the
+    # declare the scheduled trigger selected in, on every python of the
     # matrix.
-    Entry("nightly", "nightly", "doctor", ("--fix",), if_changed=True),
-    Entry("nightly", "nightly", "check", if_changed=True),
-    Entry("nightly", "suite", "check", sharded=True, if_changed=True),
+    Entry("scheduled", "scheduled", "doctor", ("--fix",), if_changed=True),
+    Entry("scheduled", "scheduled", "check", if_changed=True),
+    Entry("scheduled", "suite", "check", sharded=True, if_changed=True),
     # The unprivileged build job builds pure distributions and writes
     # their SHA-256 manifest before the isolated publish job runs.
     Entry("release", "build", "workflow.release.build", ("--ref={ref}",)),
@@ -1666,32 +1672,32 @@ BUILTIN: tuple[Entry, ...] = (
 
 
 def declared(root: Path) -> tuple[Entry, ...]:
-    """The ``[[ci.schedule]]`` entries of *root*'s contract, refusing bad ones.
+    """The ``[[ci.tasks]]`` entries of *root*'s contract, refusing bad ones.
 
-    Each entry names a ``point`` (one of `points`), a ``task``, and
-    optionally a ``job`` (the point's own name when absent), ``args``
-    and ``every``, a cadence from `CADENCES`. An unknown point, a
+    Each entry names a ``trigger`` (one of `points`), a ``task``, and
+    optionally a ``job`` (the trigger's own name when absent), ``args``
+    and ``every``, a cadence from `CADENCES`. An unknown trigger, a
     missing task, arguments that are not strings, or a cadence that
     is not one refuse at load, naming the entry.
     """
     contract = load_contract(root / "workshop.toml")
-    raw = (contract.get("ci") or {}).get("schedule") or []
+    raw = (contract.get("ci") or {}).get("tasks") or []
     if not isinstance(raw, list):
-        fail("[ci] schedule must be a list of [[ci.schedule]] tables")
+        fail("[ci] tasks must be a list of [[ci.tasks]] tables")
     entries: list[Entry] = []
     names = tuple(point.name for point in points(root))
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
-            fail(f"[[ci.schedule]] entry {index} is not a table")
-        point = str(item.get("point", ""))
+            fail(f"[[ci.tasks]] entry {index} is not a table")
+        trigger = str(item.get("trigger", ""))
         task = str(item.get("task", ""))
-        if point not in names:
+        if trigger not in names:
             fail(
-                f"[[ci.schedule]] entry {index}: point {point!r} is not a"
-                f" point; the points are {', '.join(names)}"
+                f"[[ci.tasks]] entry {index}: trigger {trigger!r} is not a"
+                f" trigger; the triggers are {', '.join(names)}"
             )
         if not task:
-            fail(f"[[ci.schedule]] entry {index} ({point}): names no task")
+            fail(f"[[ci.tasks]] entry {index} ({trigger}): names no task")
         # The contract's judge holds the arguments to strings and the
         # cadence to one of `CADENCES`.
         args = item.get("args", [])
@@ -1700,8 +1706,8 @@ def declared(root: Path) -> tuple[Entry, ...]:
         once = bool(item.get("once", False))
         entries.append(
             Entry(
-                point,
-                str(item.get("job", point)),
+                trigger,
+                str(item.get("job", trigger)),
                 task,
                 tuple(args),
                 source="workshop.toml",
@@ -1798,12 +1804,12 @@ def recording(root: Path, scheduled: tuple[Entry, ...]) -> tuple[Entry, ...]:
     """The record ending every job of each point of *root* with no verdict job.
 
     A verdict job collects what its point's legs put; a point without
-    one (the nightly, the release, every point a package contributes)
+    one (scheduled, release, every point a package contributes)
     would leave no row of its run, so each of its jobs ends with
     `RECORD_TASK`, which puts the job's own half, collects the run's
     row and drops the per-run refs when it is the run's last green
     job. The jobs are the point's declared ones and any a
-    ``[[ci.schedule]]`` entry in *scheduled* names.
+    ``[[ci.tasks]]`` entry in *scheduled* names.
     """
     entries: list[Entry] = []
     for point in points(root):
@@ -1818,7 +1824,7 @@ def recording(root: Path, scheduled: tuple[Entry, ...]) -> tuple[Entry, ...]:
                 point.name,
                 job,
                 RECORD_TASK,
-                (f"--point={point.name}", "--job={display}"),
+                (f"--trigger={point.name}", "--job={display}"),
                 last=True,
             )
             for job in jobs
@@ -1855,7 +1861,7 @@ def workflow_of(point: str, root: Path | None = None) -> str:
 def jobs_of(root: Path, point: str) -> tuple[str, ...]:
     """The jobs *point* has: declared ones, inherited first, then any an entry names.
 
-    A ``[[ci.schedule]]`` entry may name a job no declaration has; it
+    A ``[[ci.tasks]]`` entry may name a job no declaration has; it
     is listed after the declared jobs, in schedule order.
     """
     by_name = point_by_name(root)
@@ -2198,14 +2204,14 @@ def sharded_legs(root: Path) -> list[str]:
 
 
 def effective_point(point: str) -> str:
-    """The point a shell's ``gate`` means on a push: the merge point.
+    """The trigger a shell's ``pull-request`` means on a push: the merge trigger.
 
-    The shared jobs spell ``--point=gate``; inside CI, a push event
-    is the merge point, so the promotion happens here and never in
-    the YAML. Outside CI, and on every other event, the point stands.
+    The shared jobs spell ``--trigger=pull-request``; inside CI, a push
+    event is the merge trigger, so the promotion happens here and never
+    in the YAML. Outside CI, and on every other event, the trigger stands.
     """
     run = run_context()
-    if point == "gate" and run is not None and run.event == "push":
+    if point == "pull-request" and run is not None and run.event == "push":
         return "merge"
     return point
 
@@ -2280,7 +2286,7 @@ def run_point(
     resolved = effective_point(point)
     entries = entries_for(root, resolved, job)
     if resolved != point:
-        print(f"  point: {point} on a push is the {resolved} point")
+        print(f"  trigger: {point} on a push is the {resolved} trigger")
     skip = unread_by_the_job(root, resolved, job)
     if skip:
         print(skip)
@@ -2342,7 +2348,7 @@ def run_point(
         published = scope.enter_context(
             remote_snapshot(state_store(root), publish=True)
         )
-        env = {**os.environ, LEG_VARIABLE: label, POINT_VARIABLE: resolved}
+        env = {**os.environ, LEG_VARIABLE: label, TRIGGER_VARIABLE: resolved}
         if (
             run is not None
             and run.forge == "github"

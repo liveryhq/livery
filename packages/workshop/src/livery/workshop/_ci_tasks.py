@@ -9,10 +9,10 @@ cancels what is still moving (the relief for a wedged queue),
 state's code, so a script can wait on main after a merge, and
 ``ci.logs`` prints the job logs, the one read that stays here so
 logs reach an agent through fm; both read the newest run of a point
-instead under ``--point``, which is how the nightly's verdict reaches
-a person. ``ci.dispatch`` starts a point that has a dispatch entry
-(the gate, the nightly) and follows it to its verdict. ``ci.run``
-runs one job of a point
+instead under ``--trigger``, which is how the scheduled run's verdict
+reaches a person. ``ci.dispatch`` starts a trigger that has a dispatch
+entry (``pull-request``, ``scheduled``) and follows it to its verdict.
+``ci.run`` runs one job of a trigger
 (livery.workshop._points), the one verb the emitted shells call;
 ``ci.verdict`` is the gate job's judgement of the jobs it needs.
 ``ci.timings`` prints the timing rows the gate writes on
@@ -669,7 +669,7 @@ def dispatch_flow(
         print(
             f"  the dispatch was accepted but no {point} run of {ref}{at}"
             f" appeared within {register_timeout:.0f}s; `{footman_prog()}"
-            f" ci.status --point={point}` reads one that appears later"
+            f" ci.status --trigger={point}` reads one that appears later"
         )
         others = [
             run
@@ -694,9 +694,10 @@ def footman_prog() -> str:
 
 @ci.task(name="dispatch")
 def ci_dispatch(
-    point: Annotated[
-        str, doc("the point to start: gate, nightly, or one a package contributes")
-    ] = "nightly",
+    trigger: Annotated[
+        str,
+        doc("the trigger to start: pull-request, scheduled, or a package-defined one"),
+    ] = "scheduled",
     ref: Annotated[str, doc("the branch or tag the run checks out")] = "main",
     follow: Annotated[bool, doc("wait for the run's verdict")] = True,
     interval: Annotated[int, doc("poll seconds")] = 15,
@@ -704,18 +705,18 @@ def ci_dispatch(
     only: Annotated[
         str,
         doc(
-            "the scheduled tasks the run takes, comma-separated, for the"
-            " nightly: ci.e2e rehearses the loop alone; empty runs everything"
+            "the scheduled tasks the run takes, comma-separated, for"
+            " scheduled: ci.e2e rehearses the loop alone; empty runs everything"
         ),
     ] = "",
 ) -> None:
-    """Start a point on the forge by hand and follow it to its verdict.
+    """Start a trigger on the forge by hand and follow it to its verdict.
 
-    The gate and the nightly carry a dispatch entry. A dispatched
-    gate pays the full gate on *ref*, since the check verb narrows on
-    a pull request alone, and its stamp writes a full row for the
-    tree it proved; the nightly's run waits for nobody, and this verb
-    starts the same run now, so a failure only the nightly meets (a
+    ``pull-request`` and ``scheduled`` carry a dispatch entry. A dispatched
+    pull-request run pays the full gate on *ref*, since the check verb
+    narrows on a pull request alone, and its stamp writes a full row for
+    the tree it proved; a scheduled run waits for nobody, and this verb
+    starts the same run now, so a failure only scheduled runs meet (a
     floor Python, a release's verification) is reproduced on demand.
     The run followed is the dispatch's own: the one the forge names,
     or the one dispatched run of *ref*, at the commit origin names for
@@ -723,13 +724,13 @@ def ci_dispatch(
     both. Exits green 0, red 13 with the red jobs named, a run that
     never registered or a wait that runs out 14, a forge unreachable
     for five polls in a row 15, and, with ``--no-follow``, 18 while
-    the run moves. The merge point runs on a push alone, and the
-    release wave is the merge point's to dispatch.
+    the run moves. The merge trigger runs on a push alone, and the
+    release wave is the merge trigger's to dispatch.
     """
     repo, root = _resolved()
     code = dispatch_flow(
         repo,
-        point=point,
+        point=trigger,
         ref=ref,
         head=remote_head(root, ref),
         follow=follow,
@@ -779,7 +780,7 @@ def runs_status_flow(
     is named in one line and exits 15 at once.
     """
     if pr is not None and point:
-        fail("name a pull request or --point, not both")
+        fail("name a pull request or --trigger, not both")
     sha = ""
     if point:
         subject = f"the {point} point"
@@ -969,7 +970,7 @@ def ci_status(
     wait: Annotated[bool, doc("poll until the runs are no longer pending")] = False,
     interval: Annotated[int, doc("poll seconds under --wait")] = 15,
     timeout: Annotated[int, doc("deadline seconds under --wait")] = 1800,
-    point: Annotated[str, doc("read the newest run of this point instead")] = "",
+    trigger: Annotated[str, doc("read the newest run of this trigger instead")] = "",
 ) -> None:
     """Say where the head commit's (or a numbered PR's) runs stand; exit its code.
 
@@ -978,12 +979,12 @@ def ci_status(
     so a script can ask whether main's push has finished after a
     merge. The head is the pull request's when one is named or the
     branch has one, else the local HEAD, so on main after a pull it
-    is the merge. ``--point=nightly`` reads the newest nightly run
-    instead, by workflow rather than by commit, so a failure only the
-    nightly meets reaches a person here.
+    is the merge. ``--trigger=scheduled`` reads the newest scheduled run
+    instead, by workflow rather than by commit, so a failure only a
+    scheduled run meets reaches a person here.
     """
-    if pr and point:
-        fail("name a pull request or --point, not both")
+    if pr and trigger:
+        fail("name a pull request or --trigger, not both")
     repo, root = _resolved()
     target = _target_pr(repo, root, pr, allow_closed=True)
     code = runs_status_flow(
@@ -992,7 +993,7 @@ def ci_status(
         wait=wait,
         interval=interval,
         timeout=timeout,
-        point=point,
+        point=trigger,
         pr=target,
     )
     if code:
@@ -1071,7 +1072,7 @@ def logs_flow(
     is the newest of that point's workflow.
     """
     if pr is not None and point:
-        fail("name a pull request or --point, not both")
+        fail("name a pull request or --trigger, not both")
     if point:
         runs = point_runs(repo, point, limit=1)
         subject = f"the {point} point"
@@ -1136,14 +1137,14 @@ def ci_logs(
     pr: PullRef = "",
     lines: Annotated[int, doc("log lines per job, from the tail")] = 80,
     failed_only: Annotated[bool, doc("only jobs that did not succeed")] = True,
-    point: Annotated[str, doc("read the newest run of this point instead")] = "",
+    trigger: Annotated[str, doc("read the newest run of this trigger instead")] = "",
 ) -> None:
     """Print the head commit's (or a numbered PR's) job logs, failed jobs by default.
 
-    ``--point=nightly`` prints the newest nightly run's logs instead.
+    ``--trigger=scheduled`` prints the newest scheduled run's logs instead.
     """
-    if pr and point:
-        fail("name a pull request or --point, not both")
+    if pr and trigger:
+        fail("name a pull request or --trigger, not both")
     repo, root = _resolved()
     target = _target_pr(repo, root, pr, allow_closed=True)
     logs_flow(
@@ -1151,7 +1152,7 @@ def ci_logs(
         root,
         lines=lines,
         failed_only=failed_only,
-        point=point,
+        point=trigger,
         pr=target,
     )
 
@@ -1159,7 +1160,7 @@ def ci_logs(
 @ci.task(name="due")
 def ci_due(
     *,
-    point: Annotated[str, doc("the scheduled point to check: e.g. nightly")],
+    trigger: Annotated[str, doc("the scheduled trigger to check: e.g. scheduled")],
     only: Annotated[
         str, doc("comma-separated tasks to consider; dispatch input when absent")
     ] = "",
@@ -1167,7 +1168,7 @@ def ci_due(
         str, doc("file to append <job>=true|false lines to, such as $GITHUB_OUTPUT")
     ] = "",
 ) -> None:
-    """Decide which jobs of a scheduled point are due to run now.
+    """Decide which jobs of a scheduled trigger are due to run now.
 
     Called by a scheduled workflow's first job so jobs whose tasks are off
     their cadence or whose ``if-changed`` head has not moved since the last
@@ -1182,7 +1183,7 @@ def ci_due(
     resolved_only = only or dispatch_inputs((ONLY,)).get(ONLY, "")
     due_jobs(
         root,
-        point,
+        trigger,
         only=resolved_only,
         output=Path(output) if output else None,
     )
@@ -1191,7 +1192,9 @@ def ci_due(
 @ci.task(name="legs")
 def ci_legs(
     *,
-    point: Annotated[str, doc("the CI point whose check legs to plan")] = "gate",
+    trigger: Annotated[
+        str, doc("the CI trigger whose check legs to plan")
+    ] = "pull-request",
     output: Annotated[
         str, doc("file to append matrix=<json> to, such as $GITHUB_OUTPUT")
     ] = "",
@@ -1207,26 +1210,28 @@ def ci_legs(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    plan_legs(root, point=point, output=Path(output) if output else None)
+    plan_legs(root, point=trigger, output=Path(output) if output else None)
 
 
 @ci.task(name="run")
 def ci_run(
     *,
-    point: Annotated[str, doc("the point: gate, merge, nightly, or release")],
-    job: Annotated[str, doc("the point's job this runner executes")],
+    trigger: Annotated[
+        str, doc("the trigger: pull-request, merge, scheduled, or release")
+    ],
+    job: Annotated[str, doc("the trigger's job this runner executes")],
     os: Annotated[str, doc("the matrix runner label, on a matrix job")] = "",
     python: Annotated[str, doc("the matrix python, on a matrix job")] = "",
     shard: Annotated[
         str, doc("the leg's shard, <i>of<n>, on a check leg the contract splits")
     ] = "",
 ) -> None:
-    """Run one job of a point: every task scheduled there, in order.
+    """Run one job of a trigger: every task scheduled there, in order.
 
     The one verb the emitted workflows call, once per job. What the
     job does is data: the workshop's builtin schedule plus the
-    contract's ``[[ci.schedule]]`` entries. A push to main promotes
-    the gate to the merge point, so the shell spells no decision. On
+    contract's ``[[ci.tasks]]`` entries. A push to main promotes
+    ``pull-request`` to ``merge``, so the shell spells no decision. On
     a check leg the contract splits, ``--shard=2of4`` names the shard
     this job runs as: it ends the leg's label and the job's display
     name, and the walk runs that shard's share; without it the job
@@ -1239,7 +1244,7 @@ def ci_run(
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     try:
-        run_point(root, point, job, os_label=os, python=python, shard=shard)
+        run_point(root, trigger, job, os_label=os, python=python, shard=shard)
     finally:
         note = sweep_tool_store()
         if note:
@@ -1632,7 +1637,7 @@ def drop_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
 @metrics.task(name="drop")
 def ci_metrics_drop(
     *,
-    point: Annotated[str, doc("the point whose jobs put the run's halves")] = "",
+    trigger: Annotated[str, doc("the trigger whose jobs put the run's halves")] = "",
     job: Annotated[str, doc("this job's name as the forge lists it")] = "",
 ) -> None:
     """Drop the run's per-run refs, once every job that put a half is green.
@@ -1640,13 +1645,13 @@ def ci_metrics_drop(
     The last entry of a job that collected the run's row, after its
     verdict: this job is green when it runs. The refs stay while
     another job that puts a half (a check leg, or a sibling job of a
-    point with no gate job) has not completed green, or any completed
+    trigger with no gate job) has not completed green, or any completed
     job is red, so a re-run finds what the legs put and the last of a
-    point's collecting jobs is the one that drops. Fails open loudly:
+    trigger's collecting jobs is the one that drops. Fails open loudly:
     every reason is printed and the exit stays 0.
     """
     repo, root = _resolved()
-    drop_flow(root, repo, point=point, job=job)
+    drop_flow(root, repo, point=trigger, job=job)
 
 
 def record_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
@@ -1697,22 +1702,42 @@ def record_flow(root: Path, repo: Repository, *, point: str, job: str) -> None:
 @metrics.task(name="record")
 def ci_metrics_record(
     *,
-    point: Annotated[str, doc("the point this job belongs to")] = "",
+    trigger: Annotated[str, doc("the trigger this job belongs to")] = "",
     job: Annotated[str, doc("this job's name as the forge lists it")] = "",
 ) -> None:
     """Record this job's run: its half, the run's row, the refs dropped when last.
 
-    The last entry of every job of a point with no gate job (the
-    nightly, the release, a point a package contributes). The half is
-    the union of the traces the job's entries left in its profile
-    box, put on the job's per-run ref; the collect then writes the
-    run's row from every half present, so each job's write carries
-    the jobs before it; the drop takes the refs once every job of the
-    point has completed green. Fails open loudly: every reason is
-    printed and the exit stays 0.
+    The last entry of every job of a trigger with no gate job (scheduled,
+    release, or a trigger a package contributes). The half is the union of
+    the traces the job's entries left in its profile box, put on the job's
+    per-run ref; the collect then writes the run's row from every half
+    present, so each job's write carries the jobs before it; the drop takes
+    the refs once every job of the trigger has completed green. Fails open
+    loudly: every reason is printed and the exit stays 0.
     """
     repo, root = _resolved()
-    record_flow(root, repo, point=point, job=job)
+    record_flow(root, repo, point=trigger, job=job)
+
+
+@ci.task(name="migrate-scheduled", hidden=True)
+def ci_migrate_scheduled(
+    dry_run: Annotated[
+        bool, doc("print what would be migrated without writing or deleting refs")
+    ] = False,
+) -> None:
+    """One-off migration renaming ``nightly`` store series to ``scheduled``.
+
+    Migrates ``durations/nightly*``, ``metrics`` rows, and
+    ``refs/workshop-trace/run/*/nightly*`` on origin. Idempotent: safe to
+    re-run; temporary until origin's refs are migrated.
+    """
+    from livery.workshop._series import migrate_scheduled_store
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    for line in migrate_scheduled_store(root, dry_run=dry_run):
+        print(line)
 
 
 profile = ci.group("profile", help="A run as one timeline")

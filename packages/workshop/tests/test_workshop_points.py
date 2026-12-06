@@ -56,7 +56,10 @@ def _outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_an_unknown_point_names_the_four(tmp_path: Path) -> None:
     with pytest.raises(
         _FAILURES,
-        match="'stage' is not a point; the points are gate, merge, nightly, release",
+        match=(
+            "'stage' is not a point; the points are pull-request, merge, scheduled,"
+            " release"
+        ),
     ):
         _points.jobs_of(_root(tmp_path), "stage")
 
@@ -181,25 +184,25 @@ def test_each_point_names_its_workflow_and_events() -> None:
     with pytest.raises(_FAILURES) as caught:
         workflow_of("weekly")
     assert "not a point" in str(caught.value)
-    assert workflow_of("gate") == workflow_of("merge") == "ci.yml"
-    assert workflow_of("nightly") == "nightly.yml"
+    assert workflow_of("pull-request") == workflow_of("merge") == "ci.yml"
+    assert workflow_of("scheduled") == "scheduled.yml"
     assert workflow_of("release") == RELEASE_WORKFLOW
     assert set(EVENTS) == set(POINTS)
-    assert EVENTS["gate"] == ("pull_request", "workflow_dispatch")
+    assert EVENTS["pull-request"] == ("pull_request", "workflow_dispatch")
     assert EVENTS["merge"] == ("push",)
-    assert EVENTS["nightly"] == ("schedule", "workflow_dispatch")
+    assert EVENTS["scheduled"] == ("schedule", "workflow_dispatch")
     # A dispatch entry and no inputs: the release takes inputs, so
     # the merge point dispatches it through its own verb.
-    assert DISPATCHABLE == ("gate", "nightly")
+    assert DISPATCHABLE == ("pull-request", "scheduled")
     from livery.workshop._points import INHERITS, POINT_BY_NAME
 
-    assert INHERITS == {"merge": "gate"}
+    assert INHERITS == {"merge": "pull-request"}
     # The base declares the check and the verdict; the docs job is the
     # docs extension's, in place once its declaration registers.
-    assert [job.name for job in POINT_BY_NAME["gate"].jobs] == ["check", "gate"]
+    assert [job.name for job in POINT_BY_NAME["pull-request"].jobs] == ["check", "gate"]
     from livery.workshop._points import point_by_name
 
-    assert [job.name for job in point_by_name(None)["gate"].jobs] == [
+    assert [job.name for job in point_by_name(None)["pull-request"].jobs] == [
         "check",
         "docs",
         "gate",
@@ -212,28 +215,30 @@ def test_an_unknown_job_names_the_points_jobs(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     with pytest.raises(
         _FAILURES,
-        match="the gate point has no job 'deploy'; its jobs are check, docs, gate",
+        match=(
+            "the pull-request point has no job 'deploy'; its jobs are check, docs, gate"
+        ),
     ):
-        _points.entries_for(_root(tmp_path), "gate", "deploy")
+        _points.entries_for(_root(tmp_path), "pull-request", "deploy")
 
 
 def test_a_schedule_entry_with_an_unknown_point_refuses_at_load(tmp_path: Path) -> None:
-    root = _root(tmp_path, '\n[[ci.schedule]]\npoint = "stage"\ntask = "x"\n')
-    with pytest.raises(_FAILURES, match=r"entry 1: point 'stage' is not a point"):
+    root = _root(tmp_path, '\n[[ci.tasks]]\ntrigger = "stage"\ntask = "x"\n')
+    with pytest.raises(_FAILURES, match=r"entry 1: trigger 'stage' is not a trigger"):
         _points.declared(root)
 
 
 def test_a_schedule_entry_without_a_task_refuses_at_load(tmp_path: Path) -> None:
-    root = _root(tmp_path, '\n[[ci.schedule]]\npoint = "nightly"\n')
-    with pytest.raises(_FAILURES, match=r"entry 1 \(nightly\): names no task"):
+    root = _root(tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\n')
+    with pytest.raises(_FAILURES, match=r"entry 1 \(scheduled\): names no task"):
         _points.declared(root)
 
 
 def test_a_schedule_entry_with_junk_args_refuses_at_load(tmp_path: Path) -> None:
     root = _root(
-        tmp_path, '\n[[ci.schedule]]\npoint = "nightly"\ntask = "x"\nargs = [1]\n'
+        tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "x"\nargs = [1]\n'
     )
-    with pytest.raises(_FAILURES, match=r"ci\.schedule\[\]\.args is a list"):
+    with pytest.raises(_FAILURES, match=r"ci\.tasks\[\]\.args is a list"):
         _points.declared(root)
 
 
@@ -241,9 +246,9 @@ def test_a_schedule_entry_with_an_unknown_cadence_refuses_at_load(
     tmp_path: Path,
 ) -> None:
     root = _root(
-        tmp_path, '\n[[ci.schedule]]\npoint = "nightly"\ntask = "x"\nevery = "3d"\n'
+        tmp_path, '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "x"\nevery = "3d"\n'
     )
-    with pytest.raises(_FAILURES, match=r"ci\.schedule\[\]\.every is '3d'"):
+    with pytest.raises(_FAILURES, match=r"ci\.tasks\[\]\.every is '3d'"):
         _points.declared(root)
 
 
@@ -270,7 +275,7 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
 
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "toolroom.refresh"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "toolroom.refresh"\n'
         'args = ["--submit"]\nevery = "2w"\n',
     )
     seen: list[list[str]] = []
@@ -280,7 +285,7 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
         return 0
 
     monkeypatch.setattr(_points, "today", lambda: date(2026, 9, 16))
-    _points.run_point(root, "nightly", "nightly", spawn=green)
+    _points.run_point(root, "scheduled", "scheduled", spawn=green)
     out = capsys.readouterr().out
     assert (
         "toolroom.refresh (workshop.toml) runs every 2w; next on 2026-09-28, skipped"
@@ -289,7 +294,7 @@ def test_an_entry_off_its_day_is_skipped_and_says_when(
     assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
     monkeypatch.setattr(_points, "today", lambda: date(2026, 9, 28))
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", spawn=green)
+    _points.run_point(root, "scheduled", "scheduled", spawn=green)
     assert [argv[2] for argv in seen] == [
         "doctor",
         "check",
@@ -355,7 +360,7 @@ def test_a_shard_outside_the_form_refuses_naming_the_text(tmp_path: Path) -> Non
     with pytest.raises(Failed, match="'0of2' is not a shard: the index counts from 1"):
         _points.run_point(
             root,
-            "gate",
+            "pull-request",
             "check",
             os_label="a",
             python="3.14",
@@ -365,7 +370,7 @@ def test_a_shard_outside_the_form_refuses_naming_the_text(tmp_path: Path) -> Non
     with pytest.raises(Failed, match="'3of2' is not a shard: the index is at most"):
         _points.run_point(
             root,
-            "gate",
+            "pull-request",
             "check",
             os_label="a",
             python="3.14",
@@ -376,7 +381,13 @@ def test_a_shard_outside_the_form_refuses_naming_the_text(tmp_path: Path) -> Non
         Failed, match="'two' is not a shard; a shard is spelled <i>of<n>"
     ):
         _points.run_point(
-            root, "gate", "check", os_label="a", python="3.14", shard="two", spawn=never
+            root,
+            "pull-request",
+            "check",
+            os_label="a",
+            python="3.14",
+            shard="two",
+            spawn=never,
         )
 
 
@@ -388,7 +399,7 @@ def test_an_entry_that_runs_once_runs_on_the_first_leg_alone(
     )
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "ci.e2e"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "ci.e2e"\n'
         'args = ["--scenario=release", "--from-main"]\nonce = true\n',
     )
     seen: list[list[str]] = []
@@ -398,21 +409,21 @@ def test_an_entry_that_runs_once_runs_on_the_first_leg_alone(
         return 0
 
     first, *rest = _points_pythons(root)
-    _points.run_point(root, "nightly", "nightly", python=rest[-1], spawn=green)
+    _points.run_point(root, "scheduled", "scheduled", python=rest[-1], spawn=green)
     out = capsys.readouterr().out
     assert (
         f"ci.e2e (workshop.toml) runs once, on the first leg ({first}); skipped" in out
     )
     assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", python=first, spawn=green)
+    _points.run_point(root, "scheduled", "scheduled", python=first, spawn=green)
     assert [argv[-3:] for argv in seen][-2] == [
         "ci.e2e",
         "--scenario=release",
         "--from-main",
     ]
     # Without a leg to name, the entry runs: a job with no matrix has one leg.
-    assert _points.first_leg(root, "nightly", "govern") == ("", "")
+    assert _points.first_leg(root, "scheduled", "govern") == ("", "")
 
 
 def _points_pythons(root: Path) -> list[str]:
@@ -431,7 +442,7 @@ def test_an_entry_that_runs_once_runs_on_the_first_shard_alone(
     )
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "ci.e2e"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "ci.e2e"\n'
         'args = ["--shard={shard}"]\nonce = true\n',
     )
     seen: list[list[str]] = []
@@ -445,31 +456,31 @@ def test_an_entry_that_runs_once_runs_on_the_first_shard_alone(
     first, *rest = _points_pythons(root)
     # The first leg, but not its first shard: the line names the shard.
     _points.run_point(
-        root, "nightly", "nightly", python=first, shard="2of2", spawn=green
+        root, "scheduled", "scheduled", python=first, shard="2of2", spawn=green
     )
     out = capsys.readouterr().out
     assert "ci.e2e (workshop.toml) runs once, on the first shard (1of2); skipped" in out
     assert "on the first leg" not in out
     assert [argv[2] for argv in seen] == ["doctor", "check", "ci.metrics.record"]
-    assert legs == [f"nightly-{first}-2of2"] * len(seen)
+    assert legs == [f"scheduled-{first}-2of2"] * len(seen)
     # The first shard of the first leg runs it, and ``{shard}`` in its
     # arguments is the shard's spelling; the job's record follows it.
     seen.clear()
     _points.run_point(
-        root, "nightly", "nightly", python=first, shard="1of2", spawn=green
+        root, "scheduled", "scheduled", python=first, shard="1of2", spawn=green
     )
     assert seen[-2][-2:] == ["ci.e2e", "--shard=1of2"]
     # A leg that is not the first is skipped for the leg, whatever its
     # shard; one shard of one spells ``1of1``.
     seen.clear()
     _points.run_point(
-        root, "nightly", "nightly", python=rest[-1], shard="1of2", spawn=green
+        root, "scheduled", "scheduled", python=rest[-1], shard="1of2", spawn=green
     )
     out = capsys.readouterr().out
     assert f"runs once, on the first leg ({first}); skipped" in out
     assert "first shard" not in out
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", python=first, spawn=green)
+    _points.run_point(root, "scheduled", "scheduled", python=first, spawn=green)
     assert seen[-2][-2:] == ["ci.e2e", "--shard=1of1"]
 
 
@@ -481,8 +492,10 @@ def test_the_nightly_carries_the_forge_token_where_the_repository_has_one() -> N
     skip_unless_installed("docs")
 
     files = generate(Path(__file__).resolve().parents[3])
-    nightly = files[".github/workflows/nightly.yml"]
-    assert "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}" in nightly
+    scheduled = files[".github/workflows/scheduled.yml"]
+    assert (
+        "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}" in scheduled
+    )
 
 
 def _rendered(tmp_path: Path, kind: str) -> dict[str, str]:
@@ -513,7 +526,7 @@ def test_the_gate_carries_a_dispatch_entry_and_spells_one_call_on_every_event(
         assert "  pull_request:\n" in triggers
         assert "  workflow_dispatch:\n" in triggers
         assert "--full" not in gate
-        assert gate.count("ci.run --point=gate --job=check") == 1
+        assert gate.count("ci.run --trigger=pull-request --job=check") == 1
     # GitLab names a dispatched pipeline after the workflow asked for,
     # so a dispatched gate is told from a dispatched wave.
     pipeline = _rendered(tmp_path, "gitlab")[".gitlab-ci.yml"]
@@ -529,17 +542,17 @@ def test_a_red_entry_fails_the_job_and_stops(tmp_path: Path) -> None:
         seen.append(argv)
         return 3
 
-    with pytest.raises(_FAILURES, match="gate/check: check exited 3"):
+    with pytest.raises(_FAILURES, match="pull-request/check: check exited 3"):
         _points.run_point(
-            root, "gate", "check", os_label="linux", python="3.14", spawn=red
+            root, "pull-request", "check", os_label="linux", python="3.14", spawn=red
         )
     # The first entry failed, so the leg's row was never attempted.
     assert len(seen) == 1
 
 
 _TWO_SCHEDULED = (
-    '\n[[ci.schedule]]\npoint = "nightly"\ntask = "acme.first"\n'
-    '\n[[ci.schedule]]\npoint = "nightly"\ntask = "acme.second"\n'
+    '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.first"\n'
+    '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.second"\n'
 )
 
 
@@ -561,7 +574,7 @@ def test_a_dispatch_s_only_naming_a_task_the_point_does_not_run_refuses(
     with pytest.raises(
         _FAILURES, match=r"--only names acme\.bogus, which it does not run"
     ):
-        _points.run_point(root, "nightly", "nightly", spawn=spawn)
+        _points.run_point(root, "scheduled", "scheduled", spawn=spawn)
     assert ran == []
 
 
@@ -578,15 +591,15 @@ def test_a_dispatch_s_only_runs_the_tasks_it_names_and_says_what_it_skipped(
         ran.append(_task_of(argv))
         return 0
 
-    _points.run_point(root, "nightly", "nightly", spawn=spawn)
+    _points.run_point(root, "scheduled", "scheduled", spawn=spawn)
     assert ran == ["acme.second"]
     out = capsys.readouterr().out
     for skipped in ("doctor (builtin)", "acme.first (workshop.toml)"):
         assert (
-            f"nightly/nightly: {skipped} is not among the tasks this dispatch"
+            f"scheduled/scheduled: {skipped} is not among the tasks this dispatch"
             " asked for; skipped" in out
         )
-    names = {item.name for item in _points.point_by_name(root)["nightly"].inputs}
+    names = {item.name for item in _points.point_by_name(root)["scheduled"].inputs}
     assert _points.ONLY in names
 
 
@@ -600,11 +613,11 @@ def test_a_red_union_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
         seen.append(task)
         return 3 if task == "coverage.union" else 0
 
-    with pytest.raises(_FAILURES, match=r"gate/gate: coverage\.union exited 3"):
-        _points.run_point(root, "gate", "gate", spawn=spawn)
+    with pytest.raises(_FAILURES, match=r"pull-request/gate: coverage\.union exited 3"):
+        _points.run_point(root, "pull-request", "gate", spawn=spawn)
     # The union judges the floors, so a red union ends the job before
     # the verdict and the stamp, while still collecting a red metrics row.
-    tasks = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
+    tasks = [entry.task for entry in _points.entries_for(root, "pull-request", "gate")]
     union = tasks.index("coverage.union")
     assert {"ci.metrics.collect", "ci.verdict"} <= set(tasks[union + 1 :])
     assert seen == [*tasks[: union + 1], _points.COLLECT]
@@ -617,7 +630,7 @@ def test_a_red_judge_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
 
     root = _root(tmp_path)
     judge = _points.Job("gate", joins=True)
-    entry = _points.Entry("gate", "gate", "acme.judge", judges=True)
+    entry = _points.Entry("pull-request", "gate", "acme.judge", judges=True)
     seen: list[str] = []
 
     def spawn(argv: list[str], env: dict[str, str]) -> int:
@@ -628,11 +641,13 @@ def test_a_red_judge_stops_the_gate_job_before_the_stamp(tmp_path: Path) -> None
     with jobs_restored():
         register_declared(
             "acme",
-            Additions((), (_points.JobContribution("gate", judge, (entry,)),)),
+            Additions((), (_points.JobContribution("pull-request", judge, (entry,)),)),
         )
-        tasks = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
-        with pytest.raises(_FAILURES, match=r"gate/gate: acme\.judge exited 3"):
-            _points.run_point(root, "gate", "gate", spawn=spawn)
+        tasks = [
+            entry.task for entry in _points.entries_for(root, "pull-request", "gate")
+        ]
+        with pytest.raises(_FAILURES, match=r"pull-request/gate: acme\.judge exited 3"):
+            _points.run_point(root, "pull-request", "gate", spawn=spawn)
     # A judge runs before the collect, so a red one ends the job before
     # the verdict and the stamp, while still collecting a red metrics row.
     at = tasks.index("acme.judge")
@@ -693,7 +708,12 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
                 tasks = [e.task for e in _points.entries_for(root, point, job)]
                 assert not [task for task in tasks if task.startswith("coverage.")]
         _points.run_point(
-            root, "gate", "check", os_label="ubuntu-latest", python="3.14", spawn=spawn
+            root,
+            "pull-request",
+            "check",
+            os_label="ubuntu-latest",
+            python="3.14",
+            spawn=spawn,
         )
         assert spawned == ["check", "ci.leg"]
         # The leg's artifact bundle carries its row alone; zero RUNS refs pushed.
@@ -702,7 +722,7 @@ def test_a_workspace_without_coverage_runs_no_coverage_leg(
         assert git.list_refs(state_store(root), git.RUN_PREFIX) == {}
         # The gate job runs no union, and every entry green is a green job.
         spawned.clear()
-        _points.run_point(root, "gate", "gate", spawn=spawn)
+        _points.run_point(root, "pull-request", "gate", spawn=spawn)
     assert spawned and not [task for task in spawned if task.startswith("coverage.")]
 
 
@@ -713,8 +733,8 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
     # hide the second's verdict, and the job names every red one.
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "acme.first"\n'
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "acme.second"\n',
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.first"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "acme.second"\n',
     )
     seen: list[str] = []
 
@@ -723,12 +743,12 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
         seen.append(task)
         return 3 if task == "acme.first" else 0
 
-    with pytest.raises(_FAILURES, match=r"nightly/nightly: acme\.first exited 3"):
-        _points.run_point(root, "nightly", "nightly", spawn=spawn)
+    with pytest.raises(_FAILURES, match=r"scheduled/scheduled: acme\.first exited 3"):
+        _points.run_point(root, "scheduled", "scheduled", spawn=spawn)
     # The job's own record runs after the scheduled entries, red or not.
     assert seen[-3:] == ["acme.first", "acme.second", "ci.metrics.record"]
     assert (
-        "nightly/nightly: acme.first exited 3; the scheduled entries after it"
+        "scheduled/scheduled: acme.first exited 3; the scheduled entries after it"
         " still run" in capsys.readouterr().out
     )
 
@@ -739,31 +759,31 @@ def test_a_red_scheduled_entry_leaves_the_ones_after_it_running(
 def test_the_builtin_jobs_of_each_point(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _points.jobs_of(root, "gate") == ("check", "docs", "gate")
-    # The merge point inherits the gate's jobs and adds its own.
+    assert _points.jobs_of(root, "pull-request") == ("check", "docs", "gate")
+    # The merge point inherits the pull-request's jobs and adds its own.
     assert _points.jobs_of(root, "merge") == ("check", "docs", "gate", "govern")
-    # The nightly point runs the doctor, mending what footman can, then
+    # The scheduled trigger runs the doctor, mending what footman can, then
     # the whole check, its own tests selected in, then records its row:
     # a point with no gate job has no other writer of the run's row.
-    assert _points.jobs_of(root, "nightly") == ("nightly", "suite")
-    assert _points.entries_for(root, "nightly", "nightly") == (
-        _points.Entry("nightly", "nightly", "doctor", ("--fix",), if_changed=True),
-        _points.Entry("nightly", "nightly", "check", if_changed=True),
+    assert _points.jobs_of(root, "scheduled") == ("scheduled", "suite")
+    assert _points.entries_for(root, "scheduled", "scheduled") == (
+        _points.Entry("scheduled", "scheduled", "doctor", ("--fix",), if_changed=True),
+        _points.Entry("scheduled", "scheduled", "check", if_changed=True),
         _points.Entry(
-            "nightly",
-            "nightly",
+            "scheduled",
+            "scheduled",
             "ci.metrics.record",
-            ("--point=nightly", "--job={display}"),
+            ("--trigger=scheduled", "--job={display}"),
             last=True,
         ),
     )
-    assert _points.entries_for(root, "nightly", "suite") == (
-        _points.Entry("nightly", "suite", "check", sharded=True, if_changed=True),
+    assert _points.entries_for(root, "scheduled", "suite") == (
+        _points.Entry("scheduled", "suite", "check", sharded=True, if_changed=True),
         _points.Entry(
-            "nightly",
+            "scheduled",
             "suite",
             "ci.metrics.record",
-            ("--point=nightly", "--job={display}"),
+            ("--trigger=scheduled", "--job={display}"),
             last=True,
         ),
     )
@@ -809,7 +829,7 @@ def test_a_nanobind_roots_release_builds_its_wheels_then_publishes(
             "release",
             "wheels",
             "ci.metrics.record",
-            ("--point=release", "--job={display}"),
+            ("--trigger=release", "--job={display}"),
             last=True,
         ),
     )
@@ -826,15 +846,15 @@ def test_a_declared_entry_joins_its_point(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\ntask = "release.verify"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\ntask = "release.verify"\n'
         'args = ["--all"]\n'
-        '\n[[ci.schedule]]\npoint = "gate"\njob = "docs"\ntask = "docs.links"\n',
+        '\n[[ci.tasks]]\ntrigger = "pull-request"\njob = "docs"\ntask = "docs.links"\n',
     )
-    assert _points.jobs_of(root, "nightly") == ("nightly", "suite")
+    assert _points.jobs_of(root, "scheduled") == ("scheduled", "suite")
     # A job an entry names that no declaration has lists after the
     # declared ones.
-    assert _points.jobs_of(root, "gate") == ("check", "docs", "gate")
-    entries = _points.entries_for(root, "nightly", "nightly")
+    assert _points.jobs_of(root, "pull-request") == ("check", "docs", "gate")
+    entries = _points.entries_for(root, "scheduled", "scheduled")
     assert [e.task for e in entries] == [
         "doctor",
         "check",
@@ -842,9 +862,9 @@ def test_a_declared_entry_joins_its_point(tmp_path: Path) -> None:
         "ci.metrics.record",
     ]
     assert entries[-2] == _points.Entry(
-        "nightly", "nightly", "release.verify", ("--all",), source="workshop.toml"
+        "scheduled", "scheduled", "release.verify", ("--all",), source="workshop.toml"
     )
-    docs = _points.entries_for(root, "gate", "docs")
+    docs = _points.entries_for(root, "pull-request", "docs")
     assert [e.task for e in docs] == ["docs.build", "docs.links"]
     assert docs[-1].source == "workshop.toml"
 
@@ -867,16 +887,21 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     def green(argv: list[str], env: dict[str, str]) -> int:
         seen.append(argv)
         legs.append(env.get("WORKSHOP_LEG", "<unset>"))
-        points.append(env.get("WORKSHOP_POINT", "<unset>"))
+        points.append(env.get("WORKSHOP_TRIGGER", "<unset>"))
         return 0
 
     _points.run_point(
-        root, "gate", "check", os_label="ubuntu-latest", python="3.14", spawn=green
+        root,
+        "pull-request",
+        "check",
+        os_label="ubuntu-latest",
+        python="3.14",
+        spawn=green,
     )
     # Every child's environment names the leg, the key of its stamps,
-    # and the point, which selects the tests.
+    # and the trigger, which selects the tests.
     assert legs == ["check-ubuntu-latest-3.14"] * len(seen)
-    assert points == ["gate"] * len(seen)
+    assert points == ["pull-request"] * len(seen)
     # Every entry under a trace of its own, named after the task it ran.
     assert seen == [
         ["hse", "--profile=fm-profile-check.json", "check"],
@@ -896,7 +921,12 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     monkeypatch.setenv("GITLAB_CI", "true")
     monkeypatch.setenv("CI_PIPELINE_SOURCE", "merge_request_event")
     _points.run_point(
-        root, "gate", "check", os_label="ubuntu-latest", python="3.14", spawn=green
+        root,
+        "pull-request",
+        "check",
+        os_label="ubuntu-latest",
+        python="3.14",
+        spawn=green,
     )
     assert seen[-1] == [
         "hse",
@@ -913,7 +943,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     legs.clear()
     _points.run_point(
         root,
-        "gate",
+        "pull-request",
         "check",
         os_label="ubuntu-latest",
         python="3.14",
@@ -925,7 +955,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     monkeypatch.delenv("GITLAB_CI")
     monkeypatch.delenv("CI_PIPELINE_SOURCE")
     seen.clear()
-    _points.run_point(root, "gate", "gate", spawn=green)
+    _points.run_point(root, "pull-request", "gate", spawn=green)
     # The drift and provenance steps are the legs' own walk, selected
     # by what changed, as a local gate selects them; the gate job holds
     # none of them.
@@ -954,7 +984,7 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
             "hse",
             "--profile=fm-profile-ci-metrics-drop.json",
             "ci.metrics.drop",
-            "--point=gate",
+            "--trigger=pull-request",
             "--job=gate",
         ],
     ]
@@ -1003,7 +1033,7 @@ def test_the_runner_names_the_shard_in_the_label_the_display_and_the_check_entry
 
     _points.run_point(
         root,
-        "gate",
+        "pull-request",
         "check",
         os_label="windows-latest",
         python="3.14",
@@ -1032,7 +1062,7 @@ def test_the_runner_names_the_shard_in_the_label_the_display_and_the_check_entry
         legs.clear()
         _points.run_point(
             root,
-            "gate",
+            "pull-request",
             "check",
             os_label="windows-latest",
             python="3.14",
@@ -1070,13 +1100,13 @@ def test_the_runner_hands_its_children_one_listing_of_the_store(
     alone.mkdir()
     _points.run_point(
         _root(alone),
-        "gate",
+        "pull-request",
         "check",
         os_label="ubuntu-latest",
         python="3.14",
         spawn=green,
     )
-    entries = len(_points.entries_for(_root(alone), "gate", "check"))
+    entries = len(_points.entries_for(_root(alone), "pull-request", "check"))
     assert named == ["<unset>"] * entries and SNAPSHOT_VARIABLE not in os.environ
     named.clear()
     present.clear()
@@ -1092,7 +1122,7 @@ def test_the_runner_hands_its_children_one_listing_of_the_store(
     )
     _points.run_point(
         _root(work),
-        "gate",
+        "pull-request",
         "check",
         os_label="ubuntu-latest",
         python="3.14",
@@ -1134,7 +1164,7 @@ def test_the_record_entry_lists_the_store_for_itself(
         handed.append((task, SNAPSHOT_VARIABLE in env))
         return 0
 
-    _points.run_point(_root(work), "nightly", "nightly", python="3.14", spawn=green)
+    _points.run_point(_root(work), "scheduled", "scheduled", python="3.14", spawn=green)
     assert handed == [("doctor", True), ("check", True), ("ci.metrics.record", False)]
 
 
@@ -1144,15 +1174,15 @@ def test_a_push_promotes_the_gate_to_the_merge_point(
     root = _root(tmp_path)
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
-    assert _points.effective_point("gate") == "merge"
-    assert _points.effective_point("nightly") == "nightly"
+    assert _points.effective_point("pull-request") == "merge"
+    assert _points.effective_point("scheduled") == "scheduled"
     seen: list[list[str]] = []
 
     def green(argv: list[str], env: dict[str, str]) -> int:
         seen.append(argv)
         return 0
 
-    _points.run_point(root, "gate", "govern", spawn=green)
+    _points.run_point(root, "pull-request", "govern", spawn=green)
     assert seen == [
         [
             "fm",
@@ -1161,11 +1191,14 @@ def test_a_push_promotes_the_gate_to_the_merge_point(
             "--if-changed",
         ]
     ]
-    assert "point: gate on a push is the merge point" in capsys.readouterr().out
+    assert (
+        "trigger: pull-request on a push is the merge trigger"
+        in capsys.readouterr().out
+    )
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
-    assert _points.effective_point("gate") == "gate"
-    with pytest.raises(_FAILURES, match="the gate point has no job 'govern'"):
-        _points.run_point(root, "gate", "govern", spawn=green)
+    assert _points.effective_point("pull-request") == "pull-request"
+    with pytest.raises(_FAILURES, match="the pull-request point has no job 'govern'"):
+        _points.run_point(root, "pull-request", "govern", spawn=green)
 
 
 def test_a_dispatched_points_inputs_reach_its_entries(
@@ -1196,7 +1229,7 @@ def test_a_dispatched_points_inputs_reach_its_entries(
             "hse",
             "--profile=fm-profile-ci-metrics-record.json",
             "ci.metrics.record",
-            "--point=release",
+            "--trigger=release",
             "--job=publish",
         ],
     ]
@@ -1217,7 +1250,7 @@ def test_a_dispatched_points_inputs_reach_its_entries(
             "hse",
             "--profile=fm-profile-ci-metrics-record.json",
             "ci.metrics.record",
-            "--point=release",
+            "--trigger=release",
             "--job=publish",
         ],
     ]
@@ -1237,7 +1270,7 @@ def test_a_dispatched_points_inputs_reach_its_entries(
             "hse",
             "--profile=fm-profile-ci-metrics-record.json",
             "ci.metrics.record",
-            "--point=release",
+            "--trigger=release",
             "--job=publish",
         ],
     ]
@@ -1268,7 +1301,7 @@ def test_the_wheels_job_runs_nanobinds_verb_at_the_checkout_with_no_ref(
             "hse",
             "--profile=fm-profile-ci-metrics-record.json",
             "ci.metrics.record",
-            "--point=release",
+            "--trigger=release",
             "--job=wheels",
         ],
     ]
@@ -1284,24 +1317,24 @@ def test_the_nightly_point_runs_the_whole_check(
     seen: list[tuple[list[str], str]] = []
 
     def green(argv: list[str], env: dict[str, str]) -> int:
-        seen.append((argv, env.get("WORKSHOP_POINT", "<unset>")))
+        seen.append((argv, env.get("WORKSHOP_TRIGGER", "<unset>")))
         return 0
 
-    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=green)
-    # The doctor opens the night's record, mending what it can, then
+    _points.run_point(root, "scheduled", "scheduled", python="3.14", spawn=green)
+    # The doctor opens the scheduled run's record, mending what it can, then
     # the whole check, then the job's own record of the run.
     assert seen == [
-        (["hse", "--profile=fm-profile-doctor.json", "doctor", "--fix"], "nightly"),
-        (["hse", "--profile=fm-profile-check.json", "check"], "nightly"),
+        (["hse", "--profile=fm-profile-doctor.json", "doctor", "--fix"], "scheduled"),
+        (["hse", "--profile=fm-profile-check.json", "check"], "scheduled"),
         (
             [
                 "hse",
                 "--profile=fm-profile-ci-metrics-record.json",
                 "ci.metrics.record",
-                "--point=nightly",
-                "--job=nightly (3.14)",
+                "--trigger=scheduled",
+                "--job=scheduled (3.14)",
             ],
-            "nightly",
+            "scheduled",
         ),
     ]
 
@@ -1324,7 +1357,7 @@ def test_the_merge_points_gate_job_ends_with_the_janitor_and_the_gates_does_not(
         )
     ]
     assert order == sorted(order)
-    gate = [entry.task for entry in _points.entries_for(root, "gate", "gate")]
+    gate = [entry.task for entry in _points.entries_for(root, "pull-request", "gate")]
     # The freshness check after the verdict, so the merge it allows
     # follows it as closely as the forge can; the drop of the legs'
     # refs last of all, after a green verdict.
@@ -1506,7 +1539,7 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
         return f"profile: {trace.stat().st_size} bytes pushed"
 
     monkeypatch.setattr(_traces, "push", fake_push)
-    _points.run_point(root, "gate", "gate", spawn=green)
+    _points.run_point(root, "pull-request", "gate", spawn=green)
     # One box for the whole job, named to every entry.
     assert len(set(boxes)) == 1 and boxes[0] != "<unset>"
     assert not Path(boxes[0]).exists()  # and taken away with the job
@@ -1570,8 +1603,8 @@ def test_a_job_that_went_red_still_keeps_its_trace(
 
     monkeypatch.setattr(_traces, "push", kept)
     with pytest.raises(Failed):
-        _points.run_point(root, "nightly", "nightly", spawn=red)
-    assert pushed == ["nightly"]
+        _points.run_point(root, "scheduled", "scheduled", spawn=red)
+    assert pushed == ["scheduled"]
 
 
 def test_a_workspace_that_keeps_no_timing_pays_nothing(
@@ -1673,7 +1706,12 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
         return 0
 
     _points.run_point(
-        root, "gate", "check", os_label="ubuntu-latest", python="3.14", spawn=spawn
+        root,
+        "pull-request",
+        "check",
+        os_label="ubuntu-latest",
+        python="3.14",
+        spawn=spawn,
     )
     # Every entry ran under a trace of its own.
     assert flags and all(flag.startswith("--profile=") for flag in flags)
@@ -1689,13 +1727,13 @@ def test_the_defaults_write_the_leg_s_row_from_the_trace_and_push_none(
 def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> None:
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\njob = "scale"\ntask = "ci.scale"\n'
-        '\n[[ci.schedule]]\npoint = "nightly"\njob = "scale"\ntask = "status"\n',
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "scale"\ntask = "ci.scale"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "scale"\ntask = "status"\n',
     )
     by_name = {point.name: point for point in _points.emitted_points(root)}
-    nightly = by_name["nightly"]
-    assert [job.name for job in nightly.jobs] == ["nightly", "suite", "scale"]
-    model, _suite, added = nightly.jobs
+    scheduled = by_name["scheduled"]
+    assert [job.name for job in scheduled.jobs] == ["scheduled", "suite", "scale"]
+    model, _suite, added = scheduled.jobs
     # One runner, no matrix; the point's own checkout and credential.
     assert added.matrix == ""
     assert (added.fetch, added.token, added.writes) == (
@@ -1704,16 +1742,16 @@ def test_a_job_only_an_entry_names_is_emitted_on_one_runner(tmp_path: Path) -> N
         model.writes,
     )
     # The shell the job's call runs is the one `jobs_of` lists.
-    assert _points.jobs_of(root, "nightly") == ("nightly", "suite", "scale")
+    assert _points.jobs_of(root, "scheduled") == ("scheduled", "suite", "scale")
 
 
 def test_an_entry_on_a_declared_or_inherited_job_adds_no_job(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "gate"\njob = "docs"\ntask = "docs.links"\n'
-        '\n[[ci.schedule]]\npoint = "merge"\njob = "check"\ntask = "status"\n'
-        '\n[[ci.schedule]]\npoint = "release"\ntask = "status"\n',
+        '\n[[ci.tasks]]\ntrigger = "pull-request"\njob = "docs"\ntask = "docs.links"\n'
+        '\n[[ci.tasks]]\ntrigger = "merge"\njob = "check"\ntask = "status"\n'
+        '\n[[ci.tasks]]\ntrigger = "release"\ntask = "status"\n',
     )
     assert _points.emitted_points(root) == _points.points(root)
 
@@ -1723,12 +1761,12 @@ def test_every_job_of_a_point_without_a_verdict_job_ends_with_the_record(
 ) -> None:
     # The gate job collects what its legs put; a point without one
     # would leave no row of its run. Each of its jobs, declared or
-    # named by the contract's schedule, records last; the gate and the
-    # merge point, which inherits the gate's verdict job, never do.
+    # named by the contract's schedule, records last; pull-request and
+    # merge, which inherits the verdict job, never do.
     skip_unless_installed("docs")
     root = _root(
         tmp_path,
-        '\n[[ci.schedule]]\npoint = "nightly"\njob = "audit"\ntask = "doctor"\n',
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\njob = "audit"\ntask = "doctor"\n',
     )
     recorded = {
         (entry.point, entry.job): entry.args
@@ -1736,14 +1774,14 @@ def test_every_job_of_a_point_without_a_verdict_job_ends_with_the_record(
         if entry.task == _points.RECORD_TASK
     }
     assert recorded == {
-        ("nightly", "nightly"): ("--point=nightly", "--job={display}"),
-        ("nightly", "suite"): ("--point=nightly", "--job={display}"),
-        ("nightly", "audit"): ("--point=nightly", "--job={display}"),
-        ("release", "build"): ("--point=release", "--job={display}"),
-        ("release", "publish"): ("--point=release", "--job={display}"),
+        ("scheduled", "scheduled"): ("--trigger=scheduled", "--job={display}"),
+        ("scheduled", "suite"): ("--trigger=scheduled", "--job={display}"),
+        ("scheduled", "audit"): ("--trigger=scheduled", "--job={display}"),
+        ("release", "build"): ("--trigger=release", "--job={display}"),
+        ("release", "publish"): ("--trigger=release", "--job={display}"),
     }
     assert all(entry.last for entry in _points.recording(root, _points.schedule(root)))
-    for point in ("gate", "merge"):
+    for point in ("pull-request", "merge"):
         for job in _points.jobs_of(root, point):
             tasks = [e.task for e in _points.entries_for(root, point, job)]
             assert _points.RECORD_TASK not in tasks, (point, job)
@@ -1754,10 +1792,10 @@ def test_half_writers_are_the_legs_of_a_verdict_point_and_every_recording_job(
 ) -> None:
     skip_unless_installed("docs")
     root = _root(tmp_path)
-    assert _points.half_writers(root, "gate") == ("check",)
-    # The merge point inherits the gate's legs.
+    assert _points.half_writers(root, "pull-request") == ("check",)
+    # The merge point inherits the pull-request's legs.
     assert _points.half_writers(root, "merge") == ("check",)
-    assert _points.half_writers(root, "nightly") == ("nightly", "suite")
+    assert _points.half_writers(root, "scheduled") == ("scheduled", "suite")
     assert _points.half_writers(root, "release") == ("build", "publish")
 
 
@@ -1785,24 +1823,24 @@ def test_run_point_forwards_forge_token_as_gh_token_on_github_alone(
     ):
         seen.clear()
         monkeypatch.setattr(_points, "run_context", lambda c=context: c)
-        _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+        _points.run_point(root, "scheduled", "scheduled", python="3.14", spawn=capture)
         assert seen and all(token is None for token in seen), context
 
     # GitHub runners hand FORGE_TOKEN as GH_TOKEN when neither GH/GITHUB token is set.
     github = RunContext("github", "1", "schedule", "refs/heads/main")
     monkeypatch.setattr(_points, "run_context", lambda: github)
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    _points.run_point(root, "scheduled", "scheduled", python="3.14", spawn=capture)
     assert seen and all(token == "repo-secret-token" for token in seen)
 
     # An explicit GH_TOKEN or GITHUB_TOKEN is never overwritten.
     monkeypatch.setenv("GITHUB_TOKEN", "explicit-github-token")
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    _points.run_point(root, "scheduled", "scheduled", python="3.14", spawn=capture)
     assert seen and all(token is None for token in seen)
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("GH_TOKEN", "explicit-gh-token")
     seen.clear()
-    _points.run_point(root, "nightly", "nightly", python="3.14", spawn=capture)
+    _points.run_point(root, "scheduled", "scheduled", python="3.14", spawn=capture)
     assert seen and all(token == "explicit-gh-token" for token in seen)

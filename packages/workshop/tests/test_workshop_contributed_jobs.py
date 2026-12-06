@@ -35,35 +35,42 @@ def test_a_test_leaves_the_jobs_contributed_before_it_in_place() -> None:
     # publish-book. Afterwards the jobs are the mount's again.
     from workshop_docs_declared import jobs_restored
 
-    contribute_job("gate", Job("lint-prose"), extension="acme.prose")
+    contribute_job("pull-request", Job("lint-prose"), extension="acme.prose")
     with jobs_restored():
-        contribute_job("nightly", Job("publish-book"), extension="acme.prose")
-    assert [item.job.name for item in contributed_jobs("gate")].count("lint-prose") == 1
-    assert "publish-book" not in [item.job.name for item in contributed_jobs("nightly")]
+        contribute_job("scheduled", Job("publish-book"), extension="acme.prose")
+    assert [item.job.name for item in contributed_jobs("pull-request")].count(
+        "lint-prose"
+    ) == 1
+    assert "publish-book" not in [
+        item.job.name for item in contributed_jobs("scheduled")
+    ]
 
 
 def test_a_contribution_to_an_unknown_point_names_the_points() -> None:
     with pytest.raises(
-        _FAILURES, match=r"'weekly', which is not a builtin point; the points are gate"
+        _FAILURES,
+        match=r"'weekly', which is not a builtin point; the points are pull-request",
     ):
         contribute_job("weekly", Job("lint-prose"), extension="acme.prose")
 
 
 def test_a_job_the_point_declares_or_another_extension_contributed_refuses() -> None:
-    with pytest.raises(_FAILURES, match=r"the gate point, which declares it already"):
-        contribute_job("gate", Job("check"), extension="acme.prose")
-    contribute_job("gate", Job("lint-prose"), extension="acme.prose")
+    with pytest.raises(
+        _FAILURES, match=r"the pull-request point, which declares it already"
+    ):
+        contribute_job("pull-request", Job("check"), extension="acme.prose")
+    contribute_job("pull-request", Job("lint-prose"), extension="acme.prose")
     with pytest.raises(_FAILURES, match=r"which acme.prose contributed already"):
-        contribute_job("gate", Job("lint-prose"), extension="acme.other")
+        contribute_job("pull-request", Job("lint-prose"), extension="acme.other")
     # The same extension may restate its own job.
-    contribute_job("gate", Job("lint-prose", fetch="2"), extension="acme.prose")
-    assert contributed_jobs("gate")[-1].job.fetch == "2"
+    contribute_job("pull-request", Job("lint-prose", fetch="2"), extension="acme.prose")
+    assert contributed_jobs("pull-request")[-1].job.fetch == "2"
 
 
 def test_an_entry_naming_another_job_refuses() -> None:
     with pytest.raises(_FAILURES, match=r"an entry for merge/deploy; an entry names"):
         contribute_job(
-            "gate",
+            "pull-request",
             Job("lint-prose"),
             entries=(Entry("merge", "deploy", "acme.publish"),),
             extension="acme.prose",
@@ -76,41 +83,41 @@ def test_an_entry_naming_another_job_refuses() -> None:
 
 def test_a_gating_job_sits_before_the_verdict_and_joins_its_needs() -> None:
     state = snapshot()
-    before = [job.name for job in point_by_name(None)["gate"].jobs]
+    before = [job.name for job in point_by_name(None)["pull-request"].jobs]
     contribute_job(
-        "gate",
+        "pull-request",
         Job("lint-prose", fetch="2"),
-        entries=(Entry("gate", "lint-prose", "acme.prose.lint"),),
+        entries=(Entry("pull-request", "lint-prose", "acme.prose.lint"),),
         gates=True,
         extension="acme.prose",
     )
-    gate = point_by_name(None)["gate"]
-    names = [job.name for job in gate.jobs]
+    pull_request = point_by_name(None)["pull-request"]
+    names = [job.name for job in pull_request.jobs]
     assert names.index("lint-prose") == names.index("gate") - 1
-    assert "lint-prose" in verdict_needs("gate")
-    assert gate.jobs[-1].needs == verdict_needs("gate")
+    assert "lint-prose" in verdict_needs("pull-request")
+    assert pull_request.jobs[-1].needs == verdict_needs("pull-request")
     entries = builtin_schedule()
-    assert Entry("gate", "lint-prose", "acme.prose.lint") in entries
+    assert Entry("pull-request", "lint-prose", "acme.prose.lint") in entries
     verdict = next(entry for entry in entries if entry.task == "ci.verdict")
-    assert verdict.args == (f"--needs={','.join(verdict_needs('gate'))}",)
+    assert verdict.args == (f"--needs={','.join(verdict_needs('pull-request'))}",)
     assert "lint-prose" in verdict.args[0]
     # Declared points are untouched; the composition is read each time.
     assert "lint-prose" not in [job.name for job in DECLARED[0].jobs]
     restore(state)
-    assert [job.name for job in point_by_name(None)["gate"].jobs] == before
+    assert [job.name for job in point_by_name(None)["pull-request"].jobs] == before
 
 
 def test_a_job_on_a_point_without_a_verdict_lands_last_with_its_entries() -> None:
     contribute_job(
-        "nightly",
-        Job("publish-book", needs=("nightly",)),
-        entries=(Entry("nightly", "publish-book", "acme.book.publish"),),
+        "scheduled",
+        Job("publish-book", needs=("scheduled",)),
+        entries=(Entry("scheduled", "publish-book", "acme.book.publish"),),
         extension="acme.prose",
     )
-    nightly = point_by_name(None)["nightly"]
-    assert nightly.jobs[-1].name == "publish-book"
-    assert Entry("nightly", "publish-book", "acme.book.publish") in builtin_schedule()
-    assert nightly.name == composed_points()[2].name
+    scheduled = point_by_name(None)["scheduled"]
+    assert scheduled.jobs[-1].name == "publish-book"
+    assert Entry("scheduled", "publish-book", "acme.book.publish") in builtin_schedule()
+    assert scheduled.name == composed_points()[2].name
 
 
 def test_a_job_another_job_of_its_point_waits_for_sits_before_it() -> None:
@@ -194,10 +201,10 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     tmp_path: Path,
 ) -> None:
     skip_unless_installed("docs")
-    gate = point_by_name(None)["gate"]
-    assert [job.name for job in gate.jobs] == ["check", "docs", "gate"]
-    assert gate.jobs[-1].needs == ("check", "docs")
-    assert gate.jobs[1].fetch == "tags"
+    pull_request = point_by_name(None)["pull-request"]
+    assert [job.name for job in pull_request.jobs] == ["check", "docs", "gate"]
+    assert pull_request.jobs[-1].needs == ("check", "docs")
+    assert pull_request.jobs[1].fetch == "tags"
     merge = point_by_name(None)["merge"]
     assert [job.name for job in merge.jobs if not job.joins] == ["govern"]
     joins = {job.name: job for job in merge.jobs if job.joins}
@@ -208,10 +215,10 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
         '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
     assert job_seams(tmp_path) == {("merge", "gate"): "container"}
-    assert job_installs(tmp_path) == {("gate", "docs"): ()}
+    assert job_installs(tmp_path) == {("pull-request", "docs"): ()}
     entries = builtin_schedule()
     tasks = [(entry.point, entry.job, entry.task) for entry in entries]
-    assert ("gate", "docs", "docs.build") in tasks
+    assert ("pull-request", "docs", "docs.build") in tasks
     gate_tasks = [
         task for point, job, task in tasks if (point, job) == ("merge", "gate")
     ]

@@ -16,7 +16,7 @@ main = "livery.extensions.pytest._steps:judge_test"
 isolated = false
 extensions = ["python"]
 tools = ["pytest"]
-flags = ["point", "shard"]
+flags = ["trigger", "shard"]
 
 [phases.test.pytest.inputs]
 reads = [

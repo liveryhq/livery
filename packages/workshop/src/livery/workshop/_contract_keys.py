@@ -18,7 +18,7 @@ naming the file, the key, what the table takes, and the nearest match.
 
 A path is dotted. ``*`` stands for any one name in a table whose
 keys are the user's (``toolroom.modes.*``); ``[]`` stands for the
-entries of a list (``ci.schedule[].every``). A key the user names may
+entries of a list (``ci.tasks[].every``). A key the user names may
 hold a dot itself (``".vscode/settings.json"``): the judge walks a
 contract's keys one table at a time, so such a key is one name.
 """

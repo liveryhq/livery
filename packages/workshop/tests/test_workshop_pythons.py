@@ -88,8 +88,8 @@ def test_the_emitted_matrices_follow_the_declaration(tmp_path: Path) -> None:
     files = generate(root)
     ci = yaml.safe_load(files[".gitea/workflows/ci.yml"])
     assert ci["jobs"]["check"]["strategy"]["matrix"]["python"] == ["3.14"]
-    nightly = yaml.safe_load(files[".gitea/workflows/nightly.yml"])
-    assert nightly["jobs"]["nightly"]["strategy"]["matrix"]["python"] == ["3.14"]
+    scheduled = yaml.safe_load(files[".gitea/workflows/scheduled.yml"])
+    assert scheduled["jobs"]["scheduled"]["strategy"]["matrix"]["python"] == ["3.14"]
 
 
 def test_a_derived_pair_runs_its_newest_at_the_gate_and_the_pair_at_night(
@@ -118,6 +118,6 @@ def test_a_derived_pair_runs_its_newest_at_the_gate_and_the_pair_at_night(
         files = generate(root)
         ci = yaml.safe_load(files[f"{home}/workflows/ci.yml"])
         assert ci["jobs"]["check"]["strategy"]["matrix"]["python"] == ["3.14"], kind
-        nightly = yaml.safe_load(files[f"{home}/workflows/nightly.yml"])
-        matrix = nightly["jobs"]["nightly"]["strategy"]["matrix"]["python"]
+        scheduled = yaml.safe_load(files[f"{home}/workflows/scheduled.yml"])
+        matrix = scheduled["jobs"]["scheduled"]["strategy"]["matrix"]["python"]
         assert matrix == ["3.11", "3.14"], kind

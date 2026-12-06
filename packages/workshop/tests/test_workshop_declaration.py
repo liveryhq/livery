@@ -441,7 +441,7 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         package,
         STEP + 'fix = "acme_declared._steps:mend"\n'
         'scope = "workspace"\nextensions = ["acme-kind"]\ntools = ["acme"]\n'
-        'after = ["lint.other"]\ntests-only = true\nflags = ["point"]\n'
+        'after = ["lint.other"]\ntests-only = true\nflags = ["trigger"]\n'
         'inputs = { reads = [{ category = "source", ignore = ["X1"],'
         ' suffixes = [".py"] }], widens = [{ set = "graph" }],'
         ' on-removal = true, widen = "acme_declared._steps:mend",'
@@ -474,7 +474,7 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         ("acme",),
         ("lint.other",),
         True,
-        ("point",),
+        ("trigger",),
     )
     assert [(c.category, c.ignore, c.suffixes) for c in record.category_reads] == [
         ("source", ("X1",), (".py",))
@@ -623,7 +623,7 @@ def test_a_query_combines_by_a_rule_or_a_reference_that_resolves(
     assert found.queries == {}
 
 
-JOB = '[ci.jobs.gate.prose]\nentries = ["acme.prose"]\n'
+JOB = '[ci.jobs.pull-request.prose]\nentries = ["acme.prose"]\n'
 
 
 def test_a_job_joins_a_builtin_point_under_a_name_the_point_does_not_have(
@@ -632,27 +632,27 @@ def test_a_job_joins_a_builtin_point_under_a_name_the_point_does_not_have(
     where = package / "extension.toml"
     assert _refusal(package, '[ci.jobs.weekly.prose]\nentries = ["acme"]\n') == (
         f"{where}: ci.jobs.weekly.prose names the point 'weekly', which is not"
-        " builtin; a job joins one of gate, merge, nightly, release"
+        " builtin; a job joins one of pull-request, merge, scheduled, release"
     )
     # A table naming a job the point has joins it, and a join that
     # gates refuses: the verdict's needs are the job's own.
-    assert _refusal(package, "[ci.jobs.gate.check]\ngates = true\n") == (
-        f"{where}: ci.jobs.gate.check.gates joins the gate point's check job and"
-        " gates; a join adds entries and plumbing, and the verdict's needs stay"
-        " the job's own"
+    assert _refusal(package, "[ci.jobs.pull-request.check]\ngates = true\n") == (
+        f"{where}: ci.jobs.pull-request.check.gates joins the pull-request point's"
+        " check job and gates; a join adds entries and plumbing, and the verdict's"
+        " needs stay the job's own"
     )
 
 
 def test_a_table_naming_a_job_the_point_has_joins_it(package: Path) -> None:
     found = _declare(
         package,
-        '[ci.jobs.gate.prose]\nentries = ["acme.prose"]\n'
+        '[ci.jobs.pull-request.prose]\nentries = ["acme.prose"]\n'
         '[ci.jobs.merge.prose]\npublishes = "book"\npaths = ["book"]\n'
         '[ci.jobs.merge.gate]\nentries = ["acme.ship"]\ncollects = "book"\n',
     )
     jobs = {(item.point, item.job.name): item for item in found.additions.jobs}
-    assert not jobs[("gate", "prose")].job.joins
-    # Declared earlier in the same file, or inherited from the gate
+    assert not jobs[("pull-request", "prose")].job.joins
+    # Declared earlier in the same file, or inherited from the pull-request
     # point: both read as joins, with the artifact keys they carry.
     assert jobs[("merge", "prose")].job.joins
     assert jobs[("merge", "prose")].job.publishes == "book"
@@ -670,7 +670,7 @@ def test_an_unknown_key_or_a_grant_in_a_job_table_refuses_naming_the_file(
     assert unknown.startswith(where) and "has no key 'writes'" in unknown
     secret = _refusal(package, JOB + 'token = "secret"\n')
     assert secret.startswith(where)
-    assert "ci.jobs.gate.prose.token is 'secret'; it takes one of job" in secret
+    assert "ci.jobs.pull-request.prose.token is 'secret'; it takes one of job" in secret
 
 
 def test_a_jobs_inputs_name_their_reads(package: Path) -> None:
@@ -678,7 +678,7 @@ def test_a_jobs_inputs_name_their_reads(package: Path) -> None:
 
     where = package / "extension.toml"
     assert _refusal(package, JOB + "inputs = { on-removal = true }\n") == (
-        f"{where}: ci.jobs.gate.prose.inputs names no reads: inputs name the"
+        f"{where}: ci.jobs.pull-request.prose.inputs names no reads: inputs name the"
         " files it reads"
     )
     found = _declare(package, JOB + 'inputs = { reads = [{ category = "prose" }] }\n')
@@ -698,23 +698,23 @@ def test_a_jobs_functions_resolve_against_the_extensions_sources(
     )
     where = package / "extension.toml"
     assert _refusal(package, JOB + 'labels = "acme_declared._runners:labels"\n') == (
-        f"{where}: ci.jobs.gate.prose.labels names acme_declared._runners, which"
-        " acme_declared does not contain"
+        f"{where}: ci.jobs.pull-request.prose.labels names acme_declared._runners,"
+        " which acme_declared does not contain"
     )
     assert _refusal(package, JOB + 'labels = "acme_declared._steps:lables"\n') == (
-        f"{where}: ci.jobs.gate.prose.labels names lables, which"
+        f"{where}: ci.jobs.pull-request.prose.labels names lables, which"
         " acme_declared._steps does not define at its top level"
     )
 
 
 def test_a_join_of_a_job_the_point_inherits_names_no_needs(package: Path) -> None:
     where = package / "extension.toml"
-    # The merge point inherits the gate job from the gate point, whose
+    # The merge point inherits the gate job from the pull-request point, whose
     # runs never have the merge point's jobs.
     assert _refusal(package, '[ci.jobs.merge.gate]\nneeds = ["govern"]\n') == (
         f"{where}: ci.jobs.merge.gate.needs joins the gate job the merge point"
-        " inherits from the gate point; that job waits for the gate point's jobs"
-        " alone, so a join of it names no needs"
+        " inherits from the pull-request point; that job waits for the"
+        " pull-request point's jobs alone, so a join of it names no needs"
     )
     # A join of a job the point has of its own takes needs, a job declared
     # earlier in the same file among them.
@@ -737,28 +737,35 @@ def test_judges_on_a_job_that_is_not_the_verdict_s_refuse(package: Path) -> None
 
     where = package / "extension.toml"
     # Judges join a point's own verdict job alone: the check legs, the
-    # merge point's inherited gate job and the nightly have none.
-    for point, job in (("gate", "check"), ("merge", "gate"), ("nightly", "nightly")):
+    # merge point's inherited gate job and the scheduled workflow have none.
+    for point, job in (
+        ("pull-request", "check"),
+        ("merge", "gate"),
+        ("scheduled", "scheduled"),
+    ):
         assert _refusal(package, f'[ci.jobs.{point}.{job}]\njudges = ["acme.x"]\n') == (
             f"{where}: ci.jobs.{point}.{job}.judges names judges on the {point}"
             f" point's {job} job, which is not a verdict job a point declares;"
-            " judges join the gate point's gate job, before it collects the run's"
-            " rows"
+            " judges join the pull-request point's gate job, before it collects"
+            " the run's rows"
         )
     # The registry refuses the same, for a contribution that never came
     # through a declaration file.
-    entry = _points.Entry("gate", "check", "acme.x", judges=True)
+    entry = _points.Entry("pull-request", "check", "acme.x", judges=True)
     with (
         jobs_restored(),
         pytest.raises((SystemExit, Failed), match="acme names judges"),
     ):
         _points.contribute_job(
-            "gate", _points.Job("check", joins=True), entries=(entry,), extension="acme"
+            "pull-request",
+            _points.Job("check", joins=True),
+            entries=(entry,),
+            extension="acme",
         )
     # On the verdict job a judge reads as one, beside the join's entries.
     found = _declare(
         package,
-        '[ci.jobs.gate.gate]\nentries = ["acme.after"]\njudges = ["acme.x"]\n',
+        '[ci.jobs.pull-request.gate]\nentries = ["acme.after"]\njudges = ["acme.x"]\n',
     )
     (item,) = found.additions.jobs
     assert item.job.joins
@@ -844,7 +851,7 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
         'needs = ["gate"]\nfetch = "tags"\ntoken = "job"\n'
         'installs = "acme_declared._steps:judge"\n'
         'deploy = "acme_declared._steps:mend"\nnote = "The book."\n'
-        '[for."acme.other".ci.jobs.gate.prose]\nentries = ["acme.prose"]\n'
+        '[for."acme.other".ci.jobs.pull-request.prose]\nentries = ["acme.prose"]\n'
         "gates = true\n",
     )
     (book,) = found.additions.jobs
@@ -867,7 +874,7 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
         ("merge", "book", "acme.book.publish", "acme"),
     ]
     (prose,) = found.targets["acme.other"].jobs
-    assert (prose.point, prose.job.name, prose.gates) == ("gate", "prose", True)
+    assert (prose.point, prose.job.name, prose.gates) == ("pull-request", "prose", True)
     assert (prose.job.installs, prose.job.deploy) == (None, None)
     # A job without labels runs once, on one runner, and keeps no conan home.
     assert (book.job.matrix, book.job.labels, book.job.conan_cache) == ("", None, False)
@@ -920,7 +927,7 @@ def test_a_job_naming_cache_dir_renders_a_github_cache_step(
 
     found = _declare(
         package,
-        '[ci.jobs.gate.docs]\nentries = ["acme.docs"]\n'
+        '[ci.jobs.pull-request.docs]\nentries = ["acme.docs"]\n'
         'cache-dir = ".workshop/.cache/zensical"\n',
     )
     (docs,) = found.additions.jobs
@@ -983,11 +990,12 @@ def test_declared_jobs_join_their_points_under_the_listed_name(package: Path) ->
 
     found = _declare(package, JOB + "gates = true\n")
     assert register_declared("acme.listed", found.additions) is False
-    names = [job.name for job in point_by_name(None)["gate"].jobs]
+    names = [job.name for job in point_by_name(None)["pull-request"].jobs]
     assert names.index("prose") == names.index("gate") - 1
-    assert "prose" in verdict_needs("gate")
+    assert "prose" in verdict_needs("pull-request")
     assert (
-        Entry("gate", "prose", "acme.prose", source="acme.listed") in builtin_schedule()
+        Entry("pull-request", "prose", "acme.prose", source="acme.listed")
+        in builtin_schedule()
     )
 
 

@@ -612,10 +612,10 @@ def workflow_secret_set(
 ) -> None:
     """Place a CI secret directly into its protected scope, never repo scope.
 
-    Maps ``FORGE_ADMIN_TOKEN`` to ``govern``, ``FORGE_TOKEN`` to ``bot``,
-    and ``PYPI_TOKEN`` / ``UV_PUBLISH_TOKEN`` to ``pypi`` (respecting
-    ``[ci.environments]`` overrides in ``workshop.toml``). On GitHub,
-    creates or locks the target environment to protected branches before
+    Maps ``FORGE_ADMIN_TOKEN`` to ``govern``, ``FORGE_TOKEN`` to
+    ``automation``, and ``PYPI_TOKEN`` / ``UV_PUBLISH_TOKEN`` to ``pypi``
+    (respecting ``[ci.environments]`` overrides in ``workshop.toml``). On
+    GitHub, creates or locks the target environment to protected branches before
     storing the secret; on GitLab, marks the project CI variable
     ``protected: true``; on Gitea, refuses plainly with mitigation steps.
     """

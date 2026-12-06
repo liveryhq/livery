@@ -184,7 +184,7 @@ def _selected_items_for_leg(
             ctx = PhaseContext(
                 root=root,
                 packages=packages,
-                point=point,
+                trigger=point,
                 shard=ONE,
             )
             decision = decide_units(
@@ -336,7 +336,7 @@ def _try_verified_main_early_out(
 def plan_legs(
     root: Path,
     *,
-    point: str = "gate",
+    point: str = "pull-request",
     run: RunContext | None = None,
     output: Path | None = None,
     store: StateStore | None = None,

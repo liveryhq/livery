@@ -169,7 +169,7 @@ class StepRecord:
             judges every file its claims reach and no other, and a
             tool with per-file ignores renders its ignores from them.
         flags: The command-line flags the step reads, from `FLAGS`:
-            ``point`` for a step that selects tests by CI point,
+            ``trigger`` for a step that selects tests by CI trigger,
             ``shard`` for a step that runs its share of a sharded
             check leg, and so runs on every shard; a step without it
             runs on the first shard alone
@@ -257,9 +257,9 @@ _STEPS: dict[str, StepRecord] = {}
 
 
 #: The command-line flags a step may read, beyond the fix modes:
-#: ``point``, the CI point whose tests the step selects, and ``shard``,
+#: ``trigger``, the CI trigger whose tests the step selects, and ``shard``,
 #: the shard of a sharded check leg the step runs its share of.
-FLAGS = ("point", "shard")
+FLAGS = ("trigger", "shard")
 
 
 def register_step(record: StepRecord) -> None:
@@ -807,7 +807,7 @@ def _run_named(
     refusal: str,
     fix: bool = False,
     safe_fix: bool = False,
-    point: str = "",
+    trigger: str = "",
     shard: str = "",
 ) -> None:
     from livery.workshop import _quality
@@ -820,7 +820,7 @@ def _run_named(
         paths,
         fix=fix,
         safe_fix=safe_fix,
-        point=point,
+        point=trigger,
         shard=shard,
         arguments=arguments,
     )
@@ -835,8 +835,8 @@ _Paths = Annotated[
 ]
 _Fix = Annotated[bool, doc("rewrite what the steps can, then judge the rest")]
 _SafeFix = Annotated[bool, doc("fix, removing no code: safe for an edit in flight")]
-_Point = Annotated[
-    str, doc("select this CI point's tests: gate, merge, nightly, release")
+_Trigger = Annotated[
+    str, doc("select this CI trigger's tests: pull-request, merge, scheduled, release")
 ]
 _Shard = Annotated[
     str, doc("run this shard's share of a sharded check leg: <i>of<n>, such as 2of4")
@@ -853,7 +853,7 @@ def _verb(
 ) -> Callable[..., None]:
     """A verb over the steps *select* names, offering exactly the flags they read.
 
-    ``--fix`` and ``--safe-fix`` where a step can fix, ``--point`` and
+    ``--fix`` and ``--safe-fix`` where a step can fix, ``--trigger`` and
     ``--shard`` where one reads them (*flags*, from `FLAGS`); the
     paths narrow the run to those files. The words after ``--`` reach
     the step's tool, unless *refusal* says why this verb takes none.
@@ -866,7 +866,7 @@ def _verb(
         *,
         fix: bool = False,
         safe_fix: bool = False,
-        point: str = "",
+        trigger: str = "",
         shard: str = "",
     ) -> None:
         _run_named(
@@ -875,34 +875,34 @@ def _verb(
             refusal=refusal,
             fix=fix,
             safe_fix=safe_fix,
-            point=point,
+            trigger=trigger,
             shard=shard,
         )
 
     def bare(*paths: _Paths) -> None:
         run(paths)
 
-    def with_point(*paths: _Paths, point: _Point = "") -> None:
-        run(paths, point=point)
+    def with_trigger(*paths: _Paths, trigger: _Trigger = "") -> None:
+        run(paths, trigger=trigger)
 
     def with_shard(*paths: _Paths, shard: _Shard = "") -> None:
         run(paths, shard=shard)
 
-    def with_point_and_shard(
-        *paths: _Paths, point: _Point = "", shard: _Shard = ""
+    def with_trigger_and_shard(
+        *paths: _Paths, trigger: _Trigger = "", shard: _Shard = ""
     ) -> None:
-        run(paths, point=point, shard=shard)
+        run(paths, trigger=trigger, shard=shard)
 
     def with_fix(*paths: _Paths, fix: _Fix = False, safe_fix: _SafeFix = False) -> None:
         run(paths, fix=fix, safe_fix=safe_fix)
 
-    def with_fix_and_point(
+    def with_fix_and_trigger(
         *paths: _Paths,
         fix: _Fix = False,
         safe_fix: _SafeFix = False,
-        point: _Point = "",
+        trigger: _Trigger = "",
     ) -> None:
-        run(paths, fix=fix, safe_fix=safe_fix, point=point)
+        run(paths, fix=fix, safe_fix=safe_fix, trigger=trigger)
 
     def with_fix_and_shard(
         *paths: _Paths,
@@ -912,26 +912,26 @@ def _verb(
     ) -> None:
         run(paths, fix=fix, safe_fix=safe_fix, shard=shard)
 
-    def with_fix_point_and_shard(
+    def with_fix_trigger_and_shard(
         *paths: _Paths,
         fix: _Fix = False,
         safe_fix: _SafeFix = False,
-        point: _Point = "",
+        trigger: _Trigger = "",
         shard: _Shard = "",
     ) -> None:
-        run(paths, fix=fix, safe_fix=safe_fix, point=point, shard=shard)
+        run(paths, fix=fix, safe_fix=safe_fix, trigger=trigger, shard=shard)
 
     bodies: dict[tuple[bool, bool, bool], Callable[..., None]] = {
         (False, False, False): bare,
-        (False, True, False): with_point,
+        (False, True, False): with_trigger,
         (False, False, True): with_shard,
-        (False, True, True): with_point_and_shard,
+        (False, True, True): with_trigger_and_shard,
         (True, False, False): with_fix,
-        (True, True, False): with_fix_and_point,
+        (True, True, False): with_fix_and_trigger,
         (True, False, True): with_fix_and_shard,
-        (True, True, True): with_fix_point_and_shard,
+        (True, True, True): with_fix_trigger_and_shard,
     }
-    chosen = bodies[(fixes, "point" in flags, "shard" in flags)]
+    chosen = bodies[(fixes, "trigger" in flags, "shard" in flags)]
     chosen.__doc__ = what
     _MADE.add(chosen)
     return chosen

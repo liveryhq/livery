@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
-from livery.workshop._ci_context import POINT_VARIABLE, RunContext, state_store
+from livery.workshop._ci_context import TRIGGER_VARIABLE, RunContext, state_store
 from livery.workshop._shard import (
     DURATIONS,
     Shard,
@@ -805,7 +805,7 @@ def collect(
             " the rows carry their trace halves alone"
         )
     attempt = int(run.attempt) if run.attempt.isdigit() else 1
-    resolved_trigger = trigger or os.environ.get(POINT_VARIABLE, "") or run.event
+    resolved_trigger = trigger or os.environ.get(TRIGGER_VARIABLE, "") or run.event
     entry: dict[str, Any] = {
         "forge": run.forge,
         "run": run.run_id,

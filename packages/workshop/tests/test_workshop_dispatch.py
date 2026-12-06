@@ -405,7 +405,7 @@ def test_await_wave_retries_an_unreadable_poll_and_names_a_spent_budget(
             transient=Transient(budget=3, interval=0.0),
         )
     assert dropped in str(caught.value)
-    assert "ci.status --point=release --wait" in str(caught.value)
+    assert "ci.status --trigger=release --wait" in str(caught.value)
     # One unreadable poll is a retry, and the wave is still found.
     polls = iter([True])
 

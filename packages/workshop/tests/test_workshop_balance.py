@@ -507,9 +507,9 @@ pull-request-runners = ["ubuntu-latest", "macos-latest"]
 # The one status name branch protection requires.
 required-context = "gate"
 
-# The refresh, nightly.
-[[ci.schedule]]
-point = "nightly"
+# The refresh, scheduled.
+[[ci.tasks]]
+trigger = "scheduled"
 task = "toolroom.refresh"
 once = true
 """
@@ -744,7 +744,7 @@ def test_the_rewrite_replaces_a_key_in_place_and_keeps_the_lines_around_it() -> 
     text = (
         '[ci]\n# a\nrunners = [\n    "a",\n]\n# b\n'
         'shards = {\n  "a" = 2,\n}  # by hand\n# c\nprofile = true\n'
-        '\n[[ci.schedule]]\npoint = "nightly"\n'
+        '\n[[ci.tasks]]\ntrigger = "scheduled"\n'
     )
     out = _balance.rewrite(text, "shards", {"a": 3})
     assert out == text.replace(
@@ -757,13 +757,13 @@ def test_the_rewrite_replaces_a_key_in_place_and_keeps_the_lines_around_it() -> 
 def test_the_rewrite_adds_a_missing_key_after_the_last_key_of_the_table() -> None:
     text = (
         '[ci]  # the table\n# a\nrunners = ["a"]\n\n# The refresh.\n'
-        '[[ci.schedule]]\npoint = "nightly"\n'
+        '[[ci.tasks]]\ntrigger = "scheduled"\n'
     )
     out = _balance.rewrite(text, "pull-request-shards", {"a": 2})
     assert out == (
         '[ci]  # the table\n# a\nrunners = ["a"]\n'
         f'{PULLS_COMMENT}\npull-request-shards = {{ "a" = 2 }}\n'
-        '\n# The refresh.\n[[ci.schedule]]\npoint = "nightly"\n'
+        '\n# The refresh.\n[[ci.tasks]]\ntrigger = "scheduled"\n'
     )
     # A table with no key takes it right under the header.
     assert _balance.rewrite("[ci]\n\n[x]\n", "shards", {"a": 2}) == (

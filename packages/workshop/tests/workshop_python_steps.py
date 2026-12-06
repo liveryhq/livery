@@ -109,7 +109,7 @@ def _test_run(ctx: PhaseContext) -> None:
     unit = scoped_suite(ctx, "test.fake")
     suites = scoped_packages(ctx, "test.fake") + ((unit,) if unit else ())
     if suites:
-        run_test(packages=suites, scoped=ctx.scoped, point=ctx.point, shard=ctx.shard)
+        run_test(packages=suites, scoped=ctx.scoped, point=ctx.trigger, shard=ctx.shard)
 
 
 def records() -> tuple[StepRecord, ...]:
@@ -173,7 +173,7 @@ def records() -> tuple[StepRecord, ...]:
             "fake",
             "test",
             _test_run,
-            flags=("point", "shard"),
+            flags=("trigger", "shard"),
             narrowing=PACKAGES,
             extensions=("python",),
             tools=("fake",),

@@ -61,7 +61,7 @@ def _published(extension: str) -> bool:
     )
 
 
-@pytest.mark.only_at("nightly")
+@pytest.mark.only_at("scheduled")
 def test_every_recommended_editor_extension_is_on_the_marketplace() -> None:
     # The refusal first: an id the marketplace does not know reads as absent.
     assert not _published("detachedfork.basedpyright")
