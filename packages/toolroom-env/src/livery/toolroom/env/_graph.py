@@ -115,7 +115,7 @@ def resolve_pypi_graph(
             if code == -1:
                 return None, f"{uv} is not available"
             return None, f"uv could not resolve it (exit {code})"
-        content = target.read_text(encoding="utf-8").replace("\r\n", "\n")
+        content = target.read_bytes().decode("utf-8").replace("\r\n", "\n")
     resolved_ver = uv_version or _probe_version([uv, "--version"])
     by = f"uv {resolved_ver}".strip()
     return Graph("pylock", digest_of(content.encode("utf-8")), content, by=by), ""
@@ -159,7 +159,7 @@ def resolve_npm_graph(
         written = where / "package-lock.json"
         if code != 0 or not written.is_file():
             return None, f"npm could not resolve it (exit {code})"
-        content = written.read_text(encoding="utf-8").replace("\r\n", "\n")
+        content = written.read_bytes().decode("utf-8").replace("\r\n", "\n")
     resolved_ver = node_version or _probe_version([str(node), "--version"])
     by = f"node {resolved_ver}".strip()
     return Graph("npm-lock", digest_of(content.encode("utf-8")), content, by=by), ""

@@ -38,7 +38,7 @@ def test_resolve_pypi_graph_uses_deterministic_pylock_flags(
     def fake_run(argv: list[str], cwd: Path) -> int:
         seen.append(argv)
         out = next(a.split("=", 1)[1] for a in argv if a.startswith("--output-file="))
-        Path(out).write_text('lock-version = "1.0"\r\n', encoding="utf-8")
+        Path(out).write_bytes(b'lock-version = "1.0"\r\n')
         return 0
 
     monkeypatch.setattr(_graph, "run_resolver", fake_run)
