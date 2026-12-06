@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from toolroom_env_archives import make_zip, sha
 
 from livery.toolroom.env import (
     Artifact,
@@ -20,6 +19,7 @@ from livery.toolroom.env import (
     _engine,
     unpack,
 )
+from toolroom_env_archives import make_zip, sha
 
 HOST = "linux-x64"
 EXE = ".exe" if sys.platform == "win32" else ""
