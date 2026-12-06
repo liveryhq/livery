@@ -1,0 +1,588 @@
+"""Standalone `toolroom` CLI tests: end-to-end multi-version, wheel isolation, coverage."""
+
+from __future__ import annotations
+
+import io
+import os
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from livery.strongroom import Store as ObjectStore
+from livery.strongroom import digest_of
+from livery.toolroom.env import (
+    LOCK_FILE,
+    Artifact,
+    Graph,
+    Home,
+    Layout,
+    Lock,
+    Record,
+    RecordDelta,
+    Surface,
+    Toolenv,
+    __version__,
+    _cli,
+    host_key,
+)
+
+HERE = host_key(platform.system(), platform.machine())
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _zip_executable(name: str, version: str) -> bytes:
+    """A zip holding a real runnable script (`name` on POSIX, `name.cmd` on Windows)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        if sys.platform == "win32":
+            zf.writestr(f"bin/{name}.cmd", f"@echo {name} {version}\r\n".encode())
+        else:
+            info = zipfile.ZipInfo(f"bin/{name}")
+            info.external_attr = (stat.S_IFREG | 0o755) << 16
+            zf.writestr(info, f"#!/bin/sh\necho '{name} {version}'\n".encode())
+    return buf.getvalue()
+
+
+def _entry_name(name: str) -> str:
+    return f"bin/{name}.cmd" if sys.platform == "win32" else f"bin/{name}"
+
+
+def _make_tea_records(
+    records_dir: Path, mirror_dir: Path, versions: tuple[str, ...]
+) -> None:
+    store = ObjectStore.create(mirror_dir)
+    deltas: list[RecordDelta] = []
+    for seq, ver in enumerate(versions, start=1):
+        payload = _zip_executable("tea", ver)
+        digest = store.put(payload)
+        deltas.append(
+            RecordDelta(
+                seq,
+                ver,
+                "2026-01-01",
+                {HERE: Artifact(f"https://origin.test/tea-{ver}.zip", digest.encoded)},
+            )
+        )
+    Record(
+        "tea",
+        kind="download",
+        mode="link",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("tea"),), paths=("bin",)),
+        deltas=tuple(deltas),
+    ).save(records_dir)
+
+
+def test_cli_end_to_end_multiversion_and_remove_keeps_store_views(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Lock, create `.toolenv/`, emit, check, run, remove, and run a named alt env."""
+    records_dir = tmp_path / "records"
+    mirror_dir = tmp_path / "mirror"
+    home_dir = tmp_path / "home"
+    _make_tea_records(records_dir, mirror_dir, ("1.0.0", "2.0.0"))
+
+    proj = tmp_path / "project"
+    proj.mkdir()
+    (proj / "toolroom.toml").write_text(
+        "[toolroom]\n"
+        f'index = "{records_dir.as_posix()}"\n'
+        f'sources = ["{mirror_dir.as_posix()}"]\n'
+        f'hosts = ["{HERE}"]\n'
+        'requires = ["tea>=1.0"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(proj)
+
+    # 1. `toolroom lock` resolves newest eligible version (2.0.0) into toolroom.lock.
+    assert _cli.main(["--home", str(home_dir), "lock", "--no-graphs"]) == 0
+    assert "toolroom.lock: 1 tool(s)" in capsys.readouterr().out
+    lock = Lock.load(proj / LOCK_FILE)
+    assert lock.tools["tea"].version == "2.0.0"
+
+    # 2. `toolroom create` provisions `.toolenv/` offline from mirror.
+    assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert "installed tea" in out
+    assert (proj / ".toolenv" / "receipts" / "tea.json").is_file()
+    assert (proj / ".toolenv" / "bin").is_dir()
+
+    # Second create is idempotent ("up to date").
+    assert _cli.main(["--home", str(home_dir), "create", "--offline"]) == 0
+    assert "up to date" in capsys.readouterr().out
+
+    # 3. `toolroom env` emits POSIX and Windows activation commands.
+    assert _cli.main(["--home", str(home_dir), "env", "--shell", "posix"]) == 0
+    assert "export PATH=" in capsys.readouterr().out
+    assert _cli.main(["--home", str(home_dir), "env", "--shell", "windows"]) == 0
+    assert "$env:PATH =" in capsys.readouterr().out
+
+    # 4. `toolroom check` verifies receipts and exits 0.
+    assert _cli.main(["--home", str(home_dir), "check"]) == 0
+    assert "tea: ok" in capsys.readouterr().out
+
+    # 5. `toolroom run -- tea --version` executes the locked 2.0.0 binary.
+    assert _cli.main(["--home", str(home_dir), "run", "--", "tea", "--version"]) == 0
+    # Run via subprocess to capture child stdout cleanly as well.
+    paths, extra_env = Toolenv.for_project(proj).emission()
+    assert paths and not extra_env
+    run_env = dict(os.environ)
+    run_env["PATH"] = os.pathsep.join([*paths, run_env.get("PATH", "")])
+    tea_exe = shutil.which("tea", path=run_env["PATH"])
+    assert tea_exe is not None
+    res = subprocess.run(
+        [tea_exe, "--version"], env=run_env, capture_output=True, text=True, check=True
+    )
+    assert "tea 2.0.0" in res.stdout
+
+    # 6. `toolroom remove` deletes `.toolenv/` while `Home.tools/tea@2.0.0` remains.
+    assert _cli.main(["--home", str(home_dir), "remove"]) == 0
+    assert "removed" in capsys.readouterr().out
+    assert not (proj / ".toolenv").exists()
+    assert Home(home_dir).tool_dir("tea", "2.0.0").is_dir()
+    # Second remove reports not present.
+    assert _cli.main(["--home", str(home_dir), "remove"]) == 0
+    assert "not present" in capsys.readouterr().out
+
+    # 7. Second lock pinning 1.0.0 in a named env `--name alt`, listed by `toolroom list`.
+    alt_dir = tmp_path / "alt-proj"
+    alt_dir.mkdir()
+    alt_cfg = alt_dir / "toolroom.toml"
+    alt_cfg.write_text(
+        "[toolroom]\n"
+        f'index = "{records_dir.as_posix()}"\n'
+        f'sources = ["{mirror_dir.as_posix()}"]\n'
+        f'hosts = ["{HERE}"]\n'
+        'requires = ["tea"]\n',
+        encoding="utf-8",
+    )
+    # Seed a lock pinned at 1.0.0 so `toolroom lock` without `--relock` keeps 1.0.0.
+    alt_lock = Lock(
+        (HERE,),
+        {
+            "tea": Lock.load(proj / LOCK_FILE).tools["tea"],
+        },
+    )
+    # Build an explicit 1.0.0 lock by locking against a 1.0.0-only record first,
+    # or writing a pinned lock and confirming `--relock` upgrades it later.
+    v1_records = tmp_path / "v1-records"
+    v1_mirror = tmp_path / "v1-mirror"
+    _make_tea_records(v1_records, v1_mirror, ("1.0.0",))
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                str(alt_dir),
+                "--index",
+                str(v1_records),
+                "--no-graphs",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert Lock.load(alt_dir / LOCK_FILE).tools["tea"].version == "1.0.0"
+
+    assert _cli.main(["--home", str(home_dir), "list"]) == 0
+    assert "no named toolenvs" in capsys.readouterr().out
+
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "create",
+                "--name",
+                "alt",
+                "--config",
+                str(alt_cfg),
+                "--lock",
+                str(alt_dir / LOCK_FILE),
+                "--offline",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert _cli.main(["--home", str(home_dir), "list"]) == 0
+    listed = capsys.readouterr().out
+    assert "alt" in listed and "tea@1.0.0" in listed
+
+    # `toolroom check alt` resolves the lock recorded in `toolenv.json`.
+    assert _cli.main(["--home", str(home_dir), "check", "alt"]) == 0
+    assert "tea: ok" in capsys.readouterr().out
+
+    # `toolroom run alt -- tea --version` runs 1.0.0 from the named env.
+    assert (
+        _cli.main(["--home", str(home_dir), "run", "alt", "--", "tea", "--version"])
+        == 0
+    )
+    alt_paths, _ = Toolenv.named(Home(home_dir), "alt").emission()
+    alt_env = dict(os.environ)
+    alt_env["PATH"] = os.pathsep.join([*alt_paths, alt_env.get("PATH", "")])
+    alt_exe = shutil.which("tea", path=alt_env["PATH"])
+    assert alt_exe is not None
+    res_alt = subprocess.run(
+        [alt_exe, "--version"], env=alt_env, capture_output=True, text=True, check=True
+    )
+    assert "tea 1.0.0" in res_alt.stdout
+
+    # `toolroom lock --relock` upgrades alt_dir's lock from 1.0.0 to 2.0.0.
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                str(alt_dir),
+                "--relock",
+                "--no-graphs",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert Lock.load(alt_dir / LOCK_FILE).tools["tea"].version == "2.0.0"
+    # Now `toolroom check alt` detects the version drift (receipt 1.0.0 vs lock 2.0.0).
+    assert _cli.main(["--home", str(home_dir), "check", "alt"]) == 1
+    assert "receipt 1.0.0, lock 2.0.0" in capsys.readouterr().out
+
+    # `toolroom remove alt` removes the named env; list is empty again.
+    assert _cli.main(["--home", str(home_dir), "remove", "alt"]) == 0
+    capsys.readouterr()
+    assert _cli.main(["--home", str(home_dir), "list"]) == 0
+    assert "no named toolenvs" in capsys.readouterr().out
+    del alt_lock
+
+
+def test_cli_flags_graphs_runtimes_refusals_and_edge_cases(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Cover every option, branch, and refusal path in `_cli` for 100% coverage."""
+    # default_home honors explicit override and TOOLROOM_HOME.
+    assert _cli.default_home(str(tmp_path / "h1")) == Home(tmp_path / "h1")
+    monkeypatch.setenv("TOOLROOM_HOME", str(tmp_path / "h2"))
+    assert _cli.default_home() == Home(tmp_path / "h2")
+    monkeypatch.delenv("TOOLROOM_HOME", raising=False)
+    assert _cli.default_home().root.name == "toolroom"
+
+    # --version prints version and exits 0.
+    with pytest.raises(SystemExit) as exited:
+        _cli.main(["--version"])
+    assert exited.value.code == 0
+    assert __version__ in capsys.readouterr().out
+
+    # Build records with pypi (ruff), npm (biome -> runtime node), and optional missing tool.
+    records_dir = tmp_path / "records"
+    mirror_dir = tmp_path / "mirror"
+    home_dir = tmp_path / "home"
+    _make_tea_records(records_dir, mirror_dir, ("1.0.0",))
+    extra_dir = tmp_path / "extra"
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1, "0.16.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "R.", {})
+            ),
+        ),
+    ).save(extra_dir)
+    Record(
+        "node",
+        kind="download",
+        hosts=(HERE,),
+        layout=Layout(entry_points=(_entry_name("node"),), paths=("bin",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "22.0.0",
+                "2026-01-01",
+                {HERE: Artifact("https://origin.test/node.zip", "0" * 64)},
+            ),
+        ),
+    ).save(extra_dir)
+    Record(
+        "biome",
+        kind="npm",
+        runtime="node",
+        deltas=(
+            RecordDelta(
+                1, "1.0.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "B.", {})
+            ),
+        ),
+    ).save(extra_dir)
+
+    proj = tmp_path / "ws"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+
+    # Refusal when both toolroom.toml and workshop.toml exist.
+    (proj / "toolroom.toml").write_text("[toolroom]\n", encoding="utf-8")
+    (proj / "workshop.toml").write_text("[toolroom]\n", encoding="utf-8")
+    assert _cli.main(["--home", str(home_dir), "lock"]) == 1
+    assert "both" in capsys.readouterr().err
+    (proj / "workshop.toml").unlink()
+
+    # Refusal when requires is empty.
+    assert _cli.main(["--home", str(home_dir), "lock"]) == 1
+    assert "lists no tools" in capsys.readouterr().err
+
+    # _table_floors picks the highest floor per tool and ignores floorless requirements.
+    assert _cli._table_floors(
+        {"requires": ["tea", "tea>=1.0", "tea>=0.5", "tea>=2.0"]}, where="cfg"
+    ) == {"tea": ("2.0", "cfg")}
+
+    # Lock with --records, --platform, transitive runtime, optional missing tool (note),
+    # and delegated graphs (one resolved, one noted, one silent empty).
+    Record(
+        "ty",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1, "0.1.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "T.", {})
+            ),
+        ),
+    ).save(extra_dir)
+    (proj / "toolroom.toml").write_text(
+        "[toolroom]\n"
+        f'index = "{records_dir.as_posix()}"\n'
+        'requires = ["tea>=1.0", "tea>=0.5", "ruff", "ty", "biome", "ghost?"]\n',
+        encoding="utf-8",
+    )
+    pylock = 'lock-version = "1.0"\n'
+
+    def fake_resolve_graph(
+        package: str, version: str, *, kind: str
+    ) -> tuple[Graph | None, str]:
+        _ = (version, kind)
+        if package == "ruff":
+            return Graph("pylock", digest_of(pylock.encode()), pylock, by="uv"), ""
+        if package == "ty":
+            return None, ""
+        return None, "no npm resolver"
+
+    monkeypatch.setattr(_cli, "resolve_graph", fake_resolve_graph)
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                "--records",
+                str(extra_dir),
+                "--platform",
+                f"{HERE},",
+            ]
+        )
+        == 0
+    )
+    captured = capsys.readouterr()
+    assert "toolroom.lock: 5 tool(s)" in captured.out
+    assert "note:" in captured.out
+    assert "graphs: biome 1.0.0: no npm resolver" in captured.err
+    lock = Lock.load(proj / LOCK_FILE)
+    assert {"tea", "ruff", "ty", "biome", "node"} == set(lock.tools)
+    assert lock.tools["ruff"].graph is not None
+    # Keeping existing lock on re-lock without --relock.
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                "--records",
+                str(extra_dir),
+                "--platform",
+                HERE,
+                "--no-graphs",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # create refusals: both path and --name, and missing lock file.
+    assert _cli.main(["--home", str(home_dir), "create", "dir", "--name", "x"]) == 1
+    assert "not both" in capsys.readouterr().err
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "create",
+                "--lock",
+                str(tmp_path / "missing.lock"),
+            ]
+        )
+        == 1
+    )
+    assert "not found" in capsys.readouterr().err
+
+    # create with explicit path + host-allowed note printing.
+    custom_env = tmp_path / "custom-env"
+    (proj / "toolroom.toml").write_text(
+        "[toolroom]\n"
+        f'index = "{records_dir.as_posix()}"\n'
+        f'sources = ["{mirror_dir.as_posix()}"]\n'
+        f'hosts = ["{HERE}"]\n'
+        'host-allowed = ["tea"]\n'
+        'requires = ["tea>=1.0"]\n',
+        encoding="utf-8",
+    )
+    assert _cli.main(["--home", str(home_dir), "lock", "--relock", "--no-graphs"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr("shutil.which", lambda name, path=None: None)
+    assert (
+        _cli.main(["--home", str(home_dir), "create", str(custom_env), "--offline"])
+        == 0
+    )
+    assert "the store's 1.0.0 serves" in capsys.readouterr().out
+
+    # env on empty target emits nothing cleanly; default target resolution covers missing path.
+    assert (
+        _cli.main(["--home", str(home_dir), "env", str(tmp_path / "nonexistent")]) == 0
+    )
+    assert capsys.readouterr().out == ""
+    assert _cli.main(["--home", str(home_dir), "env", "no-such-named-env"]) == 0
+    assert capsys.readouterr().out == ""
+
+    # list handles unreadable receipt and empty named env cleanly.
+    home = Home(home_dir)
+    empty_named = home.env_dir("empty")
+    empty_named.mkdir(parents=True)
+    broken_named = home.env_dir("broken")
+    (broken_named / "receipts").mkdir(parents=True)
+    (broken_named / "receipts" / "bad.json").write_text("{corrupt", encoding="utf-8")
+    assert _cli.main(["--home", str(home_dir), "list"]) == 0
+    list_out = capsys.readouterr().out
+    assert "(empty)" in list_out and "(unreadable:" in list_out
+
+    # check with explicit --lock, cwd fallback, and missing lock error.
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "check",
+                str(custom_env),
+                "--lock",
+                str(proj / LOCK_FILE),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    (custom_env / "toolenv.json").unlink()
+    assert _cli.main(["--home", str(home_dir), "check", str(custom_env)]) == 0
+    capsys.readouterr()
+    (proj / LOCK_FILE).unlink()
+    assert _cli.main(["--home", str(home_dir), "check", str(custom_env)]) == 1
+    assert "not found" in capsys.readouterr().err
+
+    # run error cases: missing command, too many args before `--`, empty PATH, no `--`.
+    assert _cli.main(["--home", str(home_dir), "run"]) == 2
+    assert "missing command" in capsys.readouterr().err
+    assert _cli.main(["--home", str(home_dir), "run", "a", "b", "--", "echo"]) == 2
+    assert "at most one" in capsys.readouterr().err
+
+    seen_calls: list[tuple[list[str], dict[str, str]]] = []
+
+    class _FakeProc:
+        returncode = 0
+
+    def fake_run(cmd: list[str], *, env: dict[str, str], check: bool) -> _FakeProc:
+        seen_calls.append((cmd, env))
+        return _FakeProc()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.delenv("PATH", raising=False)
+    assert _cli.main(["--home", str(home_dir), "run", "echo", "hi"]) == 0
+    assert seen_calls[-1][0] == ["echo", "hi"]
+    assert (
+        _cli.main(["--home", str(home_dir), "run", str(custom_env), "--", "echo", "ok"])
+        == 0
+    )
+    assert str(custom_env / "bin") in seen_calls[-1][1]["PATH"]
+
+
+def test_wheel_install_runs_toolroom_without_footman_or_workshop(
+    tmp_path: Path,
+) -> None:
+    """Installing only `livery-toolroom-env` into a fresh venv runs `toolroom --help`."""
+    packages_dir = REPO_ROOT / "packages"
+    if not (packages_dir / "strongroom" / "pyproject.toml").is_file():
+        pytest.skip("requires monorepo source tree")
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("requires uv on PATH")
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for pkg in ("strongroom", "toolroom", "toolroom-env"):
+        subprocess.run(
+            [uv, "build", "--wheel", "--out-dir", str(dist), str(packages_dir / pkg)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    venv = tmp_path / "venv"
+    subprocess.run(
+        [uv, "venv", "--python", sys.executable, str(venv)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    venv_python = (
+        venv / "Scripts" / "python.exe"
+        if sys.platform == "win32"
+        else venv / "bin" / "python"
+    )
+    subprocess.run(
+        [
+            uv,
+            "pip",
+            "install",
+            "--python",
+            str(venv_python),
+            "--no-index",
+            "--find-links",
+            str(dist),
+            "livery-toolroom-env",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    toolroom_bin = (
+        venv / "Scripts" / "toolroom.exe"
+        if sys.platform == "win32"
+        else venv / "bin" / "toolroom"
+    )
+    help_res = subprocess.run(
+        [str(toolroom_bin), "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Manage pinned tool environments" in help_res.stdout
+    for forbidden in ("livery.footman", "livery.workshop"):
+        probe = subprocess.run(
+            [str(venv_python), "-c", f"import {forbidden}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert probe.returncode != 0
