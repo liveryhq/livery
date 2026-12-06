@@ -5,10 +5,12 @@
 # the emitter.
 nav = [
     { "Index" = "index.md" },
+    { "Getting started" = "getting-started.md" },
     { "Development patterns" = "development-patterns.md" },
     { "Releases" = "releases.md" },
     { "CI profiles" = "ci-profiles.md" },
     { "Security" = "security.md" },
+    { "Reference" = "reference.md" },
     # nav:begin tasks
     # nav:end tasks
 ]

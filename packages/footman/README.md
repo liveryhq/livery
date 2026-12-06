@@ -15,11 +15,11 @@ stdlib TOML reading — that floor is what buys the zero).
 
 > **Beta.** footman is pre-1.0: the surface is settling, but minor versions
 > may still include breaking changes — always called out in the
-> [changelog](https://livery.willem.net/packages/footman/changelog/),
+> [changelog](https://docs.livery.sh/packages/footman/changelog/),
 > never in a patch release. Pin the minor
 > (`livery-footman~=<minor>.0`) if you build on it. What is covered, what is internal,
 > and what has to be true before 1.0 are written down in the
-> [stability promise](https://livery.willem.net/packages/footman/stability/).
+> [stability promise](https://docs.livery.sh/packages/footman/stability/).
 
 ## Why
 
@@ -34,14 +34,14 @@ first failure, runnable command groups and parameter forwarding that make
 composite commands like `fm lint` and `check` real commands, a monorepo task
 cascade that merges a `tasks.py` per directory, and a first-party story for
 testing your tasks. The receipts live
-in the [comparison](https://livery.willem.net/packages/footman/comparison/) —
+in the [comparison](https://docs.livery.sh/packages/footman/comparison/) —
 every number reproducible from the archived footman repository's
 [`comparison/`](https://github.com/willemkokke/footman/tree/main/comparison).
 
 ## Taste
 
 ```console
-uv add --dev footman        # or: pip install footman
+uv add --dev livery-footman        # or: pip install livery-footman
 ```
 
 ```python
@@ -95,7 +95,7 @@ $ fm --install-completion               # detects your shell; TAB answers from t
 ```
 
 > That `from livery.toolroom.tools import …` is optional.
-> [toolroom](https://livery.willem.net/packages/toolroom/) makes command-line
+> [toolroom](https://docs.livery.sh/packages/toolroom/) makes command-line
 > calls Python: it wraps **any** program, not a fixed list, with keyword
 > arguments becoming flags — `toolroom.terraform("plan")` runs whether or
 > not toolroom has heard of terraform. For common tools it also ships type
@@ -143,18 +143,18 @@ file runs on the project's dependencies — portable and at home.
 
 ## Learn more
 
-**[Documentation](https://livery.willem.net/packages/footman/)** — start with
-[Getting started](https://livery.willem.net/packages/footman/getting-started/),
+**[Documentation](https://docs.livery.sh/packages/footman/)** — start with
+[Getting started](https://docs.livery.sh/packages/footman/getting-started/),
 then the good parts:
-[typed signatures](https://livery.willem.net/packages/footman/typing/) ·
-[chaining & parallelism](https://livery.willem.net/packages/footman/orchestration/) ·
-[monorepos](https://livery.willem.net/packages/footman/monorepos/) ·
-[composing tasks](https://livery.willem.net/packages/footman/composing/) ·
-[running tools](https://livery.willem.net/packages/footman/tools/) ·
-[testing your tasks](https://livery.willem.net/packages/footman/testing/) ·
-[completion](https://livery.willem.net/packages/footman/completion/) ·
-[CI & automation](https://livery.willem.net/packages/footman/ci/) ·
-[comparison with duty / invoke / poe / typer](https://livery.willem.net/packages/footman/comparison/)
+[typed signatures](https://docs.livery.sh/packages/footman/typing/) ·
+[chaining & parallelism](https://docs.livery.sh/packages/footman/orchestration/) ·
+[monorepos](https://docs.livery.sh/packages/footman/monorepos/) ·
+[composing tasks](https://docs.livery.sh/packages/footman/composing/) ·
+[running tools](https://docs.livery.sh/packages/footman/tools/) ·
+[testing your tasks](https://docs.livery.sh/packages/footman/testing/) ·
+[completion](https://docs.livery.sh/packages/footman/completion/) ·
+[CI & automation](https://docs.livery.sh/packages/footman/ci/) ·
+[comparison with duty / invoke / poe / typer](https://docs.livery.sh/packages/footman/comparison/)
 
 MIT licensed. The road to 1.0 lives in
 [ROADMAP.md](https://github.com/liveryhq/livery/blob/main/packages/footman/ROADMAP.md).

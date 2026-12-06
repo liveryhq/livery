@@ -793,7 +793,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
             ],
             "inventories": [
                 _PYTHON_INVENTORY,
-                "https://livery.willem.net/objects.inv",
+                "https://docs.livery.sh/objects.inv",
             ],
             "options": _HANDLER_OPTIONS,
         }
