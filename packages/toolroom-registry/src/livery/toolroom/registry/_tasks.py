@@ -3027,6 +3027,82 @@ def tools_artifacts(
         fail(f"{tool} {chosen}: {len(report.findings)} finding(s)")
 
 
+@tasks.task(name="convert")
+def tools_convert(
+    only: Annotated[
+        str, doc("convert only this tool (or comma-separated tool names)")
+    ] = "",
+    mise: Annotated[
+        str, doc("local mise registry directory (or repo root containing registry/)")
+    ] = "",
+    aqua: Annotated[
+        str, doc("local aqua-registry pkgs/ directory (or repo root containing pkgs/)")
+    ] = "",
+    out: Annotated[
+        str, doc("output records directory; omitted = registry records/")
+    ] = "",
+    version: Annotated[
+        str, doc("convert a specific release version instead of the latest")
+    ] = "",
+    dry_run: Annotated[
+        bool, doc("validate and report without writing record files")
+    ] = False,
+) -> dict[str, object]:
+    """Convert download-only tool definitions from mise and aqua into records.
+
+    Accepts only download backends (`aqua`, `github`, `gitlab`, `http`,
+    `packslip`), producing pure-data download-only records with no
+    `--help` surface extraction. Refuses plugin (`asdf`, `vfox`),
+    script, and language-installer backends, naming each refused
+    backend. Preserves upstream attribution, `allowed-origins`, and
+    verification rules (marking tools lacking vendor verification
+    explicitly as `pin-on-first-sight`).
+    """
+    from livery.toolroom.registry import _convert
+
+    mise_path = Path(mise).expanduser().resolve() if mise else None
+    aqua_path = Path(aqua).expanduser().resolve() if aqua else None
+    out_path = Path(out).expanduser().resolve() if out else _records_dir()
+    wanted = [item.strip() for item in only.split(",") if item.strip()]
+    with _github_token():
+        try:
+            report = _convert.convert_mise_directory(
+                mise_path,
+                aqua_dir=aqua_path,
+                only=wanted,
+                version=version,
+                out_dir=out_path,
+                dry_run=dry_run,
+                store=_bench_store(),
+            )
+        except _convert.ConversionError as error:
+            fail(str(error))
+
+    for item in report.converted:
+        print(
+            f"converted {item.name} {item.version}"
+            f" ({item.source}, verify={item.verify_method},"
+            f" {len(item.hosts)} host(s))"
+        )
+    for name, reason in sorted(report.refused.items()):
+        print(f"refused {name}: {reason}")
+    for name, reason in sorted(report.failed.items()):
+        print(f"failed {name}: {reason}")
+    if wanted and (report.refused or report.failed):
+        details = "; ".join(
+            [
+                *(f"{k}: {v}" for k, v in sorted(report.refused.items())),
+                *(f"{k}: {v}" for k, v in sorted(report.failed.items())),
+            ]
+        )
+        fail(details)
+    return {
+        "converted": [item.name for item in report.converted],
+        "refused": dict(report.refused),
+        "failed": dict(report.failed),
+    }
+
+
 @index_tasks.task(name="build")
 def index_build(
     into: Annotated[

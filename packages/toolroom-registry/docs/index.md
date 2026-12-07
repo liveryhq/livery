@@ -67,6 +67,10 @@ and its verbs mount under `fm tools.*`:
 - `fm toolroom.prime` reads older releases below a record's floor.
 - `fm toolroom.audit`, `fm toolroom.list` and `fm toolroom.spec` read the
   tools and the records back.
+- `fm toolroom.convert` converts download-only tool definitions from
+  mise and aqua registries (`aqua`, `github`, `gitlab`, `http`,
+  `packslip`) into download-only records, refusing plugin (`asdf`,
+  `vfox`), script, and language-installer backends.
 - `fm toolroom.index.build` materialises every record into the index, a
   strongroom store served as static files with a pointer document
   naming each tool's current tree, each version's surface one blob; the bench declares it as a docs
