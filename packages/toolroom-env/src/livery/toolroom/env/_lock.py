@@ -28,6 +28,7 @@ import re
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ from livery.strongroom import Digest, digest_of
 from livery.toolroom.env._catalogue import Catalogue, CatalogueError, Listed
 from livery.toolroom.env._record import DOWNLOAD_KINDS, HOSTS, version_key
 from livery.toolroom.env._requirement import Scope, Spec, SpecError
+from livery.toolroom.env._table import TableError, parse_exclude_newer
 from livery.toolroom.tools import version_tuple
 
 LOCK_FILE = "toolroom.lock"
@@ -448,6 +450,8 @@ def resolve_lock(
     keep: Lock | None = None,
     upgrade: Iterable[str] = (),
     host_allowed: Iterable[str] = (),
+    exclude_newer: datetime | str | None = None,
+    now: datetime | None = None,
 ) -> Lock:
     """The lock for *requirements* against *catalogue*, on *hosts*.
 
@@ -479,6 +483,19 @@ def resolve_lock(
     for host in locked_hosts:
         if host not in HOSTS:
             raise LockError(f"host {host!r} is not one of {', '.join(HOSTS)}")
+    cutoff: datetime | None = None
+    if isinstance(exclude_newer, str):
+        if exclude_newer.strip():
+            try:
+                cutoff = parse_exclude_newer(exclude_newer, now=now)
+            except TableError as error:
+                raise LockError(str(error)) from None
+    elif exclude_newer is not None:
+        cutoff = (
+            exclude_newer.astimezone(UTC)
+            if exclude_newer.tzinfo is not None
+            else exclude_newer.replace(tzinfo=UTC)
+        )
     by_tool: dict[str, list[Requirement]] = {}
     for requirement in requirements:
         by_tool.setdefault(requirement.name, []).append(requirement)
@@ -515,10 +532,10 @@ def resolve_lock(
             version = (
                 held.version
                 if held is not None and _eligible(listed, held.version, wants, must)
-                else _newest(listed, wants, must)
+                else _newest(listed, wants, must, cutoff=cutoff)
             )
         else:
-            found = _newest_anywhere(listed, wants, may, held)
+            found = _newest_anywhere(listed, wants, may, held, cutoff=cutoff)
             if found is None:
                 notes.append(
                     f"{name}: optional, and no version satisfying"
@@ -545,17 +562,58 @@ def resolve_lock(
     return Lock(locked_hosts, tools, tuple(notes))
 
 
+def _version_timestamp(listed: Listed, version: str) -> datetime | None:
+    """Publication UTC timestamp for *version*, or None when undated.
+
+    Prefers the registry's observed ``published-at`` RFC 3339 timestamp;
+    falls back to the release ``date`` (conservatively end-of-day UTC
+    ``23:59:59Z``) for records without ``published-at``.
+    """
+    raw = listed.published_at.get(version, "")
+    if raw:
+        try:
+            iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+            parsed = datetime.fromisoformat(iso)
+            return (
+                parsed.astimezone(UTC)
+                if parsed.tzinfo is not None
+                else parsed.replace(tzinfo=UTC)
+            )
+        except ValueError:
+            return None
+    raw_date = listed.dates.get(version, "")
+    if raw_date:
+        try:
+            parsed_date = datetime.strptime(raw_date, "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, tzinfo=UTC
+            )
+            return parsed_date
+        except ValueError:
+            return None
+    return None
+
+
+def _within_cutoff(listed: Listed, version: str, cutoff: datetime | None) -> bool:
+    """Whether *version* is old enough to pass *cutoff* (or no cutoff is set)."""
+    if cutoff is None:
+        return True
+    ts = _version_timestamp(listed, version)
+    return ts is not None and ts <= cutoff
+
+
 def _newest_anywhere(
     listed: Listed,
     wants: list[Requirement],
     hosts: tuple[str, ...],
     held: Locked | None,
+    *,
+    cutoff: datetime | None = None,
 ) -> str | None:
     """For an optional tool: the version to lock, or None when none resolves anywhere.
 
     The version *held* stands while it still satisfies and resolves on
     a host it was locked on; otherwise the newest version satisfying
-    every floor that resolves on at least one of *hosts*.
+    every floor and *cutoff* that resolves on at least one of *hosts*.
     """
 
     def reaches(version: str) -> bool:
@@ -573,6 +631,7 @@ def _newest_anywhere(
     for version in reversed(ordered):
         if (
             not listed.yanked.get(version)
+            and _within_cutoff(listed, version, cutoff)
             and all(want.satisfied_by(version) for want in wants)
             and reaches(version)
         ):
@@ -597,13 +656,30 @@ def _resolves(listed: Listed, version: str, hosts: tuple[str, ...]) -> bool:
     return all(host in listed.hosts.get(version, {}) for host in hosts)
 
 
-def _newest(listed: Listed, wants: list[Requirement], hosts: tuple[str, ...]) -> str:
-    """The newest version satisfying every floor and every host, or a refusal."""
+def _newest(
+    listed: Listed,
+    wants: list[Requirement],
+    hosts: tuple[str, ...],
+    *,
+    cutoff: datetime | None = None,
+) -> str:
+    """The newest version satisfying every floor, *cutoff*, and host, or a refusal."""
     ordered = sorted(listed.versions, key=version_key)
     live = [v for v in ordered if not listed.yanked.get(v)]
     floors = [want for want in wants if want.floor]
-    satisfying = [v for v in live if all(want.satisfied_by(v) for want in wants)]
+    matching = [v for v in live if all(want.satisfied_by(v) for want in wants)]
+    satisfying = [v for v in matching if _within_cutoff(listed, v, cutoff)]
     if not satisfying:
+        if matching and cutoff is not None:
+            newest_excluded = matching[-1]
+            ts = _version_timestamp(listed, newest_excluded)
+            when = ts.strftime("%Y-%m-%dT%H:%M:%SZ") if ts is not None else "undated"
+            cutoff_str = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+            raise LockError(
+                f"{listed.name}: every matching version is excluded by"
+                f" exclude-newer ({cutoff_str}); newest excluded is"
+                f" {newest_excluded} ({when})"
+            )
         yanked_match = [
             v
             for v in ordered

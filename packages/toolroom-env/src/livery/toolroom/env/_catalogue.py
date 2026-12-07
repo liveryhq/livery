@@ -95,6 +95,8 @@ class Listed:
             for, with the digest of each host's deployment.
         yanked: Version string to yank reason for every yanked version.
         published_at: Version string to RFC 3339 UTC publication timestamp.
+        dates: Version string to release calendar date (`YYYY-MM-DD`) when
+            recorded on the version delta.
         provenance: Version string to ingestion verification provenance.
         verify: Tool-level upstream verification rule.
         allowed_origins: Tool-level allowed artifact URL prefixes.
@@ -111,6 +113,7 @@ class Listed:
     runtime: str = ""
     yanked: Mapping[str, str] = field(default_factory=dict)
     published_at: Mapping[str, str] = field(default_factory=dict)
+    dates: Mapping[str, str] = field(default_factory=dict)
     provenance: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
@@ -358,6 +361,7 @@ class Catalogue:
             hosts: dict[str, dict[str, Digest]] = {}
             yanked: dict[str, str] = {}
             published_at: dict[str, str] = {}
+            dates: dict[str, str] = {}
             provenance: dict[str, dict[str, Any]] = {}
             for delta in record.deltas:
                 hosts[delta.version] = {}
@@ -365,6 +369,8 @@ class Catalogue:
                     yanked[delta.version] = delta.yanked
                 if delta.published_at:
                     published_at[delta.version] = delta.published_at
+                if delta.date:
+                    dates[delta.version] = delta.date
                 if delta.provenance:
                     provenance[delta.version] = dict(delta.provenance)
                 for host in delta.hosts:
@@ -383,6 +389,7 @@ class Catalogue:
                 runtime=record.runtime,
                 yanked=yanked,
                 published_at=published_at,
+                dates=dates,
                 provenance=provenance,
                 verify=dict(record.verify),
                 allowed_origins=record.allowed_origins,
@@ -890,6 +897,7 @@ def _parse_core(
     hosts: dict[str, dict[str, Digest]] = {}
     yanked: dict[str, str] = {}
     published_at: dict[str, str] = {}
+    dates: dict[str, str] = {}
     provenance: dict[str, dict[str, Any]] = {}
     for entry in raw_versions:
         if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
@@ -900,6 +908,8 @@ def _parse_core(
             yanked[version] = entry["yanked"]
         if isinstance(entry.get("published-at"), str) and entry["published-at"]:
             published_at[version] = entry["published-at"]
+        if isinstance(entry.get("date"), str) and entry["date"]:
+            dates[version] = entry["date"]
         if isinstance(entry.get("provenance"), dict) and entry["provenance"]:
             provenance[version] = dict(entry["provenance"])
         raw_hosts = entry.get("hosts", {})
@@ -928,6 +938,7 @@ def _parse_core(
         runtime=record.runtime,
         yanked=yanked,
         published_at=published_at,
+        dates=dates,
         provenance=provenance,
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,

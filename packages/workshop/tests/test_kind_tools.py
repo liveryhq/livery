@@ -1732,3 +1732,77 @@ def test_the_sync_names_the_host_served_tools_and_the_copies_passed_over(
         "  tools: 2 receipt(s), installed ninja, from the host: cmake 4.5.0",
         "  tools: ninja: not on PATH; the store's 1.13.0 serves",
     ]
+
+
+def test_exclude_newer_config_and_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[toolroom] exclude-newer filters recent releases; CLI overrides config."""
+    dated_python = [
+        Record(
+            name,
+            kind="pypi",
+            deltas=(
+                RecordDelta(
+                    1, "1.0.0", "2026-01-01", {}, surface=Surface(("Linux",), 1, "A.")
+                ),
+                RecordDelta(
+                    2, "1.1.0", "2026-02-01", {}, surface=Surface(("Linux",), 1)
+                ),
+            ),
+        )
+        for name in (
+            "uv",
+            "ruff",
+            "pytest",
+            "basedpyright",
+            "mypy",
+            "ty",
+            "pyrefly",
+        )
+    ]
+    tea = Record(
+        "tea",
+        kind="download",
+        hosts=THREE,
+        layout=Layout(entry_points=("tea",), paths=(".",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-05-01",
+                {
+                    host: Artifact(f"https://x/tea/1.0.0/{host}.zip", SHA)
+                    for host in THREE
+                },
+                published_at="2026-05-01T00:00:00Z",
+            ),
+            RecordDelta(
+                2,
+                "2.0.0",
+                "2026-07-01",
+                {
+                    host: Artifact(f"https://x/tea/2.0.0/{host}.zip", SHA)
+                    for host in THREE
+                },
+                published_at="2026-07-01T00:00:00Z",
+            ),
+        ),
+    )
+    root = _workspace(
+        tmp_path,
+        monkeypatch,
+        tools='requires = ["tea"]\nexclude-newer = "2026-06-01"\n',
+    )
+    _records(root, *dated_python, tea)
+    assert _tools.exclude_newer_setting(root) == "2026-06-01"
+    lock = _tools.write_lock(root)
+    assert lock.tools["tea"].version == "1.0.0"
+    assert _tools.lock_is_current(root) == (True, "")
+
+    upgraded = _tools.write_lock(root, upgrade=("tea",), exclude_newer="2026-08-01")
+    assert upgraded.tools["tea"].version == "2.0.0"
+
+    _contract(root, 'requires = ["tea"]\nexclude-newer = "0d"\n')
+    with pytest.raises(Failed, match="exclude-newer"):
+        _tools.write_lock(root, upgrade=("tea",))

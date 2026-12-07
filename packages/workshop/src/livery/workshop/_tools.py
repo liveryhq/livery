@@ -598,6 +598,13 @@ def current_lock(root: Path) -> Lock | None:
         fail(str(error))
 
 
+def exclude_newer_setting(root: Path) -> str:
+    """The configured ``[toolroom] exclude-newer`` cooldown/timestamp, or empty."""
+    return str(
+        tools_table(root / "workshop.toml").get("exclude-newer", "") or ""
+    ).strip()
+
+
 def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
     """Whether `toolroom.lock` is what the sites resolve to now; and what moved.
 
@@ -631,6 +638,7 @@ def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:
             hosts=supported_hosts(root),
             keep=held,
             host_allowed=host_allowed(root),
+            exclude_newer=exclude_newer_setting(root) or None,
         )
     except LockError as error:
         return False, str(error)
@@ -653,6 +661,7 @@ def write_lock(
     upgrade: tuple[str, ...] = (),
     relock: tuple[str, ...] = (),
     offline: bool = False,
+    exclude_newer: str = "",
 ) -> Lock:
     """Resolve the sites' requirements and write the lock; the lock written.
 
@@ -669,6 +678,7 @@ def write_lock(
     listing = catalogue(root, offline=offline)
     kept = current_lock(root)
     allowed = host_allowed(root)
+    cutoff = exclude_newer.strip() or exclude_newer_setting(root) or None
     try:
         lock = resolve_lock(
             listing,
@@ -677,6 +687,7 @@ def write_lock(
             keep=kept,
             upgrade=upgrade,
             host_allowed=allowed,
+            exclude_newer=cutoff,
         )
     except LockError as error:
         fail(str(error))
