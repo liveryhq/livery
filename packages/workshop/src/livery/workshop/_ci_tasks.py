@@ -1343,9 +1343,17 @@ def _evaluate_verdict(
             False,
         )
     jobs = tuple(repo.checks.jobs(forge_run.id))
-    verified_skip = _verified_skip(root, run.run_id)
+    from livery.workshop._points import main_check_policy
+
+    main_check_never = (
+        root is not None
+        and run.event == "push"
+        and run.ref == "refs/heads/main"
+        and main_check_policy(root) == "never"
+    )
+    verified_skip = main_check_never or _verified_skip(root, run.run_id)
     red: list[str] = []
-    if verified_skip:
+    if verified_skip and not main_check_never:
         legs_jobs = [j for j in jobs if j.name == "legs"]
         if not legs_jobs:
             red.append("legs: not among the run's jobs")

@@ -1176,6 +1176,24 @@ def test_combine_union_skips_when_plan_verified_head_tree(
         coverage_union.combine_union(work, packages)
 
 
+def test_combine_union_skips_under_main_check_never(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On push to main with main-check=never, combine_union skips without legs."""
+    packages = _packages(work)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml").read_text("utf-8") + 'main-check = "never"\n',
+        encoding="utf-8",
+    )
+    gate_run = _ci_context.RunContext(
+        "gitea", "9003", "push", "refs/heads/main", leg="gate"
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: gate_run)
+    monkeypatch.setattr(coverage_record, "run_legs", lambda root, r: ([], ""))
+    assert coverage_union.combine_union(work, packages) == ()
+
+
 def test_top_up_disables_item_selection_during_measurement_and_restores_env(
     work: Path,
     monkeypatch: pytest.MonkeyPatch,

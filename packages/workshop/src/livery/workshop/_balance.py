@@ -1190,7 +1190,7 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     the day's branch, ``chore/balance-<date>``, before anything in the
     checkout changes. Then, from a clean tree, the branch is started in
     this checkout from a fetched ``origin/main``
-    ([livery.workshop._issue_tasks.start_here][]), every due proposal is
+    ([livery.workshop._start.start_here][]), every due proposal is
     applied, ``sync_checkout`` runs if any proposal sets ``needs_sync``,
     the change is committed ([livery.workshop._commit.commit_flow][]) and
     submitted ([livery.workshop._submit.submit_flow][]), and the checkout
@@ -1253,7 +1253,7 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
         )
     from livery.workshop._commit import commit_flow
     from livery.workshop._forge_lane import this_repository
-    from livery.workshop._issue_tasks import fetch_base, start_here
+    from livery.workshop._start import fetch_base, start_here
     from livery.workshop._submit import forge_failures_named, submit_flow
     from livery.workshop._sync import sync_checkout
 

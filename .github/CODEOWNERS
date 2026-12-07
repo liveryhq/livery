@@ -8,6 +8,7 @@
 /packages/extensions/coverage/ @willemkokke
 /packages/extensions/cpp/ @willemkokke
 /packages/extensions/docs/ @willemkokke
+/packages/extensions/issues/ @willemkokke
 /packages/extensions/lfs/ @willemkokke
 /packages/extensions/mkdocstrings/ @willemkokke
 /packages/extensions/nanobind/ @willemkokke
@@ -41,3 +42,4 @@
 /packages/strongroom/ @willemkokke
 /packages/toolroom-env/ @willemkokke
 /packages/workshop/ @willemkokke
+/packages/extensions/queue/ @willemkokke

@@ -1031,3 +1031,286 @@ def test_status_reports_queued_position_and_preserves_terminal_states(
     v_red = classify(repo, pr_red.head_branch, root, pr=pr_red)
     assert v_red.state == "ci-failed"
     assert v_red.exit_code == EXIT_CI_FAILED
+
+
+# --- Isolated CI entry point and rendered queue workflows ---------------------
+
+
+def test_isolated_entry_helpers_across_forges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from livery.extensions.queue import _entry as queue_entry
+
+    # Missing workshop.toml and invalid TOML refuse cleanly.
+    with pytest.raises(Failed, match=r"no workshop\.toml"):
+        queue_entry._read_raw_contract(tmp_path / "missing")
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "workshop.toml").write_text("not = [toml\n", encoding="utf-8")
+    with pytest.raises(Failed, match="cannot read"):
+        queue_entry._read_raw_contract(bad)
+
+    # Raw TOML with unrelated extension tables parses without contract judging.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue", "docs"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[docs]\nsite-url = "https://docs.example.test/"\n'
+        '[queue]\nlabel = "q:merge"\n'
+        '[ci]\nrequired-context = "verdict"\n',
+        encoding="utf-8",
+    )
+    raw = queue_entry._read_raw_contract(ws)
+    assert raw["docs"] == {"site-url": "https://docs.example.test/"}
+
+    # Slug splitting (including nested GitLab group namespaces).
+    assert queue_entry._split_slug("acme/demo") == ("acme", "demo")
+    assert queue_entry._split_slug("org/sub/demo") == ("org/sub", "demo")
+    assert queue_entry._split_slug("invalid") == ("", "")
+
+    # URL resolution across github, gitea, gitlab.
+    assert queue_entry._resolve_forge_url("github", "", {}) == ""
+    assert (
+        queue_entry._resolve_forge_url("github", "https://ghe.local", {})
+        == "https://ghe.local"
+    )
+    assert (
+        queue_entry._resolve_forge_url("gitea", "", {"GITEA_URL": "http://gitea:3000"})
+        == "http://gitea:3000"
+    )
+    assert (
+        queue_entry._resolve_forge_url(
+            "gitea", "", {"GITHUB_SERVER_URL": "http://gitea-act:3000"}
+        )
+        == "http://gitea-act:3000"
+    )
+    assert (
+        queue_entry._resolve_forge_url(
+            "gitlab", "", {"GITLAB_URL": "https://gitlab.local"}
+        )
+        == "https://gitlab.local"
+    )
+    assert (
+        queue_entry._resolve_forge_url(
+            "gitlab", "", {"CI_SERVER_URL": "https://gl-ci.local"}
+        )
+        == "https://gl-ci.local"
+    )
+
+    # Repo coordinates from CI env (GITHUB_REPOSITORY and CI_PROJECT_PATH),
+    # git origin remote, and refusal when neither is available.
+    assert queue_entry._resolve_repo_coords(
+        ws, "acme", {"GITHUB_REPOSITORY": "acme/demo"}
+    ) == ("acme", "demo")
+    assert queue_entry._resolve_repo_coords(
+        ws, "", {"CI_PROJECT_PATH": "org/sub/repo"}
+    ) == ("org/sub", "repo")
+    with pytest.raises(Failed, match="cannot resolve repository owner/name"):
+        queue_entry._resolve_repo_coords(ws, "acme", {})
+
+    git_ws = tmp_path / "git-ws"
+    git_ws.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=git_ws, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/acme/from-git.git"],
+        cwd=git_ws,
+        check=True,
+    )
+    assert queue_entry._resolve_repo_coords(git_ws, "acme", {}) == ("acme", "from-git")
+
+    # _connect_forge routes github, gitea, gitlab and refuses unknown kind.
+    from livery.forge import GiteaForge, GithubForge, GitlabForge
+
+    seen_connects: list[tuple[str, str, str | None]] = []
+
+    def _fake_connect(kind: str):
+        def _inner(*, url: str = "", token: str | None = None) -> object:
+            seen_connects.append((kind, url, token))
+            return FakeForge()
+
+        return _inner
+
+    monkeypatch.setattr(GithubForge, "connect", _fake_connect("github"))
+    monkeypatch.setattr(GiteaForge, "connect", _fake_connect("gitea"))
+    monkeypatch.setattr(GitlabForge, "connect", _fake_connect("gitlab"))
+    queue_entry._connect_forge("github", "", "gh-tok")
+    queue_entry._connect_forge("gitea", "http://gitea:3000", "gt-tok")
+    queue_entry._connect_forge("gitlab", "https://gl.local", "gl-tok")
+    assert seen_connects == [
+        ("github", "", "gh-tok"),
+        ("gitea", "http://gitea:3000", "gt-tok"),
+        ("gitlab", "https://gl.local", "gl-tok"),
+    ]
+    with pytest.raises(Failed, match="unknown forge kind"):
+        queue_entry._connect_forge("bitbucket", "", "tok")
+
+    # _isolated_context refuses missing [forge] or missing kind.
+    no_forge = tmp_path / "no-forge"
+    no_forge.mkdir()
+    (no_forge / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    with pytest.raises(Failed, match=r"\[forge\] must carry kind and owner"):
+        queue_entry._isolated_context(no_forge, environ={})
+    empty_kind = tmp_path / "empty-kind"
+    empty_kind.mkdir()
+    (empty_kind / "workshop.toml").write_text(
+        '[forge]\nowner = "acme"\n', encoding="utf-8"
+    )
+    with pytest.raises(Failed, match=r"\[forge\] must carry kind and owner"):
+        queue_entry._isolated_context(empty_kind, environ={})
+
+    # _isolated_context resolves forge, repo, and queue config cleanly.
+    fake = FakeForge()
+    fake.create_repo("acme", "demo")
+    monkeypatch.setattr(queue_entry, "_connect_forge", lambda _k, _u, _t: fake)
+    monkeypatch.setenv("FORGE_TOKEN", "pat-123")
+    f_got, r_got, cfg = queue_entry._isolated_context(
+        ws, environ={"GITHUB_REPOSITORY": "acme/demo", "FORGE_TOKEN": "pat-123"}
+    )
+    assert f_got is fake
+    assert (r_got.owner, r_got.name) == ("acme", "demo")
+    assert cfg.label == "q:merge"
+    assert cfg.required_context == "verdict"
+    assert cfg.forge_kind == "github"
+
+
+def test_isolated_entry_main_runs_tick_and_handles_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import subprocess
+    import sys
+
+    from livery.extensions.queue import _entry as queue_entry
+
+    fake, repo = _setup_repo()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/demo")
+    monkeypatch.setenv("FORGE_TOKEN", "pat-123")
+    monkeypatch.setattr(queue_entry, "_connect_forge", lambda _k, _u, _t: fake)
+
+    # Empty queue -> exit 0, prints "queue empty".
+    assert queue_entry.main(["--root", str(ws)]) == 0
+    assert "queue empty" in capsys.readouterr().out
+
+    # Active queue: merges PR #1 and updates PR #2; prints actions and remaining.
+    pr1 = _open_pr(fake, repo, "feat/one")
+    pr2 = _open_pr(fake, repo, "feat/two")
+    assert queue_entry.main(["--root", str(ws)]) == 0
+    out = capsys.readouterr().out
+    assert f"PR #{pr1.number}: merged" in out
+    assert f"PR #{pr2.number}: updated" in out
+    assert f"queue remaining: #{pr2.number}" in out
+
+    # _default_base_branch falls back to "main" when get_repo raises or returns empty.
+    def _boom(_owner: str, _name: str) -> object:
+        raise ForgeError("offline")
+
+    monkeypatch.setattr(fake, "get_repo", _boom)
+    assert queue_entry._default_base_branch(fake, repo) == "main"
+    monkeypatch.setattr(fake, "get_repo", lambda _o, _n: None)
+    assert queue_entry._default_base_branch(fake, repo) == "main"
+
+    # ForgeError during tick returns exit code 1 with diagnostic on stderr.
+    monkeypatch.setattr(
+        queue_entry,
+        "run_queue_tick",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ForgeError("rate limited")),
+    )
+    assert queue_entry.main(["--root", str(ws)]) == 1
+    assert "queue: rate limited" in capsys.readouterr().err
+
+    # python3 -I -m livery.extensions.queue._entry --help succeeds cleanly.
+    proc = subprocess.run(
+        [sys.executable, "-I", "-m", "livery.extensions.queue._entry", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "livery.extensions.queue._entry" in proc.stdout
+
+
+def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners(
+    tmp_path: Path,
+) -> None:
+    import yaml
+
+    from livery.workshop._ci_generate import generate
+    from livery.workshop._governance import privileged_paths
+
+    for kind, wf_key in (
+        ("github", ".github/workflows/queue.yml"),
+        ("gitea", ".gitea/workflows/queue.yml"),
+        ("gitlab", ".gitlab-ci.yml"),
+    ):
+        root = _workspace(
+            tmp_path / kind,
+            '["queue"]',
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
+        )
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+            encoding="utf-8",
+        )
+        (root / "uv.lock").write_text(
+            "version = 1\n\n"
+            "[[package]]\n"
+            'name = "livery-extensions-queue"\n'
+            'version = "0.0.1"\n'
+            'source = { editable = "packages/extensions/queue" }\n',
+            encoding="utf-8",
+        )
+        with _mounted(root):
+            files = generate(root)
+            priv = privileged_paths(root)
+
+        assert "/packages/extensions/queue/" in priv
+        assert wf_key in files
+        text = files[wf_key]
+        assert "uv run --isolated --no-project" in text
+        assert "python3 -I -m livery.extensions.queue._entry" in text
+        assert "tomllib" not in text
+
+        doc = yaml.safe_load(text)
+        if kind in ("github", "gitea"):
+            triggers = doc.get("on", doc.get(True))
+            assert triggers["pull_request_target"] == {"types": ["labeled"]}
+            assert triggers["push"] == {"branches": ["main"]}
+            assert triggers["workflow_run"] == {
+                "workflows": ["ci"],
+                "types": ["completed"],
+            }
+            assert "workflow_dispatch" in triggers
+            assert doc["concurrency"] == {
+                "group": "merge-queue",
+                "cancel-in-progress": False,
+            }
+            job = doc["jobs"]["queue"]
+            assert "setup.sh" not in text
+            if kind == "github":
+                assert job["environment"] == "automation"
+                assert job["permissions"] == {
+                    "contents": "write",
+                    "pull-requests": "write",
+                }
+        else:
+            q_job = doc["queue"]
+            assert q_job["resource_group"] == "merge-queue"
+            # Trusted pull_request_target must not run on untrusted GitLab MR pipelines.
+            rules_text = str(q_job["rules"])
+            assert "merge_request_event" not in rules_text
+            assert (
+                '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+                in rules_text
+            )

@@ -57,6 +57,11 @@ types = ["str"]
 values = ["github-actions", "gitlab-ci", "gitea-actions"]
 doc = "the CI host that renders and runs the workspace's workflows; defaults to the repository forge's own CI host when absent"
 
+[contract.root.ci.main-check]
+types = ["str"]
+values = ["always", "if-unproved", "never"]
+doc = "whether a push to main runs the check legs: always runs them on every merge, if-unproved skips them when HEAD's tree is already in proved/trees, and never skips legs and check on pushes to main so gate promotes proved and coverage records directly; defaults to never when the queue extension is enabled and if-unproved otherwise"
+
 [contract.root.ci.profile]
 types = ["bool"]
 doc = "whether every CI job pushes the trace it ran to the trace refs, for fm ci.profile to assemble a run from; false when absent, and true beside timing = false refuses"
@@ -269,14 +274,6 @@ doc = "CI secret name supplying the org credential; FORGE_ORG_TOKEN for token so
 [contract.root.forge.identity.org.owner]
 types = ["str"]
 doc = "organisation or namespace owner targeted by the org role; [forge] owner when absent"
-
-[contract.root.issues]
-types = ["table"]
-doc = "the issue verbs' policy"
-
-[contract.root.issues.assignees]
-types = ["int"]
-doc = "how many people one issue may have assigned at once; 1 when absent"
 
 [contract.root.owners]
 types = ["table"]

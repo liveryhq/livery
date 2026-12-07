@@ -403,3 +403,67 @@ def test_inline_tomllib_heredoc_in_isolated_job_fails_offline_security_check(
     findings = offline_security_findings(root)
     failing = [f.found for f in findings if f.found]
     assert any("govern job" in msg and "not isolated" in msg for msg in failing)
+
+
+def test_queue_workflow_isolation_checked_offline_on_github_and_gitlab(
+    tmp_path: Path,
+) -> None:
+    # GitHub Actions: queue.yml verified for environment: automation and python3 -I.
+    gh_root = _make_workspace(tmp_path, kind="github", approvals=1)
+    (gh_root / "workshop.toml").write_text(
+        (gh_root / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    q_path = gh_root / ".github" / "workflows" / "queue.yml"
+    valid_queue = (
+        "name: queue\n"
+        "jobs:\n"
+        "  queue:\n"
+        "    environment: automation\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - run: uv run --isolated --no-project --with livery-extensions-queue"
+        " -- python3 -I -m livery.extensions.queue._entry\n"
+    )
+    q_path.write_text(valid_queue, encoding="utf-8")
+    assert [f for f in offline_security_findings(gh_root) if f.found] == []
+
+    # Missing environment fails.
+    q_path.write_text(
+        valid_queue.replace("    environment: automation\n", ""), encoding="utf-8"
+    )
+    assert any(
+        f.found and "queue job" in f.found and "environment: automation" in f.found
+        for f in offline_security_findings(gh_root)
+    )
+
+    # Non-isolated command (setup.sh) fails.
+    q_path.write_text(
+        valid_queue.replace("uv run --isolated --no-project", "bash setup.sh github"),
+        encoding="utf-8",
+    )
+    assert any(
+        f.found and "queue job" in f.found and "isolated under python3 -I" in f.found
+        for f in offline_security_findings(gh_root)
+    )
+
+    # GitLab CI: non-isolated queue job fails.
+    gl_root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
+    (gl_root / "workshop.toml").write_text(
+        (gl_root / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    gl_path = gl_root / ".gitlab-ci.yml"
+    gl_path.write_text(
+        gl_path.read_text("utf-8")
+        + "\nqueue:\n  stage: release\n  script:\n    - source setup.sh gitlab\n",
+        encoding="utf-8",
+    )
+    assert any(
+        f.found and "queue job" in f.found and "isolated under python3 -I" in f.found
+        for f in offline_security_findings(gl_root)
+    )

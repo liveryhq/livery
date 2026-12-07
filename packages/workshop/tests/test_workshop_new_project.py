@@ -147,8 +147,8 @@ def test_birth_end_to_end_and_the_second_run_resumes(
     root = tmp_path / "acme-tools"
     # Without --extensions, the stock list, as its canonical list.
     assert (
-        'extensions = ["basedpyright", "changelog", "coverage", "mkdocstrings",'
-        ' "pytest", "python", "ruff"]'
+        'extensions = ["basedpyright", "changelog", "coverage", "issues",'
+        ' "mkdocstrings", "pytest", "python", "ruff"]'
     ) in (root / "workshop.toml").read_text()
     assert (root / "pyproject.toml").is_file()
     assert (root / "README.md").is_file() and (root / "LICENSE").is_file()

@@ -43,11 +43,13 @@ def _gitlab_rules_for_events(
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
     added = 0
     for event in events:
-        if event == "workflow_run":
-            # GitLab CI has no workflow_run trigger; skip when paired with
-            # supported events (standalone workflow_run is refused earlier).
+        if event in ("workflow_run", "pull_request_target"):
+            # GitLab CI has no workflow_run or base-branch pull_request_target
+            # trigger; skip when paired with supported events (standalone
+            # workflow_run is refused earlier, and untrusted MR pipelines must
+            # not run trusted pull_request_target jobs).
             continue
-        if event in ("pull_request", "pull_request_target"):
+        if event == "pull_request":
             condition = '$CI_PIPELINE_SOURCE == "merge_request_event"'
         elif event == "push":
             condition = '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
@@ -199,8 +201,19 @@ class GitlabCIHost:
         if count > 1:
             spelled = ", ".join(f'"{index}of{count}"' for index in range(1, count + 1))
             lines.append(f"  parallel:\n    matrix:\n      - SHARD: [{spelled}]\n")
+        skip_main_check = spec.main_check == "never" and any(
+            other.inherits == trigger.name and "push" in other.events
+            for other in spec.triggers
+        )
         if job.needs:
-            lines.append(f"  needs: [{', '.join(job.needs)}]\n")
+            if skip_main_check and job.always and "check" in job.needs:
+                lines.append("  needs:\n")
+                for needed in job.needs:
+                    lines.append(f"    - job: {needed}\n")
+                    if needed == "check":
+                        lines.append("      optional: true\n")
+            else:
+                lines.append(f"  needs: [{', '.join(job.needs)}]\n")
 
         if job.access == "write" and job.oidc_audiences:
             lines.append("  id_tokens:\n")
@@ -239,6 +252,8 @@ class GitlabCIHost:
             lines.append("  variables:\n" + "".join(v + "\n" for v in variables))
 
         events = _trigger_events_with_inheritors(trigger, spec.triggers)
+        if skip_main_check and job.matrix == "legs":
+            events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
                 events, trigger.workflow, always=job.always and not job.host_only

@@ -765,6 +765,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/extensions/coverage/src",
                 "packages/extensions/cpp/src",
                 "packages/extensions/docs/src",
+                "packages/extensions/issues/src",
                 "packages/extensions/lfs/src",
                 "packages/extensions/mkdocstrings/src",
                 "packages/extensions/nanobind/src",

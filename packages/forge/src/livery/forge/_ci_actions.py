@@ -561,7 +561,13 @@ class _ActionsHostBase:
             trigger, spec
         )
 
-    def _legs_job(self, spec: CIWorkspaceSpec) -> str:
+    def _skip_main_check(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return spec.main_check == "never" and any(
+            other.inherits == trigger.name and "push" in other.events
+            for other in spec.triggers
+        )
+
+    def _legs_job(self, spec: CIWorkspaceSpec, *, skip_push: bool = False) -> str:
         runners = list(spec.runners)
         narrowed = list(spec.pull_request_runners)
         pythons = list(spec.gate_pythons)
@@ -579,6 +585,7 @@ class _ActionsHostBase:
             "github.event_name == 'pull_request' && !contains("
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
+        push_guard = "    if: github.event_name != 'push'\n" if skip_push else ""
         return (
             _comment(
                 "The check legs' matrix, two literals: a pull request's runners"
@@ -589,17 +596,24 @@ class _ActionsHostBase:
                 "  ",
             )
             + "  legs:\n"
-            f"    runs-on: {runners[0]}\n"
-            "    outputs:\n"
-            "      matrix: ${{ steps.legs.outputs.matrix }}\n"
-            "    steps:\n"
-            "      - id: legs\n"
-            "        env:\n"
-            f"          LEGS: ${{{{ {narrowed_event} && '{pull}' || '{full}' }}}}\n"
-            '        run: echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"\n'
+            + push_guard
+            + f"    runs-on: {runners[0]}\n"
+            + "    outputs:\n"
+            + "      matrix: ${{ steps.legs.outputs.matrix }}\n"
+            + "    steps:\n"
+            + "      - id: legs\n"
+            + "        env:\n"
+            + f"          LEGS: ${{{{ {narrowed_event} && '{pull}' || '{full}' }}}}\n"
+            + '        run: echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"\n'
         )
 
-    def _dynamic_legs_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
+    def _dynamic_legs_job(
+        self,
+        spec: CIWorkspaceSpec,
+        trigger: CITriggerSpec,
+        *,
+        skip_push: bool = False,
+    ) -> str:
         first = spec.runners[0]
         lines = [
             _comment(
@@ -611,6 +625,8 @@ class _ActionsHostBase:
             ),
             "  legs:\n",
         ]
+        if skip_push:
+            lines.append("    if: github.event_name != 'push'\n")
         if self._kind == "github-actions":
             lines.append("    permissions:\n      contents: write\n")
         lines.extend(
@@ -723,6 +739,8 @@ class _ActionsHostBase:
             conditions.append(job.event_filter)
         if self._needs_due(trigger, spec):
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
+        if job.matrix == "legs" and self._skip_main_check(trigger, spec):
+            conditions.append("github.event_name != 'push'")
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
         if conditions:
@@ -922,10 +940,13 @@ class _ActionsHostBase:
                 lines.append(self._due_job(spec, trigger))
             for job in trigger.jobs:
                 if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+                    skip_push = self._skip_main_check(trigger, spec)
                     if self._dynamic_shards(trigger, spec):
-                        lines.append(self._dynamic_legs_job(spec, trigger))
+                        lines.append(
+                            self._dynamic_legs_job(spec, trigger, skip_push=skip_push)
+                        )
                     else:
-                        lines.append(self._legs_job(spec))
+                        lines.append(self._legs_job(spec, skip_push=skip_push))
                 lines.append(self._render_job(spec, trigger, job))
         return "".join(lines)
 
