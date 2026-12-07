@@ -399,12 +399,14 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         shell_launch_plan("fish", root=tmp_path, tmp_dir=tmp_path)
     assert "bash, zsh, pwsh" in str(caught.value)
 
+    monkeypatch.setattr(
+        "livery.workshop._shell.shutil.which", lambda kind: f"/bin/{kind}"
+    )
     plan = shell_launch_plan("bash", root=tmp_path, tmp_dir=tmp_path)
     assert plan.argv[1] == "--rcfile" and plan.argv[-1] == "-i"
     rc = next(iter(plan.files.values()))
     assert '. "$HOME/.bashrc"' in rc and "env.emit posix" in rc
 
-    monkeypatch.setattr("livery.workshop._shell.shutil.which", lambda _k: "/bin/zsh")
     zplan = shell_launch_plan("zsh", root=tmp_path, tmp_dir=tmp_path)
     assert "ZDOTDIR" in zplan.env
     zshrc = next(c for p, c in zplan.files.items() if ".zshrc" in str(p))
