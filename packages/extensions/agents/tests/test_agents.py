@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -114,6 +115,27 @@ def test_enabled_agents_refuses_bad_config_and_handles_defaults(
     )
     with pytest.raises(_FAILURES, match=r"agents\.enabled"):
         _agent.enabled_agents(bad_type)
+
+
+def test_require_global_fm_defaults_and_refuses_bad_type(tmp_path: Path) -> None:
+    # Absent [agents] or absent require-global-fm defaults to True.
+    assert _agent.require_global_fm(_workspace(tmp_path / "default")) is True
+    empty_table = _workspace(tmp_path / "empty-table", extra="[agents]\n")
+    assert _agent.require_global_fm(empty_table) is True
+    explicit_on = _workspace(
+        tmp_path / "explicit-on", extra="[agents]\nrequire-global-fm = true\n"
+    )
+    assert _agent.require_global_fm(explicit_on) is True
+    explicit_off = _workspace(
+        tmp_path / "explicit-off", extra="[agents]\nrequire-global-fm = false\n"
+    )
+    assert _agent.require_global_fm(explicit_off) is False
+    bad = _workspace(
+        tmp_path / "bad-type",
+        extra='[agents]\nrequire-global-fm = "no"\n',
+    )
+    with pytest.raises(_FAILURES, match=r"agents\.require-global-fm"):
+        _agent.require_global_fm(bad)
 
 
 def test_enabled_agents_selects_and_withdraws_directories(tmp_path: Path) -> None:
@@ -738,6 +760,153 @@ def test_the_pipe_guard_recognises_the_brand(
     assert pattern.search("fm check") is not None
     assert pattern.search("footman check") is not None
     assert pattern.search("shse check") is None
+
+
+def test_pre_bash_global_fm_guard_blocks_and_allows_both_harnesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(footman, "prog", lambda: "fm")
+    # A directory outside any workspace defaults to enforcing global fm.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    default_ws = _workspace(tmp_path / "ws-default")
+    nested = default_ws / "sub" / "dir"
+    nested.mkdir(parents=True)
+    opt_out_ws = _workspace(
+        tmp_path / "ws-off",
+        extra="[agents]\nrequire-global-fm = false\n",
+    )
+    opt_out_nested = opt_out_ws / "pkg"
+    opt_out_nested.mkdir()
+
+    def _claude_reason(command: str, cwd: Path | None) -> str | None:
+        try:
+            assert (
+                pre_bash(
+                    _event(
+                        tool_input=ToolInput(command=command),
+                        cwd=str(cwd) if cwd is not None else "",
+                    )
+                )
+                == ""
+            )
+        except _FAILURES as caught:
+            return str(caught)
+        return None
+
+    def _agy_verdict(command: str, cwd: Path | None) -> dict[str, str]:
+        return cast(
+            dict[str, str],
+            json.loads(
+                pre_bash(
+                    _event(
+                        toolCall=ToolCall(
+                            name="run_command", args={"CommandLine": command}
+                        ),
+                        cwd=str(cwd) if cwd is not None else "",
+                    ),
+                    harness="antigravity",
+                )
+            ),
+        )
+
+    blocked_direct = (
+        ".venv/bin/fm check",
+        "./.venv/bin/fm sync --offline",
+        ".claude/worktrees/x/.venv/bin/fm check",
+        "/path/to/.venv/Scripts/fm.exe check",
+        r"C:\repo\.venv\Scripts\fm.exe check",
+        "path/to/fm check",
+        "/usr/local/bin/footman --list",
+        "FOO=1 .venv/bin/fm check",
+        "uv run fm check",
+        "uv run --no-sync fm check",
+        "uv run --project .claude/worktrees/x fm check",
+        "uv run --project=x fm check",
+        "uv run -- fm check",
+        "uv run footman --list",
+        "uv run .venv/bin/fm check",
+        "FOO=1 uv run --no-sync fm check",
+    )
+    for command in blocked_direct:
+        reason = _claude_reason(command, nested)
+        assert reason is not None, command
+        assert "handoff" in reason and "require-global-fm = false" in reason
+        verdict = _agy_verdict(command, nested)
+        assert verdict["decision"] == "deny", command
+        assert "handoff" in verdict["reason"]
+
+    blocked_cd = (
+        ("cd .claude/worktrees/x && fm check", "fm -C=.claude/worktrees/x"),
+        ("cd .claude/worktrees/x; fm sync --offline", "fm -C=.claude/worktrees/x"),
+        ('cd "my worktree" && fm check', "fm -C=<dir>"),
+        ("cd wt && FOO=1 fm check", "fm -C=wt"),
+        ("(cd wt && fm check)", "fm -C=wt"),
+    )
+    for command, suggestion in blocked_cd:
+        reason = _claude_reason(command, nested)
+        assert reason is not None and suggestion in reason, (command, reason)
+        assert "require-global-fm = false" in reason
+        verdict = _agy_verdict(command, nested)
+        assert verdict["decision"] == "deny" and suggestion in verdict["reason"]
+
+    # Outside any workspace (both explicit cwd and fallback to process cwd) defaults on.
+    assert _claude_reason(".venv/bin/fm check", outside) is not None
+    monkeypatch.chdir(outside)
+    assert _claude_reason("uv run fm check", None) is not None
+
+    # Allowed forms must pass under both harnesses.
+    allowed = (
+        "fm check",
+        "fm -C=.claude/worktrees/x check",
+        "FOO=1 fm -C=.claude/worktrees/x check",
+        "cd .claude/worktrees/x && pytest",
+        "bash .claude/hooks/fm-hook.sh pre-bash",
+        ".claude/hooks/fm-hook.sh pre-bash",
+        "path/to/my-fm check",
+        "FM_DIR=a/b/fm",
+        'rg ".venv/bin/fm"',
+        'rg "uv run fm"',
+        "uv run pytest",
+        "uv run --no-sync",
+        "uv run --no-sync pytest fm",
+        "uv sync --offline",
+        "fm check && cd wt && ls",
+    )
+    for command in allowed:
+        assert _claude_reason(command, nested) is None, command
+        assert _agy_verdict(command, nested) == {"decision": "allow"}, command
+
+    # Opting out in workshop.toml allows every non-global form for both harnesses.
+    for command in (".venv/bin/fm check", "uv run fm check", "cd wt && fm check"):
+        assert _claude_reason(command, opt_out_nested) is None, command
+        assert _agy_verdict(command, opt_out_nested) == {"decision": "allow"}, command
+    monkeypatch.chdir(opt_out_nested)
+    assert _claude_reason("uv run fm check", None) is None
+
+
+def test_global_fm_guard_recognises_custom_brand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path / "branded")
+    monkeypatch.setattr(footman, "prog", lambda: "hse")
+    for command in (".venv/bin/hse check", "uv run hse check", ".venv/bin/fm check"):
+        with pytest.raises(_FAILURES, match="global `hse`"):
+            pre_bash(_event(tool_input=ToolInput(command=command), cwd=str(root)))
+    with pytest.raises(_FAILURES, match="hse -C=wt"):
+        pre_bash(
+            _event(tool_input=ToolInput(command="cd wt && hse check"), cwd=str(root))
+        )
+    assert (
+        pre_bash(_event(tool_input=ToolInput(command="hse -C=wt check"), cwd=str(root)))
+        == ""
+    )
+    assert (
+        pre_bash(
+            _event(tool_input=ToolInput(command="path/to/shse check"), cwd=str(root))
+        )
+        == ""
+    )
 
 
 def _git(cwd: Path, *args: str) -> None:

@@ -77,6 +77,41 @@ class HookEvent:
 
 
 _QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_ENV_ASSIGN = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*")
+_CD = re.compile(r"^cd\s+(?:--\s+)?(\S+)$")
+
+# Flags of `uv run` that consume the following token as their value
+# when written without `=`.
+_UV_VALUE_FLAGS = frozenset(
+    {
+        "-C",
+        "-f",
+        "-p",
+        "--cache-dir",
+        "--config-file",
+        "--default-index",
+        "--directory",
+        "--env-file",
+        "--extra",
+        "--extra-index-url",
+        "--find-links",
+        "--group",
+        "--index",
+        "--index-url",
+        "--only-group",
+        "--package",
+        "--project",
+        "--python",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+    }
+)
+
+
+def _runner_names() -> tuple[str, ...]:
+    """The active brand and the stock runner spellings, deduplicated."""
+    return tuple(dict.fromkeys((footman.prog(), "fm", "footman")))
 
 
 def _runs_runner() -> re.Pattern[str]:
@@ -86,11 +121,98 @@ def _runs_runner() -> re.Pattern[str]:
     run but tests repoint it, and ``fm``/``footman`` always match so
     the stock spellings stay guarded under any brand.
     """
-    return re.compile(
-        r"^\s*(?:uv run(?: --\S+)* )?(?:"
-        + re.escape(footman.prog())
-        + r"|fm|footman)\b"
+    names = "|".join(re.escape(name) for name in _runner_names())
+    return re.compile(rf"^\s*(?:uv run(?: --\S+)* )?(?:{names})\b")
+
+
+def _require_global_fm(event: HookEvent) -> bool:
+    """Whether *event*'s workspace enforces global runner invocation.
+
+    Walks up from *event*'s working directory (or the runner's cwd when
+    absent) to the workspace root. Defaults to ``True`` when no workspace
+    contract is found.
+    """
+    from livery.extensions.agents._agent import require_global_fm
+    from livery.workshop import workspace_root
+
+    root = workspace_root(Path(event.cwd) if event.cwd else None)
+    if root is None:
+        return True
+    return require_global_fm(root)
+
+
+def _is_path_runner(token: str, names: tuple[str, ...]) -> bool:
+    """Whether *token* invokes the runner via a path or virtual environment."""
+    if "=" in token or ("/" not in token and "\\" not in token):
+        return False
+    leaf = re.split(r"[/\\]", token)[-1]
+    return leaf.removesuffix(".exe") in names
+
+
+def _uv_run_command(tokens: list[str]) -> str | None:
+    """The command word executed by ``uv run ...``, or None."""
+    if len(tokens) < 3 or tokens[0] != "uv" or tokens[1] != "run":
+        return None
+    i = 2
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in _UV_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok
+    return tokens[i] if i < len(tokens) else None
+
+
+def _non_global_fm_refusal(prog: str, *, target: str | None = None) -> str:
+    """The refusal message for a non-global runner invocation."""
+    if target is not None:
+        return (
+            f"do not cd before invoking {prog}: run `{prog} -C={target} ...` "
+            f"with global `{prog}` instead so footman's uv handoff enters the "
+            "target environment automatically. Set "
+            "`[agents] require-global-fm = false` in workshop.toml to opt out."
+        )
+    return (
+        f"invoke global `{prog}` directly (or `{prog} -C=<dir>` for another "
+        f"worktree or directory) instead of a path-qualified venv binary or "
+        f"`uv run {prog}`, so footman's uv handoff enters the target "
+        "environment automatically. Set `[agents] require-global-fm = false` "
+        "in workshop.toml to opt out."
     )
+
+
+def _non_global_runner_refusal(blind: list[str]) -> str | None:
+    """Refusal for a non-global runner invocation across *blind* segments."""
+    prog = footman.prog()
+    names = _runner_names()
+    cd_target: str | None = None
+    for segment in blind:
+        cmd = _ENV_ASSIGN.sub("", segment.lstrip(" \t(")).strip()
+        if not cmd:
+            continue
+        tokens = cmd.split()
+        first = tokens[0]
+        if _is_path_runner(first, names):
+            return _non_global_fm_refusal(prog)
+        uv_target = _uv_run_command(tokens)
+        if uv_target is not None and (
+            uv_target.removesuffix(".exe") in names or _is_path_runner(uv_target, names)
+        ):
+            return _non_global_fm_refusal(prog)
+        cd_match = _CD.match(cmd)
+        if cd_match is not None:
+            cd_target = cd_match.group(1)
+            continue
+        if cd_target is not None and first.removesuffix(".exe") in names:
+            target = "<dir>" if cd_target == '""' else cd_target
+            return _non_global_fm_refusal(prog, target=target)
+    return None
 
 
 # `|&` is bash's pipe-with-stderr; it hides the exit code exactly
@@ -168,6 +290,9 @@ def _pre_bash_refusal(event: HookEvent) -> str | None:
             "exit code; to keep the output short, redirect to a file and "
             "slice the file."
         )
+    refusal = _non_global_runner_refusal(blind)
+    if refusal is not None and _require_global_fm(event):
+        return refusal
     for segment in blind:
         push = _PUSHES.search(segment)
         if push is None or _PUSH_EXEMPT.search(segment):
@@ -195,14 +320,21 @@ def pre_bash(
 ) -> Stdout[str]:
     """Refuse shell commands that succeed while silently breaking state.
 
-    Guards two patterns: a footman command piped into ``tail`` or
-    ``head``, and a ``git push`` of a branch that conflicts with
-    ``origin/main``.
+    Guards three patterns: a footman command piped into ``tail`` or
+    ``head``, a non-global runner invocation when
+    ``[agents] require-global-fm`` is on (default ``true``), and a
+    ``git push`` of a branch that conflicts with ``origin/main``.
 
     **The pipe guard.** A gate's exit code is its verdict, and a pipe
     replaces it with the filter's, so ``fm check | tail -4`` reports 0
     whatever happened and prints the step summary while the failing step
     scrolls past above.
+
+    **The global-runner guard.** Invoking ``.venv/bin/fm``,
+    ``uv run fm``, or ``cd <dir> && fm`` bypasses footman's global
+    ``-C=<dir>`` handoff. When ``[agents] require-global-fm`` is on
+    (default ``true``), the guard refuses those forms and directs the
+    caller to global ``fm`` or ``fm -C=<dir>``.
 
     **The push guard.** Agent sessions share this repository, so main moves
     while a branch is being built, and a branch pushed from a stale base
@@ -212,9 +344,9 @@ def pre_bash(
     through. Tag pushes, deletions, and pushes of main itself pass
     untouched.
 
-    Both are deliberately narrow. Command separators split first, so
+    All three are deliberately narrow. Command separators split first, so
     ``fm check && echo done | tail`` stays legal; quoted spans are data,
-    so ``rg "fm check" | head`` passes.
+    so ``rg "fm check" | head`` and ``rg ".venv/bin/fm"`` pass.
     """
     reason = _pre_bash_refusal(event)
     if harness == "antigravity":
