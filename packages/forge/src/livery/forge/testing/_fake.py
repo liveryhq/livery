@@ -176,6 +176,8 @@ class _PullRequestState:
     events: list[ScheduleEvent] = field(default_factory=list)
     merged_sha: str = ""
     labels: list[str] = field(default_factory=list)
+    label_applied_at: dict[str, str] = field(default_factory=dict)
+    created_at: str = ""
     head_repo: str = ""
     base_sha: str = ""
     conflict: bool = False
@@ -301,6 +303,7 @@ class FakeForge:
         self._next_sha = 1
         self._next_run = 1
         self._next_job = 1
+        self._next_event = 1
 
     # -- the protocol half -------------------------------------------------
 
@@ -402,6 +405,16 @@ class FakeForge:
         """Test helper: set the verbatim merge hold returned by ``merge_hold``."""
         pr = self._require_pr(self._require_repo(owner, name), number)
         pr.hold = hold
+
+    def set_label_applied_at(
+        self, owner: str, name: str, number: int, label: str, timestamp: str
+    ) -> None:
+        """Test helper: override or clear when *label* was applied to PR *number*."""
+        pr = self._require_pr(self._require_repo(owner, name), number)
+        if timestamp:
+            pr.label_applied_at[label] = timestamp
+        else:
+            pr.label_applied_at.pop(label, None)
 
     def set_failure_reason(self, owner: str, name: str, job: int, reason: str) -> None:
         """Test helper: set a job's structured failure reason (GitLab-style)."""
@@ -595,6 +608,11 @@ class FakeForge:
         sha = f"{self._next_sha:040x}"
         self._next_sha += 1
         return sha
+
+    def _event_stamp(self) -> str:
+        stamp = _stamp(self._next_event * 60)
+        self._next_event += 1
+        return stamp
 
     def _start_run(
         self,
@@ -983,6 +1001,7 @@ class _FakePullRequests:
             author=pr.author,
             merged_sha=pr.merged_sha,
             labels=tuple(pr.labels),
+            created_at=pr.created_at,
         )
 
     def open(
@@ -1032,6 +1051,7 @@ class _FakePullRequests:
             base_branch=base,
             head_repo=fork_owner,
             base_sha=state.branches[base],
+            created_at=self._fake._event_stamp(),
         )
         state.next_pr += 1
         state.prs[pr.number] = pr
@@ -1274,12 +1294,21 @@ class _FakePullRequests:
         for name in names:
             if name not in pr.labels:
                 pr.labels.append(name)
+                pr.label_applied_at[name] = self._fake._event_stamp()
 
     def remove_label(self, number: int, name: str) -> None:
         """Remove *name* from pull request *number*; absent label is a no-op."""
         pr = self._fake._require_pr(self._state(), number)
         if name in pr.labels:
             pr.labels.remove(name)
+        pr.label_applied_at.pop(name, None)
+
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        pr = self._state().prs.get(number)
+        if pr is None:
+            return ""
+        return pr.label_applied_at.get(label, "")
 
     def update_branch(self, number: int) -> None:
         """Advance pull request *number* onto its base; refuse conflicts with 409."""

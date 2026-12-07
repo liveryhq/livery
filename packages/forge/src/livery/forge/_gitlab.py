@@ -34,7 +34,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Checks,
     Issues,
@@ -987,6 +987,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             data.get("squash_commit_sha") or data.get("merge_commit_sha") or ""
         ),
         labels=tuple(str(label) for label in (data.get("labels") or [])),
+        created_at=str(data.get("created_at") or ""),
     )
 
 
@@ -1418,6 +1419,35 @@ class _GitlabPullRequests:
             method="PUT",
             data={"remove_labels": name},
         )
+
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to MR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/merge_requests/{number}"
+                        f"/resource_label_events?page={page}&per_page=100",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/merge_requests/{number}/resource_label_events",
+                size=100,
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("action") != "add":
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = str(event.get("created_at") or "")
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
 
     def update_branch(self, number: int) -> None:
         """Rebase merge request *number* onto its target branch server-side.

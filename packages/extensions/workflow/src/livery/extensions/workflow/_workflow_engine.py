@@ -52,6 +52,7 @@ class Submission:
 
     title: str
     body: str
+    urgent: bool = False
 
 
 class WorkflowDriver(Protocol):
@@ -203,11 +204,16 @@ def run_workflow(
         if submission is None:
             print("  nothing to submit: everything is already current")
             return
-        from livery.extensions.workflow._submit import submit_flow
+        from livery.extensions.workflow._submit import _arm_handler, submit_flow
 
         # The engine submits and reads the immediate outcome; the
         # long watch belongs to the drivers' own surfaces, which
         # know their done oracle (a release watches its receipts).
+        urgent = (
+            arm
+            and (submission.urgent or bool(getattr(driver, "urgent", False)))
+            and _arm_handler(root) is not None
+        )
         submit_flow(
             repo,
             root,
@@ -215,6 +221,7 @@ def run_workflow(
             body=submission.body,
             base=driver.base,
             armed=arm,
+            urgent=urgent,
             armed_reason="the workflow engine",
             local_check=False,
             follow_to_verdict=False,

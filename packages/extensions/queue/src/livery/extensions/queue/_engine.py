@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeAlias
 
@@ -12,6 +13,7 @@ from livery.forge import (
     Repository,
     ReviewState,
     Run,
+    Unsupported,
     classify_github_mergeable_state,
     classify_gitlab_detailed_status,
     classify_merge_refusal,
@@ -20,6 +22,9 @@ from livery.workshop import read_contract
 
 #: Default label marking pull requests queued for serial merge.
 DEFAULT_LABEL = "ci:queued"
+
+#: Default label marking urgent pull requests queued ahead of normal FIFO.
+DEFAULT_URGENT_LABEL = "ci:urgent"
 
 #: Default queue execution mode.
 DEFAULT_MODE = "serial"
@@ -121,6 +126,8 @@ class QueueConfig:
 
     Attributes:
         label: Label marking pull requests in the queue.
+        urgent_label: Label marking urgent pull requests ordered ahead of
+            normal FIFO entries.
         mode: Execution mode (currently ``"serial"``).
         poll_seconds: Polling cadence for ``fm queue.watch``.
         required_context: Required check context name (from ``[ci]``).
@@ -128,6 +135,7 @@ class QueueConfig:
     """
 
     label: str = DEFAULT_LABEL
+    urgent_label: str = DEFAULT_URGENT_LABEL
     mode: str = DEFAULT_MODE
     poll_seconds: int = DEFAULT_POLL_SECONDS
     required_context: str = DEFAULT_REQUIRED_CONTEXT
@@ -176,6 +184,7 @@ class QueueStatusEntry:
         head_sha: Pull request head commit SHA.
         state: Current classified queue state.
         detail: One concise explanation of ``state``.
+        urgent: True when the pull request carries the urgent queue label.
     """
 
     position: int
@@ -184,6 +193,7 @@ class QueueStatusEntry:
     head_sha: str
     state: QueueState
     detail: str
+    urgent: bool = False
 
 
 def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
@@ -197,12 +207,16 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
     ci_table = contract.get("ci")
     forge_table = contract.get("forge")
     label = DEFAULT_LABEL
+    urgent_label = DEFAULT_URGENT_LABEL
     mode = DEFAULT_MODE
     poll_seconds = DEFAULT_POLL_SECONDS
     if isinstance(queue_table, dict):
         raw_label = queue_table.get("label")
         if isinstance(raw_label, str) and raw_label:
             label = raw_label
+        raw_urgent = queue_table.get("urgent-label")
+        if isinstance(raw_urgent, str) and raw_urgent:
+            urgent_label = raw_urgent
         raw_mode = queue_table.get("mode")
         if isinstance(raw_mode, str) and raw_mode:
             mode = raw_mode
@@ -225,6 +239,7 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
             forge_kind = raw_kind
     return QueueConfig(
         label=label,
+        urgent_label=urgent_label,
         mode=mode,
         poll_seconds=poll_seconds,
         required_context=required_context,
@@ -247,16 +262,62 @@ def read_queue_config(root: Path) -> QueueConfig:
     return parse_queue_config(read_contract(root))
 
 
+def _time_sort_key(stamp: str) -> tuple[int, float, str]:
+    """Uniform ascending sort key for an ISO-8601 timestamp string."""
+    if not stamp:
+        return (2, 0.0, "")
+    try:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return (1, 0.0, stamp)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return (0, parsed.timestamp(), "")
+
+
+def _is_urgent(pr: PullRequest, urgent_label: str) -> bool:
+    """Whether *pr* carries *urgent_label*."""
+    return bool(urgent_label and urgent_label in pr.labels)
+
+
+def _label_time(repo: Repository, pr: PullRequest, active_label: str) -> str:
+    """When *active_label* was applied to *pr*, falling back to ``pr.created_at``."""
+    try:
+        applied = repo.pr.label_applied_at(pr.number, active_label)
+    except (ForgeError, Unsupported):
+        applied = ""
+    return applied or pr.created_at
+
+
 def _queued_prs(
-    repo: Repository, *, label: str, base_branch: str
+    repo: Repository,
+    *,
+    label: str,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
+    base_branch: str,
 ) -> tuple[PullRequest, ...]:
-    """Open PRs carrying *label* targeting *base_branch*, FIFO (lowest first)."""
+    """Open queued PRs targeting *base_branch*: urgent tier first, label-time FIFO.
+
+    Within each tier (urgent carrying *urgent_label*, then normal carrying
+    *label*), pull requests order by ``repo.pr.label_applied_at`` ascending,
+    falling back deterministically to ``pr.created_at`` and then ``pr.number``
+    ascending when a label timestamp is unavailable.
+    """
     queued = [
         pr
         for pr in repo.pr.list(state="open")
-        if label in pr.labels and (not base_branch or pr.base_branch == base_branch)
+        if (label in pr.labels or _is_urgent(pr, urgent_label))
+        and (not base_branch or pr.base_branch == base_branch)
     ]
-    queued.sort(key=lambda pr: pr.number)
+
+    def _order_key(pr: PullRequest) -> tuple[int, int, float, str, int]:
+        urgent = _is_urgent(pr, urgent_label)
+        active = urgent_label if urgent else label
+        stamp = _label_time(repo, pr, active)
+        kind, epoch, raw = _time_sort_key(stamp)
+        return (0 if urgent else 1, kind, epoch, raw, pr.number)
+
+    queued.sort(key=_order_key)
     return tuple(queued)
 
 
@@ -406,15 +467,36 @@ def _comment_best_effort(repo: Repository, number: int, body: str) -> str:
     return ""
 
 
+def _remove_queue_labels(
+    repo: Repository, pr: PullRequest, *, label: str, urgent_label: str
+) -> tuple[str, ...]:
+    """Remove every active queue label on *pr*; return the removed label names."""
+    present = tuple(
+        name
+        for name in dict.fromkeys(item for item in (urgent_label, label) if item)
+        if name in pr.labels
+    )
+    targets = present or ((label,) if label else ())
+    for name in targets:
+        repo.pr.remove_label(pr.number, name)
+    return targets
+
+
 def _evict_conflict(
-    repo: Repository, pr: PullRequest, *, label: str, reason: str
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    label: str,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
+    reason: str,
 ) -> QueueEntry:
-    """Remove *label*, comment best-effort, and return ``evicted-conflict``."""
-    repo.pr.remove_label(pr.number, label)
+    """Remove queue labels, comment best-effort, and return ``evicted-conflict``."""
+    removed = _remove_queue_labels(repo, pr, label=label, urgent_label=urgent_label)
+    shown = ", ".join(f"`{name}`" for name in removed)
     note = _comment_best_effort(
         repo,
         pr.number,
-        f"Removed `{label}` from PR #{pr.number}: merge conflict with"
+        f"Removed {shown} from PR #{pr.number}: merge conflict with"
         f" `{pr.base_branch}` ({reason}). Resolve conflicts and re-queue.",
     )
     return QueueEntry(
@@ -426,14 +508,20 @@ def _evict_conflict(
 
 
 def _evict_red(
-    repo: Repository, pr: PullRequest, *, label: str, failing: str
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    label: str,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
+    failing: str,
 ) -> QueueEntry:
-    """Remove *label*, comment naming *failing* best-effort, return ``evicted-red``."""
-    repo.pr.remove_label(pr.number, label)
+    """Remove queue labels, comment naming *failing*, and return ``evicted-red``."""
+    removed = _remove_queue_labels(repo, pr, label=label, urgent_label=urgent_label)
+    shown = ", ".join(f"`{name}`" for name in removed)
     note = _comment_best_effort(
         repo,
         pr.number,
-        f"Removed `{label}` from PR #{pr.number}: required check failed"
+        f"Removed {shown} from PR #{pr.number}: required check failed"
         f" ({failing}). Fix the failure and re-queue.",
     )
     return QueueEntry(
@@ -449,13 +537,21 @@ def _is_conflict_error(exc: ForgeError) -> bool:
     return exc.status == 409 or "conflict" in str(exc).lower()
 
 
-def _update_or_evict(repo: Repository, pr: PullRequest, *, label: str) -> QueueEntry:
+def _update_or_evict(
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    label: str,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
+) -> QueueEntry:
     """Update *pr*'s branch onto base, or evict it when the update conflicts."""
     try:
         repo.pr.update_branch(pr.number)
     except ForgeError as exc:
         if _is_conflict_error(exc):
-            return _evict_conflict(repo, pr, label=label, reason=str(exc))
+            return _evict_conflict(
+                repo, pr, label=label, urgent_label=urgent_label, reason=str(exc)
+            )
         raise
     return QueueEntry(
         pr_number=pr.number,
@@ -469,23 +565,26 @@ def queue_tick(
     repo: Repository,
     *,
     label: str = DEFAULT_LABEL,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
     required_context: str = DEFAULT_REQUIRED_CONTEXT,
     base_branch: str = "main",
     forge_kind: str = "",
 ) -> QueueTickResult:
     """Advance the serial merge queue by one deterministic tick.
 
-    Lists open pull requests carrying *label* targeting *base_branch* in FIFO
-    order (lowest PR number first) and evaluates from the head:
+    Lists open pull requests carrying *urgent_label* or *label* targeting
+    *base_branch* — urgent tier ahead of normal tier, ordered by label-applied
+    time ascending within each tier (falling back to PR creation time and PR
+    number) — and evaluates from the head:
 
-    - **Conflict** -> comments explaining the conflict, removes *label*,
+    - **Conflict** -> comments explaining the conflict, removes queue labels,
       records ``evicted-conflict``, and continues to the next queued PR.
     - **Behind base** -> calls ``repo.pr.update_branch``, records ``updated``,
       and stops so CI can run on the new head. If the update itself reports a
       conflict, evicts the PR as ``evicted-conflict`` and continues.
     - **CI pending / running** -> records ``waiting`` and stops.
     - **CI failed / red** -> comments naming the failing context or job,
-      removes *label*, records ``evicted-red``, and continues to the next PR.
+      removes queue labels, records ``evicted-red``, and continues to the next PR.
     - **Review or governance hold** -> records ``held`` and stops without
       removing the label.
     - **Up-to-date and green** -> calls ``repo.pr.merge_now``, records
@@ -494,7 +593,8 @@ def queue_tick(
 
     Args:
         repo: Forge repository handle.
-        label: Label marking queue membership.
+        label: Label marking normal queue membership.
+        urgent_label: Label marking urgent queue membership ahead of normal FIFO.
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
@@ -503,7 +603,9 @@ def queue_tick(
         A [livery.extensions.queue.QueueTickResult][] describing every action
         taken and the remaining queued pull request numbers.
     """
-    queued = _queued_prs(repo, label=label, base_branch=base_branch)
+    queued = _queued_prs(
+        repo, label=label, urgent_label=urgent_label, base_branch=base_branch
+    )
     if not queued:
         return QueueTickResult(actions=(), remaining=())
 
@@ -514,11 +616,15 @@ def queue_tick(
 
         if hold_state == "conflict":
             reason = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
-            actions.append(_evict_conflict(repo, pr, label=label, reason=reason))
+            actions.append(
+                _evict_conflict(
+                    repo, pr, label=label, urgent_label=urgent_label, reason=reason
+                )
+            )
             continue
 
         if hold_state == "behind":
-            entry = _update_or_evict(repo, pr, label=label)
+            entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
             actions.append(entry)
             if entry.action == "evicted-conflict":
                 continue
@@ -543,7 +649,15 @@ def queue_tick(
 
         verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
         if verdict.state == "red":
-            actions.append(_evict_red(repo, pr, label=label, failing=verdict.detail))
+            actions.append(
+                _evict_red(
+                    repo,
+                    pr,
+                    label=label,
+                    urgent_label=urgent_label,
+                    failing=verdict.detail,
+                )
+            )
             continue
 
         if verdict.state == "unfinished":
@@ -618,6 +732,7 @@ def queue_tick(
                 pr,
                 exc,
                 label=label,
+                urgent_label=urgent_label,
                 required_context=required_context,
                 forge_kind=forge_kind,
             )
@@ -647,6 +762,7 @@ def _handle_merge_refusal(
     exc: ForgeError,
     *,
     label: str,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
     required_context: str,
     forge_kind: str,
 ) -> QueueEntry:
@@ -661,9 +777,13 @@ def _handle_merge_refusal(
                 detail=f"head moved to {short}; waiting for CI",
                 head_sha=refreshed.head_sha,
             )
-        return _evict_conflict(repo, pr, label=label, reason=str(exc))
+        return _evict_conflict(
+            repo, pr, label=label, urgent_label=urgent_label, reason=str(exc)
+        )
     if _is_conflict_error(exc):
-        return _evict_conflict(repo, pr, label=label, reason=str(exc))
+        return _evict_conflict(
+            repo, pr, label=label, urgent_label=urgent_label, reason=str(exc)
+        )
     combined = repo.checks.status(pr.head_sha)
     current = repo.pr.get(pr.number) or pr
     hold = repo.pr.merge_hold(pr.number)
@@ -683,9 +803,11 @@ def _handle_merge_refusal(
             head_sha=pr.head_sha,
         )
     if classified.state == "conflict":
-        return _evict_conflict(repo, pr, label=label, reason=classified.message)
+        return _evict_conflict(
+            repo, pr, label=label, urgent_label=urgent_label, reason=classified.message
+        )
     if classified.state == "behind":
-        return _update_or_evict(repo, pr, label=label)
+        return _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
     if classified.state == "checks-red":
         verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
         if verdict.state == "unfinished":
@@ -696,7 +818,11 @@ def _handle_merge_refusal(
                 head_sha=pr.head_sha,
             )
         return _evict_red(
-            repo, pr, label=label, failing=verdict.detail or classified.message
+            repo,
+            pr,
+            label=label,
+            urgent_label=urgent_label,
+            failing=verdict.detail or classified.message,
         )
     if classified.category == "in-progress":
         return QueueEntry(
@@ -719,23 +845,28 @@ def queue_status(
     repo: Repository,
     *,
     label: str = DEFAULT_LABEL,
+    urgent_label: str = DEFAULT_URGENT_LABEL,
     required_context: str = DEFAULT_REQUIRED_CONTEXT,
     base_branch: str = "main",
     forge_kind: str = "",
 ) -> tuple[QueueStatusEntry, ...]:
-    """Read-only view of queued pull requests in FIFO order and their states.
+    """Read-only view of queued pull requests in priority/FIFO order and their states.
 
     Args:
         repo: Forge repository handle.
-        label: Label marking queue membership.
+        label: Label marking normal queue membership.
+        urgent_label: Label marking urgent queue membership ahead of normal FIFO.
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
 
     Returns:
-        Tuple of [livery.extensions.queue.QueueStatusEntry][] records, oldest first.
+        Tuple of [livery.extensions.queue.QueueStatusEntry][] records, urgent
+        tier first and oldest label-time first within each tier.
     """
-    queued = _queued_prs(repo, label=label, base_branch=base_branch)
+    queued = _queued_prs(
+        repo, label=label, urgent_label=urgent_label, base_branch=base_branch
+    )
     entries: list[QueueStatusEntry] = []
     for position, pr in enumerate(queued, start=1):
         hold_raw = repo.pr.merge_hold(pr.number)
@@ -786,6 +917,7 @@ def queue_status(
                 head_sha=pr.head_sha,
                 state=state,
                 detail=detail,
+                urgent=_is_urgent(pr, urgent_label),
             )
         )
     return tuple(entries)

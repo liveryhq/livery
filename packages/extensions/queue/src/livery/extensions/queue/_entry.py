@@ -199,6 +199,7 @@ def run_queue_tick(
         tick = queue_tick(
             repo,
             label=cfg.label,
+            urgent_label=cfg.urgent_label,
             required_context=cfg.required_context,
             base_branch=base,
             forge_kind=cfg.forge_kind,

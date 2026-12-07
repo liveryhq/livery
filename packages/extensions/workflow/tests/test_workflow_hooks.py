@@ -118,6 +118,7 @@ def test_change_sender_delivers_pr_and_restores_branch_or_detached_head(
         title: str = "",
         armed: bool = False,
         armed_reason: str = "",
+        urgent: bool = False,
         local_check: bool = True,
         follow_to_verdict: bool = True,
     ) -> int:
@@ -126,6 +127,7 @@ def test_change_sender_delivers_pr_and_restores_branch_or_detached_head(
                 "title": title,
                 "armed": armed,
                 "armed_reason": armed_reason,
+                "urgent": urgent,
                 "local_check": local_check,
                 "follow_to_verdict": follow_to_verdict,
             }
@@ -150,6 +152,7 @@ def test_change_sender_delivers_pr_and_restores_branch_or_detached_head(
             body="details",
             armed=True,
             armed_reason="auto",
+            urgent=True,
             local_check=False,
             apply=_mutate,
             repo=repo,
@@ -160,6 +163,7 @@ def test_change_sender_delivers_pr_and_restores_branch_or_detached_head(
     assert result.pr_number == 7
     assert result.armed is True
     assert submitted[0]["title"] == "chore(ci): auto update"
+    assert submitted[0]["urgent"] is True
     assert git.current_branch(root) == "main"
     assert "back on main" in capsys.readouterr().out
 

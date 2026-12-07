@@ -617,14 +617,40 @@ def _arm_handler(root: Path) -> Callable[..., None] | None:
     return answer(root, SUBMIT_ARM)
 
 
+def _queue_active(root: Path) -> bool:
+    """Whether a merge queue extension is active for *root*."""
+    if _arm_handler(root) is not None:
+        return True
+    if not (root / "workshop.toml").is_file():
+        return False
+    extensions = (load_contract(root / "workshop.toml").get("workspace") or {}).get(
+        "extensions"
+    ) or ()
+    return any(
+        entry == "queue" or (isinstance(entry, dict) and entry.get("name") == "queue")
+        for entry in extensions
+    )
+
+
 def _arm_for_merge(
-    repo: Repository, root: Path, number: int, *, title: str, message: str
+    repo: Repository,
+    root: Path,
+    number: int,
+    *,
+    title: str,
+    message: str,
+    urgent: bool = False,
 ) -> None:
     """Arm *number* via the workspace's ``submit.arm`` seam, else ``repo.pr.arm``."""
     handler = _arm_handler(root)
     if handler is not None:
-        handler(repo, root, number, title=title, message=message)
+        handler(repo, root, number, title=title, message=message, urgent=urgent)
         return
+    if urgent:
+        fail(
+            "`--urgent` requires a merge queue extension (`queue` in"
+            " `[workspace] extensions`): plain forge auto-merge has no priority tiers"
+        )
     _arm_and_say(
         repo,
         number,
@@ -883,6 +909,7 @@ def push_and_pr(
     plan: Plan,
     *,
     armed: bool,
+    urgent: bool = False,
     force: bool = False,
     every_runner: bool = False,
     head_repo: str = "",
@@ -931,6 +958,7 @@ def push_and_pr(
             pr.number,
             title=_merge_title(repo, plan, head_repo=head_repo),
             message=body,
+            urgent=urgent,
         )
     return pr.number
 
@@ -999,6 +1027,7 @@ def submit_flow(
     base: str = "main",
     armed: bool = False,
     armed_reason: str = "",
+    urgent: bool = False,
     local_check: bool = True,
     fix: bool = False,
     force: bool = False,
@@ -1016,6 +1045,16 @@ def submit_flow(
     """
     from livery.workshop import fork_context
 
+    if urgent and not armed:
+        fail(
+            "`--urgent` requires `--armed`: it sets urgent queue priority when"
+            f" arming (`{footman.prog()} submit --armed --urgent`)"
+        )
+    if urgent and _arm_handler(root) is None:
+        fail(
+            "`--urgent` requires a merge queue extension (`queue` in"
+            " `[workspace] extensions`): plain forge auto-merge has no priority tiers"
+        )
     fork = fork_context(root)
     if fork.is_fork and armed:
         upstream_label = (
@@ -1108,6 +1147,7 @@ def submit_flow(
         root,
         plan,
         armed=armed,
+        urgent=urgent,
         force=force,
         every_runner=every_runner,
         head_repo=fork.fork_owner,
@@ -1174,6 +1214,7 @@ def submit_flow(
                     root,
                     plan,
                     armed=armed,
+                    urgent=urgent,
                     force=force,
                     every_runner=every_runner,
                     head_repo=fork.fork_owner,
@@ -1262,6 +1303,13 @@ def submit_default(
         footman.default(ci_automerge),
         doc("arm auto-merge (ladder: flag, WORKSHOP_AUTOMERGE, [ci] automerge)"),
     ] = False,
+    urgent: Annotated[
+        bool,
+        doc(
+            "queue with urgent priority ahead of normal FIFO"
+            " (requires --armed and queue)"
+        ),
+    ] = False,
     local_check: Annotated[
         bool, doc(f"run `{footman.prog()} check` locally before pushing")
     ] = True,
@@ -1323,6 +1371,7 @@ def submit_default(
             base=base,
             armed=armed,
             armed_reason=reason,
+            urgent=urgent,
             local_check=local_check,
             force=force,
             fix=fix,
@@ -1698,7 +1747,9 @@ def _merged_already(pr: PullRequest) -> bool:
     return pr.merged
 
 
-def arm_flow(repo: Repository, root: Path, pr: PullRequest) -> None:
+def arm_flow(
+    repo: Repository, root: Path, pr: PullRequest, *, urgent: bool = False
+) -> None:
     """Arm *pr* to merge when green, as ``fm submit --armed`` arms; idempotent.
 
     The squash takes the pull request's own title and body. An armed
@@ -1709,8 +1760,20 @@ def arm_flow(repo: Repository, root: Path, pr: PullRequest) -> None:
         return
     handler = _arm_handler(root)
     if handler is not None:
-        handler(repo, root, pr.number, title=pr.title.strip(), message=pr.body)
+        handler(
+            repo,
+            root,
+            pr.number,
+            title=pr.title.strip(),
+            message=pr.body,
+            urgent=urgent,
+        )
         return
+    if urgent:
+        fail(
+            "`--urgent` requires a merge queue extension (`queue` in"
+            " `[workspace] extensions`): plain forge auto-merge has no priority tiers"
+        )
     if repo.pr.is_armed(pr.number):
         print(f"  PR #{pr.number} is armed already; nothing changed")
         return
@@ -1737,9 +1800,19 @@ def disarm_flow(repo: Repository, pr: PullRequest) -> None:
 
 
 def merge_flow(
-    repo: Repository, root: Path, pr: PullRequest, *, title: str = ""
+    repo: Repository,
+    root: Path,
+    pr: PullRequest,
+    *,
+    title: str = "",
+    bypass_queue: bool = False,
 ) -> None:
     """Merge the pull request *pr* as soon as possible; a merged one is done.
+
+    When a merge queue extension is listed in ``workshop.toml``, direct merges
+    are refused unless *bypass_queue* is True (the single explicit recovery
+    path for a broken default branch, printing a warning that the tree was
+    not proved through the queue).
 
     Merge means merge asap, never merge-if-instant-else-fail: checks
     still running are followed to their verdict, the forge's own
@@ -1757,6 +1830,22 @@ def merge_flow(
     """
     if _merged_already(pr):
         return
+    if _queue_active(root):
+        prog = footman.prog()
+        if not bypass_queue:
+            fail(
+                f"PR #{pr.number} cannot merge directly: this workspace uses"
+                " the merge queue.\n"
+                f"  Queue it with `{prog} queue.add {pr.number}` or"
+                f" `{prog} submit --armed` (add `--urgent` for urgent"
+                " priority).\n"
+                "  Only use `--bypass-queue` to recover a broken default"
+                f" branch: `{prog} submit.merge {pr.number} --bypass-queue`"
+            )
+        print(
+            f"  warning: bypassing the merge queue for PR #{pr.number}"
+            " (--bypass-queue); this tree was not proved through the queue"
+        )
     own = pr.head_branch == git.current_branch(root)
     _wait_for_verdict(repo, pr.number, local_head=git.head_sha(root) if own else "")
     # The wait follows a head that moves, so the verdict is read for
@@ -1828,23 +1917,34 @@ _PullRef = PullRef
 def submit_merge(
     pr: _PullRef = "",
     title: Annotated[str, doc("squash subject; defaults to the PR title")] = "",
+    bypass_queue: Annotated[
+        bool,
+        doc("bypass the merge queue to recover a broken default branch"),
+    ] = False,
 ) -> None:
     """Merge a PR as soon as possible: this branch's, or the one numbered.
 
-    Waits for a running CI's verdict and follows the forge's own
-    holds to completion; refuses red or behind-base at once, saying
-    why, and refuses a pull request closed without merging. A pull
-    request that has merged already is done: the verb says so and
-    succeeds, so a re-run is the recovery. A merge that lands while it
-    runs is success too, as livery.forge.PullRequests.merge_now reads
-    one.
+    Refuses when a merge queue extension is listed unless ``--bypass-queue``
+    is passed to recover a broken default branch. Waits for a running CI's
+    verdict and follows the forge's own holds to completion; refuses red or
+    behind-base at once, saying why, and refuses a pull request closed
+    without merging. A pull request that has merged already is done: the
+    verb says so and succeeds, so a re-run is the recovery. A merge that
+    lands while it runs is success too, as livery.forge.PullRequests.merge_now
+    reads one.
     """
     repo, root, found = _named(pr)
-    merge_flow(repo, root, found, title=title)
+    merge_flow(repo, root, found, title=title, bypass_queue=bypass_queue)
 
 
 @submit.task(name="arm")
-def submit_arm(pr: _PullRef = "") -> None:
+def submit_arm(
+    pr: _PullRef = "",
+    urgent: Annotated[
+        bool,
+        doc("queue with urgent priority ahead of normal FIFO (requires queue)"),
+    ] = False,
+) -> None:
     """Arm a PR to merge when green: this branch's, or the one numbered.
 
     Arms as ``fm submit --armed`` arms, with the pull request's own
@@ -1856,7 +1956,7 @@ def submit_arm(pr: _PullRef = "") -> None:
     merging refuses.
     """
     repo, root, found = _named(pr)
-    arm_flow(repo, root, found)
+    arm_flow(repo, root, found, urgent=urgent)
 
 
 @submit.task(name="disarm")

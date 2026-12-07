@@ -9,17 +9,19 @@ extensions = ["queue"]
 
 [queue]
 label = "ci:queued"
+urgent-label = "ci:urgent"
 mode = "serial"
 poll-seconds = 15
 ```
 
 Listed, it mounts the `fm queue.*` verbs:
 
-- `fm queue.add [pr]` adds the queue label to a pull request (this branch's PR
-  when omitted).
-- `fm queue.drop [pr]` removes the queue label from a pull request.
-- `fm queue.status` lists queued pull requests in FIFO order with their current
-  state without mutating anything.
+- `fm queue.add [pr] [--urgent]` adds the queue label (`--urgent` applies the
+  urgent label ahead of normal FIFO) to a pull request (this branch's PR when
+  omitted).
+- `fm queue.drop [pr]` removes any queue labels from a pull request.
+- `fm queue.status` lists queued pull requests in priority/label-time FIFO order
+  with their current state without mutating anything.
 - `fm queue.tick` runs one deterministic step of the serial merge queue: evicts
   conflicting or red entries with an explanatory comment, updates a behind-base
   head, waits on pending CI or review holds, and merges green up-to-date heads

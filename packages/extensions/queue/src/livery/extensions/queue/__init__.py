@@ -26,6 +26,9 @@ if TYPE_CHECKING:
     from livery.extensions.queue._engine import (
         DEFAULT_REQUIRED_CONTEXT as DEFAULT_REQUIRED_CONTEXT,
     )
+    from livery.extensions.queue._engine import (
+        DEFAULT_URGENT_LABEL as DEFAULT_URGENT_LABEL,
+    )
     from livery.extensions.queue._engine import QueueAction as QueueAction
     from livery.extensions.queue._engine import QueueConfig as QueueConfig
     from livery.extensions.queue._engine import QueueEntry as QueueEntry
@@ -43,6 +46,7 @@ __all__ = [
     "DEFAULT_MODE",
     "DEFAULT_POLL_SECONDS",
     "DEFAULT_REQUIRED_CONTEXT",
+    "DEFAULT_URGENT_LABEL",
     "QueueAction",
     "QueueConfig",
     "QueueEntry",
@@ -61,6 +65,7 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_MODE": "livery.extensions.queue._engine",
     "DEFAULT_POLL_SECONDS": "livery.extensions.queue._engine",
     "DEFAULT_REQUIRED_CONTEXT": "livery.extensions.queue._engine",
+    "DEFAULT_URGENT_LABEL": "livery.extensions.queue._engine",
     "QueueAction": "livery.extensions.queue._engine",
     "QueueConfig": "livery.extensions.queue._engine",
     "QueueEntry": "livery.extensions.queue._engine",

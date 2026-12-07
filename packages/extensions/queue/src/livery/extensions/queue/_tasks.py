@@ -105,6 +105,7 @@ def _watch_loop(
             result = queue_tick(
                 repo,
                 label=cfg.label,
+                urgent_label=cfg.urgent_label,
                 required_context=cfg.required_context,
                 base_branch=base_branch,
                 forge_kind=cfg.forge_kind,
@@ -135,6 +136,7 @@ def tick() -> None:
     result = queue_tick(
         repo,
         label=cfg.label,
+        urgent_label=cfg.urgent_label,
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
@@ -162,6 +164,7 @@ def status() -> None:
     entries = queue_status(
         repo,
         label=cfg.label,
+        urgent_label=cfg.urgent_label,
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
@@ -170,8 +173,9 @@ def status() -> None:
         print("  queue empty")
         return
     for entry in entries:
+        badge = f"{entry.state}, urgent" if entry.urgent else entry.state
         print(
-            f"  {entry.position}. PR #{entry.pr_number} [{entry.state}]"
+            f"  {entry.position}. PR #{entry.pr_number} [{badge}]"
             f" {entry.title} — {entry.detail}"
         )
 
@@ -182,14 +186,20 @@ def add(
         Arg[str],
         doc("pull request number; this branch's open PR when absent"),
     ] = "",
+    urgent: Annotated[
+        bool,
+        doc("queue with urgent priority ahead of normal FIFO"),
+    ] = False,
 ) -> None:
     """Add the queue label to a pull request (this branch's PR when omitted)."""
     root, repo, cfg, _base = _context()
     found = _resolve_pr(repo, root, pr)
     if found.state != "open":
         fail(f"PR #{found.number} is {found.state} and cannot be queued")
-    repo.pr.add_labels(found.number, (cfg.label,))
-    print(f"  queued PR #{found.number} ({cfg.label})")
+    target = cfg.urgent_label if urgent else cfg.label
+    repo.pr.add_labels(found.number, (target,))
+    suffix = f"{target}, urgent" if urgent else target
+    print(f"  queued PR #{found.number} ({suffix})")
 
 
 @queue.task(name="drop")
@@ -199,11 +209,20 @@ def drop(
         doc("pull request number; this branch's open PR when absent"),
     ] = "",
 ) -> None:
-    """Remove the queue label from a pull request (this branch's PR when omitted)."""
+    """Remove queue labels from a pull request (this branch's PR when omitted)."""
     root, repo, cfg, _base = _context()
     found = _resolve_pr(repo, root, pr)
-    repo.pr.remove_label(found.number, cfg.label)
-    print(f"  dropped PR #{found.number} ({cfg.label})")
+    present = tuple(
+        name
+        for name in dict.fromkeys(
+            item for item in (cfg.urgent_label, cfg.label) if item
+        )
+        if name in found.labels
+    )
+    targets = present or (cfg.label,)
+    for name in targets:
+        repo.pr.remove_label(found.number, name)
+    print(f"  dropped PR #{found.number} ({', '.join(targets)})")
 
 
 __all__ = ["add", "drop", "queue", "status", "tick", "watch"]
