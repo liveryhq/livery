@@ -475,6 +475,9 @@ in review.
   Tier 1 changes until contributors join.
 - 2026-12-06, Willem: Formalized Agent Sessions (`notes/20261122-sessions.md`)
   are parked until `workshop` reaches its settled extension architecture.
+- 2026-12-07, Willem: forge identity configuration tables sit under
+  `[forge.identity.automation]`, `[forge.identity.admin]`, and
+  `[forge.identity.org]` in `workshop.toml` (resolving Open #2).
 
 ## Open
 
@@ -482,6 +485,6 @@ in review.
    CI manifest is still used outside Tier 1 isolated jobs; Tier 1 jobs
    avoid them completely via static `uv run --isolated --no-project` +
    `python3 -I`). Owner: agent implementing Track 2A.
-2. **Contract table placement for `automation`:** `[forge.automation]` vs
-   `[identity.automation]` (carried from `notes/20261021-forge-identities.md`
-   Open 2). Owner: Willem (before Track 3B).
+2. ~~**Contract table placement for `automation`:**~~ Resolved 2026-12-07:
+   `[forge.identity.automation]`, `[forge.identity.admin]`, and
+   `[forge.identity.org]` (see Decision record).

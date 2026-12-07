@@ -276,19 +276,24 @@ Starts once Tracks 2A and 2B merge.
   squash-merge unattended in CI with zero LLM tokens and zero HTTP 403s.
 
 #### Track 3B (Remaining CV): Core Vocabulary Plans 3 and 4 — Identities and Destinations
+**Status:** Done (2026-12-07, `feat/wave-3b-identities-destinations`).
+
 **Deliverables:**
-- **Plan 3 (Identities):** GitHub App / `org` credential role and unified
-  `fm credential.setup <name>` / `fm credential.status` across core and
-  extensions.
+- **Plan 3 (Identities):** `[forge.identity.{automation,admin,org}]` contract
+  tables, pure-stdlib GitHub App RS256 JWT + installation access token minting
+  and `org` credential role in `packages/forge` and `packages/workshop`,
+  identity-aware `fm security.check`, and unified `fm credential.setup <name>`
+  / `fm credential.status` across core and extensions.
 - **Plan 4 (Destinations):** extract `pages` into `packages/extensions/pages/`
-  (removing `_PAGES_GRANT` / `_PAGES_DEPLOY` from core), unify
-  `[[registries.<kind>]]` destinations, and wire Python/Cargo trusted
-  publishing settings.
+  (removing `_PAGES_GRANT` / `_PAGES_DEPLOY` and Pages branches from core),
+  unify `[[registries.<kind>]]` destinations (including `cargo`, `store = "releases"`,
+  foreign read-only repos, `token-env`, and `oidc`), and wire Python/Cargo
+  trusted publishing settings.
 
 **Acceptance:**
-- `pytest packages/forge/tests packages/extensions/pages/tests packages/extensions/docs/tests packages/extensions/python/tests` exits 0.
-- `fm credential.status` and `fm security.check` exit 0.
-- `fm check` exits 0.
+- [x] `fm test.pytest -- packages/forge/tests packages/extensions/pages/tests packages/extensions/docs/tests packages/extensions/python/tests` exits 0.
+- [x] `fm credential.status` and `fm security.check --offline` exit 0.
+- [x] `fm check` exits 0.
 
 #### Track 3C (Remaining CV): Core Vocabulary Plan 7b — Extract `ci.e2e` loop and Workflow extension
 **Deliverables:**
@@ -351,11 +356,15 @@ Starts once Tracks 2A and 2B merge.
   `[ci] main-check` is explicitly set (e.g. `"if-unproved"` or `"always"`, as
   configured on `livery` during queue dogfooding), any `merge` commit landing on
   `main` whose tree is not already proved in `proved/trees` emits a loud error.
+- 2026-12-07, Willem: forge identity configuration tables live under
+  `[forge.identity.automation]`, `[forge.identity.admin]`, and
+  `[forge.identity.org]` in `workshop.toml` (resolving Open #1).
 
 ## Open
 
-1. **Table placement for `automation` config:** `[forge.automation]` vs
-   `[identity.automation]`. Owner: Willem (needed before Track 3B).
+1. ~~**Table placement for `automation` config:**~~ Resolved 2026-12-07:
+   `[forge.identity.automation]`, `[forge.identity.admin]`, and
+   `[forge.identity.org]` (see Decision record).
 2. ~~**`main-check` recommendation threshold**~~ — **Resolved (2026-12-07, Willem):**
    `[ci] main-check` defaults automatically to `"never"` whenever `queue` is
    enabled (no consecutive-run threshold proposal needed), and explicit

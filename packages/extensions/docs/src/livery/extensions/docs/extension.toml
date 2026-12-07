@@ -185,13 +185,12 @@ paths = ["site"]
 # On the merge point the gate job takes the built site after its
 # verdict, after the union it judged, and publishes it: docs.publish
 # runs the deploy phase on the site, puts each declared coverage
-# report's tree into it, and publishes it through the seam the root
-# contract names: the container and ssh seams and none from here, the
-# forge's pages by handing the site to the forge's own pages deploy.
+# report's tree into it, and publishes it through the configured
+# destination (the pages destination extension handles GitHub/GitLab
+# Pages separately).
 [ci.jobs.merge.gate]
 entries = ["docs.publish"]
 collects = "site"
-deploy = "livery.extensions.docs._contract:publish_seam"
 
 # The site's config beyond the docs extension's own tables, a query a
 # listed extension answers with the function that writes its tables for

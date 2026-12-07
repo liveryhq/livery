@@ -382,11 +382,14 @@ def test_full_workspace_matrices_shards_caches_pages_and_dispatches() -> None:
                                 tolerant=True,
                             ),
                         ),
-                        pages_upload_conditions=("github.event_name == 'push'",),
-                        pages_deploy_after=True,
-                        pages_followup_condition="github.event_name == 'push'",
-                        pages_followup_events=("push",),
-                        pages_followup_workflow="ci.yml",
+                        host_steps=(
+                            HostStepSpec(
+                                uses="actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b",
+                                if_condition="github.event_name == 'push'",
+                                with_inputs=(("path", "site"),),
+                            ),
+                        ),
+                        gitlab_joined_artifact_paths=("site",),
                     ),
                 ),
             ),
@@ -397,11 +400,33 @@ def test_full_workspace_matrices_shards_caches_pages_and_dispatches() -> None:
                 inherits="pull-request",
                 jobs=(
                     CIJobSpec(
-                        name="site-direct",
+                        name="pages",
                         trigger="merge",
-                        deploy_seam="pages",
+                        needs=("gate",),
+                        access="write",
+                        host_only=True,
+                        always=True,
+                        if_condition="needs.gate.result == 'success'",
                         event_filter="github.event_name == 'push'",
+                        environment="github-pages",
+                        environment_url="${{ steps.deployment.outputs.page_url }}",
+                        concurrency=ConcurrencySpec(
+                            group="pages", cancel_in_progress=False
+                        ),
+                        host_permissions=(
+                            ("contents", "read"),
+                            ("pages", "write"),
+                            ("id-token", "write"),
+                        ),
+                        host_steps=(
+                            HostStepSpec(
+                                step_id="deployment",
+                                uses="actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
+                                run="mv site public",
+                            ),
+                        ),
                         gitlab_stage="release",
+                        gitlab_artifact_paths=("public",),
                     ),
                 ),
             ),

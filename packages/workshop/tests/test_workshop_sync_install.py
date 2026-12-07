@@ -50,7 +50,7 @@ def _contract(root: Path, index: str, listed: tuple[str, ...]) -> None:
     names = ", ".join(f'"{name}"' for name in listed)
     (root / "workshop.toml").write_text(
         f'[workspace]\nname = "acme"\nextensions = [{names}]\n\n'
-        f'[registries]\npython = "{index}"\n'
+        f'[[registries.python]]\nurl = "{index}"\n'
     )
 
 

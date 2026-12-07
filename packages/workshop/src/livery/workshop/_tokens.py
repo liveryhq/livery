@@ -1,23 +1,202 @@
-"""The forge token surface: two names, host-qualified variants.
+"""The forge identity and token surface: roles, sources, host-qualified ladders.
 
-``FORGE_TOKEN`` and ``FORGE_ADMIN_TOKEN`` are the only token names
-the workshop speaks. The shared rung may store host-qualified
-variants (``FORGE_TOKEN__<HOST>``), resolved through the contract's
-forge URL, so one machine serves several forges and two instances
-of one kind never collide. Everything per-forge (ambient job
-tokens, secret APIs, dialects, their own fallback variables) lives
-in the backends.
+Four canonical identity roles exist across all forges: ``default`` (the
+ephemeral job token in CI and everyday token at the desk), ``automation``
+(``FORGE_TOKEN``), ``admin`` (``FORGE_ADMIN_TOKEN``), and ``org``
+(``FORGE_ORG_TOKEN``). Each role may be configured in ``workshop.toml``
+under ``[forge.identity.<role>]`` with ``source = "token"`` (default) or
+``source = "app"`` (GitHub App, minting short-lived installation access
+tokens cached and refreshed automatically past the hour).
+
+At the desk, privileged roles fall back to the everyday token (``org``
+falls back to the everyday token directly, never to ``admin``). In CI,
+no role falls back: a missing secret stays empty so callers refuse
+before performing work.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
+
+from livery.footman import fail
+from livery.workshop._contract import load_contract
+
+if TYPE_CHECKING:
+    from livery.forge import GithubAppAuth
 
 #: The host a kind means when the contract carries no URL. Gitea has
 #: no public default: its contract always names the server.
 _DEFAULT_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
+
+#: Environment variables set by CI hosts indicating non-desk execution.
+_CI_ENV_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "GITEA_ACTIONS")
+
+#: Configurable identity roles under ``[forge.identity.<role>]``.
+CONFIGURED_ROLES: tuple[Literal["automation", "admin", "org"], ...] = (
+    "automation",
+    "admin",
+    "org",
+)
+
+#: Default secret names per role for ``source = "token"``.
+DEFAULT_TOKEN_SECRETS: dict[str, str] = {
+    "automation": "FORGE_TOKEN",
+    "admin": "FORGE_ADMIN_TOKEN",
+    "org": "FORGE_ORG_TOKEN",
+}
+
+#: Default secret names per role for ``source = "app"``.
+DEFAULT_APP_SECRETS: dict[str, str] = {
+    "automation": "FORGE_APP_KEY",
+    "admin": "FORGE_ADMIN_APP_KEY",
+    "org": "FORGE_ORG_APP_KEY",
+}
+
+#: Process-wide ``GithubAppAuth`` cache keyed by ``(app_id, key_sha256, url)``.
+_APP_AUTH_CACHE: dict[tuple[int, str, str], GithubAppAuth] = {}
+
+
+@dataclass(frozen=True)
+class IdentityConfig:
+    """Resolved ``[forge.identity.<role>]`` configuration for one forge role.
+
+    Attributes:
+        role: Canonical role name (``automation``, ``admin``, or ``org``).
+        source: Credential source (``token`` or ``app``).
+        app_id: Numeric GitHub App ID when ``source == "app"``, else 0.
+        secret: Secret name supplying the token or App private key PEM.
+        deploy_key_secret: Optional SSH deploy key secret name for receipt
+            tags on GitLab Free (``automation`` role only).
+        owner: Target owner or organisation (``org`` defaults to ``[forge] owner``).
+        declared: Whether ``[forge.identity.<role>]`` was explicitly present
+            in ``workshop.toml``.
+    """
+
+    role: Literal["automation", "admin", "org"]
+    source: Literal["token", "app"] = "token"
+    app_id: int = 0
+    secret: str = ""
+    deploy_key_secret: str = ""
+    owner: str = ""
+    declared: bool = False
+
+    @property
+    def env_var(self) -> str:
+        """Runtime environment variable read for this role's credential."""
+        if self.source == "app":
+            return DEFAULT_APP_SECRETS[self.role]
+        return DEFAULT_TOKEN_SECRETS[self.role]
+
+    @property
+    def effective_secret(self) -> str:
+        """CI secret name stored on the forge for this role."""
+        if self.secret:
+            return self.secret
+        return self.env_var
+
+
+def in_ci() -> bool:
+    """Whether the current process is running inside a CI environment."""
+    for name in _CI_ENV_VARS:
+        value = os.environ.get(name, "").strip().lower()
+        if value and value not in ("0", "false", "no"):
+            return True
+    return False
+
+
+def validate_secret_name(name: str, *, forge_kind: str, where: str) -> None:
+    """Refuse secret names disallowed by *forge_kind* (such as GitHub's ``GITHUB_``)."""
+    cleaned = name.strip()
+    if not cleaned:
+        return
+    if forge_kind == "github" and cleaned.upper().startswith("GITHUB_"):
+        fail(
+            f"{where}: secret name {cleaned!r} is refused by GitHub:"
+            " GitHub reserves secret names starting with 'GITHUB_'"
+        )
+
+
+def identity_config(
+    contract: Mapping[str, Any], role: Literal["automation", "admin", "org"]
+) -> IdentityConfig:
+    """Parse and validate ``[forge.identity.<role>]`` from *contract*."""
+    forge_table = contract.get("forge") or {}
+    forge_kind = str(forge_table.get("kind", "")).strip()
+    forge_owner = str(forge_table.get("owner", "")).strip()
+    identities = forge_table.get("identity") or {}
+    raw = identities.get(role) if isinstance(identities, Mapping) else None
+    declared = isinstance(raw, Mapping)
+    table: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+
+    source_raw = str(table.get("source", "token")).strip() or "token"
+    if source_raw == "token":
+        source: Literal["token", "app"] = "token"
+    elif source_raw == "app":
+        source = "app"
+    else:
+        fail(
+            f"[forge.identity.{role}] source {source_raw!r} is invalid:"
+            " use 'token' or 'app'"
+        )
+
+    app_id_raw = table.get("app-id", 0)
+    app_id = (
+        app_id_raw
+        if isinstance(app_id_raw, int) and not isinstance(app_id_raw, bool)
+        else 0
+    )
+    if source == "app":
+        if forge_kind and forge_kind != "github":
+            fail(
+                f"[forge.identity.{role}] source = 'app' is only supported on"
+                f" GitHub (contract declares forge kind {forge_kind!r})"
+            )
+        if app_id <= 0:
+            fail(
+                f"[forge.identity.{role}] source = 'app' requires a positive"
+                " integer app-id"
+            )
+
+    secret = str(table.get("secret", "")).strip()
+    if secret:
+        validate_secret_name(
+            secret, forge_kind=forge_kind, where=f"[forge.identity.{role}] secret"
+        )
+
+    deploy_key_secret = (
+        str(table.get("deploy-key-secret", "")).strip() if role == "automation" else ""
+    )
+    if deploy_key_secret:
+        validate_secret_name(
+            deploy_key_secret,
+            forge_kind=forge_kind,
+            where=f"[forge.identity.{role}] deploy-key-secret",
+        )
+
+    owner = str(table.get("owner", "")).strip() or forge_owner
+    return IdentityConfig(
+        role=role,
+        source=source,
+        app_id=app_id,
+        secret=secret,
+        deploy_key_secret=deploy_key_secret,
+        owner=owner,
+        declared=declared,
+    )
+
+
+def all_identity_configs(
+    contract: Mapping[str, Any],
+) -> dict[Literal["automation", "admin", "org"], IdentityConfig]:
+    """Return validated `IdentityConfig` entries for all three configurable roles."""
+    return {role: identity_config(contract, role) for role in CONFIGURED_ROLES}
 
 
 def host_qualifier(kind: str, url: str) -> str:
@@ -47,26 +226,146 @@ def _lookup(name: str, qualifier: str) -> tuple[str, str]:
     return "", ""
 
 
-def forge_token(kind: str, url: str) -> tuple[str, str]:
-    """The everyday token and the variable that supplied it.
+def forge_token(kind: str, url: str, *, secret: str = "FORGE_TOKEN") -> tuple[str, str]:
+    """The everyday/automation token and the variable that supplied it.
 
-    Host-qualified first, then bare ``FORGE_TOKEN``; both empty means
-    the backend's own documented resolution decides (GitHub asks
-    ``gh auth token``; a backend may read its own dialect's
+    Host-qualified first, then bare *secret* (``FORGE_TOKEN`` by default);
+    both empty means the backend's own documented resolution decides
+    (GitHub asks ``gh auth token``; a backend may read its own dialect's
     variables).
     """
-    return _lookup("FORGE_TOKEN", host_qualifier(kind, url))
+    return _lookup(secret, host_qualifier(kind, url))
 
 
-def admin_token(kind: str, url: str) -> tuple[str, str]:
-    """The admin ladder: ``FORGE_ADMIN_TOKEN`` first, then the everyday token.
+def admin_token(
+    kind: str,
+    url: str,
+    *,
+    ci: bool | None = None,
+    secret: str = "FORGE_ADMIN_TOKEN",
+) -> tuple[str, str]:
+    """The admin ladder: ``FORGE_ADMIN_TOKEN`` first, then everyday at the desk.
 
-    The fallback keeps a solo developer whose one token already
-    administers working with nothing extra. The variable name rides
-    along so a refusal can teach the missing grant; it is empty when
-    nothing resolved.
+    In CI (``ci=True`` or CI environment detected), no fallback occurs: a
+    missing admin token returns ``("", "")`` so the job fails fast instead
+    of proceeding with a lower-privileged credential.
     """
-    token, var = _lookup("FORGE_ADMIN_TOKEN", host_qualifier(kind, url))
+    token, var = _lookup(secret, host_qualifier(kind, url))
     if token:
         return token, var
+    is_ci = in_ci() if ci is None else ci
+    if is_ci:
+        return "", ""
+    return forge_token(kind, url)
+
+
+def org_token(
+    kind: str,
+    url: str,
+    *,
+    ci: bool | None = None,
+    secret: str = "FORGE_ORG_TOKEN",
+) -> tuple[str, str]:
+    """The organisation ladder: ``FORGE_ORG_TOKEN`` first, then everyday at the desk.
+
+    Never falls back to ``FORGE_ADMIN_TOKEN`` (admin tokens are frequently
+    scoped to a single repository). In CI, never falls back at all.
+    """
+    token, var = _lookup(secret, host_qualifier(kind, url))
+    if token:
+        return token, var
+    is_ci = in_ci() if ci is None else ci
+    if is_ci:
+        return "", ""
+    return forge_token(kind, url)
+
+
+def _cached_app_auth(
+    app_id: int, private_key_pem: str, *, url: str = "", opener: Any = None
+) -> GithubAppAuth:
+    """Return a cached `GithubAppAuth` minter (uncached when *opener* is given)."""
+    from livery.forge import GithubAppAuth
+
+    if opener is not None:
+        return GithubAppAuth(app_id, private_key_pem, url=url, opener=opener)
+    digest = hashlib.sha256(private_key_pem.encode("utf-8")).hexdigest()
+    key = (app_id, digest, url)
+    auth = _APP_AUTH_CACHE.get(key)
+    if auth is None:
+        auth = GithubAppAuth(app_id, private_key_pem, url=url)
+        _APP_AUTH_CACHE[key] = auth
+    return auth
+
+
+def clear_app_auth_cache() -> None:
+    """Clear all cached GitHub App installation token minters."""
+    _APP_AUTH_CACHE.clear()
+
+
+def resolve_role_token(
+    root: Path,
+    role: Literal["automation", "admin", "org"],
+    *,
+    repo: str = "",
+    ci: bool | None = None,
+    opener: Any = None,
+) -> tuple[str, str]:
+    """Resolve the live token and variable name for *role* from *root*'s contract.
+
+    Honours ``[forge.identity.<role>]``: for ``source = "app"`` reads the
+    App private key PEM from its configured secret (or default App key var)
+    and mints a narrowed, cached installation token via `GithubAppAuth`;
+    for ``source = "token"`` reads the role's token ladder.
+    """
+    contract = load_contract(root / "workshop.toml")
+    forge_table = contract.get("forge") or {}
+    kind = str(forge_table.get("kind", "")).strip()
+    url = str(forge_table.get("url", "")).strip()
+    cfg = identity_config(contract, role)
+    qualifier = host_qualifier(kind, url)
+    is_ci = in_ci() if ci is None else ci
+
+    if cfg.source == "app":
+        # Try the configured secret name first, then the role's canonical App key var.
+        key_pem, var = _lookup(cfg.effective_secret, qualifier)
+        if not key_pem and cfg.effective_secret != cfg.env_var:
+            key_pem, var = _lookup(cfg.env_var, qualifier)
+        if key_pem:
+            auth = _cached_app_auth(cfg.app_id, key_pem, url=url, opener=opener)
+            target_repo = "" if role == "org" else repo
+            minted = auth.mint_token(
+                cfg.owner,
+                target_repo,
+                role=role,
+            )
+            return minted.token, var
+        if is_ci:
+            return "", ""
+        return forge_token(kind, url)
+
+    if role == "admin":
+        token, var = _lookup(cfg.effective_secret, qualifier)
+        if token:
+            return token, var
+        if cfg.effective_secret != "FORGE_ADMIN_TOKEN":
+            token, var = _lookup("FORGE_ADMIN_TOKEN", qualifier)
+            if token:
+                return token, var
+        return admin_token(kind, url, ci=is_ci)
+    if role == "org":
+        token, var = _lookup(cfg.effective_secret, qualifier)
+        if token:
+            return token, var
+        if cfg.effective_secret != "FORGE_ORG_TOKEN":
+            token, var = _lookup("FORGE_ORG_TOKEN", qualifier)
+            if token:
+                return token, var
+        return org_token(kind, url, ci=is_ci)
+    token, var = _lookup(cfg.effective_secret, qualifier)
+    if token:
+        return token, var
+    if cfg.effective_secret != "FORGE_TOKEN":
+        token, var = _lookup("FORGE_TOKEN", qualifier)
+        if token:
+            return token, var
     return forge_token(kind, url)

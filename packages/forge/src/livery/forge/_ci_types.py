@@ -225,16 +225,20 @@ class CIJobSpec:
     always: bool = False
     fetch: str = ""
     token: str = ""
+    token_var: str = ""
+    token_secret: str = ""
     writes: bool = False
     pushes: bool = False
     publishes_index: bool = False
     installs: tuple[str, ...] = ()
     conan_cache: bool = False
     cache_dir: str = ""
-    deploy_seam: str = ""
     collects: tuple[ArtifactCollect, ...] = ()
     publishes: tuple[ArtifactPublish, ...] = ()
     environment: str = ""
+    environment_url: str = ""
+    if_condition: str = ""
+    host_only: bool = False
     isolated_command: str = ""
     isolated_override_env: str = ""
     isolated_override_command: str = ""
@@ -248,12 +252,8 @@ class CIJobSpec:
     step: str = ""
     note: str = ""
     event_filter: str = ""
-    pages_upload_conditions: tuple[str, ...] = ()
-    pages_deploy_after: bool = False
-    pages_followup_condition: str = ""
-    pages_followup_events: tuple[str, ...] = ()
-    pages_followup_workflow: str = ""
     gitlab_stage: str = "check"
+    gitlab_artifact_paths: tuple[str, ...] = ()
     gitlab_joined_artifact_paths: tuple[str, ...] = ()
 
 

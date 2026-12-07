@@ -415,7 +415,7 @@ def _references(declared: Declaration) -> list[tuple[str, Reference]]:
             found += [
                 (f"{where}.installs", item.job.installs),
                 (f"{where}.labels", item.job.labels),
-                (f"{where}.deploy", item.job.deploy),
+                (f"{where}.when", item.job.when),
             ]
     found += [
         (f"{shown(('queries', name))}.combine", spec.combine)

@@ -86,9 +86,6 @@ ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
         " workspace's own tests; ruled to stay, #1673 F3",
     ),
     ("_publish", "python"): (1, "the python registry a publish targets; phase 13"),
-    ("_registries", "conan"): (3, "the registry tables; phase 13"),
-    ("_registries", "container"): (1, "the registry tables; phase 13"),
-    ("_registries", "python"): (4, "the registry tables; phase 13"),
     ("_release", "python"): (1, "the python registry a release resolves; phase 13"),
     ("_release_driver", "python"): (
         1,
@@ -242,7 +239,6 @@ TOOL_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "the loop's host allowance; phase 15 moves _e2e out of the base",
     ),
-    ("_registries", "conan"): (6, "the registry tables; phase 13"),
     ("_new_project", "ruff"): (1, "fm new.project writes the stock list, as ruled"),
     ("_new_project", "basedpyright"): (
         1,

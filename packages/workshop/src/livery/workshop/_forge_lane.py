@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import livery.footman as footman
 from livery import git
 from livery.footman import fail
 from livery.forge import (
@@ -27,7 +28,14 @@ from livery.forge import (
 )
 from livery.workshop import _stack
 from livery.workshop._contract import load_contract
-from livery.workshop._tokens import admin_token, forge_token, host_qualifier
+from livery.workshop._tokens import (
+    admin_token,
+    forge_token,
+    host_qualifier,
+    identity_config,
+    in_ci,
+    resolve_role_token,
+)
 
 # http and https (ports and embedded credentials included), and the
 # git@host:owner/name form: the dev rig speaks plain http on a port,
@@ -101,11 +109,21 @@ def _connect(kind: str, url: str, token: str | None) -> Forge:
     fail(f"unknown forge kind {kind!r}: use github, gitea, or gitlab")
 
 
+def _repo_name_or_empty(root: Path) -> str:
+    """Repository name from ``origin`` when present, else empty."""
+    try:
+        return forge_repository(root)
+    except BaseException:
+        return ""
+
+
 def this_forge(root: Path) -> Forge:
     """The workspace's forge, per the contract's ``[forge]`` table.
 
-    The token is ``FORGE_TOKEN`` (host-qualified first); with neither
-    set, the backend's own documented fallback decides.
+    Honours ``[forge.identity.automation]`` when declared (supporting custom
+    secret names and GitHub App installation token minting); otherwise reads
+    ``FORGE_TOKEN`` (host-qualified first) and lets the backend's own
+    documented fallback decide.
 
     Returns:
         The connected [livery.forge.Forge][].
@@ -116,6 +134,12 @@ def this_forge(root: Path) -> Forge:
     url = str(forge_table.get("url", ""))
     if not kind:
         fail("workshop.toml [forge] must carry kind and owner")
+    cfg = identity_config(contract, "automation")
+    if cfg.source == "app" or cfg.secret:
+        token, _ = resolve_role_token(
+            root, "automation", repo=_repo_name_or_empty(root)
+        )
+        return _connect(kind, url, token or None)
     token, _ = forge_token(kind, url)
     return _connect(kind, url, token or None)
 
@@ -123,22 +147,74 @@ def this_forge(root: Path) -> Forge:
 def admin_forge(root: Path) -> tuple[Forge, str]:
     """The forge for an admin verb, and the variable that armed it.
 
-    Least privilege by split tokens: the everyday verbs never read
-    the admin name, and the admin verbs (configure, the post-abort
-    reconcile) resolve ``FORGE_ADMIN_TOKEN`` (host-qualified first)
-    with a fallback to the everyday token; the fallback keeps a solo
-    developer whose one token already administers working with
-    nothing extra. The second value names the admin variable used,
-    "" for the fallback, so a refusal can teach the missing grant.
+    Least privilege by split tokens: honours ``[forge.identity.admin]``
+    when declared (supporting custom secret names and GitHub App minting),
+    otherwise resolves ``FORGE_ADMIN_TOKEN`` (host-qualified first) with a
+    desk fallback to the everyday token. In CI, never falls back.
     """
     contract = load_contract(root / "workshop.toml")
     table = contract.get("forge") or {}
     kind = str(table.get("kind", ""))
     url = str(table.get("url", ""))
+    cfg = identity_config(contract, "admin")
+    if cfg.source == "app" or cfg.secret:
+        token, var = resolve_role_token(root, "admin", repo=_repo_name_or_empty(root))
+        if not token:
+            if in_ci():
+                fail(
+                    f"missing admin credential ({cfg.effective_secret}) in CI;"
+                    f" run `{footman.prog()} credential.setup admin` to configure it"
+                )
+            return this_forge(root), ""
+        admin_vars = (cfg.effective_secret, cfg.env_var, "FORGE_ADMIN_TOKEN")
+        if any(var.startswith(prefix) for prefix in admin_vars if prefix):
+            return _connect(kind, url, token), var
+        return this_forge(root), ""
     token, var = admin_token(kind, url)
     if not var.startswith("FORGE_ADMIN_TOKEN"):
+        if in_ci() and not token:
+            fail(
+                "missing admin credential (FORGE_ADMIN_TOKEN) in CI;"
+                f" run `{footman.prog()} credential.setup admin` to configure it"
+            )
         return this_forge(root), ""
     return _connect(kind, url, token), var
+
+
+def org_owner(root: Path) -> str:
+    """Organisation owner configured for the ``org`` role (or ``[forge] owner``)."""
+    contract = load_contract(root / "workshop.toml")
+    cfg = identity_config(contract, "org")
+    if not cfg.owner:
+        fail("workshop.toml [forge] must carry owner (or [forge.identity.org] owner)")
+    return cfg.owner
+
+
+def org_forge(root: Path) -> tuple[Forge, str]:
+    """The forge for an organisation-scoped verb, and the variable that armed it.
+
+    Honours ``[forge.identity.org]`` (token or GitHub App); at the desk
+    falls back directly to the everyday token (never ``FORGE_ADMIN_TOKEN``).
+    In CI, refuses when the ``org`` credential is absent.
+    """
+    contract = load_contract(root / "workshop.toml")
+    table = contract.get("forge") or {}
+    kind = str(table.get("kind", ""))
+    url = str(table.get("url", ""))
+    if not kind:
+        fail("workshop.toml [forge] must carry kind and owner")
+    cfg = identity_config(contract, "org")
+    token, var = resolve_role_token(root, "org")
+    if not token:
+        if in_ci():
+            fail(
+                f"missing org credential ({cfg.effective_secret}) in CI;"
+                f" run `{footman.prog()} credential.setup org` to configure it"
+            )
+        return this_forge(root), ""
+    org_vars = (cfg.effective_secret, cfg.env_var, "FORGE_ORG_TOKEN")
+    armed = var if any(var.startswith(prefix) for prefix in org_vars if prefix) else ""
+    return _connect(kind, url, token), armed
 
 
 def admin_repository(root: Path) -> tuple[Repository, str]:

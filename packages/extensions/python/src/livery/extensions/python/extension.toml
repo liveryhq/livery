@@ -166,6 +166,10 @@ widens = [{ set = "graph" }]
 types = ["table"]
 doc = "the python extension's settings for the workspace"
 
+[contract.root.python.trusted-publishing]
+types = ["bool"]
+doc = "whether Python releases authenticate to PyPI with OIDC trusted publishing instead of a stored token; refuses on Gitea"
+
 [contract.root.python.private-reaches]
 types = ["list"]
 doc = "each reach into another distribution's private name the private-reaches rule allows, with its reason; an entry no source uses any more refuses"
@@ -176,6 +180,19 @@ doc = "one allowed reach: the distribution that reaches, the private it reaches,
 from = { types = ["str"], doc = "the distribution whose source reaches" }
 reaches = { types = ["str"], doc = "the private it reaches, by its dotted path" }
 reason = { types = ["str"], doc = "why the reach stays, and the public seam that will replace it" }
+
+# Declared CI credential for uploading built Python distributions to an index.
+# Optional when OIDC trusted publishing is active ([python] trusted-publishing
+# = true or [[registries.python]] oidc = true).
+[credentials.package-index]
+doc = "uploads the release's distributions to the package index"
+access = "write"
+optional = true
+reads-as = "UV_PUBLISH_TOKEN"
+secret = "PYPI_TOKEN"
+create = "https://pypi.org/manage/account/token/"
+audience = "pypi"
+oidc-reads-as = "PYPI_ID_TOKEN"
 
 # While pytest is listed, its steps run the suites and the examples
 # through this extension's functions, which call pytest from the

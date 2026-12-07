@@ -1,0 +1,26 @@
+# Built-in artifact registry kind definitions read by livery.workshop._registries.
+# Extensions may register additional kinds at runtime via register_registry_kind().
+
+[python]
+env-vars = ["PYTHON_REGISTRY_URL", "PYTHON_PUBLISH_INDEX"]
+credential-var = "PYTHON_REGISTRY_TOKEN"
+ecosystem-read = "https://pypi.org/simple"
+ecosystem-publish = "https://upload.pypi.org/legacy/"
+oidc-audience = "pypi"
+oidc-reads-as = "PYPI_ID_TOKEN"
+forge-simple-suffix = true
+
+[conan]
+env-vars = ["CONAN_REMOTE_URL"]
+releases-fallback = true
+
+[container]
+env-vars = ["CONTAINER_REGISTRY"]
+
+[cargo]
+env-vars = ["CARGO_REGISTRY_URL", "CARGO_PUBLISH_REGISTRY"]
+credential-var = "CARGO_REGISTRY_TOKEN"
+ecosystem-read = "https://index.crates.io/"
+ecosystem-publish = "https://crates.io"
+oidc-audience = "crates-io"
+oidc-reads-as = "CARGO_REGISTRY_ID_TOKEN"

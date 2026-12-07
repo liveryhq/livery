@@ -55,25 +55,39 @@ def _requirement_name(spec: str) -> str:
     return re.split(r"[\[<>=!~; ]", spec.strip(), maxsplit=1)[0]
 
 
-def registry_injections(root: Path) -> dict[str, str]:
-    """The contract's python registry, as render inputs.
+def registry_injections(root: Path) -> dict[str, Any]:
+    """The contract's ``[[registries.python]]`` entries, as render inputs.
 
-    Only the committed ``[registries]`` table feeds a render: the
-    resolution ladder's environment rung is machine truth, and a
+    Only the committed ``[[registries.python]]`` array feeds a render:
+    the resolution ladder's environment rung is machine truth, and a
     rendered file must derive from the repository alone or the drift
-    check would judge each machine differently. Nothing declared
-    renders nothing, and uv resolves from the ecosystem default.
+    check would judge each machine differently. Release-store entries
+    are omitted from uv's HTTP index list.
     """
     contract = load_contract(root / "workshop.toml")
     table = contract.get("registries") or {}
-    entry = table.get("python") if isinstance(table, dict) else None
-    url, prerelease = "", ""
-    if isinstance(entry, str):
-        url = entry
-    elif isinstance(entry, dict):
-        url = str(entry.get("url", ""))
-        prerelease = str(entry.get("prerelease", ""))
-    return {"python_registry": url, "python_prerelease": prerelease}
+    raw = table.get("python") if isinstance(table, dict) else None
+    indexes: list[dict[str, str]] = []
+    prerelease = ""
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            if not prerelease and entry.get("prerelease"):
+                prerelease = str(entry["prerelease"])
+            if entry.get("store") == "releases":
+                continue
+            url = str(entry.get("url") or entry.get("publish") or "").strip()
+            if not url:
+                continue
+            name = "workshop" if not indexes else f"workshop-{len(indexes) + 1}"
+            indexes.append({"name": name, "url": url})
+    primary = indexes[0]["url"] if indexes else ""
+    return {
+        "python_registry": primary,
+        "python_registries": indexes,
+        "python_prerelease": prerelease,
+    }
 
 
 def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:

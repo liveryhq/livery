@@ -499,14 +499,17 @@ def test_the_ssh_seam_skips_unconfigured(
 
 def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
+    from livery.workshop._extensions import mount_extensions
 
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
     )
+    mount_extensions(root)
     files = generate(root)
     # The site is published from the gate job's own entries on a push:
-    # the pages seam has the gate job upload the site and adds the
+    # the pages extension has the gate job upload the site and adds the
     # forge's pages deploy after it; another seam publishes from the
     # gate job alone, through the seam or saying why not.
     assert ".github/workflows/docs.yml" not in files
@@ -517,7 +520,7 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     pages = text.split("\n  pages:\n")[1]
     assert "deploy-pages" in pages and "github-pages" in pages
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "none"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n[docs]\npublish = "none"\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
     )
     files = generate(root)
@@ -528,7 +531,8 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     gate = text.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
     assert "download-artifact" in gate and "upload-pages-artifact" not in gate
     (root / "workshop.toml").write_text(
-        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
     files = generate(root)
     # The gitea lane publishes from the gate job whatever the seam, and
@@ -539,7 +543,8 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     gate = text.split("\n  gate:\n")[1].split("\n  govern:\n")[0]
     assert "download-artifact" in gate
     (root / "workshop.toml").write_text(
-        '[workspace]\n[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n'
     )
     pipeline = generate(root)[".gitlab-ci.yml"]
     assert "pages:" in pipeline and "mv site public" in pipeline
@@ -2154,6 +2159,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
         "extensions/mypy": "workshop.extensions.mypy",
         "extensions/nanobind": "workshop.extensions.nanobind",
+        "extensions/pages": "workshop.extensions.pages",
         "extensions/pyrefly": "workshop.extensions.pyrefly",
         "extensions/pytest": "workshop.extensions.pytest",
         "extensions/python": "workshop.extensions.python",

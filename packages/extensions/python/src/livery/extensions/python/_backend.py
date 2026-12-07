@@ -1306,21 +1306,58 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
     return dist
 
 
+def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
+    """Attach ``dist/*`` to *package*'s forge release for *version*."""
+    from livery.workshop import this_repository
+
+    tag = f"{package.path}/v{version}"
+    dists = sorted((package.directory / "dist").glob("*"))
+    if not dists:
+        fail(f"{package.name}: no distributions under {package.directory / 'dist'}")
+    repo = this_repository(root)
+    release = repo.release.get(tag)
+    if release is None:
+        repo.release.create(tag, name=f"{package.name} v{version}", body="")
+    existing = {asset.name for asset in repo.release.assets(tag)}
+    uploaded = False
+    for path in dists:
+        if path.name in existing:
+            print(f"  {package.name}: {path.name} already attached; walking past")
+            continue
+        repo.release.upload_asset(tag, path.name, path.read_bytes())
+        uploaded = True
+    return uploaded
+
+
 def publish_artifact(
     package: Package, root: Path, *, version: str, target: RegistryTarget
 ) -> bool:
-    """Upload ``dist/*`` to the python index: python's publish step calls it.
+    """Upload ``dist/*`` to *target* (HTTP index or forge releases store)."""
+    if target.read_only:
+        return False
+    if target.releases:
+        return publish_to_releases(package, root, version=version)
+    if target.oidc:
+        return publish_wheels(
+            package,
+            index_url=target.publish_url,
+            token=target.token,
+            oidc=True,
+        )
+    return publish_wheels(
+        package,
+        index_url=target.publish_url,
+        token=target.token,
+    )
 
-    ``uv publish``, to the target's upload endpoint with its
-    credential. *version* and *root* are what another ecosystem's
-    publisher reads: the wheels in ``dist/`` already carry their
-    versions, and the index needs nothing from the workspace.
-    """
-    del root, version
-    return publish_wheels(package, index_url=target.publish_url, token=target.token)
 
-
-def publish_wheels(package: Package, *, index_url: str = "", token: str = "") -> bool:
+def publish_wheels(
+    package: Package,
+    *,
+    index_url: str = "",
+    token: str = "",
+    oidc: bool = False,
+) -> bool:
     """Upload ``dist/*``; False when everything was already published.
 
     ``uv publish``, with the already-published duplicate the one
@@ -1337,10 +1374,12 @@ def publish_wheels(package: Package, *, index_url: str = "", token: str = "") ->
         fail(
             f"{package.name}: no publish address given, and an upload"
             " endpoint is never defaulted (uv's silent default is"
-            " PyPI). Declare [registries.python] publish in"
+            " PyPI). Declare [[registries.python]] publish in"
             " workshop.toml, or set PYTHON_PUBLISH_INDEX."
         )
     command = ["publish", "--publish-url", index_url]
+    if oidc and not token:
+        command += ["--trusted-publishing", "always"]
     if token:
         # A Secret, so a profile trace and every other place the
         # command line is shown carry *** in its place and uv alone

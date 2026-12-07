@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import livery.footman as footman
 from livery.forge import (
@@ -25,6 +25,7 @@ from livery.forge import (
     CIJobSpec,
     CITriggerSpec,
     CIWorkspaceSpec,
+    HostStepSpec,
     WorkflowInputSpec,
     ci_host,
     default_ci_host,
@@ -39,7 +40,6 @@ from livery.workshop._points import (
     host_contribution_for,
     job_installs,
     job_runners,
-    job_seams,
     main_check_policy,
     points,
     pull_request_listed,
@@ -124,7 +124,6 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "gate_pythons": gate_pythons(root),
         "uv_pin": locked_uv_version(root),
         "installs": job_installs(root, everything),
-        "seams": job_seams(root, everything),
         "job_runners": job_runners(root, everything),
         "env_keys": sorted(parse_env_file(root / ".repo.env")),
         "due_points": sorted(
@@ -228,16 +227,22 @@ def _artifact_root(everything: tuple[Point, ...], name: str) -> str:
     return "."
 
 
-def _seam(answers: dict[str, Any], point: Point, job: Job) -> str:
-    return str(answers.get("seams", {}).get((point.name, job.name), ""))
-
-
 def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
     found = answers.get("job_runners", {}).get((point.name, job.name), ())
     return tuple(str(label) for label in found)
 
 
+def _job_enabled(job: Job, root: Path | None) -> bool:
+    if job.when is None or root is None:
+        return True
+    return job.when(root)
+
+
 def _renders(point: Point, job: Job, answers: dict[str, Any]) -> bool:
+    root = answers.get("root")
+    root_path = root if isinstance(root, Path) else None
+    if not _job_enabled(job, root_path):
+        return False
     return job.matrix != "runners" or bool(_labels(answers, point, job))
 
 
@@ -333,6 +338,24 @@ def _isolated_commands(
     return command, override_env, override_cmd
 
 
+def _role_token_override(root: Path | None, token: str) -> tuple[str, str]:
+    """Return ``(token_var, token_secret)`` overrides from ``[forge.identity.*]``."""
+    if root is None or token not in ("repository", "secret", "admin"):
+        return "", ""
+    from livery.workshop._tokens import identity_config
+
+    contract = load_contract(root / "workshop.toml")
+    role: Literal["automation", "admin", "org"] = (
+        "admin" if token == "admin" else "automation"
+    )
+    cfg = identity_config(contract, role)
+    if cfg.source == "app":
+        return cfg.env_var, cfg.effective_secret
+    if cfg.secret:
+        return cfg.env_var, cfg.secret
+    return "", ""
+
+
 def _build_job_spec(
     answers: dict[str, Any],
     point: Point,
@@ -341,9 +364,15 @@ def _build_job_spec(
     host_kind: CIHostKind,
     everything: tuple[Point, ...],
 ) -> CIJobSpec:
+    from dataclasses import replace
+
     root = answers.get("root")
     root_path = root if isinstance(root, Path) else None
-    joins = _joins_of(point, job, everything)
+    joins = [
+        (other, joined)
+        for other, joined in _joins_of(point, job, everything)
+        if _job_enabled(joined, root_path)
+    ]
 
     shared = [
         other
@@ -387,12 +416,23 @@ def _build_job_spec(
                 retention_days=job.retention_days,
             )
         )
+
+    gitlab_artifact_paths: list[str] = []
     gitlab_joined_paths: list[str] = []
-    pages_upload_conditions: list[str] = []
-    pages_deploy_after = False
-    pages_followup_condition = ""
-    pages_followup_events: tuple[str, ...] = ()
-    pages_followup_workflow = ""
+    host_steps_list: list[HostStepSpec] = list(job.host_steps)
+    host_perms_list: list[tuple[str, str]] = list(job.host_permissions)
+
+    contributor = contributor_of(point.name, job.name)
+    host_contrib = host_contribution_for(contributor, host_kind, job.access)
+    if host_contrib is not None:
+        host_steps_list.extend(host_contrib.steps)
+        host_perms_list.extend(host_contrib.permissions)
+        gitlab_artifact_paths.extend(host_contrib.artifact_paths)
+    for item in job.per_host:
+        if item.host == host_kind:
+            host_steps_list.extend(item.steps)
+            host_perms_list.extend(item.permissions)
+            gitlab_artifact_paths.extend(item.artifact_paths)
 
     for other, joined in joins:
         cond = _condition(point, other)
@@ -407,25 +447,29 @@ def _build_job_spec(
                 )
             )
             gitlab_joined_paths.extend(joined.paths)
-        if _seam(answers, other, joined) == "pages":
-            pages_upload_conditions.append(cond)
-            pages_deploy_after = True
-            pages_followup_condition = cond
-            pages_followup_events = other.events
-            pages_followup_workflow = other.workflow
-            gitlab_joined_paths.append("site")
+        for item in joined.per_host:
+            if item.host != host_kind:
+                continue
+            host_perms_list.extend(item.permissions)
+            gitlab_joined_paths.extend(item.artifact_paths)
+            for step in item.steps:
+                if cond and not step.if_condition:
+                    host_steps_list.append(replace(step, if_condition=cond))
+                else:
+                    host_steps_list.append(step)
 
     isolated_cmd, override_env, override_cmd = _isolated_commands(
         root_path, point, job, host_kind=host_kind
     )
+    token_var, token_secret = _role_token_override(root_path, job.token)
 
-    contributor = contributor_of(point.name, job.name)
-    host_contrib = host_contribution_for(contributor, host_kind, job.access)
-    host_steps = (*job.host_steps, *(host_contrib.steps if host_contrib else ()))
-    host_perms = (
-        *job.host_permissions,
-        *(host_contrib.permissions if host_contrib else ()),
-    )
+    oidc_audiences = job.oidc_audiences
+    if root_path is not None and job.publishes_index:
+        from livery.workshop._registries import trusted_publishing_audiences
+
+        extra_oidc = trusted_publishing_audiences(root_path, ci_host_kind=host_kind)
+        if extra_oidc:
+            oidc_audiences = tuple(dict.fromkeys((*oidc_audiences, *extra_oidc)))
 
     job_runners_tuple = (
         _labels(answers, point, job) if job.matrix == "runners" else job.runners
@@ -449,35 +493,35 @@ def _build_job_spec(
         always=job.always,
         fetch=job.fetch,
         token=job.token,
+        token_var=token_var,
+        token_secret=token_secret,
         writes=job.writes,
         pushes=job.pushes,
         publishes_index=job.publishes_index,
         installs=_installs(answers, point, job, joins),
         conan_cache=job.conan_cache,
         cache_dir=job.cache_dir,
-        deploy_seam=_seam(answers, point, job),
         collects=tuple(collects),
         publishes=tuple(publishes),
         environment=job.environment,
+        environment_url=job.environment_url,
+        if_condition=job.if_condition,
+        host_only=job.host_only,
         isolated_command=isolated_cmd,
         isolated_override_env=override_env,
         isolated_override_command=override_cmd,
         dispatches=job.dispatches,
         credentials=job.credentials,
-        oidc_audiences=job.oidc_audiences,
+        oidc_audiences=oidc_audiences,
         concurrency=job.concurrency,
         hosts=job.hosts,
-        host_steps=host_steps,
-        host_permissions=host_perms,
+        host_steps=tuple(host_steps_list),
+        host_permissions=tuple(host_perms_list),
         step=job.step,
         note=job.note,
         event_filter=event_filter,
-        pages_upload_conditions=tuple(pages_upload_conditions),
-        pages_deploy_after=pages_deploy_after,
-        pages_followup_condition=pages_followup_condition,
-        pages_followup_events=pages_followup_events,
-        pages_followup_workflow=pages_followup_workflow,
         gitlab_stage=stage,
+        gitlab_artifact_paths=tuple(dict.fromkeys(gitlab_artifact_paths)),
         gitlab_joined_artifact_paths=tuple(dict.fromkeys(gitlab_joined_paths)),
     )
 

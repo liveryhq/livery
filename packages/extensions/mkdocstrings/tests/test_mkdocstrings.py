@@ -769,6 +769,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/extensions/lfs/src",
                 "packages/extensions/mkdocstrings/src",
                 "packages/extensions/nanobind/src",
+                "packages/extensions/pages/src",
                 "packages/extensions/pytest/src",
                 "packages/extensions/python/src",
                 "packages/extensions/queue/src",

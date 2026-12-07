@@ -1,82 +1,134 @@
-"""Where each artifact kind's registry lives: the resolution ladder.
+"""Where each artifact kind's destinations live: ``[[registries.<kind>]]`` ladder.
 
-One resolution for every artifact kind the ecosystem publishes or
-probes, so no caller derives a registry address on its own. The
-ladder, per kind: the declaration wins (the env cascade's variables
-first, machine truth over committed; then the contract's
-``[registries]`` table), else the forge's own hosted registry of
-that kind, else the ecosystem default where one exists (pypi.org
-for python), else a refusal naming the kind and the rungs it tried.
-A declaration may be a local folder or share: every kind publishes
-to a path, so a workspace can work with no registry server at all.
+One resolution for every artifact kind the ecosystem publishes or probes,
+driven by ``registries.toml`` and optional extension registrations so no
+caller derives a registry address on its own.
+
+The ladder, per kind:
+1. Environment cascade variables (machine truth; replaces the declared list).
+2. Committed ``[[registries.<kind>]]`` array-of-tables in ``workshop.toml``
+   (supporting multiple ordered targets, local folders, ``store = "releases"``,
+   read-only foreign ``repository = "owner/repo"`` release stores, per-entry
+   ``token-env``, and ``oidc = true`` trusted publishing).
+3. The forge's own hosted registry of that kind (or the repository's own
+   release store for kinds configured with ``releases-fallback = true``).
+4. The ecosystem default where one exists (honouring ``[<kind>] trusted-publishing``).
+5. Refusal naming the kind and every rung tried.
 """
 
 from __future__ import annotations
 
 import os
+import tomllib
+from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from livery.forge import OidcAudience, RegistryKind
 
-    from livery.forge import RegistryKind
 
-#: The env cascade's declaration variables, per kind. The python
-#: pair predates the ladder and stays: addresses in the committed
-#: env are the machine-facing declaration the CI rung materialises.
-_ENV_VARS = {
-    "python": ("PYTHON_REGISTRY_URL", "PYTHON_PUBLISH_INDEX"),
-    "conan": ("CONAN_REMOTE_URL",),
-    "container": ("CONTAINER_REGISTRY",),
+@dataclass(frozen=True)
+class RegistryKindSpec:
+    """Data-driven metadata for one artifact registry kind."""
+
+    kind: str
+    env_vars: tuple[str, ...]
+    credential_var: str = ""
+    ecosystem_read: str = ""
+    ecosystem_publish: str = ""
+    oidc_audience: str = ""
+    oidc_reads_as: str = ""
+    forge_simple_suffix: bool = False
+    releases_fallback: bool = False
+
+
+_REGISTRIES_FILE = Path(__file__).with_name("registries.toml")
+
+_ALLOWED_ENTRY_KEYS: frozenset[str] = frozenset(
+    {
+        "url",
+        "publish",
+        "store",
+        "repository",
+        "token-env",
+        "oidc",
+        "audience",
+        "prerelease",
+    }
+)
+
+
+def _load_builtin_specs() -> dict[str, RegistryKindSpec]:
+    raw = tomllib.loads(_REGISTRIES_FILE.read_text("utf-8"))
+    specs: dict[str, RegistryKindSpec] = {}
+    for kind, table in raw.items():
+        if not isinstance(table, dict):
+            continue
+        specs[kind] = RegistryKindSpec(
+            kind=kind,
+            env_vars=tuple(str(v) for v in table.get("env-vars", ())),
+            credential_var=str(table.get("credential-var", "")),
+            ecosystem_read=str(table.get("ecosystem-read", "")),
+            ecosystem_publish=str(table.get("ecosystem-publish", "")),
+            oidc_audience=str(table.get("oidc-audience", "")),
+            oidc_reads_as=str(table.get("oidc-reads-as", "")),
+            forge_simple_suffix=bool(table.get("forge-simple-suffix", False)),
+            releases_fallback=bool(table.get("releases-fallback", False)),
+        )
+    return specs
+
+
+_SPECS: dict[str, RegistryKindSpec] = _load_builtin_specs()
+
+#: Compatibility map of kind -> env cascade declaration variables.
+_ENV_VARS: dict[str, tuple[str, ...]] = {
+    kind: spec.env_vars for kind, spec in _SPECS.items()
 }
 
-#: The ecosystem default, where one exists: the read index and the
-#: upload endpoint. The publish step refuses an empty address, so a
-#: deliberate PyPI publish arrives there as this rung's explicit URL;
-#: trusted publishing or a token carries the credential.
-_ECOSYSTEM = {
-    "python": ("https://pypi.org/simple", "https://upload.pypi.org/legacy/"),
+#: Compatibility map of kind -> ecosystem default ``(read_url, publish_url)``.
+_ECOSYSTEM: dict[str, tuple[str, str]] = {
+    kind: (spec.ecosystem_read, spec.ecosystem_publish)
+    for kind, spec in _SPECS.items()
+    if spec.ecosystem_read
 }
 
-#: The env cascade's credential variable, per kind. Read on every
-#: rung, because the credential is independent of where the address
-#: came from: a declared or default URL may still need auth. Secrets
-#: never ride the contract's [registries] table.
-_CREDENTIAL_VARS = {
-    "python": "PYTHON_REGISTRY_TOKEN",
-}
+
+def register_registry_kind(spec: RegistryKindSpec) -> None:
+    """Register or replace metadata for an artifact registry kind."""
+    _SPECS[spec.kind] = spec
+    _ENV_VARS[spec.kind] = spec.env_vars
+    if spec.ecosystem_read:
+        _ECOSYSTEM[spec.kind] = (spec.ecosystem_read, spec.ecosystem_publish)
+
+
+def registry_kind_spec(kind: str) -> RegistryKindSpec | None:
+    """Return the registered `RegistryKindSpec` for *kind*, or None."""
+    return _SPECS.get(kind)
 
 
 @dataclass(frozen=True)
 class RegistryTarget:
-    """One resolved registry for one artifact kind.
+    """One resolved destination for one artifact kind.
 
     Attributes:
-        kind: Which artifact registry this is.
-        url: The registry's address: the read index for python (the
-            publish endpoint is ``publish_url``), the remote for
-            conan, the reference prefix for container. A local path
-            when the declaration was a folder.
-        publish_url: Where python dists upload; empty means the
-            publisher's own default resolution (uv publish and
-            trusted publishing on pypi.org). Unused by other kinds.
-        local: True when the target is a folder or share rather
-            than a server.
-        releases: True when the artifacts ride the forge's own
-            releases, attached to each member's receipt tag. The
-            route a conan package takes on a forge that hosts no
-            conan registry; `url` is then the repository's page, for
-            printing.
-        token: The registry credential, for reads and uploads alike:
-            the kind's credential variable when set, else the forge
-            lane's token when the forge rung answered. Empty reads
-            anonymously and lets the publisher's own resolution
-            decide.
+        kind: Artifact registry kind.
+        url: Read address, remote, reference prefix, or local path.
+        publish_url: Upload endpoint (where distinct from ``url``).
+        local: True when the target is a local folder or share.
+        token: Resolved credential for reads/uploads; empty for anonymous
+            or OIDC trusted publishing.
+        releases: True when artifacts ride forge releases.
+        read_only: True for a foreign ``repository`` release store that
+            this workspace reads from but never publishes to.
+        repository: Foreign ``owner/repo`` name when ``read_only`` is True.
+        token_env: Environment variable name configured via ``token-env``.
+        oidc: True when OIDC trusted publishing is enabled for this target.
+        audience: OIDC audience (for example ``pypi`` or ``crates-io``).
     """
 
     kind: str
@@ -85,29 +137,19 @@ class RegistryTarget:
     local: bool = False
     token: str = ""
     releases: bool = False
+    read_only: bool = False
+    repository: str = ""
+    token_env: str = ""
+    oidc: bool = False
+    audience: str = ""
 
     @classmethod
     def from_table(cls, table: Mapping[str, object]) -> RegistryTarget:
-        """The target a ``registry-target`` table holds.
-
-        The engine gives each step of the ``publish`` phase the registry
-        it resolved as the ``registry-target`` key: a table of this
-        class's fields by name, which the step reads back with this
-        constructor. The table holds ``kind`` and ``url``, and a field
-        it leaves out takes its default.
-
-        Args:
-            table: Each field of the target by its name.
-
-        Returns:
-            The target the table holds.
+        """Read a ``registry-target`` table back into a `RegistryTarget`.
 
         Raises:
-            ValueError: when the table is not a registry target: it has
-                no ``kind`` or no ``url``, a value has another type than
-                its field, or a key names no field. The message names
-                the field and what it takes, and never a value, since
-                ``token`` is a credential.
+            ValueError: when required keys are missing, types mismatch, or
+                unknown keys are present (never naming any value).
         """
         names = tuple(field.name for field in fields(cls))
         unknown = [name for name in table if name not in names]
@@ -129,10 +171,15 @@ class RegistryTarget:
             local=_flag(table, "local"),
             token=_text(table, "token"),
             releases=_flag(table, "releases"),
+            read_only=_flag(table, "read_only"),
+            repository=_text(table, "repository"),
+            token_env=_text(table, "token_env"),
+            oidc=_flag(table, "oidc"),
+            audience=_text(table, "audience"),
         )
 
     def to_table(self) -> dict[str, object]:
-        """This target as the ``publish`` phase's ``registry-target`` table."""
+        """Serialize this target as the ``publish`` phase's ``registry-target``."""
         return {
             "kind": self.kind,
             "url": self.url,
@@ -140,11 +187,15 @@ class RegistryTarget:
             "local": self.local,
             "token": self.token,
             "releases": self.releases,
+            "read_only": self.read_only,
+            "repository": self.repository,
+            "token_env": self.token_env,
+            "oidc": self.oidc,
+            "audience": self.audience,
         }
 
 
 def _text(table: Mapping[str, object], name: str) -> str:
-    """*table*'s string at *name*; empty when the table has none."""
     value = table.get(name, "")
     if not isinstance(value, str):
         raise ValueError(_wrong_type(name, "str", value))
@@ -152,7 +203,6 @@ def _text(table: Mapping[str, object], name: str) -> str:
 
 
 def _flag(table: Mapping[str, object], name: str) -> bool:
-    """*table*'s boolean at *name*; false when the table has none."""
     value = table.get(name, False)
     if not isinstance(value, bool):
         raise ValueError(_wrong_type(name, "bool", value))
@@ -160,7 +210,6 @@ def _flag(table: Mapping[str, object], name: str) -> bool:
 
 
 def _wrong_type(name: str, wanted: str, value: object) -> str:
-    """The refusal of a field whose value is not a *wanted*, naming no value."""
     return (
         f"not a registry target: {name} takes a {wanted}, and the table's"
         f" {name} is of type {type(value).__name__}"
@@ -168,7 +217,7 @@ def _wrong_type(name: str, wanted: str, value: object) -> str:
 
 
 def target_table(target: RegistryTarget) -> dict[str, object]:
-    """*target* as the ``publish`` phase's ``registry-target``: its fields by name."""
+    """*target* as the ``publish`` phase's ``registry-target`` table."""
     return target.to_table()
 
 
@@ -184,52 +233,219 @@ def _normalise(value: str) -> str:
     return value
 
 
-def registry(root: Path, kind: str) -> RegistryTarget:
-    """The registry the workspace at *root* reads and publishes *kind* artifacts at.
+def _check_oidc_supported(
+    contract: Mapping[str, Any], *, where: str, ci_host_kind: str = ""
+) -> None:
+    """Refuse OIDC trusted publishing when targeting a host without OIDC (Gitea)."""
+    from livery.forge import ci_host, default_ci_host
 
-    *kind* is ``python``, ``conan`` or ``container``. The first rung
-    that names one wins: the environment's variables for the kind, the
-    contract's ``[registries]`` table, the forge's own registry of the
-    kind, then the ecosystem's default.
+    forge_kind = str((contract.get("forge") or {}).get("kind", "")).strip()
+    if ci_host_kind:
+        host = ci_host_kind
+    else:
+        ci_override = str((contract.get("ci") or {}).get("host", "")).strip()
+        host = ci_override or (default_ci_host(forge_kind) if forge_kind else "")
+    if host and not ci_host(host).supports("oidc"):
+        fail(
+            f"{where}: OIDC trusted publishing is not supported on {host}"
+            " (capability: oidc); use a stored token instead"
+        )
 
-    Raises:
-        Failed: when *kind* is not an artifact registry kind, naming
-            the three.
-    """
-    return resolve_registry(root, kind)
+
+def _kind_trusted_publishing(contract: Mapping[str, Any], kind: str) -> bool:
+    section = contract.get(kind)
+    return isinstance(section, Mapping) and bool(section.get("trusted-publishing"))
 
 
-def resolve_registry(root: Path, kind: str) -> RegistryTarget:
-    """The registry for *kind*, through the ladder; refusal teaches.
+def _resolve_release_entry(
+    root: Path,
+    kind: str,
+    *,
+    repository_name: str = "",
+    token_env: str = "",
+) -> RegistryTarget:
+    """Resolve one ``store = 'releases'`` target (this or a foreign repo)."""
+    from livery.workshop._forge_lane import forge_repository, this_repository
+    from livery.workshop._tokens import forge_token
 
-    The rungs, in order: the env cascade's variables (machine truth
-    over committed declarations), the contract's ``[registries]``
-    table, the forge's own registry of the kind, the ecosystem
-    default. A python declaration may split read and publish
-    addresses; the other kinds carry one.
-    """
-    env_vars = _ENV_VARS.get(kind)
-    if env_vars is None:
-        fail(f"{kind!r} is not an artifact registry kind: python, conan, container")
-    token = os.environ.get(_CREDENTIAL_VARS.get(kind, ""), "")
-    declared_read = os.environ.get(env_vars[0], "")
-    declared_publish = os.environ.get(env_vars[1], "") if len(env_vars) > 1 else ""
-    if not declared_read and not declared_publish:
-        contract = load_contract(root / "workshop.toml")
-        table = contract.get("registries") or {}
-        entry = table.get(kind) if isinstance(table, dict) else None
-        if isinstance(entry, str):
-            declared_read = entry
-        elif isinstance(entry, dict):
-            declared_read = str(entry.get("url", ""))
-            declared_publish = str(entry.get("publish", ""))
+    contract = load_contract(root / "workshop.toml")
+    forge_table = contract.get("forge") or {}
+    forge_kind = str(forge_table.get("kind", ""))
+    forge_owner = str(forge_table.get("owner", ""))
+    forge_url = str(forge_table.get("url", ""))
+    explicit_token = os.environ.get(token_env, "") if token_env else ""
+
+    if repository_name:
+        own_repo = ""
+        try:
+            own_repo = f"{forge_owner}/{forge_repository(root)}" if forge_owner else ""
+        except BaseException:
+            own_repo = ""
+        is_foreign = not own_repo or repository_name.casefold() != own_repo.casefold()
+        if is_foreign:
+            base = forge_url.rstrip("/") or (
+                f"https://{forge_kind}.com"
+                if forge_kind in ("github", "gitlab")
+                else "releases://"
+            )
+            url = (
+                f"{base}/{repository_name}"
+                if not base.endswith("://")
+                else f"{base}{repository_name}"
+            )
+            return RegistryTarget(
+                kind=kind,
+                url=url,
+                token=explicit_token,
+                releases=True,
+                read_only=True,
+                repository=repository_name,
+                token_env=token_env,
+            )
+
+    try:
+        repository = this_repository(root)
+    except BaseException as error:
+        fail(
+            f"no {kind} registry resolves: nothing declared (env or"
+            f" [[registries.{kind}]]), and this forge's releases did not"
+            f" answer either ({error}). Declare [[registries.{kind}]] in"
+            " workshop.toml, a local folder included."
+        )
+    lane_token, _ = forge_token(forge_kind, forge_url)
+    return RegistryTarget(
+        kind=kind,
+        url=repository.web_url(),
+        releases=True,
+        token=explicit_token or lane_token,
+        token_env=token_env,
+    )
+
+
+def _resolve_declared_entries(
+    root: Path,
+    contract: Mapping[str, Any],
+    spec: RegistryKindSpec,
+    raw_entries: list[Any],
+    *,
+    kind_token: str,
+) -> tuple[RegistryTarget, ...]:
+    """Validate and resolve a ``[[registries.<kind>]]`` array-of-tables declaration."""
+    kind = spec.kind
+    targets: list[RegistryTarget] = []
+    lone = len(raw_entries) == 1
+    forge_pair: tuple[str, str] | None = None
+    forge_probed = False
+
+    def _forge_once() -> tuple[str, str] | None:
+        nonlocal forge_pair, forge_probed
+        if not forge_probed:
+            forge_pair = _forge_registry(root, kind)
+            forge_probed = True
+        return forge_pair
+
+    for index, raw_entry in enumerate(raw_entries, start=1):
+        where = f"[[registries.{kind}]] (entry {index})"
+        if not isinstance(raw_entry, Mapping):
+            fail(
+                f"{where}: expected a table; use [[registries.{kind}]] with"
+                ' url / publish or store = "releases"'
+            )
+        unknown_keys = sorted(set(raw_entry) - _ALLOWED_ENTRY_KEYS)
+        if unknown_keys:
+            allowed = ", ".join(sorted(_ALLOWED_ENTRY_KEYS))
+            fail(
+                f"{where}: unknown key(s) {', '.join(unknown_keys)};"
+                f" allowed keys: {allowed}"
+            )
+        store = str(raw_entry.get("store", "")).strip()
+        read_url = str(raw_entry.get("url", "")).strip()
+        pub_url = str(raw_entry.get("publish", "")).strip()
+        repo_name = str(raw_entry.get("repository", "")).strip()
+        token_env = str(raw_entry.get("token-env", "")).strip()
+        oidc = bool(raw_entry.get("oidc", False))
+        audience = str(raw_entry.get("audience", "")).strip()
+
+        if oidc:
+            _check_oidc_supported(contract, where=where)
+            if not audience:
+                audience = spec.oidc_audience
+
+        if store:
+            if store != "releases":
+                fail(
+                    f'{where}: store {store!r} is not supported; use store = "releases"'
+                )
+            if read_url or pub_url:
+                fail(
+                    f'{where}: cannot combine store = "releases" with url or'
+                    " publish; declare them as separate [[registries."
+                    f"{kind}]] entries"
+                )
+            targets.append(
+                _resolve_release_entry(
+                    root, kind, repository_name=repo_name, token_env=token_env
+                )
+            )
+            continue
+
+        if repo_name:
+            fail(
+                f"{where}: repository = {repo_name!r} is only valid with"
+                ' store = "releases"'
+            )
+        if not read_url and not pub_url:
+            fail(f'{where}: entry must declare url, publish, or store = "releases"')
+
+        effective_read = read_url or pub_url
+        if token_env:
+            entry_token = os.environ.get(token_env, "")
+        elif lone and kind_token:
+            entry_token = kind_token
+        else:
+            entry_token = ""
+
+        if not entry_token and not oidc:
+            resolved = _forge_once()
+            if resolved is not None:
+                forge_url, lane_token = resolved
+                if forge_url and (
+                    effective_read.startswith(forge_url)
+                    or pub_url.startswith(forge_url)
+                ):
+                    entry_token = lane_token
+
+        targets.append(
+            RegistryTarget(
+                kind=kind,
+                url=_normalise(effective_read),
+                publish_url=_normalise(pub_url),
+                local=_is_local(effective_read),
+                token=entry_token,
+                token_env=token_env,
+                oidc=oidc,
+                audience=audience,
+            )
+        )
+    return tuple(targets)
+
+
+def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
+    """Resolve all ordered destinations for *kind* through the unified ladder."""
+    spec = _SPECS.get(kind)
+    if spec is None:
+        known = ", ".join(_SPECS)
+        fail(f"{kind!r} is not an artifact registry kind: {known}")
+
+    kind_token = os.environ.get(spec.credential_var, "") if spec.credential_var else ""
+    declared_read = os.environ.get(spec.env_vars[0], "") if spec.env_vars else ""
+    declared_publish = (
+        os.environ.get(spec.env_vars[1], "") if len(spec.env_vars) > 1 else ""
+    )
     if declared_read or declared_publish:
         read = declared_read or declared_publish
+        token = kind_token
         if not token:
-            # A declaration naming the forge's own registry keeps the
-            # forge lane token: committing the address must not lose
-            # the credential the forge rung would have carried. A
-            # foreign address never inherits it.
             resolved = _forge_registry(root, kind)
             if resolved is not None:
                 forge_url, lane_token = resolved
@@ -237,86 +453,136 @@ def resolve_registry(root: Path, kind: str) -> RegistryTarget:
                     read.startswith(forge_url) or declared_publish.startswith(forge_url)
                 ):
                     token = lane_token
-        return RegistryTarget(
-            kind=kind,
-            url=_normalise(read),
-            publish_url=_normalise(declared_publish),
-            local=_is_local(read),
-            token=token,
+        return (
+            RegistryTarget(
+                kind=kind,
+                url=_normalise(read),
+                publish_url=_normalise(declared_publish),
+                local=_is_local(read),
+                token=token,
+            ),
         )
+
+    contract = load_contract(root / "workshop.toml")
+    table = contract.get("registries") or {}
+    entry = table.get(kind) if isinstance(table, Mapping) else None
+    if entry is not None:
+        if isinstance(entry, (str, Mapping)):
+            fail(
+                f"[registries] {kind} must be an array of tables"
+                f" ([[registries.{kind}]]), not a bare string or single table"
+            )
+        if isinstance(entry, list) and entry:
+            return _resolve_declared_entries(
+                root, contract, spec, entry, kind_token=kind_token
+            )
+
     resolved = _forge_registry(root, kind)
-    if resolved is None and kind == "conan":
-        # A forge with no conan registry still has releases, and a
-        # conan package is a file: each member's caches ride its own
-        # receipt tag. The consumer reads them back through the same
-        # forge, so nothing outside the repository is involved.
-        return _forge_releases(root)
+    if resolved is None and spec.releases_fallback:
+        return (_resolve_release_entry(root, kind),)
     if resolved is not None:
         forge_url, lane_token = resolved
-        if kind == "python":
-            # The forge-registry shape: the base takes uploads and
-            # serves the simple index under /simple.
-            return RegistryTarget(
-                kind=kind,
-                url=f"{forge_url}/simple",
-                publish_url=forge_url,
-                token=token or lane_token,
+        if spec.forge_simple_suffix:
+            return (
+                RegistryTarget(
+                    kind=kind,
+                    url=f"{forge_url}/simple",
+                    publish_url=forge_url,
+                    token=kind_token or lane_token,
+                ),
             )
-        return RegistryTarget(kind=kind, url=forge_url, token=token or lane_token)
-    default = _ECOSYSTEM.get(kind)
-    if default is not None:
-        return RegistryTarget(
-            kind=kind, url=default[0], publish_url=default[1], token=token
+        return (
+            RegistryTarget(kind=kind, url=forge_url, token=kind_token or lane_token),
         )
+
+    if spec.ecosystem_read:
+        oidc = _kind_trusted_publishing(contract, kind)
+        audience = ""
+        if oidc:
+            _check_oidc_supported(contract, where=f"[{kind}] trusted-publishing")
+            audience = spec.oidc_audience
+        return (
+            RegistryTarget(
+                kind=kind,
+                url=spec.ecosystem_read,
+                publish_url=spec.ecosystem_publish,
+                token=kind_token,
+                oidc=oidc,
+                audience=audience,
+            ),
+        )
+
     fail(
-        f"no {kind} registry resolves: nothing declared (env or the"
-        " [registries] table), this forge hosts none, and the kind has"
+        f"no {kind} registry resolves: nothing declared (env or"
+        f" [[registries.{kind}]]), this forge hosts none, and the kind has"
         " no ecosystem default. Declare one, a local folder included."
     )
 
 
-def _forge_releases(root: Path) -> RegistryTarget:
-    """The conan target on a forge whose releases carry the caches.
+def resolve_registry(root: Path, kind: str) -> RegistryTarget:
+    """First resolved destination for *kind* through the unified ladder."""
+    return resolve_registries(root, kind)[0]
 
-    The address is the repository itself: the publisher attaches each
-    host's saved cache to the member's release, and the probe reads
-    the same listing. The refusal names what to declare when this
-    workspace has no forge either.
+
+def registry(root: Path, kind: str) -> RegistryTarget:
+    """The primary registry the workspace at *root* uses for *kind* artifacts.
+
+    Calls `resolve_registries` and returns the primary (first) target.
     """
-    from livery.workshop._forge_lane import this_repository
-    from livery.workshop._tokens import forge_token
+    return resolve_registries(root, kind)[0]
+
+
+def trusted_publishing_audiences(
+    root: Path, *, ci_host_kind: str = ""
+) -> tuple[OidcAudience, ...]:
+    """OIDC audiences active for *root* from trusted-publishing or registry oidc.
+
+    Refuses explicitly if OIDC trusted publishing is requested on a CI host
+    that lacks OIDC support (such as Gitea Actions).
+    """
+    from livery.forge import OidcAudience
 
     contract = load_contract(root / "workshop.toml")
-    forge_table = contract.get("forge") or {}
-    try:
-        repository = this_repository(root)
-    except BaseException as error:
-        fail(
-            f"no conan registry resolves: nothing declared (env or the"
-            f" [registries] table), and this forge's releases did not"
-            f" answer either ({error}). Declare [registries.conan] in"
-            " workshop.toml, a local folder included."
-        )
-    token, _ = forge_token(
-        str(forge_table.get("kind", "")), str(forge_table.get("url", ""))
-    )
-    return RegistryTarget(
-        kind="conan",
-        url=repository.web_url(),
-        releases=True,
-        token=token,
-    )
+    registries = contract.get("registries") or {}
+    audiences: list[OidcAudience] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(aud: str, reads_as: str, ext: str, *, where: str) -> None:
+        _check_oidc_supported(contract, where=where, ci_host_kind=ci_host_kind)
+        if not aud or not reads_as:
+            return
+        pair = (aud, reads_as)
+        if pair not in seen:
+            seen.add(pair)
+            audiences.append(
+                OidcAudience(audience=aud, reads_as=reads_as, extension=ext)
+            )
+
+    for kind, spec in _SPECS.items():
+        if _kind_trusted_publishing(contract, kind):
+            _add(
+                spec.oidc_audience,
+                spec.oidc_reads_as,
+                kind,
+                where=f"[{kind}] trusted-publishing",
+            )
+        entries = registries.get(kind) if isinstance(registries, Mapping) else None
+        if isinstance(entries, list):
+            for idx, entry in enumerate(entries, start=1):
+                if isinstance(entry, Mapping) and bool(entry.get("oidc", False)):
+                    aud = str(entry.get("audience", "")).strip() or spec.oidc_audience
+                    reads_as = spec.oidc_reads_as or f"{kind.upper()}_ID_TOKEN"
+                    _add(
+                        aud,
+                        reads_as,
+                        kind,
+                        where=f"[[registries.{kind}]] (entry {idx}) oidc",
+                    )
+    return tuple(audiences)
 
 
 def _forge_registry(root: Path, kind: str) -> tuple[str, str] | None:
-    """The forge's registry of *kind* and the lane token, or None.
-
-    The token is the lane's own (``FORGE_TOKEN``, host-qualified
-    first), because the forge's registry authenticates with the same
-    credential as its API. It can be empty: a backend that resolves
-    its token through its own dialect never surfaces it here, and the
-    read then rides anonymously, which a public owner serves.
-    """
+    """The forge's registry of *kind* and the lane token, or None."""
     from livery.forge import Unsupported
     from livery.workshop._forge_lane import this_forge
     from livery.workshop._tokens import forge_token
@@ -329,13 +595,8 @@ def _forge_registry(root: Path, kind: str) -> tuple[str, str] | None:
     try:
         forge = this_forge(root)
     except BaseException as error:
-        # No reachable forge is a rung that does not answer, not a
-        # resolution failure: the ladder continues, and the reason is
-        # printed rather than swallowed.
         print(f"  the forge rung did not answer: {error}")
         return None
-    # resolve_registry validated the kind at its boundary; the cast
-    # states that proof for the checkers.
     registry_kind = cast("RegistryKind", kind)
     try:
         url = forge.registry_url(registry_kind, owner)
@@ -344,9 +605,5 @@ def _forge_registry(root: Path, kind: str) -> tuple[str, str] | None:
     forge_kind = str(forge_table.get("kind", ""))
     lane_token, _ = forge_token(forge_kind, str(forge_table.get("url", "")))
     if not lane_token:
-        # The connection is the one source of the resolved
-        # credential: the backend read its own dialect variable at
-        # connect time, and the registry authenticates with the same
-        # lane.
         lane_token = forge.token
     return url, lane_token

@@ -350,20 +350,28 @@ def publish_release(
 
     by_path = {p.path: p for p in discover_packages(root)}
     coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
-    from livery.workshop._registries import resolve_registry
+    from livery.workshop._registries import resolve_registries
 
-    # Each member goes to the target of the ecosystem its extensions
-    # release it to, and each target is resolved once, before anything
-    # uploads: a member with no registry or more than one, and a ladder
-    # that resolves no target, stop the wave while there is still nothing
-    # to undo. The python target is the one the caller resolved. A member
-    # that opts out of publishing needs no target and asks for none.
+    # Each member goes to the writable target(s) of the ecosystem its
+    # extensions release it to, and each target list is resolved once
+    # before anything uploads. Read-only entries (such as a foreign
+    # repository's release store) are skipped on publish.
     python_target = index_target(index_url, token)
-    targets = {python_target.kind: python_target}
+    targets: dict[str, tuple[RegistryTarget, ...]] = {
+        python_target.kind: (python_target,)
+    }
     releases_to = {p.path: _lifecycle.ecosystem(p) for p in ordered if p.publish}
     for ecosystem in releases_to.values():
         if ecosystem not in targets:
-            targets[ecosystem] = resolve_registry(root, ecosystem)
+            resolved = tuple(
+                t for t in resolve_registries(root, ecosystem) if not t.read_only
+            )
+            if not resolved:
+                fail(
+                    f"no writable {ecosystem} registry target resolved:"
+                    " every declared entry is read-only"
+                )
+            targets[ecosystem] = resolved
     for package in ordered:
         tag = f"{package.path}/v{manifest[package.name]}"
         verify_release(root, tag, coreleased=coreleased)
@@ -484,9 +492,9 @@ def publish_release(
                     )
                 return
             _build_member(package)
-            # The member's publish phase owns the upload; the wave only
-            # hands it the target of the ecosystem it releases to.
-            target = targets[releases_to[package.path]]
+            # The member's publish phase owns the upload; the wave hands it
+            # each writable target of the ecosystem it releases to.
+            member_targets = targets[releases_to[package.path]]
             if served:
                 print(
                     f"  {package.name} v{version}: already served; walking"
@@ -494,24 +502,29 @@ def publish_release(
                 )
                 published = False
             else:
-                if target.releases and tag not in git.tags(root):
+                if any(t.releases for t in member_targets) and tag not in git.tags(
+                    root
+                ):
                     # A release is addressed by its tag, so the tag
                     # exists before the assets do. The receipt is
                     # complete only once the probe sees them, which
                     # is why a tag alone no longer ends the member:
                     # a re-run finishes the upload.
                     cut_tag(root, tag, resolved_ref)
-                if package.name in new_projects:
-                    with first_upload:
-                        published = _first_upload(package, version, target)
-                else:
-                    published = _lifecycle.publish(
-                        package,
-                        root,
-                        version=version,
-                        target=target,
-                        prebuilt=package.path in built,
-                    )
+                published = False
+                for target in member_targets:
+                    if package.name in new_projects:
+                        with first_upload:
+                            uploaded = _first_upload(package, version, target)
+                    else:
+                        uploaded = _lifecycle.publish(
+                            package,
+                            root,
+                            version=version,
+                            target=target,
+                            prebuilt=package.path in built,
+                        )
+                    published = published or uploaded
             probe_until_served(
                 registry_for(package),
                 package.name,
@@ -660,12 +673,14 @@ def verify_release_dists(root: Path, ref: str) -> dict[str, dict[str, Any]]:
     return dict(members)
 
 
-def _uv_publish_dists(package: Package, *, index_url: str, token: str) -> bool:
+def _uv_publish_dists(
+    package: Package, *, index_url: str, token: str, oidc: bool = False
+) -> bool:
     """Upload prebuilt ``dist/*`` using ``uv publish`` without workspace code."""
     if not index_url:
         fail(
             f"{package.name}: no publish address resolved; declare"
-            " [registries.python] publish in workshop.toml or set"
+            " [[registries.python]] publish in workshop.toml or set"
             " PYTHON_PUBLISH_INDEX"
         )
     dist_files = sorted(
@@ -674,6 +689,8 @@ def _uv_publish_dists(package: Package, *, index_url: str, token: str) -> bool:
     if not dist_files:
         fail(f"{package.name}: dist/ holds no prebuilt distributions to upload")
     command = ["uv", "publish", "--publish-url", index_url]
+    if oidc and not token:
+        command += ["--trusted-publishing", "always"]
     if token:
         command += ["--token", token]
     command += [str(path) for path in dist_files]
@@ -717,7 +734,7 @@ def isolated_publish_release(
     receipt tags in dependency order.
     """
     from livery.forge import SimpleRegistry
-    from livery.workshop._registries import resolve_registry
+    from livery.workshop._registries import resolve_registries
     from livery.workshop._release import verify_release
 
     resolved_ref = ref or git.head_sha(root)
@@ -729,17 +746,24 @@ def isolated_publish_release(
     resolved_publish_url = index_url
     resolved_token = token
     resolved_read_url = ""
+    resolved_oidc = False
     if not resolved_publish_url or registry_for is None:
-        target = resolve_registry(root, _PYTHON_REGISTRY)
+        writable = [
+            t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
+        ]
+        target = (
+            writable[0] if writable else resolve_registries(root, _PYTHON_REGISTRY)[0]
+        )
         if not resolved_publish_url:
             resolved_publish_url = target.publish_url
         if not resolved_token:
             resolved_token = target.token
         resolved_read_url = target.url
+        resolved_oidc = target.oidc
 
     if not resolved_publish_url and any(p.publish for p in ordered):
         fail(
-            "no publish address resolved: declare [registries.python] publish"
+            "no publish address resolved: declare [[registries.python]] publish"
             " in workshop.toml or set PYTHON_PUBLISH_INDEX"
         )
 
@@ -754,7 +778,9 @@ def isolated_publish_release(
         probe_for = registry_for
 
     upload_fn = uploader or (
-        lambda pkg, url, tok: _uv_publish_dists(pkg, index_url=url, token=tok)
+        lambda pkg, url, tok: _uv_publish_dists(
+            pkg, index_url=url, token=tok, oidc=resolved_oidc
+        )
     )
 
     by_path = {p.path: p for p in discover_packages(root)}

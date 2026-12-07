@@ -45,6 +45,10 @@ def test_the_admin_ladder_falls_to_the_everyday_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "GITEA_ACTIONS",
         "FORGE_ADMIN_TOKEN",
         "FORGE_ADMIN_TOKEN__GITHUB_COM",
         "FORGE_TOKEN__GITHUB_COM",

@@ -289,7 +289,7 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     target = RegistryTarget(kind="conan", url="fake://acme/ws", releases=True)
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
     monkeypatch.setattr(
-        "livery.workshop._registries.resolve_registry", lambda _root, _kind: target
+        "livery.workshop._registries.resolve_registries", lambda _root, _kind: (target,)
     )
     real_cut = _publish.cut_tag
 
@@ -346,7 +346,7 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     monkeypatch.undo()
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
     monkeypatch.setattr(
-        "livery.workshop._registries.resolve_registry", lambda _root, _kind: target
+        "livery.workshop._registries.resolve_registries", lambda _root, _kind: (target,)
     )
     monkeypatch.setattr(_publish, "cut_tag", _cut_and_push_to_the_forge)
     monkeypatch.setattr(_conan, "build", _fake_build)

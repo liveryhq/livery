@@ -1,0 +1,449 @@
+"""Tests for [forge.identity.*], org role, GitHub App lookup, and fm credential.*."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from livery.footman import Failed
+from livery.forge import EnvironmentConfig, RepoConfig
+from livery.forge.testing import FakeForge
+from livery.workshop._ci_generate import generate
+from livery.workshop._credentials import (
+    all_credentials,
+    credential_statuses,
+    setup_credential,
+)
+from livery.workshop._forge_lane import admin_forge, org_forge, org_owner, this_forge
+from livery.workshop._security import (
+    format_tier_summary,
+    live_security_findings,
+    offline_security_findings,
+)
+from livery.workshop._tokens import (
+    admin_token,
+    clear_app_auth_cache,
+    identity_config,
+    org_token,
+    resolve_role_token,
+)
+
+
+def _der_len(length: int) -> bytes:
+    if length < 0x80:
+        return bytes([length])
+    raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(raw)]) + raw
+
+
+def _der_tlv(tag: int, body: bytes) -> bytes:
+    return bytes([tag]) + _der_len(len(body)) + body
+
+
+def _der_int(value: int) -> bytes:
+    raw = value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return _der_tlv(0x02, raw)
+
+
+def _is_probable_prime(n: int) -> bool:
+    if n < 2 or n % 2 == 0:
+        return n == 2
+    d, r = n - 1, 0
+    while d % 2 == 0:
+        d //= 2
+        r += 1
+    for a in (2, 3, 5, 7, 11, 13):
+        x = pow(a, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(r - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def _next_prime(start: int) -> int:
+    cand = start | 1
+    while not _is_probable_prime(cand):
+        cand += 2
+    return cand
+
+
+def _sample_rsa_pem() -> str:
+    p = _next_prime(
+        0xD57E6C4D72A3E9B8F043C5A689E1F34B * (1 << 128)
+        + 0x91B2C3D4E5F60718293A4B5C6D7E8F3D
+    )
+    q = _next_prime(
+        0xE123456789ABCDEF0123456789ABCDEF * (1 << 128)
+        + 0xFEDCBA9876543210FEDCBA987654321F
+    )
+    n = p * q
+    phi = (p - 1) * (q - 1)
+    e = 65537
+    d = pow(e, -1, phi)
+    body = b"".join(
+        [
+            _der_int(0),
+            _der_int(n),
+            _der_int(e),
+            _der_int(d),
+            _der_int(p),
+            _der_int(q),
+            _der_int(d % (p - 1)),
+            _der_int(d % (q - 1)),
+            _der_int(pow(q, -1, p)),
+        ]
+    )
+    return (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        + base64.encodebytes(_der_tlv(0x30, body)).decode("ascii")
+        + "-----END RSA PRIVATE KEY-----\n"
+    )
+
+
+class _StubResponse:
+    def __init__(self, status: int, body: dict[str, Any]) -> None:
+        self.status = status
+        self._data = json.dumps(body).encode("utf-8")
+        self.headers: dict[str, str] = {}
+
+    def read(self) -> bytes:
+        return self._data
+
+    def __enter__(self) -> _StubResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+class _StubOpener:
+    def __init__(
+        self, routes: dict[tuple[str, str], tuple[int, dict[str, Any]]]
+    ) -> None:
+        self._routes = routes
+
+    def open(self, request: urllib.request.Request, timeout: float = 30.0) -> Any:
+        del timeout
+        method = request.get_method()
+        url = request.full_url
+        for (m, suffix), (status, payload) in self._routes.items():
+            if method == m and url.endswith(suffix):
+                return _StubResponse(status, payload)
+        raise urllib.error.HTTPError(
+            url,
+            404,
+            "not found",
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"message":"Not Found"}'),
+        )
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_app_auth_cache()
+    for var in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "GITEA_ACTIONS",
+        "FORGE_TOKEN",
+        "FORGE_TOKEN__GITHUB_COM",
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_ADMIN_TOKEN__GITHUB_COM",
+        "FORGE_ORG_TOKEN",
+        "FORGE_ORG_TOKEN__GITHUB_COM",
+        "FORGE_APP_KEY",
+        "FORGE_ADMIN_APP_KEY",
+        "FORGE_ORG_APP_KEY",
+        "GITHUB_TOKEN",
+        "PYPI_TOKEN",
+        "UV_PUBLISH_TOKEN",
+        "CUSTOM_ADMIN_SECRET",
+        "CUSTOM_AUTO_SECRET",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+def _workspace(tmp_path: Path, toml_text: str) -> Path:
+    root = tmp_path / "ws"
+    root.mkdir(parents=True)
+    (root / "workshop.toml").write_text(toml_text, encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_the_admin_lookup_does_not_fall_back_to_the_everyday_token_in_ci(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FORGE_TOKEN", "everyday")
+    assert admin_token("github", "", ci=False) == ("everyday", "FORGE_TOKEN")
+    assert admin_token("github", "", ci=True) == ("", "")
+    monkeypatch.setenv("CI", "true")
+    assert admin_token("github", "") == ("", "")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "ci-admin")
+    assert admin_token("github", "") == ("ci-admin", "FORGE_ADMIN_TOKEN")
+
+
+def test_the_org_role_at_the_desk_falls_back_to_the_everyday_token_not_the_admin_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-only")
+    assert org_token("github", "", ci=False) == ("", "")
+    monkeypatch.setenv("FORGE_TOKEN", "everyday")
+    assert org_token("github", "", ci=False) == ("everyday", "FORGE_TOKEN")
+    monkeypatch.setenv("FORGE_ORG_TOKEN", "org-secret")
+    assert org_token("github", "", ci=False) == ("org-secret", "FORGE_ORG_TOKEN")
+
+
+def test_the_org_role_in_ci_never_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FORGE_TOKEN", "everyday")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-only")
+    assert org_token("github", "", ci=True) == ("", "")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert org_token("github", "") == ("", "")
+
+
+def test_a_secret_name_the_forge_refuses_is_refused_naming_the_rule() -> None:
+    contract = {
+        "forge": {
+            "kind": "github",
+            "owner": "acme",
+            "identity": {
+                "automation": {"secret": "GITHUB_CUSTOM_TOKEN"},
+            },
+        }
+    }
+    with pytest.raises(Failed, match="GITHUB_"):
+        identity_config(contract, "automation")
+
+
+def test_app_source_validation_refuses_non_github_and_missing_app_id() -> None:
+    with pytest.raises(Failed, match="only supported on GitHub"):
+        identity_config(
+            {
+                "forge": {
+                    "kind": "gitlab",
+                    "owner": "acme",
+                    "identity": {"automation": {"source": "app", "app-id": 123}},
+                }
+            },
+            "automation",
+        )
+    with pytest.raises(Failed, match="positive integer app-id"):
+        identity_config(
+            {
+                "forge": {
+                    "kind": "github",
+                    "owner": "acme",
+                    "identity": {"admin": {"source": "app"}},
+                }
+            },
+            "admin",
+        )
+
+
+def test_resolve_role_token_mints_github_app_and_respects_custom_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _sample_rsa_pem()
+    root = _workspace(
+        tmp_path,
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 42\n\n'
+        '[forge.identity.admin]\nsecret = "CUSTOM_ADMIN_SECRET"\n\n'
+        '[forge.identity.org]\nowner = "acme-examples"\n',
+    )
+    opener = _StubOpener(
+        {
+            ("GET", "/repos/acme/demo/installation"): (200, {"id": 900}),
+            ("POST", "/app/installations/900/access_tokens"): (
+                201,
+                {"token": "ghs_minted_auto", "expires_at": "2099-01-01T00:00:00Z"},
+            ),
+        }
+    )
+    monkeypatch.setenv("FORGE_APP_KEY", pem)
+    assert resolve_role_token(root, "automation", repo="demo", opener=opener) == (
+        "ghs_minted_auto",
+        "FORGE_APP_KEY",
+    )
+
+    # Custom admin secret name resolves first.
+    monkeypatch.setenv("CUSTOM_ADMIN_SECRET", "custom-adm")
+    assert resolve_role_token(root, "admin") == ("custom-adm", "CUSTOM_ADMIN_SECRET")
+
+    # Org owner reads [forge.identity.org] owner.
+    assert org_owner(root) == "acme-examples"
+    monkeypatch.setenv("FORGE_ORG_TOKEN", "org-tok")
+    forge, var = org_forge(root)
+    assert forge.token == "org-tok"
+    assert var == "FORGE_ORG_TOKEN"
+
+    # CI mode refuses missing org / admin credentials.
+    monkeypatch.delenv("FORGE_ORG_TOKEN")
+    monkeypatch.delenv("CUSTOM_ADMIN_SECRET")
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(Failed, match="missing org credential"):
+        org_forge(root)
+    with pytest.raises(Failed, match="missing admin credential"):
+        admin_forge(root)
+
+
+def test_workflows_and_security_reflect_forge_identity_tables(tmp_path: Path) -> None:
+    root = _workspace(
+        tmp_path,
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 101\n\n'
+        '[forge.identity.admin]\nsecret = "CUSTOM_ADMIN_SECRET"\n\n'
+        '[forge.identity.org]\nowner = "acme-fleet"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 1\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
+    )
+    files = generate(root)
+    ci_doc = yaml.safe_load(files[".github/workflows/ci.yml"])
+    govern_step = next(
+        s for s in ci_doc["jobs"]["govern"]["steps"] if s.get("name") == "Govern"
+    )
+    assert (
+        govern_step["env"]["FORGE_ADMIN_TOKEN"] == "${{ secrets.CUSTOM_ADMIN_SECRET }}"
+    )
+
+    sched_doc = yaml.safe_load(files[".github/workflows/scheduled.yml"])
+    sched_step = next(
+        s
+        for s in sched_doc["jobs"]["scheduled"]["steps"]
+        if s.get("name") == "Scheduled"
+    )
+    assert sched_step["env"]["FORGE_APP_KEY"] == "${{ secrets.FORGE_APP_KEY }}"
+
+    tiers = format_tier_summary(root)
+    assert "CUSTOM_ADMIN_SECRET" in tiers
+    assert "FORGE_APP_KEY (GitHub App #101" in tiers
+    assert "FORGE_ORG_TOKEN" in tiers
+
+    # Invalid [forge.identity.*] fails offline security.check.
+    bad_root = _workspace(
+        tmp_path / "bad",
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        '[forge.identity.admin]\nsource = "app"\napp-id = 5\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 1\n',
+    )
+    bad_findings = offline_security_findings(bad_root)
+    assert any(
+        f.what == "security: identities" and "only supported on GitHub" in f.found
+        for f in bad_findings
+    )
+
+    # GitLab live check catches unprotected custom identity secret.
+    gl_root = _workspace(
+        tmp_path / "gl",
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        '[forge.identity.admin]\nsecret = "CUSTOM_ADMIN_SECRET"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 1\n',
+    )
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=False, description="demo")
+    repo = fake.repository("acme", "demo")
+    repo.configure(RepoConfig(secrets={"CUSTOM_ADMIN_SECRET": "plain"}))
+    live = live_security_findings(gl_root, fake, repo)
+    assert any("CUSTOM_ADMIN_SECRET is unprotected" in f.found for f in live)
+
+
+def test_credential_status_and_setup_across_core_and_extensions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _workspace(
+        tmp_path,
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.automation]\nsource = "app"\napp-id = 77\n\n'
+        '[[registries.cargo]]\nurl = "https://crates.example"\n'
+        'token-env = "CARGO_TOK"\n',
+    )
+    creds = {c.name: c for c in all_credentials(root)}
+    assert {"automation", "admin", "org", "registry-cargo"} <= set(creds)
+    assert creds["automation"].source == "app"
+    assert creds["automation"].secret == "FORGE_APP_KEY"
+
+    # Dry-run / non-interactive prints command and stores nothing.
+    msg = setup_credential(root, "admin", dry_run=True)
+    assert "no changes made" in msg
+    out = capsys.readouterr().out
+    assert "credential.setup admin --from-env" in out
+
+    # Unknown credential refuses listing known names.
+    with pytest.raises(Failed, match="unknown credential 'nope'"):
+        setup_credential(root, "nope")
+
+    # Invalid PEM for source="app" refuses and stores nothing.
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=False, description="demo")
+    repo = fake.repository("acme", "demo")
+    with pytest.raises(Failed, match="invalid GitHub App private key PEM"):
+        setup_credential(root, "automation", value="not-a-pem", forge=fake, repo=repo)
+    assert repo.secret_names(environment="automation") == ()
+
+    # Valid PEM stores in protected environment without leaking the PEM.
+    pem = _sample_rsa_pem()
+    summary = setup_credential(root, "automation", value=pem, forge=fake, repo=repo)
+    assert "FORGE_APP_KEY" in summary
+    assert pem not in summary
+    assert any(
+        s.name == "FORGE_APP_KEY" for s in repo.secret_names(environment="automation")
+    )
+
+    # Live status reflects stored CI secrets.
+    repo.configure(
+        RepoConfig(
+            environments=(EnvironmentConfig("govern", protected_branches_only=True),),
+            environment_secrets={"govern": {"FORGE_ADMIN_TOKEN": "adm"}},
+        )
+    )
+    statuses = {
+        s.credential.name: s
+        for s in credential_statuses(root, live=True, forge=fake, repo=repo)
+    }
+    assert statuses["automation"].ci_present is True
+    assert statuses["admin"].ci_present is True
+
+    # --scope=desk writes to shared env without printing value.
+    shared_dir = tmp_path / "shared"
+    monkeypatch.setattr("livery.workshop._env_tasks._shared_dir", lambda: shared_dir)
+    desk_msg = setup_credential(root, "admin", value="desk-admin-secret", scope="desk")
+    assert "FORGE_ADMIN_TOKEN" in desk_msg
+    assert "desk-admin-secret" not in desk_msg
+    assert "FORGE_ADMIN_TOKEN=desk-admin-secret" in (
+        shared_dir / ".repo.shared.env"
+    ).read_text("utf-8")
+
+    # this_forge honors custom automation secret when set.
+    plain_root = _workspace(
+        tmp_path / "plain",
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[forge.identity.automation]\nsecret = "CUSTOM_AUTO_SECRET"\n',
+    )
+    monkeypatch.setenv("CUSTOM_AUTO_SECRET", "auto-tok")
+    assert this_forge(plain_root).token == "auto-tok"

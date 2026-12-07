@@ -51,6 +51,9 @@ extensions = [
     "mkdocstrings",
     # The type checker on every platform, configured by the root mypy.ini.
     "mypy",
+    # GitHub Pages and GitLab Pages site-hosting destination, in a
+    # distribution of its own, livery-extensions-pages.
+    "pages",
     # The type checker over every platform at once, configured by the
     # root pyrefly.toml.
     "pyrefly",
