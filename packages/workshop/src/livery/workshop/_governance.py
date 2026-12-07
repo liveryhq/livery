@@ -236,26 +236,42 @@ def _repo_dir_pattern(raw: str) -> str:
     return f"/{'/'.join(parts)}/"
 
 
-def _driver_closure_paths(root: Path) -> tuple[str, ...]:
-    """Workspace package paths in the workshop's own dependency closure.
+def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
+    """Workspace package paths in the transitive closure of every isolated job.
 
-    Empty in a consumer repository where ``livery-workshop`` is an
-    external dependency in ``uv.lock``; in a self-hosting workspace
-    such as ``livery`` itself, every workspace member that
-    ``livery-workshop`` transitively depends on executes beside
-    privileged credentials and is guarded under root ``[owners]``.
+    Empty in a consumer repository where every isolated job installs an
+    external pinned package from ``uv.lock``; in a self-hosting workspace
+    or any workspace running an isolated job backed by a local editable
+    member under ``packages/``, every editable package in the union of
+    those jobs' ``--with`` closures is guarded under root ``[owners]``.
     """
-    from livery.workshop._graph import dependencies_closure
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._isolated import (
+        isolated_editable_paths,
+        resolve_isolated_package,
+    )
+    from livery.workshop._points import emitted_points, points
 
-    if not (root / "packages").is_dir():
-        return ()
-    packages = discover_packages(root)
-    driver = next((pkg for pkg in packages if pkg.name == _DRIVER_DIST), None)
-    if driver is None:
-        return ()
-    closure = dependencies_closure(packages, {driver.path})
-    return tuple(f"/{pkg.path}/" for pkg in closure)
+    try:
+        all_points = emitted_points(root)
+    except Exception:
+        all_points = points(None)
+
+    packages: list[str] = [_DRIVER_DIST]
+    for point in all_points:
+        for job in point.jobs:
+            if job.joins or not job.isolated:
+                continue
+            pkg = resolve_isolated_package(root, job.isolated, job.isolated_package)
+            if pkg not in packages:
+                packages.append(pkg)
+
+    patterns: list[str] = []
+    for pkg in packages:
+        for rel_path in isolated_editable_paths(root, pkg):
+            pattern = _repo_dir_pattern(rel_path)
+            if pattern and pattern not in patterns:
+                patterns.append(pattern)
+    return tuple(patterns)
 
 
 def privileged_paths(root: Path) -> tuple[str, ...]:
@@ -285,7 +301,7 @@ def privileged_paths(root: Path) -> tuple[str, ...]:
         pattern = _repo_dir_pattern(str(toolroom_table.get(key, "")))
         if pattern:
             paths.append(pattern)
-    paths.extend(_driver_closure_paths(root))
+    paths.extend(_isolated_closure_paths(root))
     return tuple(dict.fromkeys(paths))
 
 

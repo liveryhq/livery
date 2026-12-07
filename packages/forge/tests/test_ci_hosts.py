@@ -1,0 +1,535 @@
+"""Tests for the CI-host backend axis in livery.forge."""
+
+from __future__ import annotations
+
+import pytest
+import yaml
+
+from livery.forge import (
+    ACTION_PINS,
+    ArtifactCollect,
+    ArtifactPublish,
+    CIJobSpec,
+    CITriggerSpec,
+    CIWorkspaceSpec,
+    ConcurrencySpec,
+    CredentialSpec,
+    ForgeError,
+    GiteaActionsHost,
+    GithubActionsHost,
+    GitlabCIHost,
+    HostStepSpec,
+    OidcAudience,
+    Unsupported,
+    WorkflowInputSpec,
+    WorkflowRunFilter,
+    ci_host,
+    default_ci_host,
+)
+
+
+def _sample_spec() -> CIWorkspaceSpec:
+    return CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        triggers=(
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                trust="trusted",
+                jobs=(
+                    CIJobSpec(
+                        name="govern",
+                        trigger="merge",
+                        access="admin",
+                        fetch="2",
+                        token="admin",
+                        environment="govern",
+                        isolated_command=(
+                            "uv run --isolated --no-project"
+                            " --with livery-workshop==1.0.0"
+                            " -- python3 -I -m livery.workshop._govern_entry"
+                            " --if-changed"
+                        ),
+                        gitlab_stage="release",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def test_default_ci_host_maps_repository_hosts_and_refuses_unknown() -> None:
+    assert default_ci_host("github") == "github-actions"
+    assert default_ci_host("gitlab") == "gitlab-ci"
+    assert default_ci_host("gitea") == "gitea-actions"
+    with pytest.raises(ForgeError, match="unknown repository forge kind"):
+        default_ci_host("bitbucket")
+
+
+def test_ci_host_factory_and_capabilities() -> None:
+    gh = ci_host("github-actions")
+    gl = ci_host("gitlab-ci")
+    gt = ci_host("gitea-actions")
+
+    assert isinstance(gh, GithubActionsHost)
+    assert isinstance(gl, GitlabCIHost)
+    assert isinstance(gt, GiteaActionsHost)
+
+    assert (
+        gh.supports("environments")
+        and gh.supports("oidc")
+        and gh.supports("workflow_run")
+    )
+    assert gl.supports("oidc") and gl.supports("scoped_secrets")
+    assert not gl.supports("workflow_run") and not gl.supports("environments")
+    assert (
+        gt.supports("workflow_run")
+        and not gt.supports("environments")
+        and not gt.supports("oidc")
+    )
+
+    assert gh.secret_scope_kind() == "environment"
+    assert gl.secret_scope_kind() == "protected_variable"
+    assert gt.secret_scope_kind() == "repository"
+    assert gh.default_token_source() == "GITHUB_TOKEN"
+    assert gl.default_token_source() == "CI_JOB_TOKEN"
+    assert gt.default_token_source() == "GITEA_TOKEN"
+
+    with pytest.raises(Unsupported, match="gitlab-ci does not support workflow_run"):
+        gl.require("workflow_run")
+    with pytest.raises(Unsupported, match="gitea-actions does not support oidc"):
+        gt.require("oidc")
+    with pytest.raises(ForgeError, match="unknown CI host"):
+        ci_host("jenkins")
+
+
+def test_action_pins_live_in_forge_and_pin_immutable_shas() -> None:
+    for host_kind in ("github-actions", "gitea-actions"):
+        pins = ACTION_PINS[host_kind]
+        assert "checkout" in pins
+        for ref in pins.values():
+            assert "@" in ref
+            sha = ref.split("@", 1)[1].split()[0]
+            assert len(sha) == 40
+
+
+def test_render_static_isolated_job_across_all_three_ci_hosts() -> None:
+    spec = _sample_spec()
+    for host_kind, expected_path in (
+        ("github-actions", ".github/workflows/ci.yml"),
+        ("gitea-actions", ".gitea/workflows/ci.yml"),
+        ("gitlab-ci", ".gitlab-ci.yml"),
+    ):
+        host = ci_host(host_kind)
+        assert host.workflow_paths(spec) == (expected_path,)
+        rendered = host.render(spec)
+        assert list(rendered) == [expected_path]
+        text = rendered[expected_path]
+        assert "tomllib" not in text
+        assert (
+            "uv run --isolated --no-project --with livery-workshop==1.0.0"
+            " -- python3 -I -m livery.workshop._govern_entry --if-changed"
+        ) in text
+        parsed = yaml.safe_load(text)
+        assert isinstance(parsed, dict)
+
+
+def test_oidc_and_extension_credentials_render_per_ci_host() -> None:
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        triggers=(
+            CITriggerSpec(
+                name="release",
+                workflow="release.yml",
+                events=("workflow_dispatch",),
+                trust="trusted",
+                jobs=(
+                    CIJobSpec(
+                        name="upload",
+                        trigger="release",
+                        access="write",
+                        environment="pypi",
+                        credentials=(
+                            CredentialSpec(
+                                name="package-index",
+                                access="write",
+                                reads_as="UV_PUBLISH_TOKEN",
+                                secret="PYPI_TOKEN",
+                                optional=True,
+                                extension="python",
+                            ),
+                        ),
+                        oidc_audiences=(
+                            OidcAudience(
+                                audience="pypi",
+                                reads_as="PYPI_ID_TOKEN",
+                                extension="python",
+                            ),
+                        ),
+                        gitlab_stage="release",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    gh_doc = yaml.safe_load(
+        ci_host("github-actions").render(spec)[".github/workflows/release.yml"]
+    )
+    gh_job = gh_doc["jobs"]["upload"]
+    assert gh_job["permissions"]["id-token"] == "write"
+    assert gh_job["environment"] == "pypi"
+    upload_step = next(s for s in gh_job["steps"] if s.get("name") == "Upload")
+    assert upload_step["env"]["UV_PUBLISH_TOKEN"] == "${{ secrets.PYPI_TOKEN }}"
+
+    gl_doc = yaml.safe_load(ci_host("gitlab-ci").render(spec)[".gitlab-ci.yml"])
+    gl_job = gl_doc["upload"]
+    assert gl_job["id_tokens"] == {"PYPI_ID_TOKEN": {"aud": "pypi"}}
+    assert gl_job["variables"]["UV_PUBLISH_TOKEN"] == "$PYPI_TOKEN"
+
+
+def test_workflow_run_and_concurrency_render_and_gitlab_refuses_standalone() -> None:
+    queue_spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        triggers=(
+            CITriggerSpec(
+                name="queue",
+                workflow="queue.yml",
+                events=("push", "pull_request_target", "workflow_run"),
+                trust="trusted",
+                pull_request_types=("labeled",),
+                workflow_run=WorkflowRunFilter(workflows=("ci",), types=("completed",)),
+                concurrency=ConcurrencySpec(
+                    group="merge-queue", cancel_in_progress=False
+                ),
+                jobs=(
+                    CIJobSpec(
+                        name="queue",
+                        trigger="queue",
+                        access="write",
+                        token="secret",
+                        environment="automation",
+                        isolated_command=(
+                            "uv run --isolated --no-project"
+                            " --with ./packages/extensions/queue"
+                            " -- python3 -I -m livery.extensions.queue._entry"
+                        ),
+                        gitlab_stage="release",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    gh_text = ci_host("github-actions").render(queue_spec)[
+        ".github/workflows/queue.yml"
+    ]
+    gh_doc = yaml.safe_load(gh_text)
+    triggers = gh_doc.get("on", gh_doc.get(True))
+    assert triggers["workflow_run"] == {"workflows": ["ci"], "types": ["completed"]}
+    assert triggers["pull_request_target"] == {"types": ["labeled"]}
+    assert gh_doc["concurrency"] == {
+        "group": "merge-queue",
+        "cancel-in-progress": False,
+    }
+    assert gh_doc["jobs"]["queue"]["environment"] == "automation"
+
+    # Mixed trigger renders on GitLab with resource_group.
+    gl_doc = yaml.safe_load(ci_host("gitlab-ci").render(queue_spec)[".gitlab-ci.yml"])
+    assert gl_doc["queue"]["resource_group"] == "merge-queue"
+
+    # Standalone workflow_run trigger refuses on GitLab CI.
+    standalone_wf_run = CIWorkspaceSpec(
+        prog="fm",
+        triggers=(
+            CITriggerSpec(
+                name="after-ci",
+                workflow="after.yml",
+                events=("workflow_run",),
+                workflow_run=WorkflowRunFilter(workflows=("ci",)),
+                jobs=(CIJobSpec(name="after", trigger="after-ci"),),
+            ),
+        ),
+    )
+    with pytest.raises(Unsupported, match="gitlab-ci does not support workflow_run"):
+        ci_host("gitlab-ci").render(standalone_wf_run)
+
+
+def test_host_restriction_and_host_steps() -> None:
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        triggers=(
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                jobs=(
+                    CIJobSpec(
+                        name="deploy",
+                        trigger="merge",
+                        access="write",
+                        hosts=("github-actions",),
+                        host_permissions=(("pages", "write"),),
+                        host_steps=(
+                            HostStepSpec(
+                                name="Deploy custom",
+                                run="echo deployed",
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    gh_doc = yaml.safe_load(
+        ci_host("github-actions").render(spec)[".github/workflows/ci.yml"]
+    )
+    assert gh_doc["jobs"]["deploy"]["permissions"]["pages"] == "write"
+    assert any(
+        s.get("name") == "Deploy custom" for s in gh_doc["jobs"]["deploy"]["steps"]
+    )
+
+    with pytest.raises(Unsupported, match="gitea-actions is not among supported hosts"):
+        ci_host("gitea-actions").render(spec)
+    with pytest.raises(Unsupported, match="gitlab-ci is not among supported hosts"):
+        ci_host("gitlab-ci").render(spec)
+
+
+def test_full_workspace_matrices_shards_caches_pages_and_dispatches() -> None:
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest", "macos-latest"),
+        pull_request_runners=("ubuntu-latest",),
+        shards={"ubuntu-latest": 2, "macos-latest": 1},
+        pull_request_shards={"ubuntu-latest": 1},
+        python_versions=("3.12", "3.13"),
+        gate_pythons=("3.13",),
+        uv_pin="0.13.0",
+        checkout_inputs={"lfs": "true"},
+        env_keys=("API_BASE",),
+        environments={"automation": "bot-env", "pypi": "pypi-env"},
+        selection_enabled=True,
+        due_triggers=("scheduled",),
+        triggers=(
+            CITriggerSpec(
+                name="pull-request",
+                workflow="ci.yml",
+                events=("pull_request", "workflow_dispatch"),
+                trust="untrusted",
+                note="PR and dispatch checks.",
+                jobs=(
+                    CIJobSpec(
+                        name="check",
+                        trigger="pull-request",
+                        matrix="legs",
+                        fetch="full",
+                        publishes=(
+                            ArtifactPublish(
+                                name="run-legs",
+                                paths=(".workshop/run-legs",),
+                                always=True,
+                                retention_days=1,
+                            ),
+                        ),
+                    ),
+                    CIJobSpec(
+                        name="docs",
+                        trigger="pull-request",
+                        fetch="tags",
+                        cache_dir=".workshop/.cache/docs",
+                        installs=("graphviz",),
+                        publishes=(
+                            ArtifactPublish(
+                                name="site",
+                                paths=("site",),
+                                condition="github.event_name == 'push'",
+                            ),
+                        ),
+                        gitlab_joined_artifact_paths=("site",),
+                    ),
+                    CIJobSpec(
+                        name="gate",
+                        trigger="pull-request",
+                        needs=("check", "docs"),
+                        always=True,
+                        fetch="full",
+                        token="job",
+                        writes=True,
+                        dispatches=True,
+                        collects=(
+                            ArtifactCollect(
+                                name="run-legs",
+                                path=".workshop/run-legs",
+                                tolerant=True,
+                            ),
+                            ArtifactCollect(
+                                name="site",
+                                path="site",
+                                condition="github.event_name == 'push'",
+                                tolerant=True,
+                            ),
+                        ),
+                        pages_upload_conditions=("github.event_name == 'push'",),
+                        pages_deploy_after=True,
+                        pages_followup_condition="github.event_name == 'push'",
+                        pages_followup_events=("push",),
+                        pages_followup_workflow="ci.yml",
+                    ),
+                ),
+            ),
+            CITriggerSpec(
+                name="merge",
+                workflow="ci.yml",
+                events=("push",),
+                inherits="pull-request",
+                jobs=(
+                    CIJobSpec(
+                        name="site-direct",
+                        trigger="merge",
+                        deploy_seam="pages",
+                        event_filter="github.event_name == 'push'",
+                        gitlab_stage="release",
+                    ),
+                ),
+            ),
+            CITriggerSpec(
+                name="scheduled",
+                workflow="scheduled.yml",
+                events=("schedule", "workflow_dispatch"),
+                cron="17 4 * * *",
+                inputs=(
+                    WorkflowInputSpec(
+                        name="only",
+                        description="tasks subset",
+                        required=False,
+                        default="",
+                    ),
+                ),
+                jobs=(
+                    CIJobSpec(
+                        name="scheduled",
+                        trigger="scheduled",
+                        matrix="pythons",
+                        access="write",
+                        token="repository",
+                        writes=True,
+                        pushes=True,
+                        conan_cache=True,
+                        environment="automation",
+                    ),
+                    CIJobSpec(
+                        name="hosts",
+                        trigger="scheduled",
+                        matrix="declared",
+                        runners=("ubuntu-latest",),
+                        pythons=("3.13",),
+                    ),
+                ),
+            ),
+            CITriggerSpec(
+                name="release",
+                workflow="release.yml",
+                events=("workflow_dispatch",),
+                ref_input="ref",
+                inputs=(
+                    WorkflowInputSpec(name="ref", description="sha", required=True),
+                    WorkflowInputSpec(name="workshop", description="pin"),
+                ),
+                jobs=(
+                    CIJobSpec(
+                        name="wheels",
+                        trigger="release",
+                        matrix="runners",
+                        runners=("ubuntu-latest",),
+                        publishes=(ArtifactPublish(name="wheels", paths=("dist/*",)),),
+                        gitlab_stage="release",
+                    ),
+                    CIJobSpec(
+                        name="publish",
+                        trigger="release",
+                        needs=("wheels",),
+                        access="write",
+                        token="repository",
+                        writes=True,
+                        pushes=True,
+                        publishes_index=True,
+                        environment="pypi",
+                        isolated_command=(
+                            "uv run --isolated --no-project --with livery-workshop"
+                            " -- python3 -I -m livery.workshop._publish_entry"
+                        ),
+                        isolated_override_env="WORKSHOP_DRIVER",
+                        isolated_override_command=(
+                            "uv run --isolated --no-project"
+                            ' --with "livery-workshop==${WORKSHOP_DRIVER}"'
+                            " -- python3 -I -m livery.workshop._publish_entry"
+                        ),
+                        concurrency=ConcurrencySpec("release-wave", True),
+                        host_steps=(
+                            HostStepSpec(
+                                step_id="post",
+                                name="Post",
+                                uses="actions/checkout@0000",
+                                if_condition="always()",
+                                with_inputs=(("fetch-depth", "1"),),
+                                env=(("FOO", "bar"),),
+                                run="echo done",
+                            ),
+                        ),
+                        gitlab_stage="release",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    for host_kind in ("github-actions", "gitea-actions", "gitlab-ci"):
+        rendered = ci_host(host_kind).render(spec)
+        assert rendered
+        for path, text in rendered.items():
+            parsed = yaml.safe_load(text)
+            assert isinstance(parsed, dict), (host_kind, path)
+
+    # Exercise static legs job (selection_enabled=False) and unsharded matrix.
+    static_spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest", "macos-latest"),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        selection_enabled=False,
+        triggers=(spec.triggers[0],),
+    )
+    gh_static = ci_host("github-actions").render(static_spec)
+    assert "LEGS:" in gh_static[".github/workflows/ci.yml"]
+
+    # Exercise non-narrowed sharded and unsharded matrices directly on check job.
+    for shards_map in ({"ubuntu-latest": 2}, {"ubuntu-latest": 1}):
+        same_spec = CIWorkspaceSpec(
+            prog="fm",
+            runners=("ubuntu-latest",),
+            pull_request_runners=("ubuntu-latest",),
+            shards=shards_map,
+            pull_request_shards=shards_map,
+            python_versions=("3.13",),
+            gate_pythons=("3.13",),
+            selection_enabled=False,
+            triggers=(spec.triggers[0],),
+        )
+        rendered_same = ci_host("github-actions").render(same_spec)
+        assert isinstance(
+            yaml.safe_load(rendered_same[".github/workflows/ci.yml"]), dict
+        )

@@ -1,0 +1,1019 @@
+"""GitHub Actions and Gitea Actions CI-host backends and action pin tables.
+
+Both hosts speak the Actions YAML dialect while differing in capabilities,
+action pin majors, environment scoping, OIDC support, caches, and Pages
+deployment. All action references are pinned to immutable commit SHAs.
+
+Standard library only at import time.
+"""
+
+from __future__ import annotations
+
+import json
+import textwrap
+from collections.abc import Mapping, Sequence
+
+from livery.forge._ci_types import (
+    ArtifactCollect,
+    ArtifactPublish,
+    CICapability,
+    CIHostKind,
+    CIJobSpec,
+    CITriggerSpec,
+    CIWorkspaceSpec,
+    ConcurrencySpec,
+    HostStepSpec,
+)
+from livery.forge._errors import Unsupported
+
+
+def _pinned(repo: str, commit: str, version: str) -> str:
+    """One ``uses:`` value: *repo* at *commit*, with the *version* the commit is."""
+    return f"{repo}@{commit} # {version}"
+
+
+#: Pinned action SHAs for GitHub Actions.
+GITHUB_ACTIONS_PINS: dict[str, str] = {
+    "checkout": _pinned(
+        "actions/checkout", "3d3c42e5aac5ba805825da76410c181273ba90b1", "v7.0.1"
+    ),
+    "upload": _pinned(
+        "actions/upload-artifact",
+        "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+        "v7.0.1",
+    ),
+    "download": _pinned(
+        "actions/download-artifact",
+        "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+        "v8.0.1",
+    ),
+    "setup-uv": _pinned(
+        "astral-sh/setup-uv", "20cfd1bf945f4377ade1205e4dbc17946fc9a30d", "v10.0.1"
+    ),
+    "cache": _pinned(
+        "actions/cache", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
+    ),
+    "upload-pages": _pinned(
+        "actions/upload-pages-artifact",
+        "7b1f4a764d45c48632c6b24a0339c27f5614fb0b",
+        "v4.0.0",
+    ),
+    "deploy-pages": _pinned(
+        "actions/deploy-pages", "d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e", "v4.0.5"
+    ),
+}
+
+#: Pinned action SHAs for Gitea Actions (proven on the v4 line).
+GITEA_ACTIONS_PINS: dict[str, str] = {
+    "checkout": _pinned(
+        "actions/checkout", "11d5960a326750d5838078e36cf38b85af677262", "v4.4.0"
+    ),
+    "upload": _pinned(
+        "actions/upload-artifact",
+        "ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "v4.6.2",
+    ),
+    "download": _pinned(
+        "actions/download-artifact",
+        "d3f86a106a0bac45b974a628896c90dbdf5c8093",
+        "v4.3.0",
+    ),
+}
+
+#: Action pin tables keyed by CI-host kind.
+ACTION_PINS: dict[CIHostKind, dict[str, str]] = {
+    "github-actions": GITHUB_ACTIONS_PINS,
+    "gitea-actions": GITEA_ACTIONS_PINS,
+}
+
+#: The tool store's home on a GitHub Actions runner.
+STORE_HOME = "${{ runner.temp }}/footman/toolroom"
+
+#: Conan's home on a GitHub Actions runner.
+CONAN_HOME = "${{ runner.temp }}/conan"
+
+#: Canonical Actions event ordering when rendering ``on:``.
+_EVENT_ORDER: tuple[str, ...] = (
+    "pull_request",
+    "pull_request_target",
+    "push",
+    "schedule",
+    "workflow_run",
+    "workflow_dispatch",
+)
+
+_PAGES_GRANT = """    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+"""
+
+
+def _comment(text: str, indent: str = "") -> str:
+    """Wrap *text* as YAML comment lines under *indent*; empty for empty."""
+    if not text:
+        return ""
+    width = max(40, 72 - len(indent))
+    return "".join(f"{indent}# {line}\n" for line in textwrap.wrap(text, width=width))
+
+
+def _csv(values: Sequence[str], *, quoted: bool = False) -> str:
+    return ", ".join(f'"{v}"' if quoted else v for v in values)
+
+
+def _if_line(condition: str, *, indent: str = "        ") -> str:
+    return f"{indent}if: {condition}\n" if condition else ""
+
+
+def _shards(counts: Mapping[str, int], runners: Sequence[str]) -> dict[str, int]:
+    return {runner: counts.get(runner, 1) for runner in runners}
+
+
+def _split(counts: Mapping[str, int]) -> bool:
+    return any(count > 1 for count in counts.values())
+
+
+def _carries_shards(spec: CIWorkspaceSpec) -> bool:
+    return _split(_shards(spec.shards, spec.runners)) or _split(
+        _shards(spec.pull_request_shards, spec.pull_request_runners)
+    )
+
+
+def _narrows(spec: CIWorkspaceSpec) -> bool:
+    if tuple(spec.pull_request_runners) != tuple(spec.runners):
+        return True
+    full = _shards(spec.shards, spec.runners)
+    pull = _shards(spec.pull_request_shards, spec.pull_request_runners)
+    return pull != {runner: full[runner] for runner in spec.pull_request_runners}
+
+
+def _matrix_entries(
+    runners: Sequence[str],
+    pythons: Sequence[str],
+    counts: Mapping[str, int],
+) -> list[tuple[str, str, str]]:
+    entries: list[tuple[str, str, str]] = []
+    for runner in runners:
+        count = counts.get(runner, 1)
+        for python in pythons:
+            if count == 1:
+                entries.append((runner, python, ""))
+                continue
+            for index in range(1, count + 1):
+                entries.append((runner, python, f"{index}of{count}"))
+    return entries
+
+
+def _matrix_literal(
+    runners: Sequence[str],
+    pythons: Sequence[str],
+    counts: Mapping[str, int],
+    *,
+    sharded: bool,
+) -> str:
+    if sharded:
+        payload: dict[str, object] = {
+            "include": [
+                {
+                    "os": os_label,
+                    "python": python,
+                    **({"shard": shard} if shard else {}),
+                }
+                for os_label, python, shard in _matrix_entries(runners, pythons, counts)
+            ]
+        }
+    else:
+        payload = {"os": list(runners), "python": list(pythons)}
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def _has_hidden_path(paths: Sequence[str]) -> bool:
+    return any(
+        part.startswith(".") and part not in (".", "..")
+        for path in paths
+        for part in path.split("/")
+    )
+
+
+def _artifact_name(base: str, *, matrix: str, sharded: bool) -> str:
+    if matrix == "legs":
+        suffix = "-${{ matrix.os }}-${{ matrix.python }}"
+        if sharded:
+            suffix += "-${{ matrix.shard }}"
+        return base + suffix
+    if matrix == "pythons":
+        return base + "-${{ matrix.python }}"
+    if matrix == "declared":
+        return base + "-${{ matrix.os }}-${{ matrix.python }}"
+    if matrix:
+        return base + "-${{ matrix.os }}"
+    return base
+
+
+def _render_concurrency(spec: ConcurrencySpec, *, indent: str) -> str:
+    cancel = "true" if spec.cancel_in_progress else "false"
+    return (
+        f"{indent}concurrency:\n"
+        f"{indent}  group: {spec.group}\n"
+        f"{indent}  cancel-in-progress: {cancel}\n"
+    )
+
+
+def _render_host_step(step: HostStepSpec) -> str:
+    lines: list[str] = []
+    first_prefix = "      - "
+    cont_prefix = "        "
+    if step.step_id:
+        lines.append(f"{first_prefix}id: {step.step_id}\n")
+        first_prefix = cont_prefix
+    if step.name:
+        lines.append(f"{first_prefix}name: {step.name}\n")
+        first_prefix = cont_prefix
+    if step.uses:
+        lines.append(f"{first_prefix}uses: {step.uses}\n")
+        first_prefix = cont_prefix
+    if step.if_condition:
+        lines.append(f"{cont_prefix}if: {step.if_condition}\n")
+    if step.with_inputs:
+        lines.append(f"{cont_prefix}with:\n")
+        for key, value in step.with_inputs:
+            lines.append(f"{cont_prefix}  {key}: {value}\n")
+    if step.env:
+        lines.append(f"{cont_prefix}env:\n")
+        for key, value in step.env:
+            lines.append(f"{cont_prefix}  {key}: {value}\n")
+    if step.run:
+        lines.append(f"{first_prefix}run: {step.run}\n")
+    return "".join(lines)
+
+
+class _ActionsHostBase:
+    """Shared Actions workflow renderer for GitHub Actions and Gitea Actions."""
+
+    _kind: CIHostKind
+    _dir_prefix: str
+    _capabilities: frozenset[CICapability]
+    _pins: Mapping[str, str]
+
+    @property
+    def kind(self) -> CIHostKind:
+        return self._kind
+
+    @property
+    def capabilities(self) -> frozenset[CICapability]:
+        return self._capabilities
+
+    def supports(self, capability: CICapability) -> bool:
+        return capability in self._capabilities
+
+    def require(self, capability: CICapability, *, reason: str = "") -> None:
+        if capability not in self._capabilities:
+            tail = f" ({reason})" if reason else ""
+            raise Unsupported(f"{self._kind} does not support {capability}{tail}")
+
+    def workflow_paths(self, spec: CIWorkspaceSpec) -> tuple[str, ...]:
+        workflows = sorted({trigger.workflow for trigger in spec.triggers})
+        return tuple(f"{self._dir_prefix}/{workflow}" for workflow in workflows)
+
+    def render(self, spec: CIWorkspaceSpec) -> dict[str, str]:
+        self._validate_spec(spec)
+        workflows = sorted({trigger.workflow for trigger in spec.triggers})
+        return {
+            f"{self._dir_prefix}/{workflow}": spec.header
+            + self._render_workflow(spec, workflow)
+            for workflow in workflows
+        }
+
+    def _validate_spec(self, spec: CIWorkspaceSpec) -> None:
+        for trigger in spec.triggers:
+            for job in trigger.jobs:
+                if job.hosts and self._kind not in job.hosts:
+                    raise Unsupported(
+                        f"{self._kind} is not among supported hosts"
+                        f" ({', '.join(job.hosts)}) for job {job.name!r}"
+                    )
+
+    def _var_lines(self, spec: CIWorkspaceSpec) -> list[str]:
+        return [
+            f"{spec.rung_prefix}{key}: ${{{{ vars.{key} }}}}" for key in spec.env_keys
+        ]
+
+    def _setup_uv_step(self, spec: CIWorkspaceSpec) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        lines = [f"      - uses: {self._pins['setup-uv']}", "        with:"]
+        if spec.uv_pin:
+            lines.append(f'          version: "{spec.uv_pin}"')
+        lines.append("          enable-cache: false")
+        return "\n".join(lines) + "\n"
+
+    def _store_cache_step(self) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        return (
+            f"      - uses: {self._pins['cache']}\n"
+            "        with:\n"
+            f"          path: {STORE_HOME}\n"
+            "          key: tools-${{ runner.os }}-${{ runner.arch }}"
+            "-${{ hashFiles('toolroom.lock') }}\n"
+            "          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-\n"
+        )
+
+    def _conan_cache_step(self) -> str:
+        if not self.supports("action_caches"):
+            return ""
+        recipes = "packages/*/conanfile.py', 'packages/*/*/conanfile.py"
+        return (
+            f"      - uses: {self._pins['cache']}\n"
+            "        with:\n"
+            f"          path: {CONAN_HOME}\n"
+            "          key: conan-${{ runner.os }}-${{ runner.arch }}"
+            f"-${{{{ hashFiles('{recipes}') }}}}\n"
+            "          restore-keys: conan-${{ runner.os }}-${{ runner.arch }}-\n"
+        )
+
+    def cache_step(self, job_name: str, cache_dir: str) -> str:
+        """Render the Actions cache step for *job_name* caching *cache_dir*."""
+        if not self.supports("action_caches") or not cache_dir:
+            return ""
+        prefix = (
+            f"{job_name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
+            "-${{ hashFiles('uv.lock') }}"
+        )
+        return (
+            f"      - uses: {self._pins['cache']}\n"
+            "        with:\n"
+            f"          path: {cache_dir}\n"
+            f"          key: {prefix}-${{{{ github.sha }}}}\n"
+            f"          restore-keys: {prefix}-\n"
+        )
+
+    def _job_cache_step(self, job: CIJobSpec) -> str:
+        return self.cache_step(job.name, job.cache_dir)
+
+    def _enter_step(self, spec: CIWorkspaceSpec, *, matrix_python: bool = False) -> str:
+        lines: list[str] = []
+        if matrix_python:
+            lines.append("UV_PYTHON: ${{ matrix.python }}")
+        lines.extend(self._var_lines(spec))
+        env = "        env:\n" + "".join(f"          {line}\n" for line in lines)
+        return (
+            "      - name: Enter the workspace\n"
+            + (env if lines else "")
+            + "        run: bash setup.sh github\n"
+        )
+
+    def _checkout_step(
+        self,
+        spec: CIWorkspaceSpec,
+        trigger: CITriggerSpec,
+        job: CIJobSpec,
+    ) -> str:
+        action = self._pins["checkout"]
+        with_lines = [
+            f"          {name}: {value}" for name, value in spec.checkout_inputs.items()
+        ]
+        if trigger.ref_input:
+            with_lines.append(f"          ref: ${{{{ inputs.{trigger.ref_input} }}}}")
+        if job.fetch == "full":
+            with_lines.append("          fetch-depth: 0")
+        elif job.fetch == "tags":
+            with_lines.append("          fetch-tags: true")
+        elif job.fetch:
+            with_lines.append(f"          fetch-depth: {job.fetch}")
+        if job.pushes:
+            token = (
+                "${{ secrets.FORGE_TOKEN || github.token }}"
+                if self._kind == "github-actions"
+                else "${{ secrets.FORGE_TOKEN }}"
+            )
+            with_lines.append(f"          token: {token}")
+        lines = [f"      - uses: {action}\n"]
+        if with_lines:
+            lines.append("        with:\n")
+            lines.extend(line + "\n" for line in with_lines)
+        return "".join(lines)
+
+    def _verify_ref_step(self, trigger: CITriggerSpec) -> str:
+        if not trigger.ref_input:
+            return ""
+        return (
+            "      - name: Verify ref is on default branch\n"
+            "        env:\n"
+            f"          TARGET_REF: ${{{{ inputs.{trigger.ref_input} }}}}\n"
+            "        run: >-\n"
+            '          git fetch --no-tags origin "${GITHUB_REF_NAME:-main}" &&\n'
+            "          git merge-base --is-ancestor HEAD FETCH_HEAD ||\n"
+            '          (echo "refused: $TARGET_REF is not an ancestor of'
+            ' ${GITHUB_REF_NAME:-main}" >&2; exit 1)\n'
+        )
+
+    def _collect_step(self, collect: ArtifactCollect) -> str:
+        action = self._pins["download"]
+        tolerant = "        continue-on-error: true\n" if collect.tolerant else ""
+        return (
+            f"      - uses: {action}\n"
+            + _if_line(collect.condition)
+            + tolerant
+            + "        with:\n"
+            f"          pattern: {collect.name}*\n"
+            f"          path: {collect.path}\n"
+            "          merge-multiple: true\n"
+        )
+
+    def _publish_step(
+        self,
+        publish: ArtifactPublish,
+        *,
+        matrix: str = "",
+        sharded: bool = False,
+    ) -> str:
+        action = self._pins["upload"]
+        name = _artifact_name(publish.name, matrix=matrix, sharded=sharded)
+        effective_if = publish.condition
+        if publish.always:
+            effective_if = (
+                f"always() && ({effective_if})" if effective_if else "always()"
+            )
+        hidden = (
+            "          include-hidden-files: true\n"
+            if _has_hidden_path(publish.paths)
+            else ""
+        )
+        retention = (
+            f"          retention-days: {publish.retention_days}\n"
+            if publish.retention_days
+            else ""
+        )
+        return (
+            f"      - uses: {action}\n" + _if_line(effective_if) + "        with:\n"
+            f"          name: {name}\n"
+            "          path: |\n"
+            + "".join(f"            {path}\n" for path in publish.paths)
+            + "          if-no-files-found: ignore\n"
+            + hidden
+            + retention
+        )
+
+    def _installs_step(self, packages: tuple[str, ...]) -> str:
+        if not packages:
+            return ""
+        return (
+            "      - name: System packages\n"
+            "        run: sudo apt-get update -q && sudo apt-get install"
+            f" -y -q {' '.join(packages)}\n"
+        )
+
+    def _driver_step(self, prog: str, trigger: CITriggerSpec) -> str:
+        if not any(item.name == "workshop" for item in trigger.inputs):
+            return ""
+        return (
+            "      - name: Pin the driver\n"
+            f"        run: {prog} release.driver"
+            ' --workshop="${{ inputs.workshop }}"\n'
+        )
+
+    def _pages_upload_step(self, condition: str = "") -> str:
+        if not self.supports("pages_deploy"):
+            return ""
+        return (
+            f"      - uses: {self._pins['upload-pages']}\n"
+            + _if_line(condition)
+            + "        with:\n          path: site\n"
+        )
+
+    def _pages_deploy_step(self) -> str:
+        if not self.supports("pages_deploy"):
+            return ""
+        return f"      - id: deployment\n        uses: {self._pins['deploy-pages']}\n"
+
+    def _pages_followup_job(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+        if not self.supports("pages_deploy"):
+            return ""
+        first = spec.runners[0]
+        gate_ok = f"always() && needs.{job.name}.result == 'success'"
+        pages_if = (
+            f"{gate_ok} && {job.pages_followup_condition}"
+            if job.pages_followup_condition
+            else gate_ok
+        )
+        return (
+            _comment(
+                f"The forge's pages deploy of the site the {job.name} job uploaded:"
+                " no checkout and no entry, the pages environment alone.",
+                "  ",
+            )
+            + "  pages:\n"
+            + f"    if: {pages_if}\n"
+            + f"    needs: [{job.name}]\n"
+            + _PAGES_GRANT
+            + f"    runs-on: {first}\n    steps:\n"
+            + self._pages_deploy_step()
+        )
+
+    def _grants(self, job: CIJobSpec, *, pages: bool) -> str:
+        if self._kind != "github-actions":
+            return ""
+        if pages:
+            return _PAGES_GRANT
+        perms: list[tuple[str, str]] = []
+        seen: set[str] = set()
+
+        def add(key: str, value: str) -> None:
+            if key not in seen:
+                seen.add(key)
+                perms.append((key, value))
+
+        if job.publishes_index or (job.access == "write" and job.oidc_audiences):
+            add("id-token", "write")
+        if job.writes:
+            add("contents", "write")
+        if job.dispatches:
+            add("actions", "write")
+        for key, value in job.host_permissions:
+            add(key, value)
+        if not perms:
+            return ""
+        return "    permissions:\n" + "".join(
+            f"      {key}: {value}\n" for key, value in perms
+        )
+
+    def _credential_env_lines(
+        self, trigger: CITriggerSpec, job: CIJobSpec, *, isolated: bool
+    ) -> list[str]:
+        lines: list[str] = []
+        seen_vars: set[str] = set()
+
+        def add_env(var: str, value: str) -> None:
+            if var not in seen_vars:
+                seen_vars.add(var)
+                lines.append(f"{var}: {value}")
+
+        if job.token == "job":
+            add_env("FORGE_TOKEN", "${{ secrets.GITHUB_TOKEN }}")
+        elif job.token == "repository":
+            add_env(
+                "FORGE_TOKEN",
+                "${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}",
+            )
+        elif job.token == "secret":
+            add_env("FORGE_TOKEN", "${{ secrets.FORGE_TOKEN }}")
+        elif job.token == "admin":
+            add_env("FORGE_ADMIN_TOKEN", "${{ secrets.FORGE_ADMIN_TOKEN }}")
+
+        if job.publishes_index:
+            secret = (
+                "PYPI_TOKEN" if self._kind == "github-actions" else "UV_PUBLISH_TOKEN"
+            )
+            add_env("UV_PUBLISH_TOKEN", f"${{{{ secrets.{secret} }}}}")
+
+        for cred in job.credentials:
+            add_env(cred.env_var, f"${{{{ secrets.{cred.secret_name} }}}}")
+
+        if isolated:
+            if trigger.ref_input:
+                add_env("TARGET_REF", f"${{{{ inputs.{trigger.ref_input} }}}}")
+            if job.isolated_override_env:
+                add_env(job.isolated_override_env, "${{ inputs.workshop }}")
+        return lines
+
+    def _env_block(self, lines: Sequence[str]) -> str:
+        if not lines:
+            return ""
+        return "        env:\n" + "".join(f"          {line}\n" for line in lines)
+
+    def _needs_due(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return "schedule" in trigger.events and trigger.name in spec.due_triggers
+
+    def _narrows_trigger(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return "pull_request" in trigger.events and _narrows(spec)
+
+    def _dynamic_shards(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return (
+            "pull_request" in trigger.events
+            and _carries_shards(spec)
+            and spec.selection_enabled
+        )
+
+    def _uses_legs_job(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
+        return self._narrows_trigger(trigger, spec) or self._dynamic_shards(
+            trigger, spec
+        )
+
+    def _legs_job(self, spec: CIWorkspaceSpec) -> str:
+        runners = list(spec.runners)
+        narrowed = list(spec.pull_request_runners)
+        pythons = list(spec.gate_pythons)
+        sharded = _carries_shards(spec)
+        full = _matrix_literal(
+            runners, pythons, _shards(spec.shards, runners), sharded=sharded
+        )
+        pull = _matrix_literal(
+            narrowed,
+            pythons,
+            _shards(spec.pull_request_shards, narrowed),
+            sharded=sharded,
+        )
+        narrowed_event = (
+            "github.event_name == 'pull_request' && !contains("
+            f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
+        )
+        return (
+            _comment(
+                "The check legs' matrix, two literals: a pull request's runners"
+                f" and every runner. A pull request without the"
+                f" {spec.every_runner_label} label takes the first, every other"
+                " run the second, and the check job reads the pick from this"
+                " job's output.",
+                "  ",
+            )
+            + "  legs:\n"
+            f"    runs-on: {runners[0]}\n"
+            "    outputs:\n"
+            "      matrix: ${{ steps.legs.outputs.matrix }}\n"
+            "    steps:\n"
+            "      - id: legs\n"
+            "        env:\n"
+            f"          LEGS: ${{{{ {narrowed_event} && '{pull}' || '{full}' }}}}\n"
+            '        run: echo "matrix=$LEGS" >> "$GITHUB_OUTPUT"\n'
+        )
+
+    def _dynamic_legs_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
+        first = spec.runners[0]
+        lines = [
+            _comment(
+                "Decide each check leg's shard count from its selected test items."
+                " A leg whose selected items fit in fewer shards than [ci] shards"
+                " starts only the shards it needs; the planned counts are written"
+                " on the run's plan ref for the gate job's fold.",
+                "  ",
+            ),
+            "  legs:\n",
+        ]
+        if self._kind == "github-actions":
+            lines.append("    permissions:\n      contents: write\n")
+        lines.extend(
+            [
+                f"    runs-on: {first}\n",
+                "    outputs:\n",
+                "      matrix: ${{ steps.legs.outputs.matrix }}\n",
+                "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
+                "    steps:\n",
+                self._checkout_step(
+                    spec,
+                    trigger,
+                    CIJobSpec(name="legs", trigger=trigger.name, fetch="full"),
+                ),
+            ]
+        )
+        lines.append(self._setup_uv_step(spec))
+        lines.append(self._store_cache_step())
+        lines.append(self._enter_step(spec, matrix_python=False))
+        lines.extend(
+            [
+                "      - id: legs\n",
+                "        name: Plan check legs\n",
+                f"        run: {spec.prog} ci.legs --trigger={trigger.name}"
+                ' --output="$GITHUB_OUTPUT"\n',
+            ]
+        )
+        return "".join(lines)
+
+    def _due_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
+        first = spec.runners[0]
+        targets = [job.name for job in trigger.jobs]
+        lines = [
+            _comment(
+                "Decide which scheduled jobs are due on this run. A job whose"
+                " tasks are off cadence or whose if-changed head has not moved"
+                " since the last verdict does not start; a dispatch by hand runs"
+                " regardless.",
+                "  ",
+            ),
+            "  due:\n",
+            f"    runs-on: {first}\n",
+            "    outputs:\n",
+            *(
+                f"      {name}: ${{{{ steps.due.outputs.{name} }}}}\n"
+                for name in targets
+            ),
+            "    steps:\n",
+            self._checkout_step(
+                spec, trigger, CIJobSpec(name="due", trigger=trigger.name)
+            ),
+        ]
+        lines.append(self._setup_uv_step(spec))
+        lines.append(self._store_cache_step())
+        lines.append(self._enter_step(spec, matrix_python=False))
+        lines.extend(
+            [
+                "      - id: due\n",
+                "        name: Check due tasks\n",
+                f"        run: {spec.prog} ci.due --trigger={trigger.name}"
+                ' --output="$GITHUB_OUTPUT"\n',
+            ]
+        )
+        return "".join(lines)
+
+    def _call_step(
+        self, prog: str, trigger: CITriggerSpec, job: CIJobSpec, *, shard: bool
+    ) -> str:
+        call = f"{prog} ci.run --trigger={trigger.name} --job={job.name}"
+        if job.matrix in ("legs", "declared"):
+            passed = '          --shard="${{ matrix.shard }}"\n' if shard else ""
+            return (
+                "        run: >-\n"
+                f"          {call}\n"
+                '          --os="${{ matrix.os }}" --python="${{ matrix.python }}"\n'
+                + passed
+            )
+        if job.matrix == "pythons":
+            return (
+                f"        run: >-\n          {call}\n"
+                '          --python="${{ matrix.python }}"\n'
+            )
+        return f"        run: {call}\n"
+
+    def _isolated_run_line(self, job: CIJobSpec) -> str:
+        if job.isolated_override_env and job.isolated_override_command:
+            var = job.isolated_override_env
+            return (
+                f'        run: if [ -n "${{{var}:-}}" ]; then '
+                f"{job.isolated_override_command}; else "
+                f"{job.isolated_command}; fi\n"
+            )
+        return f"        run: {job.isolated_command}\n"
+
+    def _render_job(
+        self,
+        spec: CIWorkspaceSpec,
+        trigger: CITriggerSpec,
+        job: CIJobSpec,
+    ) -> str:
+        runners = list(spec.runners)
+        first = runners[0]
+        pages = self.supports("pages_deploy") and job.deploy_seam == "pages"
+        lines = [_comment(job.note, "  "), f"  {job.name}:\n"]
+        conditions: list[str] = []
+        if job.always:
+            conditions.append("always()")
+        if job.event_filter:
+            conditions.append(job.event_filter)
+        if self._needs_due(trigger, spec):
+            conditions.append(f"needs.due.outputs.{job.name} == 'true'")
+        if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
+            conditions.append("needs.legs.outputs.skip_check != 'true'")
+        if conditions:
+            lines.append(f"    if: {' && '.join(conditions)}\n")
+
+        needs = list(job.needs)
+        if self._needs_due(trigger, spec):
+            needs = ["due", *needs]
+        if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+            needs = ["legs", *needs]
+        if (
+            job.always
+            and self._dynamic_shards(trigger, spec)
+            and "check" in needs
+            and "legs" not in needs
+        ):
+            needs = ["legs", *needs]
+        if needs:
+            lines.append(f"    needs: [{', '.join(needs)}]\n")
+
+        lines.append(self._grants(job, pages=pages))
+        if self.supports("environments") and job.environment and not pages:
+            env_name = spec.environments.get(job.environment, job.environment)
+            lines.append(f"    environment: {env_name}\n")
+        if job.concurrency is not None and self.supports("concurrency") and not pages:
+            lines.append(_render_concurrency(job.concurrency, indent="    "))
+
+        if job.matrix == "legs":
+            gate = list(spec.gate_pythons)
+            if self._uses_legs_job(trigger, spec):
+                lines.append(
+                    "    strategy:\n      fail-fast: false\n"
+                    "      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}\n"
+                    "    runs-on: ${{ matrix.os }}\n"
+                )
+            elif _carries_shards(spec):
+                lines.append("    strategy:\n      fail-fast: false\n      matrix:\n")
+                lines.append("        include:\n")
+                counts = _shards(spec.shards, runners)
+                for os_label, python, shard in _matrix_entries(runners, gate, counts):
+                    tail = f", shard: {shard}" if shard else ""
+                    lines.append(
+                        f'          - {{os: {os_label}, python: "{python}"{tail}}}\n'
+                    )
+                lines.append("    runs-on: ${{ matrix.os }}\n")
+            else:
+                lines.append(
+                    "    strategy:\n      fail-fast: false\n      matrix:\n"
+                    f"        os: [{_csv(runners)}]\n"
+                    f"        python: [{_csv(gate, quoted=True)}]\n"
+                    "    runs-on: ${{ matrix.os }}\n"
+                )
+        elif job.matrix == "pythons":
+            pythons = _csv(list(spec.python_versions), quoted=True)
+            lines.append(
+                "    strategy:\n      fail-fast: false\n      matrix:\n"
+                f"        python: [{pythons}]\n    runs-on: {first}\n"
+            )
+        elif job.matrix == "runners":
+            lines.append(
+                "    strategy:\n      fail-fast: false\n      matrix:\n"
+                f"        os: [{_csv(job.runners)}]\n"
+                "    runs-on: ${{ matrix.os }}\n"
+            )
+        elif job.matrix == "declared":
+            lines.append(
+                "    strategy:\n      fail-fast: false\n      matrix:\n"
+                f"        os: [{_csv(job.runners)}]\n"
+                f"        python: [{_csv(job.pythons, quoted=True)}]\n"
+                "    runs-on: ${{ matrix.os }}\n"
+            )
+        else:
+            lines.append(f"    runs-on: {first}\n")
+
+        lines.append("    steps:\n")
+        lines.append(self._checkout_step(spec, trigger, job))
+        lines.append(self._verify_ref_step(trigger))
+        lines.append(self._setup_uv_step(spec))
+        for collect in job.collects:
+            lines.append(self._collect_step(collect))
+
+        if job.isolated_command:
+            lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
+            lines.append(
+                self._env_block(self._credential_env_lines(trigger, job, isolated=True))
+            )
+            lines.append(self._isolated_run_line(job))
+            for host_step in job.host_steps:
+                lines.append(_render_host_step(host_step))
+            return "".join(lines)
+
+        lines.append(self._installs_step(job.installs))
+        lines.append(self._store_cache_step())
+        if job.conan_cache:
+            lines.append(self._conan_cache_step())
+        if job.cache_dir:
+            lines.append(self._job_cache_step(job))
+        lines.append(
+            self._enter_step(
+                spec, matrix_python=job.matrix in ("legs", "pythons", "declared")
+            )
+        )
+        lines.append(self._driver_step(spec.prog, trigger))
+        lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
+        lines.append(
+            self._env_block(self._credential_env_lines(trigger, job, isolated=False))
+        )
+        sharded = job.matrix == "legs" and _carries_shards(spec)
+        lines.append(self._call_step(spec.prog, trigger, job, shard=sharded))
+        for publish in job.publishes:
+            lines.append(
+                self._publish_step(publish, matrix=job.matrix, sharded=sharded)
+            )
+        for host_step in job.host_steps:
+            lines.append(_render_host_step(host_step))
+        for condition in job.pages_upload_conditions:
+            lines.append(self._pages_upload_step(condition))
+        if pages:
+            lines.append(self._pages_upload_step() + self._pages_deploy_step())
+        return "".join(lines)
+
+    def _render_workflow(self, spec: CIWorkspaceSpec, workflow: str) -> str:
+        owners_all = tuple(
+            trigger for trigger in spec.triggers if trigger.workflow == workflow
+        )
+        lines = [f"name: {workflow.removesuffix('.yml')}\n\n"]
+        for trigger in owners_all:
+            lines.append(_comment(trigger.note))
+        lines.append("on:\n")
+        for event in _EVENT_ORDER:
+            owners = [trigger for trigger in owners_all if event in trigger.events]
+            if not owners:
+                continue
+            if event == "pull_request":
+                types = _csv(owners[0].pull_request_types)
+                lines.append(f"  pull_request:\n    types: [{types}]\n")
+            elif event == "pull_request_target":
+                types = _csv(owners[0].pull_request_types)
+                lines.append(f"  pull_request_target:\n    types: [{types}]\n")
+            elif event == "push":
+                lines.append("  push:\n    branches: [main]\n")
+            elif event == "schedule":
+                lines.append(f'  schedule:\n    - cron: "{owners[0].cron}"\n')
+            elif event == "workflow_run":
+                self.require("workflow_run", reason=f"workflow {workflow}")
+                wf_filter = owners[0].workflow_run
+                if wf_filter is None:
+                    raise Unsupported(
+                        f"workflow {workflow} declares workflow_run without a filter"
+                    )
+                wf_names = _csv(wf_filter.workflows, quoted=True)
+                wf_types = _csv(wf_filter.types)
+                lines.append(
+                    f"  workflow_run:\n"
+                    f"    workflows: [{wf_names}]\n"
+                    f"    types: [{wf_types}]\n"
+                )
+                if wf_filter.branches:
+                    lines.append(f"    branches: [{_csv(wf_filter.branches)}]\n")
+            else:
+                inputs = owners[0].inputs
+                if not inputs:
+                    lines.append("  workflow_dispatch:\n")
+                    continue
+                lines.append("  workflow_dispatch:\n    inputs:\n")
+                for item in inputs:
+                    lines.append(f"      {item.name}:\n")
+                    lines.append(f"        description: {item.description}\n")
+                    lines.append(
+                        f"        required: {'true' if item.required else 'false'}\n"
+                    )
+                    if not item.required:
+                        lines.append(f'        default: "{item.default}"\n')
+
+        wf_concurrency = next(
+            (
+                trigger.concurrency
+                for trigger in owners_all
+                if trigger.concurrency is not None
+            ),
+            None,
+        )
+        if wf_concurrency is not None and self.supports("concurrency"):
+            lines.append("\n" + _render_concurrency(wf_concurrency, indent=""))
+
+        lines.append("\njobs:\n")
+        for trigger in owners_all:
+            if self._needs_due(trigger, spec):
+                lines.append(self._due_job(spec, trigger))
+            for job in trigger.jobs:
+                if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+                    if self._dynamic_shards(trigger, spec):
+                        lines.append(self._dynamic_legs_job(spec, trigger))
+                    else:
+                        lines.append(self._legs_job(spec))
+                lines.append(self._render_job(spec, trigger, job))
+
+        if self.supports("pages_deploy"):
+            for trigger in owners_all:
+                for job in trigger.jobs:
+                    if job.pages_deploy_after:
+                        lines.append(self._pages_followup_job(spec, job))
+        return "".join(lines)
+
+
+class GithubActionsHost(_ActionsHostBase):
+    """GitHub Actions CI-host backend."""
+
+    _kind: CIHostKind = "github-actions"
+    _dir_prefix: str = ".github/workflows"
+    _capabilities: frozenset[CICapability] = frozenset(
+        {
+            "environments",
+            "oidc",
+            "workflow_run",
+            "concurrency",
+            "matrix_dynamic",
+            "action_caches",
+            "pages_deploy",
+            "scoped_secrets",
+        }
+    )
+    _pins: Mapping[str, str] = GITHUB_ACTIONS_PINS
+
+    def secret_scope_kind(self) -> str:
+        return "environment"
+
+    def default_token_source(self) -> str:
+        return "GITHUB_TOKEN"
+
+
+class GiteaActionsHost(_ActionsHostBase):
+    """Gitea Actions CI-host backend."""
+
+    _kind: CIHostKind = "gitea-actions"
+    _dir_prefix: str = ".gitea/workflows"
+    _capabilities: frozenset[CICapability] = frozenset(
+        {
+            "workflow_run",
+            "concurrency",
+            "matrix_dynamic",
+        }
+    )
+    _pins: Mapping[str, str] = GITEA_ACTIONS_PINS
+
+    def secret_scope_kind(self) -> str:
+        return "repository"
+
+    def default_token_source(self) -> str:
+        return "GITEA_TOKEN"

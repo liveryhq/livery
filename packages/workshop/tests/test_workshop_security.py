@@ -383,3 +383,23 @@ def test_this_repository_passes_offline_security_check() -> None:
     findings = security_findings(repo_root, offline=True)
     assert [f for f in findings if f.found] == []
     assert any("solo/unprotected mode" in f.what for f in findings)
+
+
+def test_inline_tomllib_heredoc_in_isolated_job_fails_offline_security_check(
+    tmp_path: Path,
+) -> None:
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    ci_path = root / ".github" / "workflows" / "ci.yml"
+    ci_text = ci_path.read_text("utf-8")
+    assert "tomllib" not in ci_text
+    assert "uv run --isolated --no-project" in ci_text
+    ci_path.write_text(
+        ci_text.replace(
+            "uv run --isolated --no-project",
+            "python3 -I -c 'import tomllib' # uv run --isolated --no-project",
+        ),
+        encoding="utf-8",
+    )
+    findings = offline_security_findings(root)
+    failing = [f.found for f in findings if f.found]
+    assert any("govern job" in msg and "not isolated" in msg for msg in failing)

@@ -86,39 +86,4 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
           TARGET_REF: ${{ inputs.ref }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
-        run: |
-          python3 -I - <<'EOF'
-          import os, pathlib, subprocess, sys, tomllib
-          mod = 'livery.workshop._publish_entry'
-          extra = []
-          pin = os.environ.get('WORKSHOP_DRIVER', '').strip() if True else ''
-          cmd = ['uv', 'run', '--isolated', '--no-project']
-          if pin:
-              cmd += ['--with', f'livery-workshop=={pin}']
-          else:
-              pkgs = [p for p in tomllib.loads(pathlib.Path('uv.lock').read_text('utf-8')).get('package', []) if isinstance(p, dict)]
-              by = {p['name']: p for p in pkgs if 'name' in p}
-              drv = by.get('livery-workshop')
-              if drv is None:
-                  sys.exit('uv.lock names no livery-workshop entry')
-              src = drv.get('source') or {}
-              if 'editable' in src:
-                  seen, order = set(), []
-                  def walk(n):
-                      if n in seen: return
-                      seen.add(n)
-                      e = by.get(n)
-                      if not e or 'editable' not in (e.get('source') or {}): return
-                      for d in e.get('dependencies') or ():
-                          if isinstance(d, dict) and 'name' in d: walk(d['name'])
-                      order.append(e['source']['editable'])
-                  walk('livery-workshop')
-                  for p in order: cmd += ['--with', f'./{p}']
-              else:
-                  reg = str(src.get('registry') or '').strip()
-                  if reg and reg.rstrip('/') != 'https://pypi.org/simple':
-                      cmd += ['--extra-index-url', reg]
-                  cmd += ['--with', f'livery-workshop=={drv["version"]}']
-          cmd += ['--', 'python3', '-I', '-m', mod] + extra
-          sys.exit(subprocess.call(cmd))
-          EOF
+        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi

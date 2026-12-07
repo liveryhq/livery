@@ -56,12 +56,40 @@ from livery.workshop._contract import load_contract
 from livery.workshop._shard import ONE, Shard, platform_leg, shard_of
 
 if TYPE_CHECKING:
+    from livery.forge import (
+        AccessLevel,
+        CIHostKind,
+        ConcurrencySpec,
+        CredentialSpec,
+        HostStepSpec,
+        OidcAudience,
+        TrustLevel,
+        WorkflowRunFilter,
+    )
     from livery.git import Row
     from livery.workshop._ci_context import RunContext
     from livery.workshop._influence import Inputs
 
 #: The events a point may run on, in the forges' words.
-EVENT_NAMES = ("pull_request", "push", "schedule", "workflow_dispatch")
+EVENT_NAMES = (
+    "pull_request",
+    "pull_request_target",
+    "push",
+    "schedule",
+    "workflow_run",
+    "workflow_dispatch",
+)
+
+#: Valid access levels a CI task or job may declare.
+ACCESS_LEVELS: tuple[AccessLevel, ...] = ("minimal", "write", "admin")
+
+#: Maximum permitted access levels per builtin trigger.
+ALLOWED_ACCESS_BY_TRIGGER: dict[str, tuple[AccessLevel, ...]] = {
+    "pull-request": ("minimal",),
+    "merge": ("minimal", "write", "admin"),
+    "scheduled": ("minimal", "write"),
+    "release": ("minimal", "write"),
+}
 
 
 #: The scheduled trigger's dispatch input naming the tasks a run takes,
@@ -182,6 +210,7 @@ class Job:
     needs: tuple[str, ...] = ()
     always: bool = False
     fetch: str = ""
+    access: AccessLevel = "minimal"
     token: str = ""
     writes: bool = False
     pushes: bool = False
@@ -197,8 +226,16 @@ class Job:
     collects: str = ""
     environment: str = ""
     isolated: str = ""
+    isolated_args: tuple[str, ...] = ()
+    isolated_package: str = ""
     dispatches: bool = False
     inputs: Inputs | None = None
+    credentials: tuple[CredentialSpec, ...] = ()
+    oidc_audiences: tuple[OidcAudience, ...] = ()
+    concurrency: ConcurrencySpec | None = None
+    hosts: tuple[CIHostKind, ...] = ()
+    host_steps: tuple[HostStepSpec, ...] = ()
+    host_permissions: tuple[tuple[str, str], ...] = ()
     step: str = ""
     note: str = ""
     joins: bool = False
@@ -232,6 +269,12 @@ class Point:
             GitHub and Gitea read it from the workflow file; on
             GitLab the clock is a pipeline schedule the governance
             reconcile creates from it.
+        trust: Whether code executed by this trigger is ``untrusted``
+            (proposed change, ``minimal`` access only) or ``trusted``.
+        workflow_run: Optional ``workflow_run`` event filter.
+        pull_request_types: Activity types for ``pull_request`` or
+            ``pull_request_target`` events.
+        concurrency: Optional workflow-level concurrency group.
         note: The comment the rendered shell prints under its name.
     """
 
@@ -243,6 +286,15 @@ class Point:
     inputs: tuple[Input, ...] = ()
     ref_input: str = ""
     cron: str = ""
+    trust: TrustLevel = "trusted"
+    workflow_run: WorkflowRunFilter | None = None
+    pull_request_types: tuple[str, ...] = (
+        "opened",
+        "synchronize",
+        "reopened",
+        "labeled",
+    )
+    concurrency: ConcurrencySpec | None = None
     note: str = ""
 
 
@@ -257,6 +309,7 @@ DECLARED: tuple[Point, ...] = (
         "pull-request",
         "ci.yml",
         ("pull_request", "workflow_dispatch"),
+        trust="untrusted",
         note=(
             "A pull request, a push to main, and a dispatch by hand. A"
             " dispatched run pays the full gate: the check verb reads the"
@@ -318,9 +371,11 @@ DECLARED: tuple[Point, ...] = (
             Job(
                 "govern",
                 fetch="2",
+                access="admin",
                 token="admin",
                 environment="govern",
                 isolated="livery.workshop._govern_entry",
+                isolated_args=("--if-changed",),
                 note=(
                     "The repository settings reconciled when the merge"
                     " changed a contract or the owners file. The commit's own"
@@ -353,6 +408,7 @@ DECLARED: tuple[Point, ...] = (
                 "scheduled",
                 matrix="pythons",
                 fetch="full",
+                access="write",
                 token="repository",
                 writes=True,
                 pushes=True,
@@ -428,6 +484,7 @@ DECLARED: tuple[Point, ...] = (
                 needs=("build",),
                 collects="dists",
                 fetch="full",
+                access="write",
                 token="repository",
                 writes=True,
                 pushes=True,
@@ -449,6 +506,36 @@ DECLARED: tuple[Point, ...] = (
 )
 
 
+def verify_access(
+    trigger: str,
+    access: str,
+    *,
+    where: str,
+    trust: TrustLevel = "trusted",
+    has_oidc: bool = False,
+) -> AccessLevel:
+    """Validate *access* against *trigger*'s trust boundary and return it."""
+    if access not in ACCESS_LEVELS:
+        fail(
+            f"{where}: access {access!r} is not valid; use one of"
+            f" {', '.join(ACCESS_LEVELS)}"
+        )
+    allowed = ALLOWED_ACCESS_BY_TRIGGER.get(trigger)
+    if trust == "untrusted" and access != "minimal":
+        fail(
+            f"{where}: untrusted trigger {trigger!r} permits 'minimal' access"
+            f" only; got {access!r}"
+        )
+    if allowed is not None and access not in allowed:
+        fail(
+            f"{where}: trigger {trigger!r} does not permit {access!r} access;"
+            f" permitted levels are {', '.join(allowed)}"
+        )
+    if has_oidc and access != "write":
+        fail(f"{where}: OIDC identity tokens require access = 'write'; got {access!r}")
+    return access
+
+
 def verify_points(points: tuple[Point, ...]) -> None:
     """Refuse a set of declarations a shell cannot be rendered from.
 
@@ -457,11 +544,10 @@ def verify_points(points: tuple[Point, ...]) -> None:
     workflow file whose events overlap (a run would belong to both),
     a job name declared twice in one point, a job needing a job the
     point does not have, a job collecting an artifact no job of the
-    point publishes, and a job collecting an artifact from jobs it
-    does not wait for each refuse naming the point and the fault. A
-    job starts once the jobs it needs end, so a job it does not wait
-    for may not have uploaded the artifact yet. A join waits for what
-    the job it joins waits for.
+    point publishes, a job collecting an artifact from jobs it
+    does not wait for, an access level violating trust boundaries,
+    ``workflow_run`` without a filter, or ``pull_request_target`` on a
+    non-isolated job each refuse naming the point and the fault.
     """
     by_name: dict[str, Point] = {}
     for point in points:
@@ -489,6 +575,11 @@ def verify_points(points: tuple[Point, ...]) -> None:
                     else "names a cron and does not run on the clock"
                 )
             )
+        if "workflow_run" in point.events and point.workflow_run is None:
+            fail(
+                f"the {point.name} point runs on 'workflow_run' and declares no"
+                " workflow_run filter"
+            )
         for other in points:
             if other.name >= point.name or other.workflow != point.workflow:
                 continue
@@ -502,6 +593,23 @@ def verify_points(points: tuple[Point, ...]) -> None:
         inherited = by_name[point.inherits].jobs if point.inherits else ()
         names: list[str] = [job.name for job in inherited if not job.joins]
         for job in point.jobs:
+            verify_access(
+                point.name,
+                job.access,
+                where=f"{point.name}/{job.name}",
+                trust=point.trust,
+                has_oidc=bool(job.oidc_audiences),
+            )
+            if (
+                "pull_request_target" in point.events
+                and not job.joins
+                and not job.isolated
+            ):
+                fail(
+                    f"the {point.name} point's {job.name} job uses"
+                    " 'pull_request_target' without Tier 1 isolation; only"
+                    " isolated jobs may trigger on pull_request_target"
+                )
             if job.joins:
                 continue
             if job.name in names:
@@ -712,16 +820,138 @@ class JobContribution:
     extension: str = ""
 
 
+@dataclass(frozen=True)
+class TriggerContribution:
+    """One custom CI trigger an extension contributes."""
+
+    point: Point
+    extension: str = ""
+
+
+@dataclass(frozen=True)
+class HostContribution:
+    """Host-keyed steps and permissions an extension adds for a CI host and access."""
+
+    host: CIHostKind
+    access: AccessLevel
+    permissions: tuple[tuple[str, str], ...] = ()
+    steps: tuple[HostStepSpec, ...] = ()
+    extension: str = ""
+
+
+@dataclass(frozen=True)
+class _PointsSnapshot:
+    """Opaque snapshot of extension CI registrations and task tree for restore."""
+
+    added: dict[tuple[str, str], JobContribution]
+    joined: dict[tuple[str, str, str], JobContribution]
+    triggers: dict[str, TriggerContribution]
+    credentials: dict[str, tuple[CredentialSpec, ...]]
+    oidc: dict[str, tuple[OidcAudience, ...]]
+    hosts: dict[tuple[str, CIHostKind, AccessLevel], HostContribution]
+    tree: Tasks | None
+
+
 _CONTRIBUTED_JOBS: dict[tuple[str, str], JobContribution] = {}
 
 #: The jobs the extensions joined, by point, job and extension: several
 #: extensions may join one job.
 _JOINED_JOBS: dict[tuple[str, str, str], JobContribution] = {}
 
+#: Custom triggers contributed by mounted extensions, by trigger name.
+_CONTRIBUTED_TRIGGERS: dict[str, TriggerContribution] = {}
+
+#: CI credentials declared by extensions, keyed by extension name.
+_DECLARED_CREDENTIALS: dict[str, tuple[CredentialSpec, ...]] = {}
+
+#: OIDC audiences declared by extensions, keyed by extension name.
+_DECLARED_OIDC: dict[str, tuple[OidcAudience, ...]] = {}
+
+#: Host-keyed contributions by (extension, host, access).
+_HOST_CONTRIBUTIONS: dict[tuple[str, CIHostKind, AccessLevel], HostContribution] = {}
+
+
+def _all_declared_points() -> dict[str, Point]:
+    """Every builtin and extension-contributed trigger by name."""
+    by_name = {declared.name: declared for declared in DECLARED}
+    for name, item in _CONTRIBUTED_TRIGGERS.items():
+        by_name[name] = item.point
+    return by_name
+
+
+def contribute_trigger(point: Point, *, extension: str) -> None:
+    """Register a custom CI trigger *point* contributed by *extension*."""
+    builtin = {declared.name for declared in DECLARED}
+    if point.name in builtin:
+        fail(
+            f"{extension} contributes trigger {point.name!r}, which is a builtin"
+            " trigger"
+        )
+    if not POINT_NAME.match(point.name):
+        fail(
+            f"{extension} contributes trigger {point.name!r}, which is not a"
+            " valid trigger name"
+        )
+    other = _CONTRIBUTED_TRIGGERS.get(point.name)
+    if other is not None and other.extension != extension:
+        fail(
+            f"{extension} contributes trigger {point.name!r}, which"
+            f" {other.extension} contributed already"
+        )
+    verify_points(
+        (*DECLARED, *(item.point for item in _CONTRIBUTED_TRIGGERS.values()), point)
+    )
+    _CONTRIBUTED_TRIGGERS[point.name] = TriggerContribution(point, extension)
+
+
+def contributed_triggers() -> tuple[TriggerContribution, ...]:
+    """All triggers contributed by mounted extensions, in registration order."""
+    return tuple(_CONTRIBUTED_TRIGGERS.values())
+
+
+def register_credentials(
+    extension: str, credentials: tuple[CredentialSpec, ...]
+) -> None:
+    """Register CI credentials declared by *extension*."""
+    if credentials:
+        _DECLARED_CREDENTIALS[extension] = credentials
+
+
+def declared_credentials(extension: str | None = None) -> tuple[CredentialSpec, ...]:
+    """Credentials declared by *extension*, or all mounted extensions when None."""
+    if extension is not None:
+        return _DECLARED_CREDENTIALS.get(extension, ())
+    return tuple(cred for creds in _DECLARED_CREDENTIALS.values() for cred in creds)
+
+
+def register_oidc(extension: str, audiences: tuple[OidcAudience, ...]) -> None:
+    """Register OIDC audiences declared by *extension* for its ``write`` jobs."""
+    if audiences:
+        _DECLARED_OIDC[extension] = audiences
+
+
+def declared_oidc(extension: str | None = None) -> tuple[OidcAudience, ...]:
+    """OIDC audiences declared by *extension*, or all extensions when None."""
+    if extension is not None:
+        return _DECLARED_OIDC.get(extension, ())
+    return tuple(aud for audiences in _DECLARED_OIDC.values() for aud in audiences)
+
+
+def contribute_host(item: HostContribution) -> None:
+    """Register a host-keyed contribution for an extension's jobs."""
+    _HOST_CONTRIBUTIONS[(item.extension, item.host, item.access)] = item
+
+
+def host_contribution_for(
+    extension: str, host: CIHostKind, access: AccessLevel
+) -> HostContribution | None:
+    """Host-keyed contribution for *(extension, host, access)*, or None."""
+    return _HOST_CONTRIBUTIONS.get((extension, host, access))
+
 
 def point_has_job(point: str, name: str) -> bool:
-    """Whether the builtin *point* has the job *name*, declared, inherited or added."""
-    by_name = {declared.name: declared for declared in DECLARED}
+    """Whether *point* (builtin or contributed) has the job *name*."""
+    by_name = _all_declared_points()
     if point not in by_name:
         return False
     lineage = [point]
@@ -764,6 +994,40 @@ def judges_refusal(point: str, job: str) -> str:
     )
 
 
+def _apply_access_defaults(job: Job, *, extension: str) -> Job:
+    """Attach default token/environment and declaring extension's credentials/OIDC."""
+    token = job.token
+    environment = job.environment
+    writes = job.writes
+    if not job.joins:
+        if job.access == "write":
+            if not token:
+                token = "repository"
+            if not environment:
+                environment = "automation"
+            writes = True
+        elif job.access == "admin":
+            if not token:
+                token = "admin"
+            if not environment:
+                environment = "govern"
+
+    ext_creds = tuple(
+        cred for cred in declared_credentials(extension) if cred.access == job.access
+    )
+    merged_creds = tuple(dict.fromkeys((*job.credentials, *ext_creds)))
+    ext_oidc = declared_oidc(extension) if job.access == "write" else ()
+    merged_oidc = tuple(dict.fromkeys((*job.oidc_audiences, *ext_oidc)))
+    return replace(
+        job,
+        token=token,
+        environment=environment,
+        writes=writes,
+        credentials=merged_creds,
+        oidc_audiences=merged_oidc,
+    )
+
+
 def contribute_job(
     point: str,
     job: Job,
@@ -772,27 +1036,29 @@ def contribute_job(
     gates: bool = False,
     extension: str,
 ) -> None:
-    """Add *job* to the builtin *point* on behalf of *extension*, or join one.
-
-    The job sits before the first job of the point that needs it, else
-    before the point's verdict job, else last (`composed_points`), so a
-    contributed job renders before the jobs that wait for it and where
-    a declared one would; a gating job joins the verdict's needs. A
-    *job* that ``joins`` names a job the point already has
-    (`point_has_job`): its entries follow that job's own, before any
-    the job runs last, its plumbing renders on that job, and its needs
-    join the needs of a job the point has of its own. Refuses a point
-    that is not builtin, a job name the point already has when the job
-    does not join, a join of a job the point does not have, a join that
-    gates, a name another extension contributed, an entry naming
-    another point or job, and a judge on a job that is not the point's
-    own verdict job (`judges_refusal`).
-    """
-    by_name = {declared.name: declared for declared in DECLARED}
+    """Add *job* to *point* on behalf of *extension*, or join one."""
+    by_name = _all_declared_points()
     if point not in by_name:
         fail(
             f"{extension} contributes the job {job.name!r} to {point!r}, which is not a"
             f" builtin point; the points are {', '.join(by_name)}"
+        )
+    target_point = by_name[point]
+    verify_access(
+        point,
+        job.access,
+        where=f"{extension} {point}/{job.name}",
+        trust=target_point.trust,
+        has_oidc=bool(job.oidc_audiences),
+    )
+    if (
+        "pull_request_target" in target_point.events
+        and not job.joins
+        and not job.isolated
+    ):
+        fail(
+            f"{extension} contributes non-isolated job {job.name!r} to"
+            f" {point!r} which triggers on pull_request_target"
         )
     for entry in entries:
         if entry.point != point or entry.job != job.name:
@@ -805,72 +1071,71 @@ def contribute_job(
         why = judges_refusal(point, job.name)
         if why:
             fail(f"{extension} {why}")
-    if job.joins:
-        if not point_has_job(point, job.name):
+    resolved_job = _apply_access_defaults(job, extension=extension)
+    if resolved_job.joins:
+        if not point_has_job(point, resolved_job.name):
             fail(
-                f"{extension} joins the job {job.name!r} of the {point} point,"
+                f"{extension} joins the job {resolved_job.name!r} of the {point} point,"
                 " which has no such job"
             )
         if gates:
             fail(
-                f"{extension} joins the job {job.name!r} of the {point} point and"
-                " gates; a join adds entries and plumbing, and the verdict's"
-                " needs stay the job's own"
+                f"{extension} joins the job {resolved_job.name!r} of the {point}"
+                " point and gates; a join adds entries and plumbing, and the"
+                " verdict's needs stay the job's own"
             )
-        _JOINED_JOBS[(point, job.name, extension)] = JobContribution(
-            point, job, tuple(entries), False, extension
+        _JOINED_JOBS[(point, resolved_job.name, extension)] = JobContribution(
+            point, resolved_job, tuple(entries), False, extension
         )
         return
-    declared_names = [declared.name for declared in by_name[point].jobs]
-    if job.name in declared_names:
+    declared_names = [declared.name for declared in target_point.jobs]
+    if resolved_job.name in declared_names:
         fail(
-            f"{extension} contributes the job {job.name!r} to the {point} point, which"
-            " declares it already"
+            f"{extension} contributes the job {resolved_job.name!r} to the"
+            f" {point} point, which declares it already"
         )
-    other = _CONTRIBUTED_JOBS.get((point, job.name))
+    other = _CONTRIBUTED_JOBS.get((point, resolved_job.name))
     if other is not None and other.extension != extension:
         fail(
-            f"{extension} contributes the job {job.name!r} to the {point} point, which"
-            f" {other.extension} contributed already"
+            f"{extension} contributes the job {resolved_job.name!r} to the"
+            f" {point} point, which {other.extension} contributed already"
         )
-    _CONTRIBUTED_JOBS[(point, job.name)] = JobContribution(
-        point, job, tuple(entries), gates, extension
+    _CONTRIBUTED_JOBS[(point, resolved_job.name)] = JobContribution(
+        point, resolved_job, tuple(entries), gates, extension
     )
 
 
-def snapshot(
-    *, initial: bool = False
-) -> tuple[
-    dict[tuple[str, str], JobContribution],
-    dict[tuple[str, str, str], JobContribution],
-    Tasks | None,
-]:
-    """The jobs the extensions added and joined, and the kept task tree, for restore.
-
-    Judges ride their joins' entries. [livery.workshop._points.restore][]
-    puts all three back. With *initial*, the state a process starts with
-    instead: no job added or joined, and no task tree kept.
-    """
+def snapshot(*, initial: bool = False) -> _PointsSnapshot:
+    """Snapshot all extension CI registrations and the kept task tree for restore."""
     if initial:
-        return {}, {}, None
-    return dict(_CONTRIBUTED_JOBS), dict(_JOINED_JOBS), MOUNTED
+        return _PointsSnapshot({}, {}, {}, {}, {}, {}, None)
+    return _PointsSnapshot(
+        dict(_CONTRIBUTED_JOBS),
+        dict(_JOINED_JOBS),
+        dict(_CONTRIBUTED_TRIGGERS),
+        dict(_DECLARED_CREDENTIALS),
+        dict(_DECLARED_OIDC),
+        dict(_HOST_CONTRIBUTIONS),
+        MOUNTED,
+    )
 
 
-def restore(
-    state: tuple[
-        dict[tuple[str, str], JobContribution],
-        dict[tuple[str, str, str], JobContribution],
-        Tasks | None,
-    ],
-) -> None:
-    """Put the added jobs, the joins and the kept task tree back to *state*."""
+def restore(state: _PointsSnapshot) -> None:
+    """Restore extension CI registrations and the kept task tree to *state*."""
     global MOUNTED
-    added, joined, tree = state
     _CONTRIBUTED_JOBS.clear()
-    _CONTRIBUTED_JOBS.update(added)
+    _CONTRIBUTED_JOBS.update(state.added)
     _JOINED_JOBS.clear()
-    _JOINED_JOBS.update(joined)
-    MOUNTED = tree
+    _JOINED_JOBS.update(state.joined)
+    _CONTRIBUTED_TRIGGERS.clear()
+    _CONTRIBUTED_TRIGGERS.update(state.triggers)
+    _DECLARED_CREDENTIALS.clear()
+    _DECLARED_CREDENTIALS.update(state.credentials)
+    _DECLARED_OIDC.clear()
+    _DECLARED_OIDC.update(state.oidc)
+    _HOST_CONTRIBUTIONS.clear()
+    _HOST_CONTRIBUTIONS.update(state.hosts)
+    MOUNTED = state.tree
 
 
 def contributed_jobs(point: str) -> tuple[JobContribution, ...]:
@@ -891,7 +1156,7 @@ def contributor_of(point: str, job: str) -> str:
 
 def verdict_needs(point: str) -> tuple[str, ...]:
     """What *point*'s verdict waits for: its declared needs, then the gating jobs."""
-    declared = {item.name: item for item in DECLARED}
+    declared = _all_declared_points()
     verdict = next((job for job in declared[point].jobs if job.always), None)
     needs = tuple(verdict.needs) if verdict is not None else ()
     return needs + tuple(
@@ -900,19 +1165,10 @@ def verdict_needs(point: str) -> tuple[str, ...]:
 
 
 def composed_points() -> tuple[Point, ...]:
-    """The builtin points with the extensions' contributed jobs in place.
-
-    A contributed job sits before the first job of its point that needs
-    it, else before the point's verdict job, else last: a job renders
-    before the jobs that wait for it, and where a declared one would.
-    The verdict waits for what `verdict_needs` names. A join's needs
-    join the needs of the job it joins when the point has that job of
-    its own, declared or contributed; the read of a declaration refuses
-    needs on a join of a job the point inherits, whose needs are the
-    point's it inherits from.
-    """
+    """The builtin and extension-contributed triggers with contributed jobs in place."""
     composed: list[Point] = []
-    for point in DECLARED:
+    base_points = (*DECLARED, *(item.point for item in _CONTRIBUTED_TRIGGERS.values()))
+    for point in base_points:
         added = [item.job for item in contributed_jobs(point.name)]
         joined = [item.job for item in joined_jobs(point.name)]
         if not added and not joined:
@@ -945,13 +1201,7 @@ def _waiting(job: Job, joins: Sequence[Job]) -> Job:
 
 
 def points(root: Path | None) -> tuple[Point, ...]:
-    """Every point *root* has: the builtin four, then the ones its packages contribute.
-
-    ``None`` is a process outside any workspace, which has the builtin
-    four alone, with the jobs the mounted extensions contributed in place.
-    The whole set is verified as one: a contributed point cannot
-    share a file or a name with another.
-    """
+    """Every point *root* has: builtin, extension triggers, and package points."""
     builtin = composed_points()
     if root is None:
         verify_points(builtin)
@@ -962,23 +1212,19 @@ def points(root: Path | None) -> tuple[Point, ...]:
 
 
 def emitted_points(root: Path) -> tuple[Point, ...]:
-    """`points`, plus a job for each name only the contract's entries give.
-
-    A ``[[ci.tasks]]`` entry in the root contract may name a job its
-    trigger does not declare (`jobs_of` lists it); the shell needs that
-    job to call it. The job runs on one runner, the newest gate
-    Python, with the checkout depth, token and write grant of the
-    trigger's first job: the root contract is where a grant is decided,
-    so this widens nothing a package could reach.
-    """
+    """`points`, plus derived jobs from ``[[ci.tasks]]`` by access and matrix."""
     everything = points(root)
-    entries = declared(root)
+    entries, derived_jobs = _resolve_declared_tasks(root, everything)
     out: list[Point] = []
     for point in everything:
         names = {job.name for job in point.jobs} | {point.name}
         names |= {job.name for job in inherited_jobs(point, everything)}
         model = point.jobs[0] if point.jobs else Job(point.name)
         added: list[Job] = []
+        for derived in derived_jobs.get(point.name, ()):
+            if derived.name not in names:
+                names.add(derived.name)
+                added.append(derived)
         for entry in entries:
             if entry.point != point.name or entry.job in names:
                 continue
@@ -987,6 +1233,7 @@ def emitted_points(root: Path) -> tuple[Point, ...]:
                 Job(
                     entry.job,
                     fetch=model.fetch,
+                    access=entry.access,
                     token=model.token,
                     writes=model.writes,
                     note=(
@@ -1355,6 +1602,13 @@ class Entry:
     last: bool = False
     judges: bool = False
     sharded: bool = False
+    access: AccessLevel = "minimal"
+    runners: tuple[str, ...] = ()
+    pythons: tuple[str, ...] = ()
+    environment: str = ""
+    isolated: str = ""
+    isolated_args: tuple[str, ...] = ()
+    isolated_package: str = ""
 
 
 #: The cadences an entry may declare, in days.
@@ -1671,52 +1925,268 @@ BUILTIN: tuple[Entry, ...] = (
 )
 
 
-def declared(root: Path) -> tuple[Entry, ...]:
-    """The ``[[ci.tasks]]`` entries of *root*'s contract, refusing bad ones.
+def _derived_job_slug(text: str) -> str:
+    """Turn a task or module name into a valid Actions job id segment."""
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
+    return cleaned or "task"
 
-    Each entry names a ``trigger`` (one of `points`), a ``task``, and
-    optionally a ``job`` (the trigger's own name when absent), ``args``
-    and ``every``, a cadence from `CADENCES`. An unknown trigger, a
-    missing task, arguments that are not strings, or a cadence that
-    is not one refuse at load, naming the entry.
+
+def _resolve_declared_tasks(
+    root: Path,
+    everything: tuple[Point, ...] | None = None,
+) -> tuple[tuple[Entry, ...], dict[str, tuple[Job, ...]]]:
+    """Parse ``[[ci.tasks]]`` entries and derive jobs grouped by access and matrix.
+
+    Tasks that name an explicit ``job`` target that job. Tasks that omit
+    ``job`` and specify ``access``, ``runners``, ``pythons``,
+    ``environment``, or ``isolated`` derive a job grouped by
+    ``(trigger, access, runners, pythons, environment, isolated, isolated_args,
+    isolated_package)``; tasks with none of those keys keep the trigger's
+    default job name for backwards compatibility.
     """
+    from livery.workshop._pythons import gate_pythons
+
     contract = load_contract(root / "workshop.toml")
-    raw = (contract.get("ci") or {}).get("tasks") or []
+    ci = contract.get("ci") or {}
+    raw = ci.get("tasks") or []
     if not isinstance(raw, list):
         fail("[ci] tasks must be a list of [[ci.tasks]] tables")
-    entries: list[Entry] = []
-    names = tuple(point.name for point in points(root))
+    all_points = everything if everything is not None else points(root)
+    by_name = {point.name: point for point in all_points}
+    names = tuple(by_name)
+    default_runners = tuple(str(r) for r in (ci.get("runners") or ["ubuntu-latest"]))
+
+    raw_entries: list[tuple[Entry, bool]] = []
+    # Grouping key for derived jobs:
+    # (trigger, access, runners, pythons, env, isolated, isolated_args, package)
+    groups: dict[
+        tuple[
+            str,
+            AccessLevel,
+            tuple[str, ...],
+            tuple[str, ...],
+            str,
+            str,
+            tuple[str, ...],
+            str,
+        ],
+        list[int],
+    ] = {}
+
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
             fail(f"[[ci.tasks]] entry {index} is not a table")
         trigger = str(item.get("trigger", ""))
         task = str(item.get("task", ""))
-        if trigger not in names:
+        isolated = str(item.get("isolated", ""))
+        if trigger not in by_name:
             fail(
                 f"[[ci.tasks]] entry {index}: trigger {trigger!r} is not a"
                 f" trigger; the triggers are {', '.join(names)}"
             )
-        if not task:
+        if not task and not isolated:
             fail(f"[[ci.tasks]] entry {index} ({trigger}): names no task")
-        # The contract's judge holds the arguments to strings and the
-        # cadence to one of `CADENCES`.
-        args = item.get("args", [])
+        if not task:
+            task = isolated
+
+        point = by_name[trigger]
+        has_explicit_job = "job" in item
+        has_explicit_access = "access" in item
+        raw_access = str(item.get("access", "minimal"))
+        access = verify_access(
+            trigger,
+            raw_access,
+            where=f"[[ci.tasks]] entry {index} ({trigger})",
+            trust=point.trust,
+        )
+        args = tuple(str(arg) for arg in item.get("args", ()))
         every = str(item.get("every", ""))
         if_changed = bool(item.get("if-changed", False))
         once = bool(item.get("once", False))
-        entries.append(
-            Entry(
+        runners = tuple(str(r) for r in item.get("runners", ()))
+        pythons = tuple(str(v) for v in item.get("pythons", ()))
+        environment = str(item.get("environment", ""))
+        isolated_args = tuple(str(arg) for arg in item.get("isolated-args", ()))
+        isolated_package = str(item.get("isolated-package", ""))
+
+        if "runners" in item and not runners:
+            fail(
+                f"[[ci.tasks]] entry {index} ({trigger}): runners must be a"
+                " non-empty list of strings"
+            )
+        if "pythons" in item and not pythons:
+            fail(
+                f"[[ci.tasks]] entry {index} ({trigger}): pythons must be a"
+                " non-empty list of strings"
+            )
+        if environment and access == "minimal":
+            fail(
+                f"[[ci.tasks]] entry {index} ({trigger}): environment"
+                f" {environment!r} requires access = 'write' or 'admin'"
+            )
+
+        derives = not has_explicit_job and (
+            has_explicit_access
+            or bool(runners)
+            or bool(pythons)
+            or bool(environment)
+            or bool(isolated)
+        )
+        entry = Entry(
+            trigger,
+            str(item.get("job", trigger)),
+            task,
+            args,
+            source="workshop.toml",
+            every=every,
+            if_changed=if_changed,
+            once=once,
+            access=access,
+            runners=runners,
+            pythons=pythons,
+            environment=environment,
+            isolated=isolated,
+            isolated_args=isolated_args,
+            isolated_package=isolated_package,
+        )
+        entry_idx = len(raw_entries)
+        raw_entries.append((entry, derives))
+        if derives:
+            key = (
                 trigger,
-                str(item.get("job", trigger)),
-                task,
-                tuple(args),
-                source="workshop.toml",
-                every=every,
-                if_changed=if_changed,
-                once=once,
+                access,
+                runners,
+                pythons,
+                environment,
+                isolated,
+                isolated_args,
+                isolated_package,
+            )
+            groups.setdefault(key, []).append(entry_idx)
+
+    # Count non-isolated groups per (trigger, access) so single-group names
+    # stay concise (`<trigger>-<access>`) and multi-matrix groups number cleanly.
+    counts_by_trigger_access: dict[tuple[str, AccessLevel], int] = {}
+    for key in groups:
+        trigger, access, _r, _p, _e, isolated, _ia, _ip = key
+        if not isolated:
+            counts_by_trigger_access[(trigger, access)] = (
+                counts_by_trigger_access.get((trigger, access), 0) + 1
+            )
+
+    seen_by_trigger_access: dict[tuple[str, AccessLevel], int] = {}
+    used_names_by_trigger: dict[str, set[str]] = {
+        point.name: {job.name for job in point.jobs}
+        | {job.name for job in inherited_jobs(point, all_points)}
+        for point in all_points
+    }
+    derived_by_trigger: dict[str, list[Job]] = {}
+    resolved_entries = [entry for entry, _ in raw_entries]
+
+    default_gate_python: str | None = None
+
+    for key, indices in groups.items():
+        (
+            trigger,
+            access,
+            runners,
+            pythons,
+            environment,
+            isolated,
+            isolated_args,
+            isolated_package,
+        ) = key
+        taken = used_names_by_trigger.setdefault(trigger, set())
+        if isolated:
+            base = f"{trigger}-{_derived_job_slug(isolated.rsplit('.', 1)[-1])}"
+            job_name = base
+            suffix = 2
+            while job_name in taken:
+                job_name = f"{base}-{suffix}"
+                suffix += 1
+        else:
+            total = counts_by_trigger_access[(trigger, access)]
+            seen_idx = seen_by_trigger_access.get((trigger, access), 0) + 1
+            seen_by_trigger_access[(trigger, access)] = seen_idx
+            base = (
+                f"{trigger}-{access}"
+                if total == 1
+                else f"{trigger}-{access}-{seen_idx}"
+            )
+            job_name = base
+            suffix = 2
+            while job_name in taken:
+                job_name = f"{base}-{suffix}"
+                suffix += 1
+        taken.add(job_name)
+
+        for idx in indices:
+            resolved_entries[idx] = replace(resolved_entries[idx], job=job_name)
+
+        if runners or pythons:
+            if default_gate_python is None:
+                default_gate_python = gate_pythons(root)[-1]
+            eff_runners = runners or (default_runners[0],)
+            eff_pythons = pythons or (default_gate_python,)
+            matrix = "declared"
+        else:
+            eff_runners = ()
+            eff_pythons = ()
+            matrix = ""
+
+        if access == "admin":
+            token = "admin"
+            writes = False
+            pushes = False
+            env = environment or "govern"
+        elif access == "write":
+            token = "repository"
+            writes = True
+            pushes = not isolated
+            env = environment or "automation"
+        else:
+            token = "job"
+            writes = trigger != "pull-request"
+            pushes = False
+            env = ""
+
+        point = by_name[trigger]
+        model = point.jobs[0] if point.jobs else Job(trigger)
+        derived_by_trigger.setdefault(trigger, []).append(
+            Job(
+                job_name,
+                matrix=matrix,
+                runners=eff_runners,
+                pythons=eff_pythons,
+                fetch=model.fetch,
+                access=access,
+                token=token,
+                writes=writes,
+                pushes=pushes,
+                environment=env,
+                isolated=isolated,
+                isolated_args=isolated_args,
+                isolated_package=isolated_package,
+                note=(
+                    f"Derived {access}-access job for [[ci.tasks]] on the"
+                    f" {trigger} trigger."
+                ),
             )
         )
-    return tuple(entries)
+
+    return tuple(resolved_entries), {k: tuple(v) for k, v in derived_by_trigger.items()}
+
+
+def declared(root: Path) -> tuple[Entry, ...]:
+    """The ``[[ci.tasks]]`` entries of *root*'s contract, refusing bad ones.
+
+    Each entry names a ``trigger`` (one of `points`), a ``task``, and
+    optionally ``access`` (``minimal`` default, ``write``, ``admin``),
+    ``runners``, ``pythons``, ``environment``, ``job``, ``args``,
+    ``every``, ``if-changed``, ``once``, and ``isolated``.
+    """
+    entries, _derived = _resolve_declared_tasks(root)
+    return entries
 
 
 def builtin_schedule() -> tuple[Entry, ...]:
@@ -1741,7 +2211,8 @@ def builtin_schedule() -> tuple[Entry, ...]:
             continue
         composed.append(entry)
     seen = {(entry.point, entry.job, entry.task) for entry in composed}
-    for point in DECLARED:
+    all_base = (*DECLARED, *(item.point for item in _CONTRIBUTED_TRIGGERS.values()))
+    for point in all_base:
         if any(job.always for job in point.jobs):
             continue
         for item in contributed_jobs(point.name):
@@ -1750,7 +2221,7 @@ def builtin_schedule() -> tuple[Entry, ...]:
                 for entry in item.entries
                 if (entry.point, entry.job, entry.task) not in seen
             )
-    for point in DECLARED:
+    for point in all_base:
         for item in joined_jobs(point.name):
             _join_entries(composed, item)
     return tuple(composed)
@@ -1890,9 +2361,8 @@ def first_leg(root: Path, point: str, job: str) -> tuple[str, str]:
     """
     from livery.workshop._pythons import gate_pythons, python_matrix
 
-    found = next(
-        (item for item in point_by_name(root)[point].jobs if item.name == job), None
-    )
+    all_by_name = {item.name: item for item in emitted_points(root)}
+    found = next((item for item in all_by_name[point].jobs if item.name == job), None)
     if found is None or not found.matrix:
         return "", ""
     ci = load_contract(root / "workshop.toml").get("ci") or {}

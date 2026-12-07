@@ -120,7 +120,8 @@ def test_for_a_target_takes_every_table_again() -> None:
         for path in keys
         if not path.startswith("for.")
         and path.split(".")[0]
-        in tables - {"extension", "for", "contract", "templates", "presets", "env"}
+        in tables
+        - {"extension", "for", "contract", "templates", "presets", "env", "credentials"}
     ]
     assert mirrored
     for path in mirrored:
@@ -130,15 +131,22 @@ def test_for_a_target_takes_every_table_again() -> None:
             keys[path].values,
             keys[path].doc,
         ), path
-    for table in ("extension", "contract", "templates", "presets", "env"):
+    for table in (
+        "extension",
+        "contract",
+        "templates",
+        "presets",
+        "env",
+        "credentials",
+    ):
         assert f"for.*.{table}" not in keys, table
     assert not any(path.startswith("for.*.for") for path in keys)
 
 
 def test_every_base_key_carries_a_doc() -> None:
     # A key whose table declares a child named doc, an option's own, a
-    # template's or a declared variable's, holds no string doc of its
-    # own: TOML has one value per name.
+    # template's, a credential's, or a declared variable's, holds no
+    # string doc of its own: TOML has one value per name.
     allowed = {
         ("extension", "phases.*.*.options.*"),
         ("extension", "for.*.phases.*.*.options.*"),
@@ -147,6 +155,7 @@ def test_every_base_key_carries_a_doc() -> None:
         ("extension", "presets.*"),
         ("extension", "presets.*.options.*"),
         ("extension", "env.*"),
+        ("extension", "credentials.*"),
     }
     missing = [
         (item.contract, item.path)

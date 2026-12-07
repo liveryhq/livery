@@ -1058,3 +1058,167 @@ def test_dormant_until_says_what_another_extension_does_for_this_one(
     assert _declare(package, STEP).dormant_until == ""
     found = _declare(package, '[extension]\ndormant-until = "measures"\n')
     assert found.dormant_until == "measures"
+
+
+def test_ci_triggers_credentials_oidc_and_hosts_parse_and_refuse_malformed(
+    package: Path,
+) -> None:
+    # Full valid CI model declaration: triggers, credentials (with OIDC),
+    # standalone OIDC, host-keyed permissions/steps, and jobs targeting the
+    # declared trigger with hosts/concurrency/oidc.
+    valid = """\
+[ci.triggers.queue]
+events = ["push", "pull_request_target", "workflow_run"]
+pull-request-types = ["labeled"]
+note = "serialised merge queue"
+
+[ci.triggers.queue.workflow-run]
+workflows = ["ci"]
+activities = ["completed"]
+branches = ["main"]
+
+[ci.triggers.queue.concurrency]
+group = "merge-queue"
+cancel-in-progress = false
+
+[ci.triggers.pr-custom]
+events = ["pull_request"]
+
+[credentials.pypi]
+access = "write"
+reads-as = "PYPI_TOKEN"
+secret = "PYPI_SECRET"
+optional = true
+doc = "PyPI upload token"
+create = "https://pypi.org/manage/account/token/"
+audience = "pypi"
+oidc-reads-as = "PYPI_ID_TOKEN"
+
+[ci.oidc.extra]
+audience = "sigstore"
+reads-as = "SIGSTORE_ID_TOKEN"
+
+[ci.hosts.github-actions.write]
+permissions = { deployments = "write" }
+
+[[ci.hosts.github-actions.write.steps]]
+id = "notify"
+name = "Notify"
+uses = "actions/checkout@0000000000000000000000000000000000000000"
+run = "echo ok"
+if = "always()"
+with = { depth = "1" }
+env = { FLAG = "1" }
+
+[ci.jobs.queue.worker]
+access = "write"
+hosts = ["github-actions"]
+isolated = "acme_declared._steps"
+isolated-args = ["--once"]
+isolated-package = "acme-declared"
+
+[ci.jobs.queue.worker.concurrency]
+group = "worker-group"
+cancel-in-progress = true
+
+[[ci.jobs.queue.worker.oidc]]
+audience = "custom-aud"
+reads-as = "CUSTOM_ID_TOKEN"
+"""
+    found = _declare(package, valid)
+    by_trig = {item.point.name: item.point for item in found.additions.triggers}
+    assert set(by_trig) == {"queue", "pr-custom"}
+    assert by_trig["queue"].trust == "trusted"
+    assert by_trig["queue"].workflow == "queue.yml"
+    assert by_trig["queue"].workflow_run is not None
+    assert by_trig["queue"].workflow_run.workflows == ("ci",)
+    assert by_trig["queue"].workflow_run.branches == ("main",)
+    assert by_trig["queue"].concurrency is not None
+    assert by_trig["queue"].concurrency.group == "merge-queue"
+    assert by_trig["pr-custom"].trust == "untrusted"
+
+    assert len(found.additions.credentials) == 1
+    assert found.additions.credentials[0].name == "pypi"
+    assert found.additions.credentials[0].secret == "PYPI_SECRET"
+    assert {o.audience for o in found.additions.oidc} == {"pypi", "sigstore"}
+    assert len(found.additions.hosts) == 1
+    assert found.additions.hosts[0].host == "github-actions"
+    assert found.additions.hosts[0].permissions == (("deployments", "write"),)
+    assert found.additions.hosts[0].steps[0].step_id == "notify"
+
+    assert len(found.additions.jobs) == 1
+    worker = found.additions.jobs[0].job
+    assert worker.access == "write"
+    assert worker.hosts == ("github-actions",)
+    assert worker.concurrency is not None
+    assert worker.concurrency.group == "worker-group"
+    assert worker.oidc_audiences[0].audience == "custom-aud"
+
+    # Trigger refusals.
+    assert "builtin trigger" in _refusal(
+        package, '[ci.triggers.merge]\nevents = ["push"]\n'
+    )
+    assert "not a valid trigger name" in _refusal(
+        package, '[ci.triggers."Bad-Name"]\nevents = ["push"]\n'
+    )
+    assert "at least one event" in _refusal(
+        package, "[ci.triggers.custom]\nevents = []\n"
+    )
+    assert "unknown event" in _refusal(
+        package, '[ci.triggers.custom]\nevents = ["bogus"]\n'
+    )
+    assert "must name at least one upstream workflow" in _refusal(
+        package,
+        '[ci.triggers.custom]\nevents = ["workflow_run"]\n'
+        "[ci.triggers.custom.workflow-run]\nworkflows = []\n",
+    )
+    assert "no [workflow-run] filter is declared" in _refusal(
+        package, '[ci.triggers.custom]\nevents = ["workflow_run"]\n'
+    )
+    assert "must be a non-empty string" in _refusal(
+        package,
+        '[ci.triggers.custom]\nevents = ["push"]\n'
+        '[ci.triggers.custom.concurrency]\ngroup = ""\n',
+    )
+
+    # Credential & OIDC refusals.
+    assert "cannot bind to 'minimal'" in _refusal(
+        package,
+        '[credentials.tok]\naccess = "minimal"\nreads-as = "TOK"\ndoc = "d"\n',
+    )
+    assert "must name the environment variable" in _refusal(
+        package,
+        '[credentials.tok]\naccess = "write"\nreads-as = "TOK"\n'
+        'doc = "d"\naudience = "pypi"\n',
+    )
+    assert "must be a non-empty string" in _refusal(
+        package, '[ci.oidc.empty]\naudience = ""\nreads-as = "TOK"\n'
+    )
+    assert "must be a non-empty string" in _refusal(
+        package, '[ci.oidc.empty]\naudience = "pypi"\nreads-as = ""\n'
+    )
+
+    # Host refusals.
+    assert "unknown CI host" in _refusal(
+        package, "[ci.hosts.jenkins.write]\npermissions = {}\n"
+    )
+    assert "unknown access" in _refusal(
+        package, "[ci.hosts.github-actions.superuser]\npermissions = {}\n"
+    )
+
+    # Job refusals for access, hosts, and concurrency.
+    assert "untrusted trigger" in _refusal(
+        package, '[ci.jobs.pull-request.bad]\naccess = "write"\n'
+    )
+    assert "unknown CI host" in _refusal(
+        package, '[ci.jobs.merge.bad]\nhosts = ["jenkins"]\n'
+    )
+    assert "must be a non-empty string" in _refusal(
+        package, '[ci.jobs.merge.bad.concurrency]\ngroup = ""\n'
+    )
+
+    # Governance refusal inside [for.<target>.governance].
+    assert "6-character hex 'color'" in _refusal(
+        package,
+        '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
+    )

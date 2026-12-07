@@ -1,24 +1,25 @@
-"""Isolated Tier 1 bootstrapper for pinned ``livery-workshop`` jobs.
+"""Isolated Tier 1 bootstrapper for pinned ``uv run --isolated`` jobs.
 
-Tier 1 jobs (``govern`` holding ``FORGE_ADMIN_TOKEN`` and ``publish``
-holding ``PYPI_TOKEN`` / OIDC) never run ``setup.sh``, never install
-non-privileged workspace members from ``packages/*/``, never import
-``tasks.py``, and never fold ``.repo.env``. Instead they launch
-``uv run --isolated --no-project`` with either the pinned external
-``livery-workshop==<version>`` from ``uv.lock`` (consumer repositories)
-or the ``CODEOWNERS``-guarded transitive editable closure of
-``livery-workshop`` (self-hosting repositories such as ``livery``), and
-invoke the target entry module under ``python3 -I``.
+Tier 1 jobs (``govern`` holding ``FORGE_ADMIN_TOKEN``, ``publish``
+holding ``PYPI_TOKEN`` / OIDC, and extension isolated jobs such as the
+merge queue) never run ``setup.sh``, never install unguarded workspace
+packages from ``packages/*/``, never import ``tasks.py``, and never fold
+``.repo.env``. Instead ``fm sync`` emits a static single-line
+``uv run --isolated --no-project --with ... -- python3 -I -m <module>``
+command carrying either the pinned external ``<package>==<version>``
+from ``uv.lock`` (consumer repositories) or the ``CODEOWNERS``-guarded
+transitive editable closure of that package (self-hosting repositories).
 """
 
 from __future__ import annotations
 
+import shlex
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-#: The distribution driving isolated Tier 1 jobs.
+#: The default distribution driving builtin isolated Tier 1 jobs.
 DRIVER_DIST = "livery-workshop"
 
 #: The default PyPI simple index; omitted when it is the locked source.
@@ -70,45 +71,123 @@ def _editable_closure(
     return tuple(ordered)
 
 
+def resolve_isolated_package(
+    root: Path, module: str, explicit_package: str = ""
+) -> str:
+    """Resolve the distribution name that owns isolated entry *module*.
+
+    Uses *explicit_package* when supplied; maps ``livery.workshop.*`` to
+    `DRIVER_DIST`; otherwise checks workspace packages under ``packages/``
+    to see which member defines *module*, falling back to `DRIVER_DIST`.
+    """
+    if explicit_package:
+        return explicit_package
+    if module == "livery.workshop" or module.startswith("livery.workshop."):
+        return DRIVER_DIST
+    if (root / "packages").is_dir():
+        from livery.workshop._packages import discover_packages
+
+        parts = module.split(".")
+        candidates = (
+            Path("src", *parts).with_suffix(".py"),
+            Path("src", *parts, "__init__.py"),
+            Path(*parts).with_suffix(".py"),
+            Path(*parts, "__init__.py"),
+        )
+        try:
+            members = discover_packages(root)
+        except ValueError:
+            members = ()
+        for member in members:
+            if any((member.directory / rel).is_file() for rel in candidates):
+                return member.name
+    if module.startswith("livery.extensions."):
+        segments = module.split(".")
+        if len(segments) >= 3:
+            return f"livery-extensions-{segments[2].replace('_', '-')}"
+    return DRIVER_DIST
+
+
+def isolated_editable_paths(root: Path, package: str = DRIVER_DIST) -> tuple[str, ...]:
+    """Transitive editable workspace paths required by isolated *package*.
+
+    When ``uv.lock`` exists and lists *package*:
+    - returns its transitive editable closure when *package* is editable;
+    - returns ``()`` when *package* is resolved from an external registry.
+
+    When ``uv.lock`` is absent (or does not list *package* yet), falls back
+    to the workspace package dependency graph under ``packages/``.
+    """
+    lock_path = root / "uv.lock"
+    if lock_path.is_file():
+        try:
+            packages = _lock_packages(lock_path)
+        except RuntimeError:
+            packages = []
+        entry = next(
+            (item for item in packages if item.get("name") == package),
+            None,
+        )
+        if entry is not None:
+            source = entry.get("source")
+            if isinstance(source, dict) and "editable" in source:
+                return _editable_closure(packages, package)
+            return ()
+
+    if not (root / "packages").is_dir():
+        return ()
+    from livery.workshop._graph import dependencies_closure
+    from livery.workshop._packages import discover_packages
+
+    try:
+        members = discover_packages(root)
+    except ValueError:
+        return ()
+    target = next((pkg for pkg in members if pkg.name == package), None)
+    if target is None:
+        return ()
+    closure = dependencies_closure(members, {target.path})
+    return tuple(pkg.path for pkg in closure)
+
+
 def isolated_command(
     root: Path,
     module: str,
     args: Sequence[str] = (),
     *,
+    package: str = DRIVER_DIST,
     workshop_version: str = "",
 ) -> list[str]:
     """Build the ``uv run --isolated --no-project`` argv for Tier 1 *module*.
 
-    Consumer repositories install ``livery-workshop==<locked-version>``
-    from the locked index (never installing ``packages/*/``).
-    Self-hosting repositories install only ``livery-workshop`` and its
-    transitive editable dependencies (all guarded in ``CODEOWNERS``).
-    An explicit *workshop_version* overrides ``uv.lock`` (for
-    ``release.yml --workshop`` recovery runs).
+    Consumer repositories install ``<package>==<locked-version>`` from
+    the locked index (never installing ``packages/*/``). Self-hosting
+    repositories install only *package* and its transitive editable
+    dependencies (all guarded in ``CODEOWNERS``). An explicit
+    *workshop_version* overrides ``uv.lock`` (for ``release.yml --workshop``
+    recovery runs).
     """
     cmd = ["uv", "run", "--isolated", "--no-project"]
     if workshop_version:
-        cmd.extend(["--with", f"{DRIVER_DIST}=={workshop_version}"])
+        cmd.extend(["--with", f"{package}=={workshop_version}"])
     else:
         packages = _lock_packages(root / "uv.lock")
         driver = next(
-            (entry for entry in packages if entry.get("name") == DRIVER_DIST),
+            (entry for entry in packages if entry.get("name") == package),
             None,
         )
         if driver is None:
             raise RuntimeError(
-                f"uv.lock names no {DRIVER_DIST} entry; cannot run isolated {module}"
+                f"uv.lock names no {package} entry; cannot run isolated {module}"
             )
         source = driver.get("source")
         if isinstance(source, dict) and "editable" in source:
-            for rel_path in _editable_closure(packages, DRIVER_DIST):
+            for rel_path in _editable_closure(packages, package):
                 cmd.extend(["--with", f"./{rel_path}"])
         else:
             version = str(driver.get("version") or "").strip()
             if not version:
-                raise RuntimeError(
-                    f"uv.lock entry for {DRIVER_DIST} carries no version"
-                )
+                raise RuntimeError(f"uv.lock entry for {package} carries no version")
             registry = (
                 str(source.get("registry") or "").strip()
                 if isinstance(source, dict)
@@ -116,62 +195,70 @@ def isolated_command(
             )
             if registry and registry.rstrip("/") != _PYPI_SIMPLE:
                 cmd.extend(["--extra-index-url", registry])
-            cmd.extend(["--with", f"{DRIVER_DIST}=={version}"])
+            cmd.extend(["--with", f"{package}=={version}"])
     cmd.extend(["--", "python3", "-I", "-m", module, *args])
     return cmd
 
 
-def isolated_shell_launcher(
+def static_isolated_command(
+    root: Path,
     module: str,
     args: Sequence[str] = (),
     *,
-    workshop_env: str = "",
-) -> str:
-    """Render a self-contained stdlib ``python3 -I -c`` command for CI YAML.
+    package: str = DRIVER_DIST,
+    allow_unlocked: bool = False,
+) -> list[str]:
+    """Build the static ``uv run --isolated --no-project`` argv for CI YAML.
 
-    Reads ``uv.lock`` with stdlib ``tomllib`` under ``python3 -I`` (so
-    nothing in the checkout directory or ``PYTHONPATH`` can shadow
-    stdlib or execute before ``uv`` starts) and launches *module* in an
-    isolated ephemeral environment with ``python3 -I -m <module>``.
+    Reads ``uv.lock`` when present. When *allow_unlocked* is True and
+    ``uv.lock`` is absent (for example in a newly seeded or scratch
+    workspace before locking), uses editable workspace paths if *package*
+    is a local member or an unpinned ``--with <package>`` otherwise.
     """
-    # Keep the bootstrap snippet pure stdlib and single-quoted safe.
-    args_repr = ", ".join(repr(arg) for arg in args)
-    script = (
-        "import os, pathlib, subprocess, sys, tomllib\n"
-        f"mod = {module!r}\n"
-        f"extra = [{args_repr}]\n"
-        f"pin = os.environ.get({workshop_env!r}, '').strip()"
-        f" if {bool(workshop_env)!r} else ''\n"
-        "cmd = ['uv', 'run', '--isolated', '--no-project']\n"
-        "if pin:\n"
-        f"    cmd += ['--with', f'{DRIVER_DIST}=={{pin}}']\n"
-        "else:\n"
-        "    pkgs = [p for p in tomllib.loads("
-        "pathlib.Path('uv.lock').read_text('utf-8')).get('package', [])"
-        " if isinstance(p, dict)]\n"
-        "    by = {p['name']: p for p in pkgs if 'name' in p}\n"
-        f"    drv = by.get({DRIVER_DIST!r})\n"
-        "    if drv is None:\n"
-        f"        sys.exit('uv.lock names no {DRIVER_DIST} entry')\n"
-        "    src = drv.get('source') or {}\n"
-        "    if 'editable' in src:\n"
-        "        seen, order = set(), []\n"
-        "        def walk(n):\n"
-        "            if n in seen: return\n"
-        "            seen.add(n)\n"
-        "            e = by.get(n)\n"
-        "            if not e or 'editable' not in (e.get('source') or {}): return\n"
-        "            for d in e.get('dependencies') or ():\n"
-        "                if isinstance(d, dict) and 'name' in d: walk(d['name'])\n"
-        "            order.append(e['source']['editable'])\n"
-        f"        walk({DRIVER_DIST!r})\n"
-        "        for p in order: cmd += ['--with', f'./{p}']\n"
-        "    else:\n"
-        "        reg = str(src.get('registry') or '').strip()\n"
-        f"        if reg and reg.rstrip('/') != {_PYPI_SIMPLE!r}:\n"
-        "            cmd += ['--extra-index-url', reg]\n"
-        f"        cmd += ['--with', f'{DRIVER_DIST}=={{drv[\"version\"]}}']\n"
-        "cmd += ['--', 'python3', '-I', '-m', mod] + extra\n"
-        "sys.exit(subprocess.call(cmd))\n"
+    lock_path = root / "uv.lock"
+    if lock_path.is_file():
+        try:
+            return isolated_command(root, module, args, package=package)
+        except RuntimeError:
+            if not allow_unlocked:
+                raise
+    elif not allow_unlocked:
+        return isolated_command(root, module, args, package=package)
+
+    cmd = ["uv", "run", "--isolated", "--no-project"]
+    editable = isolated_editable_paths(root, package)
+    if editable:
+        for rel_path in editable:
+            cmd.extend(["--with", f"./{rel_path}"])
+    else:
+        cmd.extend(["--with", package])
+    cmd.extend(["--", "python3", "-I", "-m", module, *args])
+    return cmd
+
+
+def isolated_shell_command(
+    root: Path,
+    module: str,
+    args: Sequence[str] = (),
+    *,
+    package: str = DRIVER_DIST,
+) -> str:
+    """Render the single-line static shell command for an isolated Tier 1 job."""
+    argv = static_isolated_command(
+        root, module, args, package=package, allow_unlocked=True
     )
-    return script
+    return shlex.join(argv)
+
+
+def isolated_override_shell_command(
+    module: str,
+    args: Sequence[str] = (),
+    *,
+    package: str = DRIVER_DIST,
+    version_var: str,
+) -> str:
+    """Render the single-line version-override command for ``--workshop`` runs."""
+    tail = shlex.join(["--", "python3", "-I", "-m", module, *args])
+    return (
+        f'uv run --isolated --no-project --with "{package}==${{{version_var}}}" {tail}'
+    )

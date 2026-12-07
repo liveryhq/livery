@@ -52,6 +52,11 @@ doc = "deployment environment name holding FORGE_ADMIN_TOKEN for governance reco
 types = ["str"]
 doc = "deployment environment name holding PYPI_TOKEN and OIDC trusted publishing for release runs; pypi when absent"
 
+[contract.root.ci.host]
+types = ["str"]
+values = ["github-actions", "gitlab-ci", "gitea-actions"]
+doc = "the CI host that renders and runs the workspace's workflows; defaults to the repository forge's own CI host when absent"
+
 [contract.root.ci.profile]
 types = ["bool"]
 doc = "whether every CI job pushes the trace it ran to the trace refs, for fm ci.profile to assemble a run from; false when absent, and true beside timing = false refuses"
@@ -102,9 +107,18 @@ doc = "the tasks the workspace adds to its triggers' jobs, after the builtin one
 types = ["table"]
 doc = "one CI task: the trigger and job it runs in, its arguments and its cadence"
 
+[contract.root.ci."tasks[]".access]
+types = ["str"]
+values = ["minimal", "write", "admin"]
+doc = "access level granted to the task: minimal (default), write, or admin; untrusted triggers permit minimal only"
+
 [contract.root.ci."tasks[]".args]
 types = ["strs"]
 doc = "the task's arguments, each formatted with the run's facts: {display}, {label}, {os}, {python}, and a dispatch input such as {ref}; none when absent"
+
+[contract.root.ci."tasks[]".environment]
+types = ["str"]
+doc = "optional deployment environment override for a write or admin task"
 
 [contract.root.ci."tasks[]".every]
 types = ["str"]
@@ -115,17 +129,37 @@ values = ["1w", "2w"]
 types = ["bool"]
 doc = "whether the task runs only when the ref's head has moved since the trigger last reached a verdict there, green or red; false when absent. A dispatch by hand runs regardless."
 
+[contract.root.ci."tasks[]".isolated]
+types = ["str"]
+doc = "Python entry module run isolated under uv run --isolated --no-project and python3 -I; empty for standard workspace tasks"
+
+[contract.root.ci."tasks[]".isolated-args]
+types = ["strs"]
+doc = "CLI arguments passed to an isolated entry module; none when absent"
+
+[contract.root.ci."tasks[]".isolated-package]
+types = ["str"]
+doc = "distribution name installed for an isolated entry module; inferred from the module or defaults to livery-workshop when absent"
+
 [contract.root.ci."tasks[]".job]
 types = ["str"]
-doc = "the job of the trigger the task runs in; the job named after the trigger when absent"
+doc = "the job of the trigger the task runs in; derived from access and matrix (or the trigger's default job) when absent"
 
 [contract.root.ci."tasks[]".once]
 types = ["bool"]
 doc = "whether the task runs on a matrix job's first leg alone, the first runner and the first Python of the scheduled trigger; every leg when absent"
 
+[contract.root.ci."tasks[]".pythons]
+types = ["strs"]
+doc = "Python versions the task fans out to; derives a job grouped by (access, runners, pythons) when set"
+
+[contract.root.ci."tasks[]".runners]
+types = ["strs"]
+doc = "runner labels the task fans out to; derives a job grouped by (access, runners, pythons) when set"
+
 [contract.root.ci."tasks[]".trigger]
 types = ["str"]
-doc = "the trigger the task runs at: pull-request, merge, scheduled, release, or a trigger a package contributes"
+doc = "the trigger the task runs at: pull-request, merge, scheduled, release, or a contributed trigger"
 
 [contract.root.ci."tasks[]".task]
 types = ["str"]
@@ -505,6 +539,11 @@ doc = "a builtin trigger, by its name: pull-request, merge, scheduled or release
 types = ["table"]
 doc = "a job the extension adds to the point, by name; a name the point already has, declared, inherited or contributed, joins that job: its entries follow the job's own and its plumbing renders on the job under the point's event condition"
 
+[contract.extension.ci.jobs."*"."*".access]
+types = ["str"]
+values = ["minimal", "write", "admin"]
+doc = "access level granted to the job: minimal (default), write, or admin; untrusted triggers permit minimal only"
+
 [contract.extension.ci.jobs."*"."*".cache-dir]
 types = ["str"]
 doc = "a workspace-relative directory restored before the job enters and saved after, keyed on the job name, runner, uv.lock and commit; none when absent"
@@ -517,6 +556,18 @@ doc = "the artifact the job downloads before it enters, by the name a job of the
 types = ["bool"]
 doc = "whether the job builds native packages, so conan's home is restored before it enters and saved after; false when absent"
 
+[contract.extension.ci.jobs."*"."*".concurrency]
+types = ["table"]
+doc = "job-level concurrency serialization"
+
+[contract.extension.ci.jobs."*"."*".concurrency.group]
+types = ["str"]
+doc = "concurrency group name"
+
+[contract.extension.ci.jobs."*"."*".concurrency.cancel-in-progress]
+types = ["bool"]
+doc = "whether newer runs cancel in-progress runs; false when absent"
+
 [contract.extension.ci.jobs."*"."*".deploy]
 types = ["str"]
 doc = "the function naming the seam the job publishes a site through, module:function given the workspace's root; none when absent"
@@ -524,6 +575,10 @@ doc = "the function naming the seam the job publishes a site through, module:fun
 [contract.extension.ci.jobs."*"."*".entries]
 types = ["strs"]
 doc = "the tasks the job runs, in order, each by its dotted name and each one the extension defines"
+
+[contract.extension.ci.jobs."*"."*".environment]
+types = ["str"]
+doc = "deployment environment name for a write or admin job (for example automation, govern, or pypi)"
 
 [contract.extension.ci.jobs."*"."*".fetch]
 types = ["str"]
@@ -533,6 +588,36 @@ values = ["full", "tags", "2"]
 [contract.extension.ci.jobs."*"."*".gates]
 types = ["bool"]
 doc = "whether the gate point's verdict waits for the job; false when absent"
+
+[contract.extension.ci.jobs."*"."*".hosts]
+types = ["strs"]
+doc = "CI hosts this job supports (github-actions, gitlab-ci, gitea-actions); every host when absent"
+
+[contract.extension.ci.jobs."*"."*".isolated]
+types = ["str"]
+doc = "Python entry module run isolated under uv run --isolated --no-project and python3 -I"
+
+[contract.extension.ci.jobs."*"."*".isolated-args]
+types = ["strs"]
+doc = "CLI arguments passed to the isolated entry module; none when absent"
+
+[contract.extension.ci.jobs."*"."*".isolated-package]
+types = ["str"]
+doc = "distribution name installed for the isolated entry module; inferred when absent"
+
+[contract.extension.ci.jobs."*"."*".oidc]
+types = ["list"]
+doc = "OIDC identity token audiences minted for this write job"
+
+[contract.extension.ci.jobs."*"."*"."oidc[]"]
+types = ["table"]
+doc = "one OIDC identity token audience"
+audience = { types = ["str"], doc = "OIDC token audience (for example pypi)" }
+reads-as = { types = ["str"], doc = "environment variable name carrying the JWT on hosts that expose it by variable" }
+
+[contract.extension.ci.jobs."*"."*".pushes]
+types = ["bool"]
+doc = "whether the job pushes commits or tags through git; false when absent"
 
 [contract.extension.ci.jobs."*"."*".inputs]
 types = ["table"]
@@ -624,8 +709,171 @@ doc = "the comment the rendered CI file carries above the job"
 
 [contract.extension.ci.jobs."*"."*".token]
 types = ["str"]
-doc = "the credential the job's tasks see as FORGE_TOKEN: job, the run's own token, the only one an extension's job takes; none when absent"
+doc = "the credential the job's tasks see as FORGE_TOKEN: job, the run's own token; higher access uses access = 'write' or 'admin'"
 values = ["job"]
+
+[contract.extension.ci.triggers]
+types = ["table"]
+doc = "custom CI triggers contributed by the extension, by trigger name"
+
+[contract.extension.ci.triggers."*"]
+types = ["table"]
+doc = "one contributed CI trigger"
+
+[contract.extension.ci.triggers."*".workflow]
+types = ["str"]
+doc = "workflow filename for Actions hosts; <trigger>.yml when absent"
+
+[contract.extension.ci.triggers."*".events]
+types = ["strs"]
+doc = "events that start this trigger: pull_request, pull_request_target, push, schedule, workflow_dispatch, workflow_run"
+
+[contract.extension.ci.triggers."*".pull-request-types]
+types = ["strs"]
+doc = "activity types for pull_request or pull_request_target events"
+
+[contract.extension.ci.triggers."*".workflow-run]
+types = ["table"]
+doc = "filter for workflow_run events"
+
+[contract.extension.ci.triggers."*".workflow-run.workflows]
+types = ["strs"]
+doc = "upstream workflow names that trigger this workflow"
+
+[contract.extension.ci.triggers."*".workflow-run.activities]
+types = ["strs"]
+doc = "workflow_run activity types (default: [completed])"
+
+[contract.extension.ci.triggers."*".workflow-run.branches]
+types = ["strs"]
+doc = "optional branch filter for workflow_run events"
+
+[contract.extension.ci.triggers."*".concurrency]
+types = ["table"]
+doc = "workflow-level concurrency serialization"
+
+[contract.extension.ci.triggers."*".concurrency.group]
+types = ["str"]
+doc = "concurrency group name"
+
+[contract.extension.ci.triggers."*".concurrency.cancel-in-progress]
+types = ["bool"]
+doc = "whether newer runs cancel in-progress runs; false when absent"
+
+[contract.extension.ci.triggers."*".cron]
+types = ["str"]
+doc = "UTC cron schedule when events includes schedule"
+
+[contract.extension.ci.triggers."*".note]
+types = ["str"]
+doc = "comment emitted above the workflow"
+
+[contract.extension.ci.oidc]
+types = ["table"]
+doc = "OIDC identity token audiences declared by the extension for its write jobs"
+
+[contract.extension.ci.oidc."*"]
+types = ["table"]
+doc = "one OIDC audience declaration"
+
+[contract.extension.ci.oidc."*".audience]
+types = ["str"]
+doc = "OIDC token audience (for example pypi)"
+
+[contract.extension.ci.oidc."*".reads-as]
+types = ["str"]
+doc = "environment variable name carrying the JWT on hosts that expose it by variable"
+
+[contract.extension.ci.hosts]
+types = ["table"]
+doc = "host-keyed CI contributions for features no neutral task can reach, keyed by CI host"
+
+[contract.extension.ci.hosts."*"]
+types = ["table"]
+doc = "contributions for one CI host (github-actions, gitlab-ci, gitea-actions), keyed by access level"
+
+[contract.extension.ci.hosts."*"."*"]
+types = ["table"]
+doc = "host-keyed permissions and steps attached to this extension's jobs at this access level"
+
+[contract.extension.ci.hosts."*"."*".permissions]
+types = ["table"]
+doc = "host-specific job permissions map"
+
+[contract.extension.ci.hosts."*"."*".permissions."*"]
+types = ["str"]
+doc = "permission level (for example read or write)"
+
+[contract.extension.ci.hosts."*"."*".steps]
+types = ["list"]
+doc = "ordered host-specific steps appended to the job"
+
+[contract.extension.ci.hosts."*"."*"."steps[]"]
+types = ["table"]
+doc = "one host-specific step"
+id = { types = ["str"], doc = "optional step id" }
+name = { types = ["str"], doc = "optional step display name" }
+uses = { types = ["str"], doc = "pinned action reference" }
+run = { types = ["str"], doc = "shell command" }
+if = { types = ["str"], doc = "optional condition expression" }
+
+[contract.extension.ci.hosts."*"."*"."steps[]".with]
+types = ["table"]
+doc = "action inputs"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".with."*"]
+types = ["str"]
+doc = "one action input value"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".env]
+types = ["table"]
+doc = "step environment variables"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".env."*"]
+types = ["str"]
+doc = "one step environment variable value"
+
+[contract.extension.credentials]
+types = ["table"]
+doc = "CI credentials declared by the extension, handed only to its own jobs at the declared access level"
+
+# One declared credential; its doc key is declared below, so the table
+# carries none of its own.
+[contract.extension.credentials."*"]
+types = ["table"]
+
+[contract.extension.credentials."*".doc]
+types = ["str"]
+doc = "human-readable purpose of the credential"
+
+[contract.extension.credentials."*".access]
+types = ["str"]
+values = ["minimal", "write", "admin"]
+doc = "access level receiving this credential; write when absent"
+
+[contract.extension.credentials."*".optional]
+types = ["bool"]
+doc = "whether the credential may be omitted when extension settings make it unnecessary; false when absent"
+
+[contract.extension.credentials."*".reads-as]
+types = ["str"]
+doc = "environment variable name the tool reads"
+
+[contract.extension.credentials."*".secret]
+types = ["str"]
+doc = "secret identifier on the CI host; reads-as when absent"
+
+[contract.extension.credentials."*".create]
+types = ["str"]
+doc = "URL where a maintainer creates or rotates the token"
+
+[contract.extension.credentials."*".audience]
+types = ["str"]
+doc = "optional OIDC token audience paired with this credential"
+
+[contract.extension.credentials."*".oidc-reads-as]
+types = ["str"]
+doc = "optional OIDC JWT environment variable name (used on GitLab CI)"
 
 [contract.extension.contract]
 types = ["table"]

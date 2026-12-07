@@ -1175,6 +1175,168 @@ def test_the_reconcile_spawns_the_runner_by_a_module_that_resolves(
     assert argv[3:] == ["workflow.configure"]
 
 
+def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
+    tmp_path: Path,
+) -> None:
+    from livery.forge import ConcurrencySpec, WorkflowRunFilter
+    from livery.workshop import _points
+    from livery.workshop._ci_generate import generate
+
+    root = tmp_path / "ws"
+    for name in ("helper", "queue", "unrelated"):
+        (root / "packages" / name).mkdir(parents=True)
+    (root / "packages" / "queue" / "src" / "demo_queue").mkdir(parents=True)
+    (root / "packages" / "queue" / "src" / "demo_queue" / "_entry.py").write_text(
+        "print('tick')\n", encoding="utf-8"
+    )
+    (root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 2\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    (root / "packages" / "helper" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo-helper"\n', encoding="utf-8"
+    )
+    (root / "packages" / "helper" / "pyproject.toml").write_text(
+        '[project]\nname = "demo-helper"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (root / "packages" / "queue" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo-queue"\n\n'
+        '[[depends]]\npath = "packages/helper"\nkind = "runtime"\nfloor = "0.1.0"\n\n'
+        '[owners]\nusers = ["bob"]\n',
+        encoding="utf-8",
+    )
+    (root / "packages" / "queue" / "pyproject.toml").write_text(
+        '[project]\nname = "demo-queue"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    (root / "packages" / "unrelated" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo-unrelated"\n\n'
+        '[owners]\nusers = ["bob"]\n',
+        encoding="utf-8",
+    )
+    (root / "packages" / "unrelated" / "pyproject.toml").write_text(
+        '[project]\nname = "demo-unrelated"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    # Consumer-style uv.lock: livery-workshop external, demo-queue/helper editable.
+    (root / "uv.lock").write_text(
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "livery-workshop"\n'
+        'version = "0.12.0"\n'
+        'source = { registry = "https://pypi.org/simple" }\n\n'
+        "[[package]]\n"
+        'name = "demo-helper"\n'
+        'version = "0.1.0"\n'
+        'source = { editable = "packages/helper" }\n\n'
+        "[[package]]\n"
+        'name = "demo-queue"\n'
+        'version = "0.1.0"\n'
+        'source = { editable = "packages/queue" }\n'
+        'dependencies = [{ name = "demo-helper" }]\n\n'
+        "[[package]]\n"
+        'name = "demo-unrelated"\n'
+        'version = "0.1.0"\n'
+        'source = { editable = "packages/unrelated" }\n',
+        encoding="utf-8",
+    )
+
+    # Before adding the isolated job, none of the consumer packages are privileged.
+    before = privileged_paths(root)
+    assert "/packages/queue/" not in before
+    assert "/packages/helper/" not in before
+    assert "/packages/unrelated/" not in before
+
+    state = _points.snapshot()
+    try:
+        _points.contribute_trigger(
+            _points.Point(
+                "queue",
+                "queue.yml",
+                ("push", "pull_request_target", "workflow_run"),
+                trust="trusted",
+                pull_request_types=("labeled",),
+                workflow_run=WorkflowRunFilter(workflows=("ci",), types=("completed",)),
+                concurrency=ConcurrencySpec(
+                    group="merge-queue", cancel_in_progress=False
+                ),
+            ),
+            extension="queue",
+        )
+        _points.contribute_job(
+            "queue",
+            _points.Job(
+                "queue",
+                access="write",
+                environment="automation",
+                isolated="demo_queue._entry",
+            ),
+            extension="queue",
+        )
+
+        # Adding the isolated job automatically adds demo-queue and its transitive
+        # editable dependency demo-helper to privileged_paths and CODEOWNERS.
+        after = privileged_paths(root)
+        assert "/packages/helper/" in after
+        assert "/packages/queue/" in after
+        assert "/packages/unrelated/" not in after
+
+        for kind in ("github", "gitea"):
+            (root / "workshop.toml").write_text(
+                f'[workspace]\nextensions = []\n\n[forge]\nkind = "{kind}"\n'
+                'owner = "acme"\n\n'
+                '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+                '[owners]\nusers = ["alice"]\napprovals = 2\n',
+                encoding="utf-8",
+            )
+            rendered_co = codeowners_file(root)
+            assert rendered_co is not None
+            lines = rendered_co.content.splitlines()
+            assert "/packages/helper/ @alice" in lines
+            assert lines.index("/packages/queue/ @bob") < lines.index(
+                "/packages/queue/ @alice"
+            )
+            assert "/packages/unrelated/ @alice" not in lines
+
+        # Rendered workflow uses a single-line static uv run --isolated command.
+        (root / "workshop.toml").write_text(
+            '[workspace]\nextensions = []\n\n[forge]\nkind = "github"\n'
+            'owner = "acme"\n\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+            '[owners]\nusers = ["alice"]\napprovals = 2\n',
+            encoding="utf-8",
+        )
+        files = generate(root)
+        queue_yml = files[".github/workflows/queue.yml"]
+        assert "tomllib" not in queue_yml
+        assert (
+            "uv run --isolated --no-project --with ./packages/helper"
+            " --with ./packages/queue -- python3 -I -m demo_queue._entry"
+        ) in queue_yml
+        assert "./packages/unrelated" not in queue_yml
+
+        # On GitLab, the governance guard renders both in [governance][2].
+        (root / "workshop.toml").write_text(
+            '[workspace]\nextensions = []\n\n[forge]\nkind = "gitlab"\n'
+            'owner = "acme"\n\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+            '[owners]\nusers = ["alice"]\napprovals = 2\n',
+            encoding="utf-8",
+        )
+        gl_co = codeowners_file(root)
+        assert gl_co is not None
+        gl_lines = gl_co.content.splitlines()
+        gov_idx = gl_lines.index("[governance][2]")
+        assert gl_lines.index("/packages/helper/ @alice") > gov_idx
+        assert gl_lines.index("/packages/queue/ @alice") > gov_idx
+    finally:
+        _points.restore(state)
+
+
 def test_parse_governance_refuses_malformed_and_conflicting_contributions() -> None:
     from livery.workshop._governance import (
         DeclaredFeatures,
