@@ -397,20 +397,30 @@ def _review_hold(
     return ""
 
 
+def _comment_best_effort(repo: Repository, number: int, body: str) -> str:
+    """Post an eviction comment on *number*; note refusal if the forge rejects it."""
+    try:
+        repo.pr.comment(number, body)
+    except ForgeError as exc:
+        return f" (comment skipped: {exc})"
+    return ""
+
+
 def _evict_conflict(
     repo: Repository, pr: PullRequest, *, label: str, reason: str
 ) -> QueueEntry:
-    """Comment on *pr*, remove *label*, and return the ``evicted-conflict`` entry."""
-    repo.pr.comment(
+    """Remove *label*, comment best-effort, and return ``evicted-conflict``."""
+    repo.pr.remove_label(pr.number, label)
+    note = _comment_best_effort(
+        repo,
         pr.number,
         f"Removed `{label}` from PR #{pr.number}: merge conflict with"
         f" `{pr.base_branch}` ({reason}). Resolve conflicts and re-queue.",
     )
-    repo.pr.remove_label(pr.number, label)
     return QueueEntry(
         pr_number=pr.number,
         action="evicted-conflict",
-        detail=reason,
+        detail=f"{reason}{note}",
         head_sha=pr.head_sha,
     )
 
@@ -418,17 +428,18 @@ def _evict_conflict(
 def _evict_red(
     repo: Repository, pr: PullRequest, *, label: str, failing: str
 ) -> QueueEntry:
-    """Comment naming *failing* on *pr*, remove *label*, and return ``evicted-red``."""
-    repo.pr.comment(
+    """Remove *label*, comment naming *failing* best-effort, return ``evicted-red``."""
+    repo.pr.remove_label(pr.number, label)
+    note = _comment_best_effort(
+        repo,
         pr.number,
         f"Removed `{label}` from PR #{pr.number}: required check failed"
         f" ({failing}). Fix the failure and re-queue.",
     )
-    repo.pr.remove_label(pr.number, label)
     return QueueEntry(
         pr_number=pr.number,
         action="evicted-red",
-        detail=failing,
+        detail=f"{failing}{note}",
         head_sha=pr.head_sha,
     )
 

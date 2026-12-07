@@ -16,7 +16,7 @@ from pathlib import Path
 import livery.footman as footman
 from livery.extensions.queue._engine import queue_status, read_queue_config
 from livery.footman import fail
-from livery.forge import ForgeError, PullRequest, Repository
+from livery.forge import ForgeError, PullRequest, Repository, Unsupported
 from livery.workshop import ArmHandler, Verdict, VerdictContributor
 
 
@@ -40,6 +40,14 @@ def _queue_arm(
             " label on the repository; then re-run"
             f" `{footman.prog()} submit --armed`"
         )
+    base = "main"
+    try:
+        pr = repo.pr.get(number)
+        if pr is not None and pr.base_branch:
+            base = pr.base_branch
+        repo.checks.dispatch("queue.yml", ref=base)
+    except (ForgeError, Unsupported):
+        pass
     print(f"  queued: PR #{number} labelled {cfg.label} (merges via queue)")
 
 

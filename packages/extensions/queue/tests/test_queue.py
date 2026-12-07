@@ -298,6 +298,35 @@ def test_evict_on_red_ci_names_failing_job_and_advances() -> None:
     assert DEFAULT_LABEL in comments[0]
 
 
+def test_eviction_removes_label_and_advances_when_comment_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, repo = _setup_repo()
+    pr_red = _open_pr(fake, repo, "feat/red-no-comment", outcome="failure")
+    pr_conflict = _open_pr(fake, repo, "feat/conflict-no-comment")
+    pr_good = _open_pr(fake, repo, "feat/good-after-evictions")
+    fake.set_conflict("acme", "demo", pr_conflict.number, True)
+
+    def _forbid_comment(_number: int, _body: str) -> None:
+        raise ForgeError("HTTP 403: Resource not accessible by PAT", status=403)
+
+    monkeypatch.setattr(repo.pr, "comment", _forbid_comment)
+    res = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res.actions] == [
+        (pr_red.number, "evicted-red"),
+        (pr_conflict.number, "evicted-conflict"),
+        (pr_good.number, "merged"),
+    ]
+    assert "comment skipped" in res.actions[0].detail
+    assert "comment skipped" in res.actions[1].detail
+    got_red = repo.pr.get(pr_red.number)
+    got_conflict = repo.pr.get(pr_conflict.number)
+    got_good = repo.pr.get(pr_good.number)
+    assert got_red is not None and DEFAULT_LABEL not in got_red.labels
+    assert got_conflict is not None and DEFAULT_LABEL not in got_conflict.labels
+    assert got_good is not None and got_good.merged
+
+
 def test_red_ci_without_runs_and_superseded_rerun(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1101,14 +1130,33 @@ def test_submit_armed_intercepted_by_queue_applies_label_instead_of_pr_arm(
     assert pr is not None and "merge:queued" in pr.labels
     assert "queued: PR #1 labelled merge:queued" in out
 
-    # fm submit.arm (arm_flow) also routes through the queue arming seam.
+    # fm submit.arm (arm_flow) also routes through the queue arming seam
+    # and best-effort dispatches queue.yml on the PR's base branch.
+    dispatched: list[tuple[str, str]] = []
+    real_dispatch = repo.checks.dispatch
+
+    def _spy_dispatch(workflow: str, *, ref: str, inputs: object = None) -> int | None:
+        dispatched.append((workflow, ref))
+        return real_dispatch(workflow, ref=ref)
+
+    monkeypatch.setattr(repo.checks, "dispatch", _spy_dispatch)
     repo.pr.remove_label(number, "merge:queued")
     refreshed = repo.pr.get(number)
     assert refreshed is not None and "merge:queued" not in refreshed.labels
     arm_flow(repo, root, refreshed)
     assert arm_calls == []
+    assert dispatched == [("queue.yml", "main")]
     after = repo.pr.get(number)
     assert after is not None and "merge:queued" in after.labels
+
+    # A dispatch error (e.g. token lacks workflow dispatch permission) is ignored.
+    monkeypatch.setattr(
+        repo.checks,
+        "dispatch",
+        lambda _wf, **_kw: (_ for _ in ()).throw(ForgeError("forbidden", status=403)),
+    )
+    arm_flow(repo, root, after)
+    assert arm_calls == []
 
     # When queue is NOT listed in [workspace] extensions, arm_flow calls repo.pr.arm.
     (root / "workshop.toml").write_text(
@@ -1560,7 +1608,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         doc = yaml.safe_load(text)
         if kind in ("github", "gitea"):
             triggers = doc.get("on", doc.get(True))
-            assert triggers["pull_request_target"] == {"types": ["labeled"]}
+            assert "pull_request_target" not in triggers
             assert triggers["push"] == {"branches": ["main"]}
             assert triggers["schedule"] == [{"cron": "*/15 * * * *"}]
             assert triggers["workflow_run"] == {
@@ -1583,7 +1631,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         else:
             q_job = doc["queue"]
             assert q_job["resource_group"] == "merge-queue"
-            # Trusted pull_request_target must not run on untrusted GitLab MR pipelines.
+            # Queue must never run on untrusted GitLab MR pipelines.
             rules_text = str(q_job["rules"])
             assert "merge_request_event" not in rules_text
             assert (

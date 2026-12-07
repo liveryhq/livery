@@ -3,11 +3,9 @@
 # `fm sync`; an edit here is drift.
 name: queue
 
-# Serial merge queue: advances on pushes to main, PR labeling, completed
-# CI runs, a 15-minute polling fallback, or manual dispatch.
+# Serial merge queue: advances on pushes to main, completed CI runs, a
+# 15-minute polling fallback, or manual dispatch.
 on:
-  pull_request_target:
-    types: [labeled]
   push:
     branches: [main]
   schedule:
