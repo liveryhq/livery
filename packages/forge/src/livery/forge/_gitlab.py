@@ -1185,7 +1185,14 @@ class _GitlabPullRequests:
             data={"state_event": "reopen"},
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged request is success.
 
         GitLab refuses the second merge with a 405, so the refusal is
@@ -1194,29 +1201,34 @@ class _GitlabPullRequests:
         cannot be merged" it answers while the mergeability recompute
         runs after a pipeline included; a caller classifies that one
         through livery.forge.PullRequests.merge_hold. The head sha rides
-        along: newer GitLab refuses a merge without one ("SHA must be
-        provided when merging"), and pinning it also means the merge
-        takes exactly the head this call read, never a racing push.
+        along: *expected_head* when given, otherwise the head read from
+        the merge request, since newer GitLab refuses a merge without
+        ``sha`` ("SHA must be provided when merging") and pinning the
+        verified SHA prevents merging a racing push.
         """
         squash_message = f"{title}\n\n{message}" if message else title
-        current = self.get(number)
-        if current is None:
-            raise ForgeError(f"merge request {number} does not exist", status=404)
+        sha = expected_head
+        if not sha:
+            current = self.get(number)
+            if current is None:
+                raise ForgeError(f"merge request {number} does not exist", status=404)
+            sha = current.head_sha
         try:
             self._client.request(
                 f"{self._base}/merge_requests/{number}/merge",
                 method="PUT",
                 data={
-                    "sha": current.head_sha,
+                    "sha": sha,
                     "squash": True,
                     "squash_commit_message": squash_message,
                     "should_remove_source_branch": self._delete_source_branch(),
                 },
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status == 405:
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def merge_hold(self, number: int) -> str:

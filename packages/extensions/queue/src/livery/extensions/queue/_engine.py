@@ -72,6 +72,24 @@ _COMPUTING_STATES = frozenset(
     }
 )
 
+#: Conclusions indicating a run stopped without finishing (not a red test verdict).
+_UNFINISHED_CONCLUSIONS = frozenset(
+    {
+        "cancelled",
+        "timed_out",
+        "stale",
+        "action_required",
+    }
+)
+
+#: Detail prefixes produced for transient forge-recompute waits.
+_COMPUTING_DETAILS = (
+    "forge computing mergeability",
+    "the forge is still computing mergeability",
+    "the forge is syncing approvals",
+    "the checks read green and the forge's protection view is catching up",
+)
+
 #: Forge-agnostic map for published hold tokens when ``forge_kind`` is empty.
 _NEUTRAL_HOLDS: dict[str, str] = {
     "dirty": "conflict",
@@ -265,31 +283,73 @@ def _deciding_runs(runs: tuple[Run, ...]) -> tuple[Run, ...]:
     return tuple(newest.values())
 
 
+def is_computing_wait(entry: QueueEntry) -> bool:
+    """Whether *entry* is a transient forge-recompute wait worth polling briefly."""
+    return entry.action == "waiting" and any(
+        entry.detail.startswith(prefix) for prefix in _COMPUTING_DETAILS
+    )
+
+
+@dataclass(frozen=True)
+class _CheckVerdict:
+    state: Literal["green", "pending", "unfinished", "red"]
+    detail: str
+    unfinished_run: Run | None = None
+    attempts: int = 1
+
+
 def _check_verdict(
     repo: Repository,
     head_sha: str,
     *,
     required_context: str,
-) -> tuple[Literal["green", "pending", "red"], str]:
-    """Evaluate CI checks for *head_sha*: green, pending, or red with evidence."""
+) -> _CheckVerdict:
+    """Evaluate CI checks for *head_sha*: green, pending, unfinished, or red."""
     status = repo.checks.status(head_sha)
     if status.state == "failure":
-        deciding = _deciding_runs(repo.checks.runs(head_sha=head_sha))
-        for run in deciding:
-            for job in repo.checks.jobs(run.id):
-                if job.conclusion in ("failure", "cancelled"):
-                    return "red", f"{run.workflow}: {job.name} ({job.conclusion})"
-            if run.conclusion in ("failure", "cancelled"):
-                return "red", f"{run.workflow} ({run.conclusion})"
+        all_runs = repo.checks.runs(head_sha=head_sha)
+        deciding = _deciding_runs(all_runs)
         if not deciding:
-            return "red", f"{required_context} failed"
+            return _CheckVerdict("red", f"{required_context} failed")
+        unfinished: tuple[Run, str] | None = None
+        for run in deciding:
+            jobs = repo.checks.jobs(run.id)
+            for job in jobs:
+                if job.conclusion == "failure":
+                    return _CheckVerdict("red", f"{run.workflow}: {job.name} (failure)")
+            if run.conclusion == "failure":
+                return _CheckVerdict("red", f"{run.workflow} (failure)")
+            if unfinished is None:
+                for job in jobs:
+                    if job.conclusion in _UNFINISHED_CONCLUSIONS:
+                        unfinished = (
+                            run,
+                            f"{run.workflow}: {job.name} ({job.conclusion})",
+                        )
+                        break
+                if unfinished is None and run.conclusion in _UNFINISHED_CONCLUSIONS:
+                    unfinished = (run, f"{run.workflow} ({run.conclusion})")
         if any(run.status != "completed" for run in deciding):
-            return "pending", f"waiting for {required_context} (re-run in progress)"
-        return "green", ""
+            return _CheckVerdict(
+                "pending", f"waiting for {required_context} (re-run in progress)"
+            )
+        if unfinished is not None:
+            run, detail = unfinished
+            same_workflow = sum(1 for item in all_runs if item.workflow == run.workflow)
+            attempts = max(same_workflow, run.attempt)
+            return _CheckVerdict(
+                "unfinished",
+                detail,
+                unfinished_run=run,
+                attempts=attempts,
+            )
+        return _CheckVerdict("green", "")
     if status.state in ("pending", "none"):
         short = head_sha[:10] if head_sha else "unknown"
-        return "pending", f"CI {status.state} for {short} ({required_context})"
-    return "green", ""
+        return _CheckVerdict(
+            "pending", f"CI {status.state} for {short} ({required_context})"
+        )
+    return _CheckVerdict("green", "")
 
 
 def _review_hold(
@@ -470,19 +530,47 @@ def queue_tick(
                 remaining=tuple(item.number for item in queued[index:]),
             )
 
-        ci_state, ci_detail = _check_verdict(
-            repo, pr.head_sha, required_context=required_context
-        )
-        if ci_state == "red":
-            actions.append(_evict_red(repo, pr, label=label, failing=ci_detail))
+        verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+        if verdict.state == "red":
+            actions.append(_evict_red(repo, pr, label=label, failing=verdict.detail))
             continue
 
-        if ci_state == "pending" or hold_state == "ci-running":
+        if verdict.state == "unfinished":
+            if verdict.unfinished_run is not None and verdict.attempts <= 1:
+                try:
+                    repo.checks.rerun(verdict.unfinished_run.id)
+                except ForgeError:
+                    detail = f"unfinished check ({verdict.detail}); waiting"
+                else:
+                    detail = f"re-running unfinished check ({verdict.detail})"
+                actions.append(
+                    QueueEntry(
+                        pr_number=pr.number,
+                        action="waiting",
+                        detail=detail,
+                        head_sha=pr.head_sha,
+                    )
+                )
+            else:
+                actions.append(
+                    QueueEntry(
+                        pr_number=pr.number,
+                        action="held",
+                        detail=f"check unfinished after rerun ({verdict.detail})",
+                        head_sha=pr.head_sha,
+                    )
+                )
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        if verdict.state == "pending" or hold_state == "ci-running":
             actions.append(
                 QueueEntry(
                     pr_number=pr.number,
                     action="waiting",
-                    detail=ci_detail or f"waiting for {required_context}",
+                    detail=verdict.detail or f"waiting for {required_context}",
                     head_sha=pr.head_sha,
                 )
             )
@@ -507,7 +595,12 @@ def queue_tick(
             )
 
         try:
-            repo.pr.merge_now(pr.number, title=pr.title, message=pr.body)
+            repo.pr.merge_now(
+                pr.number,
+                title=pr.title,
+                message=pr.body,
+                expected_head=pr.head_sha,
+            )
         except ForgeError as exc:
             outcome = _handle_merge_refusal(
                 repo,
@@ -547,6 +640,17 @@ def _handle_merge_refusal(
     forge_kind: str,
 ) -> QueueEntry:
     """Classify a ``merge_now`` refusal into its deterministic queue transition."""
+    if exc.status == 409:
+        refreshed = repo.pr.get(pr.number)
+        if refreshed is not None and refreshed.head_sha != pr.head_sha:
+            short = refreshed.head_sha[:10] if refreshed.head_sha else "unknown"
+            return QueueEntry(
+                pr_number=pr.number,
+                action="waiting",
+                detail=f"head moved to {short}; waiting for CI",
+                head_sha=refreshed.head_sha,
+            )
+        return _evict_conflict(repo, pr, label=label, reason=str(exc))
     if _is_conflict_error(exc):
         return _evict_conflict(repo, pr, label=label, reason=str(exc))
     combined = repo.checks.status(pr.head_sha)
@@ -572,10 +676,17 @@ def _handle_merge_refusal(
     if classified.state == "behind":
         return _update_or_evict(repo, pr, label=label)
     if classified.state == "checks-red":
-        _, failing = _check_verdict(
-            repo, pr.head_sha, required_context=required_context
+        verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+        if verdict.state == "unfinished":
+            return QueueEntry(
+                pr_number=pr.number,
+                action="waiting",
+                detail=verdict.detail,
+                head_sha=pr.head_sha,
+            )
+        return _evict_red(
+            repo, pr, label=label, failing=verdict.detail or classified.message
         )
-        return _evict_red(repo, pr, label=label, failing=failing or classified.message)
     if classified.category == "in-progress":
         return QueueEntry(
             pr_number=pr.number,
@@ -630,15 +741,22 @@ def queue_status(
             state = "waiting"
             detail = f"forge computing mergeability ({hold_raw})"
         else:
-            ci_state, ci_detail = _check_verdict(
+            verdict = _check_verdict(
                 repo, pr.head_sha, required_context=required_context
             )
-            if ci_state == "red":
+            if verdict.state == "red":
                 state = "red"
-                detail = ci_detail
-            elif ci_state == "pending" or hold_state == "ci-running":
+                detail = verdict.detail
+            elif verdict.state == "unfinished":
+                if verdict.attempts <= 1:
+                    state = "waiting"
+                    detail = f"unfinished check ({verdict.detail}); pending rerun"
+                else:
+                    state = "held"
+                    detail = f"check unfinished after rerun ({verdict.detail})"
+            elif verdict.state == "pending" or hold_state == "ci-running":
                 state = "waiting"
-                detail = ci_detail or f"waiting for {required_context}"
+                detail = verdict.detail or f"waiting for {required_context}"
             else:
                 hold_reason = _review_hold(
                     repo, pr, hold_state=hold_state, hold_raw=hold_raw

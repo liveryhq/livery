@@ -16,13 +16,15 @@ import os
 import re
 import sys
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from livery import git
 from livery.extensions.queue._engine import (
     QueueConfig,
+    QueueEntry,
     QueueTickResult,
+    is_computing_wait,
     parse_queue_config,
     queue_tick,
 )
@@ -35,7 +37,13 @@ from livery.forge import (
     GitlabForge,
     Repository,
 )
-from livery.workshop import forge_token
+from livery.workshop import FollowTimedOut, Pending, follow, forge_token
+
+#: Seconds between polls while the forge computes mergeability.
+_COMPUTING_POLL_INTERVAL = 3.0
+
+#: Maximum seconds one CI tick waits for transient mergeability computation.
+_COMPUTING_POLL_TIMEOUT = 30.0
 
 _REMOTE_RE = re.compile(
     r"(?:https?://[^/]+/|git@[^:]+:)(?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?$"
@@ -168,17 +176,67 @@ def run_queue_tick(
     *,
     base_branch: str = "",
     environ: Mapping[str, str] | None = None,
+    computing_interval: float = _COMPUTING_POLL_INTERVAL,
+    computing_timeout: float = _COMPUTING_POLL_TIMEOUT,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> QueueTickResult:
-    """Run one isolated serial merge queue tick against *root*'s forge."""
+    """Run one isolated serial merge queue tick against *root*'s forge.
+
+    Briefly polls via [livery.workshop.follow][] when the forge reports a
+    transient computing-mergeability state (for example GitHub's 2-5 second
+    ``mergeable_state == "unknown"`` window right after a push or workflow
+    completion) so a single CI trigger advances the queue instead of exiting
+    idle.
+    """
     forge, repo, cfg = _isolated_context(root, environ=environ)
     base = base_branch or _default_base_branch(forge, repo)
-    result = queue_tick(
-        repo,
-        label=cfg.label,
-        required_context=cfg.required_context,
-        base_branch=base,
-        forge_kind=cfg.forge_kind,
-    )
+    accumulated: list[QueueEntry] = []
+    last_result = QueueTickResult()
+
+    def _poll() -> QueueTickResult | Pending:
+        nonlocal last_result
+        tick = queue_tick(
+            repo,
+            label=cfg.label,
+            required_context=cfg.required_context,
+            base_branch=base,
+            forge_kind=cfg.forge_kind,
+        )
+        last_result = tick
+        if tick.actions and is_computing_wait(tick.actions[-1]):
+            accumulated.extend(tick.actions[:-1])
+            waiting = tick.actions[-1]
+            return Pending(
+                f"  PR #{waiting.pr_number}: waiting — {waiting.detail}",
+                key=f"computing:{waiting.pr_number}:{waiting.detail}",
+            )
+        accumulated.extend(tick.actions)
+        return QueueTickResult(
+            actions=tuple(accumulated),
+            remaining=tick.remaining,
+        )
+
+    try:
+        result = follow(
+            repo,
+            _poll,
+            subject="merge queue",
+            interval=computing_interval,
+            timeout=computing_timeout,
+            quiet=None,
+            retried=(),
+            clock=clock,
+            sleep=sleep,
+        )
+    except FollowTimedOut:
+        final_actions = tuple(accumulated) + (
+            (last_result.actions[-1],) if last_result.actions else ()
+        )
+        result = QueueTickResult(
+            actions=final_actions,
+            remaining=last_result.remaining,
+        )
     _print_result(result)
     return result
 

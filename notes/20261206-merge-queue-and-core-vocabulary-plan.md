@@ -324,7 +324,7 @@ Starts once Tracks 2A and 2B merge.
 
 | Temporary artifact | Introduced in | Replaced / removed by |
 | --- | --- | --- |
-| One-off store migration task (`nightly` -> `scheduled`) | Track 1A | Deleted in follow-up PR right after first `merge` run migrates origin's refs |
+| One-off store migration task (`nightly` -> `scheduled`) | Track 1A | Removed in Track 3A hardening PR after origin's `nightly` refs migrated |
 | `bot` -> `automation` environment fallback warning in `fm security.check` | Track 1A | Removed once `livery` and active consumer repos rename `bot` to `automation` |
 | Local-only `fm queue watch` as primary queue driver | Track 1B | Remains useful for local/offline/private-free runs; Track 3A adds unattended CI execution on top of the same `queue_tick` |
 
@@ -364,6 +364,12 @@ Starts once Tracks 2A and 2B merge.
 - 2026-12-07, Willem: forge identity configuration tables live under
   `[forge.identity.automation]`, `[forge.identity.admin]`, and
   `[forge.identity.org]` in `workshop.toml` (resolving Open #1).
+- 2026-12-07, Willem: **postpone (not forget)** splitting
+  `packages/extensions/release/` out of `packages/extensions/workflow/`
+  (keeping `conventional-release` inside `workflow` for now, with the
+  intent to split it later into a swappable release strategy alongside
+  future `tag-release`, `changeset-release`, and `continuous-release`
+  extensions).
 
 ## Open
 
@@ -378,3 +384,8 @@ Starts once Tracks 2A and 2B merge.
 3. **Batched/speculative queue mode (v2):** whether to add read-set-disjoint
    batching (`main + A + B + C`) as a follow-up after serial Slice 2 proves
    itself in daily 10-agent runs. Owner: Willem (post-Wave 3).
+4. **Release strategy split (postponed, not forgotten):** split
+   `packages/extensions/release/` (e.g., `conventional-release` as a swappable
+   release strategy alongside future `tag-release`, `changeset-release`, and
+   `continuous-release`) out of `packages/extensions/workflow/` once the
+   workflow seams settle. Owner: Willem (recorded 2026-12-07).

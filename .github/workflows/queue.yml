@@ -4,12 +4,14 @@
 name: queue
 
 # Serial merge queue: advances on pushes to main, PR labeling, completed
-# CI runs, or manual dispatch.
+# CI runs, a 15-minute polling fallback, or manual dispatch.
 on:
   pull_request_target:
     types: [labeled]
   push:
     branches: [main]
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_run:
     workflows: ["ci"]
     types: [completed]

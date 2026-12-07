@@ -30,6 +30,7 @@ from livery.forge import (
     Label,
     Protection,
     PullRequest,
+    PullRequests,
     RepoConfig,
     Repository,
 )
@@ -442,6 +443,180 @@ def test_merge_now_refusal_fallback_handling(
     )
     res_h = queue_tick(repo)
     assert res_h.actions[0].action == "held"
+
+
+def test_merge_now_pins_expected_head_and_waits_on_409_head_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake, repo = _setup_repo()
+    pr = _open_pr(fake, repo, "feat/raced")
+    seen_expected: list[str] = []
+    real_merge_now = repo.pr.merge_now
+
+    def _race_then_merge(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        seen_expected.append(expected_head)
+        # Simulate a racing push landing right before merge_now executes.
+        fake.push("acme", "demo", "feat/raced")
+        real_merge_now(
+            number, title=title, message=message, expected_head=expected_head
+        )
+
+    monkeypatch.setattr(repo.pr, "merge_now", _race_then_merge)
+    res = queue_tick(repo)
+    assert seen_expected == [pr.head_sha]
+    assert len(res.actions) == 1
+    assert res.actions[0].pr_number == pr.number
+    assert res.actions[0].action == "waiting"
+    assert "head moved" in res.actions[0].detail
+    assert res.remaining == (pr.number,)
+    refreshed = repo.pr.get(pr.number)
+    assert refreshed is not None
+    assert not refreshed.merged
+    assert DEFAULT_LABEL in refreshed.labels
+    assert fake.comment_bodies("acme", "demo", pr.number, kind="pr") == ()
+
+    # Non-409 conflict prose still evicts cleanly.
+    pr2 = _open_pr(fake, repo, "feat/conflict-prose")
+    fake.settle("acme", "demo", refreshed.head_sha)
+    repo.pr.remove_label(pr.number, DEFAULT_LABEL)
+    monkeypatch.setattr(
+        repo.pr,
+        "merge_now",
+        lambda n, **kw: (_ for _ in ()).throw(
+            ForgeError("HTTP 422: merge conflict on target", status=422)
+        ),
+    )
+    res2 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res2.actions] == [
+        (pr2.number, "evicted-conflict")
+    ]
+
+
+def test_cancelled_and_unfinished_runs_rerun_once_without_eviction_or_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.forge import Job, Run
+
+    fake, repo = _setup_repo()
+    pr = _open_pr(fake, repo, "feat/cancelled", settle=False)
+    run_id = repo.checks.runs(head_sha=pr.head_sha)[0].id
+    repo.checks.cancel_run(run_id)
+    assert repo.checks.status(pr.head_sha).state == "failure"
+
+    # queue_status reports waiting before first rerun.
+    status_before = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_before] == [(pr.number, "waiting")]
+    assert "unfinished" in status_before[0].detail
+
+    # Tick 1: first cancellation triggers one bounded rerun, keeps queue label.
+    res1 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res1.actions] == [(pr.number, "waiting")]
+    assert "re-running unfinished check" in res1.actions[0].detail
+    assert res1.remaining == (pr.number,)
+    got = repo.pr.get(pr.number)
+    assert got is not None and DEFAULT_LABEL in got.labels
+    assert fake.comment_bodies("acme", "demo", pr.number, kind="pr") == ()
+    runs_after = repo.checks.runs(head_sha=pr.head_sha)
+    assert runs_after[0].status == "queued"
+    assert runs_after[0].attempt == 2
+
+    # Tick 2 while rerun is in progress waits without re-triggering rerun.
+    res2 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res2.actions] == [(pr.number, "waiting")]
+
+    # Happy recovery: rerun settles green -> Tick 3 merges cleanly.
+    fake.settle("acme", "demo", pr.head_sha)
+    res3 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res3.actions] == [(pr.number, "merged")]
+
+    # Bounded retry: if the rerun ALSO gets cancelled, hold instead of looping forever.
+    pr2 = _open_pr(fake, repo, "feat/cancelled-twice", settle=False)
+    run2 = repo.checks.runs(head_sha=pr2.head_sha)[0].id
+    repo.checks.cancel_run(run2)
+    rerun_calls: list[int] = []
+    real_rerun = repo.checks.rerun
+
+    def _spy_rerun(rid: int, *, failed_only: bool = True) -> None:
+        rerun_calls.append(rid)
+        real_rerun(rid, failed_only=failed_only)
+
+    monkeypatch.setattr(repo.checks, "rerun", _spy_rerun)
+    first_tick = queue_tick(repo)
+    assert first_tick.actions[0].action == "waiting"
+    assert rerun_calls == [run2]
+
+    # Cancel the rerun too (attempt == 2).
+    repo.checks.cancel_run(run2)
+    status_held = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_held] == [(pr2.number, "held")]
+    second_tick = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in second_tick.actions] == [
+        (pr2.number, "held")
+    ]
+    assert "after rerun" in second_tick.actions[0].detail
+    # Never called rerun a second time, and never evicted the PR.
+    assert rerun_calls == [run2]
+    got2 = repo.pr.get(pr2.number)
+    assert got2 is not None and DEFAULT_LABEL in got2.labels
+
+    # Rerun refusal (e.g. forge 409) degrades gracefully to waiting without evicting.
+    pr3 = _open_pr(fake, repo, "feat/rerun-409", settle=False)
+    repo.pr.remove_label(pr2.number, DEFAULT_LABEL)
+    run3 = repo.checks.runs(head_sha=pr3.head_sha)[0].id
+    repo.checks.cancel_run(run3)
+    monkeypatch.setattr(
+        repo.checks,
+        "rerun",
+        lambda _rid, **_kw: (_ for _ in ()).throw(ForgeError("busy", status=409)),
+    )
+    res_busy = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res_busy.actions] == [
+        (pr3.number, "waiting")
+    ]
+
+    # Run-level unfinished conclusion with no failed jobs (e.g. timed_out) and
+    # _handle_merge_refusal checks-red with unfinished verdict also never evict.
+    fake_run = Run(
+        id=999,
+        workflow="ci.yml",
+        head_sha=pr3.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="cancelled",
+        attempt=1,
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (fake_run,))
+    monkeypatch.setattr(
+        repo.checks,
+        "jobs",
+        lambda _rid: (
+            Job(id=1, name="gate", status="completed", conclusion="skipped"),
+        ),
+    )
+    res_run_only = queue_tick(repo)
+    assert res_run_only.actions[0].action == "waiting"
+    assert "ci.yml (cancelled)" in res_run_only.actions[0].detail
+
+    # Merge refusal reporting checks-red while verdict is unfinished -> waiting.
+    from livery.extensions.queue._engine import _handle_merge_refusal
+
+    got3 = repo.pr.get(pr3.number)
+    assert got3 is not None
+    refusal_entry = _handle_merge_refusal(
+        repo,
+        got3,
+        ForgeError("HTTP 405: not all required status checks successful", status=405),
+        label=DEFAULT_LABEL,
+        required_context=DEFAULT_REQUIRED_CONTEXT,
+        forge_kind="",
+    )
+    assert refusal_entry.action == "waiting"
 
 
 def test_queue_status_reports_every_state_without_mutating() -> None:
@@ -1240,6 +1415,106 @@ def test_isolated_entry_main_runs_tick_and_handles_errors(
     assert "livery.extensions.queue._entry" in proc.stdout
 
 
+def test_isolated_entry_waits_out_computing_mergeability(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.queue import _entry as queue_entry
+
+    fake, repo = _setup_repo()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/demo")
+    monkeypatch.setenv("FORGE_TOKEN", "pat-123")
+    monkeypatch.setattr(queue_entry, "_connect_forge", lambda _k, _u, _t: fake)
+
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def _clock() -> float:
+        return now[0]
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    # Case 1: GitHub returns mergeable_state == "unknown" twice before settling ->
+    # run_queue_tick polls via follow() and merges in the same CI invocation.
+    pr1 = _open_pr(fake, repo, "feat/computing")
+    fake.faults.computing_mergeability = 2
+    res = queue_entry.run_queue_tick(
+        ws,
+        computing_interval=3.0,
+        computing_timeout=30.0,
+        clock=_clock,
+        sleep=_sleep,
+    )
+    out = capsys.readouterr().out
+    assert [(a.pr_number, a.action) for a in res.actions] == [(pr1.number, "merged")]
+    assert res.remaining == ()
+    assert sleeps == [3.0, 3.0]
+    assert "forge computing mergeability (unknown)" in out
+    assert f"PR #{pr1.number}: merged" in out
+
+    # Case 2: PR #2 merges, then PR #3 briefly answers "unknown" before reading
+    # "behind" -> combined result reports both merged and updated.
+    sleeps.clear()
+    now[0] = 0.0
+    pr2 = _open_pr(fake, repo, "feat/first")
+    pr3 = _open_pr(fake, repo, "feat/second")
+    pr_cls = type(repo.pr)
+    orig_merge_hold = pr_cls.merge_hold
+    hold_calls = [0]
+
+    def _unknown_for_second(self: PullRequests, number: int) -> str:
+        if number == pr3.number and hold_calls[0] == 0:
+            hold_calls[0] += 1
+            return "unknown"
+        return orig_merge_hold(self, number)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pr_cls, "merge_hold", _unknown_for_second)
+        res_pair = queue_entry.run_queue_tick(
+            ws,
+            computing_interval=3.0,
+            computing_timeout=30.0,
+            clock=_clock,
+            sleep=_sleep,
+        )
+    assert [(a.pr_number, a.action) for a in res_pair.actions] == [
+        (pr2.number, "merged"),
+        (pr3.number, "updated"),
+    ]
+    assert res_pair.remaining == (pr3.number,)
+    assert sleeps == [3.0]
+
+    # Case 3: Computing timeout exits cleanly with the waiting entry (no crash).
+    sleeps.clear()
+    now[0] = 0.0
+    pr3_refreshed = repo.pr.get(pr3.number)
+    assert pr3_refreshed is not None
+    fake.settle("acme", "demo", pr3_refreshed.head_sha)
+    fake.faults.computing_mergeability = 100
+    res_timeout = queue_entry.run_queue_tick(
+        ws,
+        computing_interval=3.0,
+        computing_timeout=6.0,
+        clock=_clock,
+        sleep=_sleep,
+    )
+    assert [(a.pr_number, a.action) for a in res_timeout.actions] == [
+        (pr3.number, "waiting")
+    ]
+    assert res_timeout.remaining == (pr3.number,)
+    assert sleeps == [3.0, 3.0]
+
+
 def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners(
     tmp_path: Path,
 ) -> None:
@@ -1287,6 +1562,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
             triggers = doc.get("on", doc.get(True))
             assert triggers["pull_request_target"] == {"types": ["labeled"]}
             assert triggers["push"] == {"branches": ["main"]}
+            assert triggers["schedule"] == [{"cron": "*/15 * * * *"}]
             assert triggers["workflow_run"] == {
                 "workflows": ["ci"],
                 "types": ["completed"],
@@ -1312,5 +1588,9 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
             assert "merge_request_event" not in rules_text
             assert (
                 '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+                in rules_text
+            )
+            assert (
+                '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "queue.yml"'
                 in rules_text
             )

@@ -163,14 +163,24 @@ class PullRequests(Protocol):
         """
         ...
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately.
 
-        *title* is the squash commit subject, *message* its body. A
+        *title* is the squash commit subject, *message* its body. When
+        *expected_head* is non-empty, the forge pins the merge to that
+        head commit SHA and refuses with HTTP 409 if the pull request
+        has moved on, so a racing push cannot be merged unchecked. A
         refusal raises livery.forge.ForgeError with the status a
         caller branches on: 405 when the checks are not green, 409 on
-        a conflict. A caller that can wait arms instead
-        (livery.forge.PullRequests.arm).
+        a conflict or head SHA mismatch. A caller that can wait arms
+        instead (livery.forge.PullRequests.arm).
 
         Merging an already merged pull request is success: re-running
         a verb is its recovery procedure, and backends whose forge

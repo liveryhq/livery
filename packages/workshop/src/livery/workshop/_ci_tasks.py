@@ -1685,27 +1685,6 @@ def ci_metrics_record(
     record_flow(root, repo, point=trigger, job=job)
 
 
-@ci.task(name="migrate-scheduled", hidden=True)
-def ci_migrate_scheduled(
-    dry_run: Annotated[
-        bool, doc("print what would be migrated without writing or deleting refs")
-    ] = False,
-) -> None:
-    """One-off migration renaming ``nightly`` store series to ``scheduled``.
-
-    Migrates ``durations/nightly*``, ``metrics`` rows, and
-    ``refs/workshop-trace/run/*/nightly*`` on origin. Idempotent: safe to
-    re-run; temporary until origin's refs are migrated.
-    """
-    from livery.workshop._series import migrate_scheduled_store
-
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    for line in migrate_scheduled_store(root, dry_run=dry_run):
-        print(line)
-
-
 profile = ci.group("profile", help="A run as one timeline")
 
 
