@@ -685,12 +685,10 @@ def test_the_verbs_that_remove_a_worktree_own_the_real_directory() -> None:
     # (Windows refuses to remove a directory a process stands in), and
     # footman lets only a serial task move the real directory: the first
     # live teardown at a merge stopped on that refusal.
-    from livery.workshop._issue_tasks import issue_close
     from livery.workshop._submit import abandon, submit_default
 
     assert getattr(submit_default, "_footman_serial", False) is True
     assert getattr(abandon, "_footman_serial", False) is True
-    assert getattr(issue_close, "_footman_interactive", False) is True
 
 
 def test_a_merged_submit_in_the_main_checkout_keeps_its_branch(
@@ -706,15 +704,13 @@ def test_a_merged_submit_in_the_main_checkout_keeps_its_branch(
 # --- slice 2: no-close, a named abandon, and arming a green pull request ------
 
 
-def test_no_close_submits_without_the_footer_and_the_issue_stays_open(
-    rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
+def test_base_submit_submits_without_closing_issues(
+    rig: tuple[FakeForge, Path],
 ) -> None:
     fake, root = rig
     issue = _repo(fake).issue.create("the work behind feat/1-first")
     assert issue.number == 1
-    number = _submit(fake, root, armed=True, close=False)
-    out = capsys.readouterr().out
-    assert "closes nothing (--no-close)" in out
+    number = _submit(fake, root, armed=True)
     pr = _repo(fake).pr.get(number)
     assert pr is not None and pr.merged and "Closes #" not in pr.body
     live = _repo(fake).issue.get(1)

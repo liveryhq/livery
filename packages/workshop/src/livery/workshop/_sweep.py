@@ -416,7 +416,7 @@ def finish_flow(
 ) -> None:
     """Clean up finished work: one branch/worktree, or every landed one with *all_*."""
     from livery.footman import fail
-    from livery.workshop._issue_tasks import worktree_home
+    from livery.workshop._start import worktree_home
     from livery.workshop._submit import parse_number
 
     if ref and all_:

@@ -30,9 +30,10 @@ import os
 import re
 import tomllib
 from collections.abc import Callable, Generator
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, ParamSpec
+from typing import Annotated, ParamSpec, Protocol
 
 import livery.footman as footman
 from livery import git
@@ -59,11 +60,44 @@ submit = group(
     "submit", help="Gate, push, open-or-reuse the PR, arm, and watch it land"
 )
 
-#: Branch names submit accepts: the conventional type, a slash, a slug
-#: that may open with an issue number (``feat/41-title-rules``).
+#: Branch names submit accepts: the conventional type, a slash, and a slug.
 _BRANCH_TYPES = TYPES
 _BRANCH_RE = re.compile(rf"^({'|'.join(_BRANCH_TYPES)})/.+$")
-_BRANCH_ISSUE_RE = re.compile(r"^[a-z]+/(\d+)-")
+
+
+class SubmitBodyHook(Protocol):
+    """Hook enriching a pull request's body right before pushing.
+
+    Extensions overriding ``submit`` (such as ``issues``) supply an
+    implementation to [livery.workshop.submit_body_context][] so link
+    resolution runs after the local gate without altering ``Plan.body_given``.
+    """
+
+    def __call__(self, repo: Repository, branch: str, body: str, /) -> str:
+        """Return the pull request body to open or update *branch* with."""
+        ...
+
+
+_SUBMIT_BODY_HOOK: ContextVar[SubmitBodyHook | None] = ContextVar(
+    "workshop_submit_body_hook", default=None
+)
+
+
+@contextlib.contextmanager
+def submit_body_context(hook: SubmitBodyHook) -> Generator[None]:
+    """Attach *hook(repo, branch, body) -> body* to the next ``submit`` run.
+
+    Extensions overriding ``submit`` via ``@submit.default(override=True)``
+    (such as ``issues``) wrap their ``inherited()`` call in this context so
+    issue lookups and ``Closes #N`` trailers run after the local gate and
+    without altering ``Plan.body_given``.
+    """
+    token = _SUBMIT_BODY_HOOK.set(hook)
+    try:
+        yield
+    finally:
+        _SUBMIT_BODY_HOOK.reset(token)
+
 
 #: PR titles follow the published commit convention, breaking
 #: marker included.
@@ -301,12 +335,6 @@ def arming_reason(*, armed: bool, flag_given: bool) -> str:
     return "the default (auto-merge is opt-in; nothing configured)"
 
 
-def branch_issue(branch: str) -> int | None:
-    """The issue number a ``<type>/<number>-slug`` branch carries, or None."""
-    match = _BRANCH_ISSUE_RE.match(branch)
-    return int(match.group(1)) if match else None
-
-
 def parse_number(token: str) -> int | None:
     """Read the issue or pull request number *token* spells; None when it spells none.
 
@@ -317,41 +345,6 @@ def parse_number(token: str) -> int | None:
     """
     bare = token.lstrip("#")
     return int(bare) if bare.isdecimal() else None
-
-
-def with_closes(body: str, number: int) -> str:
-    """*body* with its ``Closes #number`` trailer, present exactly once."""
-    trailer = f"Closes #{number}"
-    if trailer in body:
-        return body
-    return f"{body}\n\n{trailer}" if body else trailer
-
-
-def resolve_closes(repo: Repository, branch: str, closes_flag: int) -> int | None:
-    """The issue submit will link, per the three guards.
-
-    The flag beats the branch-name parse; a disagreement is printed,
-    never silently resolved; and the issue must exist before
-    ``Closes #N`` is written. A branch-parsed number that does not
-    exist drops the link with a note (plain branches always work); an
-    explicit ``--closes`` that does not exist refuses.
-    """
-    parsed = branch_issue(branch)
-    if closes_flag:
-        if parsed is not None and parsed != closes_flag:
-            print(f"  note: --closes {closes_flag} beats the branch's #{parsed}")
-        if repo.issue.get(closes_flag) is None:
-            fail(f"--closes {closes_flag} refused: the issue does not exist")
-        return closes_flag
-    if parsed is None:
-        return None
-    if repo.issue.get(parsed) is None:
-        print(
-            f"  note: branch names issue #{parsed}, which does not exist;"
-            " submitting without a Closes link"
-        )
-        return None
-    return parsed
 
 
 @dataclass(frozen=True)
@@ -885,14 +878,13 @@ def push_and_pr(
     root: Path,
     plan: Plan,
     *,
-    closes: int | None,
     armed: bool,
     force: bool = False,
     every_runner: bool = False,
     head_repo: str = "",
 ) -> int:
     """Disarm, push, find-or-open the pull request, label and arm as asked."""
-    body = with_closes(plan.body, closes) if closes is not None else plan.body
+    body = plan.body
     merged = disarm_before_push(repo, root, plan.branch, head_repo=head_repo)
     if merged is not None:
         # Re-running the submit is its recovery procedure: a head the
@@ -1001,8 +993,6 @@ def submit_flow(
     title: str = "",
     body: str = "",
     base: str = "main",
-    closes: int = 0,
-    close: bool = True,
     armed: bool = False,
     armed_reason: str = "",
     local_check: bool = True,
@@ -1094,11 +1084,9 @@ def submit_flow(
     else:
         print("  local check skipped (--no-local-check): CI is now the first verifier")
     _heal_context_rename(repo, root, plan, fix=fix, base_remote=fork.base_remote)
-    linked = resolve_closes(repo, plan.branch, closes) if close else None
-    if linked is not None:
-        print(f"  Closes #{linked} on merge")
-    elif not close:
-        print("  closes nothing (--no-close): the branch's issue stays open")
+    body_hook = _SUBMIT_BODY_HOOK.get()
+    if body_hook is not None:
+        plan = replace(plan, body=body_hook(repo, plan.branch, plan.body))
     parent, _tip = stack
     if armed and parent and plan.base == parent:
         # The forge refuses to arm a pull request into a branch with no
@@ -1115,7 +1103,6 @@ def submit_flow(
         repo,
         root,
         plan,
-        closes=linked,
         armed=armed,
         force=force,
         every_runner=every_runner,
@@ -1182,7 +1169,6 @@ def submit_flow(
                     repo,
                     root,
                     plan,
-                    closes=linked,
                     armed=armed,
                     force=force,
                     every_runner=every_runner,
@@ -1258,8 +1244,6 @@ def submit_default(
     title: Annotated[str, doc("PR title; defaults to HEAD's subject")] = "",
     body: Annotated[str, doc("PR body; defaults to HEAD's body")] = "",
     base: Annotated[str, doc("target branch")] = "main",
-    closes: Annotated[int, doc("issue to close on merge; 0 = from branch name")] = 0,
-    close: Annotated[bool, doc("close the branch's issue on merge")] = True,
     armed: Annotated[
         bool,
         footman.env("WORKSHOP_AUTOMERGE"),
@@ -1292,9 +1276,7 @@ def submit_default(
     verdict codes surface unchanged (see livery.workshop._verdict).
     ``--fix`` runs the gate's format and lint in their fix modes and
     folds any rewrites into the branch before pushing: amended into
-    HEAD while unpushed, a follow-up commit otherwise. ``--no-close``
-    submits without the close footer, for a branch that carries
-    preparatory work on an issue the merge must leave open.
+    HEAD while unpushed, a follow-up commit otherwise.
     ``--every-runner`` labels the pull request ``ci:every-runner``, so
     the gate runs every runner for it where its check legs run on
     fewer: for a change to a line only another platform reaches, which
@@ -1327,8 +1309,6 @@ def submit_default(
             title=title,
             body=body,
             base=base,
-            closes=closes,
-            close=close,
             armed=armed,
             armed_reason=reason,
             local_check=local_check,
@@ -1494,7 +1474,6 @@ def _tidy_tree(
     if why:
         print(
             f"  kept the worktree {root}: it holds {why};"
-            f" `{footman.prog()} issue.close --discard` or"
             f" `{footman.prog()} abandon` removes it"
         )
         return

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -20,6 +20,7 @@ members = [
     "livery-extensions-coverage",
     "livery-extensions-cpp",
     "livery-extensions-docs",
+    "livery-extensions-issues",
     "livery-extensions-lfs",
     "livery-extensions-mkdocstrings",
     "livery-extensions-mypy",
@@ -807,6 +808,7 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
+default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -822,6 +824,7 @@ dev = [
     { name = "livery-extensions-coverage", extra = ["dev"] },
     { name = "livery-extensions-cpp" },
     { name = "livery-extensions-docs" },
+    { name = "livery-extensions-issues" },
     { name = "livery-extensions-lfs" },
     { name = "livery-extensions-mkdocstrings", extra = ["test"] },
     { name = "livery-extensions-mypy" },
@@ -866,6 +869,7 @@ dev = [
     { name = "livery-extensions-coverage", extras = ["dev"], editable = "packages/extensions/coverage" },
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-docs", editable = "packages/extensions/docs" },
+    { name = "livery-extensions-issues", editable = "packages/extensions/issues" },
     { name = "livery-extensions-lfs", editable = "packages/extensions/lfs" },
     { name = "livery-extensions-mkdocstrings", extras = ["test"], editable = "packages/extensions/mkdocstrings" },
     { name = "livery-extensions-mypy", editable = "packages/extensions/mypy" },
@@ -1187,6 +1191,32 @@ requires-dist = [
     { name = "livery-forge", marker = "extra == 'test'", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-issues"
+version = "0.0.1"
+source = { editable = "packages/extensions/issues" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-forge" },
+    { name = "livery-git" },
+    { name = "livery-workshop" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "livery-toolroom" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-forge", editable = "packages/forge" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-toolroom", marker = "extra == 'test'", editable = "packages/toolroom" },
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
