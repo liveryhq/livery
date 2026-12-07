@@ -1,6 +1,6 @@
 # Cloudflare destinations (`livery-extensions-cloudflare`) and live `tools.livery.sh` publishing
 
-Status: Phases 1 and 2 implemented and audited (2026-12-07); Phase 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
+Status: Phases 1, 2, and 3a implemented and audited (2026-12-07); Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
 (`#2062`: `livery-extensions-pages`, `fm credential.status`/`credential.setup`,
 unified registries) and closes Open items 1 and 3 of
 `notes/20261206-toolroom-registry-plan.md` plus the temporary Workers Builds
@@ -188,7 +188,7 @@ and `[credentials.cloudflare]` declaration.
   surface, and `packages/website` (`livery.sh`) left on Workers Builds pending
   Open #2. No undeclared temporaries left.
 
-### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required)
+### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required) — DONE (2026-12-07)
 
 Everything in Phase 3 that lands and proves itself without touching the
 physical hardware key.
@@ -215,9 +215,11 @@ physical hardware key.
     livery-toolroom-keys` or a raw Ed25519 seed/PIV signature, verifying the
     resulting `keys.json` before saving).
   - Add Tier-1 isolated publish entry `livery.toolroom.registry._publish_entry`
-    combining `index_sign` (verified against pinned root key + `keys.json`) and
-    `livery.extensions.cloudflare.sync_r2_directory` (`objects/*` first,
-    `keys.json` + signed `pointer.json` last).
+    combining `sign_document` + `verify_pointer` (against pinned root key(s) +
+    `keys.json`) and delegating incremental R2 sync (`objects/*` first,
+    `keys.json` + signed `pointer.json` last) through the isolated
+    `livery.extensions.cloudflare._entry` CLI boundary (keeping
+    `livery-toolroom-registry` free of direct workshop extension imports).
 
 **Acceptance:**
 - `fm check`, `fm layering.graph`, `fm lint.doclinks`, and `fm docs.build` exit
@@ -228,6 +230,33 @@ physical hardware key.
   _publish_entry` signs and syncs an index to a fake R2 endpoint with
   pointer-last ordering, and `Catalogue.of_index` verifies the published
   pointer.
+
+**Phase 3a audit (2026-12-07):**
+- `fm -C=.claude/worktrees/toolroom-hardware-keys check`: exit 0 (`1m27s`; all
+  linters, mypy, basedpyright, typecomplete 100%, pyrefly, ty, layering,
+  `tests/test_extension_imports.py`, doclinks, docrefs, docstrings, drift,
+  provenance, and pytest green).
+- Statement & branch coverage: `_signing.py` 418/418 statements (100%) and
+  140/140 branches (100%); `_catalogue.py` 510/510 statements (100%);
+  `_publish_entry.py` 118/118 statements (100%).
+- Golden vectors in `packages/toolroom-env/spec/vectors/signing.json` prove
+  `fido2-sk-ssh-ed25519-multi-root-backup-anchor` (1-of-2 backup root anchor),
+  `fido2-sk-ssh-ed25519-missing-user-presence`, and
+  `fido2-sk-ssh-ed25519-wrong-namespace`.
+- End-to-end test in `packages/toolroom-registry/tests/test_publish_entry.py`
+  proves `keygen -> FIDO2 delegate -> _index.build -> _publish_entry` (invoking
+  `python3 -I -m livery.extensions.cloudflare._entry` against a localhost fake
+  R2 + public HTTP server) uploads `objects/*` before `keys.json` before
+  `pointer.json`, skips cached immutable blobs on re-run, and verifies live
+  over HTTP via `Catalogue.of_index(..., index_key=(primary_root, backup_root))`.
+- `fm -C=.claude/worktrees/toolroom-hardware-keys layering.graph`: exit 0 (`0.6s`).
+- `fm -C=.claude/worktrees/toolroom-hardware-keys lint.doclinks`: exit 0 (`0.4s`).
+- `fm -C=.claude/worktrees/toolroom-hardware-keys docs.build`: exit 0 (`2m43s`,
+  1,022 pages, 16 API pages for `toolroom-registry`, zero issues).
+- Contracts 1, 2, 4, 5, 7 verified intact: zero edits to `packages/workshop/`,
+  pure-stdlib FIDO2 SSHSIG verification in `livery-toolroom-env`, zero direct
+  extension imports in `livery-toolroom-registry`, and unprovenanced
+  `DEFAULT_INDEX_KEY` preserved until Willem's Phase 3b hardware-key ceremony.
 
 ### Phase 3b: Interactive hardware-key ceremony, `tools.livery.sh` R2 provisioning, and live Tier-1 cutover
 
