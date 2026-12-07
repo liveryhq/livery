@@ -207,7 +207,7 @@ def test_a_package_listing_nanobind_reads_both_ecosystems_requirements(
 def test_the_set_s_floors_move_the_conan_range_in_a_consumer_s_recipe(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._release_driver import MemberPlan, bump_set_floors
+    from livery.extensions.workflow._release_driver import MemberPlan, bump_set_floors
 
     skip_unless_installed("nanobind")
     # The library names a reference, so it releases a version; the

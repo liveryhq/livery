@@ -21,7 +21,23 @@ from pathlib import Path
 
 from livery import git
 from livery.workshop._contract import load_contract
-from livery.workshop._packages import Package
+from livery.workshop._packages import Package, release_tag
+
+
+def latest_released(tags: tuple[str, ...]) -> dict[str, str]:
+    """The newest released version per package path, from *tags*."""
+    latest: dict[str, tuple[int, int, int]] = {}
+    for tag in tags:
+        found = release_tag(tag)
+        if found is None:
+            continue
+        path, text = found
+        major, minor, patch = (int(part) for part in text.split("."))
+        version = (major, minor, patch)
+        if version > latest.get(path, (-1, -1, -1)):
+            latest[path] = version
+    return {path: ".".join(map(str, v)) for path, v in latest.items()}
+
 
 #: A subject that marks a break: ``!`` before the colon.
 _BREAK_SUBJECT_RE = re.compile(r"^[A-Za-z]+(\([^)]*\))?!:")
@@ -94,8 +110,6 @@ def derive_version(root: Path, package: Package, *, released: str = "") -> str:
     package, which the caller reports.
     """
     if not released:
-        from livery.workshop._update import latest_released
-
         released = latest_released(git.tags(root)).get(package.path, "")
     if not released:
         return baseline(package)

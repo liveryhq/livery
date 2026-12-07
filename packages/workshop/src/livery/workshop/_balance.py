@@ -1188,13 +1188,11 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     balancer plus ``ci.balance.proposals`` contributors); nothing due
     means no branch and no pull request. Otherwise origin is asked for
     the day's branch, ``chore/balance-<date>``, before anything in the
-    checkout changes. Then, from a clean tree, the branch is started in
-    this checkout from a fetched ``origin/main``
-    ([livery.workshop._start.start_here][]), every due proposal is
-    applied, ``sync_checkout`` runs if any proposal sets ``needs_sync``,
-    the change is committed ([livery.workshop._commit.commit_flow][]) and
-    submitted ([livery.workshop._submit.submit_flow][]), and the checkout
-    returns to where it was. *on* is the day, today when None; *cap* is
+    checkout changes. Then, from a clean tree, the change is delivered
+    through the workspace's ``change.send`` seam
+    ([livery.workshop.send_change][]), applying every due proposal and
+    running ``sync_checkout`` if any proposal sets ``needs_sync``, and
+    the checkout returns to where it was. *on* is the day, today when None; *cap* is
     ``--max``.
 
     Raises:
@@ -1251,66 +1249,50 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
             "the working tree has uncommitted changes: commit or stash them, then"
             " run the balancer again; nothing is written"
         )
-    from livery.workshop._commit import commit_flow
-    from livery.workshop._forge_lane import this_repository
-    from livery.workshop._start import fetch_base, start_here
-    from livery.workshop._submit import forge_failures_named, submit_flow
+    from livery.workshop._queries import ChangeRequest, send_change
     from livery.workshop._sync import sync_checkout
 
-    came_from = git.current_branch(root) or git.head_sha(root)
-    repo = this_repository(root)
-    fetch_base(root)
-    start_here(root, repo, branch)
-    try:
+    subject, body = _commit_words(proposals)
+    wants_auto = auto_balance(root)
+    can_auto = allows_auto_merge(proposals)
+    arm = wants_auto and can_auto
+    if arm:
+        reason = "[ci] auto-balance"
+    elif wants_auto and not can_auto:
+        blocked = ", ".join(
+            p.name for p in proposals if not p.auto_merge or p.kind == "policy"
+        )
+        reason = f"policy proposal ({blocked}), which never auto-merges"
+    else:
+        reason = "the balancer, which never arms"
+
+    def _apply_proposals(target_root: Path) -> None:
         for item in proposals:
-            item.apply(root)
+            item.apply(target_root)
         if any(item.needs_sync for item in proposals):
-            sync_checkout(root)
-        subject, body = _commit_words(proposals)
-        # The submit's gate judges this tree next; a gate at the commit
-        # would judge the same tree twice.
-        commit_flow(
-            root,
-            "chore",
-            subject,
+            sync_checkout(target_root)
+
+    result = send_change(
+        root,
+        ChangeRequest(
+            branch=branch,
+            type="chore",
+            subject=subject,
             scope="ci",
             body=body,
-            check=False,
-        )
-        wants_auto = auto_balance(root)
-        can_auto = allows_auto_merge(proposals)
-        arm = wants_auto and can_auto
-        if arm:
-            reason = "[ci] auto-balance"
-        elif wants_auto and not can_auto:
-            blocked = ", ".join(
-                p.name for p in proposals if not p.auto_merge or p.kind == "policy"
-            )
-            reason = f"policy proposal ({blocked}), which never auto-merges"
+            apply=_apply_proposals,
+            armed=arm,
+            armed_reason=reason,
+            local_check=True,
+        ),
+    )
+    if result.kind == "pull-request":
+        if result.armed:
+            print(f"  submitted armed: PR #{result.pr_number} merges when green")
         else:
-            reason = "the balancer, which never arms"
-        with forge_failures_named():
-            number = submit_flow(
-                repo,
-                root,
-                title=f"chore(ci): {subject}",
-                armed=arm,
-                armed_reason=reason,
-                follow_to_verdict=False,
-            )
-        if arm:
-            print(f"  submitted armed: PR #{number} merges when green")
-        else:
-            print(f"  submitted unarmed: PR #{number} waits for a person")
-    finally:
-        if not git.is_clean(root):
-            git.call(root, "reset", "--hard", "HEAD")
-        if git.local_branch_exists(root, came_from):
-            git.switch(root, came_from)
-            print(f"  back on {came_from}")
-        else:
-            git.run(root, "checkout", "--detach", came_from)
-            print(f"  back at {came_from[:12]}, detached as before")
+            print(f"  submitted unarmed: PR #{result.pr_number} waits for a person")
+    else:
+        print(f"  sent ({result.kind}): {result.reference}")
 
 
 def _subject(balance: Balance, tables: Mapping[str, Mapping[str, int]]) -> str:

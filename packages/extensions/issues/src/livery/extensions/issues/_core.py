@@ -39,11 +39,11 @@ def assignee_limit(root: Path) -> int:
 def parse_ref(token: str) -> tuple[int, str]:
     """Parse *token* as ``(number, "")`` or ``(0, title)``.
 
-    A token [livery.workshop.parse_number][] reads as a number, ``#`` or not,
+    A token [livery.extensions.workflow.parse_number][] reads as a number, ``#`` or not,
     is one; anything else is a title to file first. The ``#`` matters here:
     read as a title, ``#123`` would file a junk issue named with the hash.
     """
-    from livery.workshop import parse_number
+    from livery.extensions.workflow import parse_number
 
     number = parse_number(token)
     if number is None:
@@ -68,7 +68,7 @@ def worktree_path(root: Path, number: int, title: str) -> Path:
     worktree, and under a per-user home so a worktree's venv
     hardlinks from the same filesystem's cache.
     """
-    from livery.workshop import worktree_home
+    from livery.extensions.workflow import worktree_home
 
     return worktree_home(root) / f"{number}-{_slug(title)}"
 

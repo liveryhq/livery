@@ -18,8 +18,8 @@ from pathlib import Path
 
 from livery.footman import Failed, fail
 from livery.workshop._contract import load_contract, unjudged
+from livery.workshop._governance import assert_configuration, contract_changed
 from livery.workshop._tokens import admin_token
-from livery.workshop._workflow_tasks import assert_configuration, contract_changed
 
 
 def _in_ci() -> bool:

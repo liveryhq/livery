@@ -39,10 +39,6 @@ extensions = [
     # measured, and the site's coverage pages drawn from it, in a
     # distribution of its own, livery-extensions-coverage.
     "coverage",
-    # Optional work tracking: the `fm issue.*` verbs, issue-linked `start`
-    # and `submit` closing, and static issues governance, in a distribution
-    # of its own, livery-extensions-issues.
-    "issues",
     # The site's python API reference, its handler's tables in the
     # site's config, and the docstring checks, in a distribution of its
     # own, livery-extensions-mkdocstrings. It requires docs, the site's
@@ -73,6 +69,10 @@ extensions = [
     # The type checker over every platform at once, configured by the
     # root ty.toml.
     "ty",
+    # Optional work tracking: the `fm issue.*` verbs, issue-linked `start`
+    # and `submit` closing, and static issues governance, in a distribution
+    # of its own, livery-extensions-issues.
+    "issues",
 ]
 
 # The steps the listed extensions declare off, turned on here at each
@@ -236,11 +236,11 @@ once = true
 # extension's private-reaches rule allows, each with the public seam
 # that will replace it. An entry no source uses any more refuses.
 [[python.private-reaches]]
-from = "livery-workshop"
+from = "livery-workshop-e2e"
 reaches = "livery.forge._registry.purge_gitlab_packages"
 reason = "the loop deletes published versions: the forge's admin protocol, phase 15"
 
 [[python.private-reaches]]
-from = "livery-workshop"
+from = "livery-workshop-e2e"
 reaches = "livery.forge._registry.purge_packages"
 reason = "the loop deletes published versions: the forge's admin protocol, phase 15"

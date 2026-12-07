@@ -86,10 +86,10 @@ def _point_at_this_checkout(project: Path, listed: tuple[str, ...]) -> None:
     """Add path sources for our distributions to the newborn's own region.
 
     The same members the checkout index builds for the extensions
-    *listed* ([livery.workshop._e2e.dev_members][]), as editable paths.
+    *listed* ([livery.workshop_e2e.dev_members][]), as editable paths.
     """
-    from livery.workshop._e2e import dev_members
     from livery.workshop._packages import discover_packages
+    from livery.workshop_e2e._e2e import dev_members
 
     ours = set(dev_members(ROOT, listed))
     pyproject = project / "pyproject.toml"
@@ -120,9 +120,9 @@ def _birth(
             "set WORKSHOP_CONFORMANCE_DRIVE=1 to run the birth: it locks and"
             " syncs a scratch workspace over the network"
         )
-    from livery.workshop._e2e import checkout_index
     from livery.workshop._extensions import SELF
     from livery.workshop._new_project import birth_extensions
+    from livery.workshop_e2e._e2e import checkout_index
 
     env = {key: value for key, value in environment().items() if key != "VIRTUAL_ENV"}
     # Its own conan home: a sync registers the native member as an

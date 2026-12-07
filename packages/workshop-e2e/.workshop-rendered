@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/workshop/e2e/__init__.py",
+    "src/livery/workshop/e2e/py.typed",
+    "tests/test_e2e_package.py"
+  ],
+  "cliff.toml": "50dd7c99c15fa93c48368d6615fd634482ccea6713ae7091f3a346beb75b10b4"
+}

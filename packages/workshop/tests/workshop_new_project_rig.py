@@ -41,24 +41,35 @@ def birth_rig_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeFo
         lambda kind, url, owner, name: str(origin),
     )
     monkeypatch.setattr(
-        "livery.workshop._workflow_tasks.assert_configuration",
+        "livery.workshop._governance.assert_configuration",
         lambda root: print("  repository configuration asserted from the contract"),
     )
+    from livery import git as git_module
     from livery.workshop import _new_project as birth
 
     real_git = birth._git
+    real_git_run = git_module.run
+
+    def _mirror_push(args: tuple[str, ...]) -> None:
+        if args and args[0] == "push":
+            for ref in args[1:]:
+                if not ref.startswith("-") and ref != "origin":
+                    fake.push("acme", "acme-tools", ref)
 
     def informed(root: Path, *args: str) -> str:
         # The fake never sees a real push; mirror pushes into its
         # branch state so pr.open finds the head, as the forge would.
         out = real_git(root, *args)
-        if args and args[0] == "push":
-            for ref in args[1:]:
-                if not ref.startswith("-") and ref != "origin":
-                    fake.push("acme", "acme-tools", ref)
+        _mirror_push(args)
+        return out
+
+    def informed_git_run(root: Path, *args: str, **kwargs: Any) -> str:
+        out = real_git_run(root, *args, **kwargs)
+        _mirror_push(args)
         return out
 
     monkeypatch.setattr("livery.workshop._new_project._git", informed)
+    monkeypatch.setattr("livery.git.run", informed_git_run)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("livery.workshop._uv.run_uv", lambda *args, root: None)
 

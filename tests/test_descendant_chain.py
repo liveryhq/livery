@@ -295,8 +295,8 @@ def _build_named(
     (measured). *tree* is a copy of the member's directory to build in
     its place.
     """
-    from livery.workshop._e2e import build_content_named
     from livery.workshop._packages import discover_packages
+    from livery.workshop_e2e._e2e import build_content_named
 
     (package,) = (
         found for found in discover_packages(workspace) if found.member == member
@@ -312,7 +312,7 @@ def _publish(index: Path, wheels: list[Path]) -> None:
     The index serves every version it holds, so a member rebuilt at a
     bumped version is what an upgrade of it takes.
     """
-    from livery.workshop._e2e import write_dev_index
+    from livery.workshop_e2e._e2e import write_dev_index
 
     staged = index.parent / f"{index.name}-wheels"
     staged.mkdir(exist_ok=True)
@@ -381,8 +381,8 @@ def _chain(
     # their own.
     index = tmp_path / "checkout-index"
     if not resumed:
-        from livery.workshop._e2e import checkout_index
         from livery.workshop._new_project import birth_extensions
+        from livery.workshop_e2e._e2e import checkout_index
 
         checkout_index(ROOT, index, [*birth_extensions(()), *TEMPLATED, *NATIVE, AGENT])
     wheelhouse = tmp_path / "wheelhouse"

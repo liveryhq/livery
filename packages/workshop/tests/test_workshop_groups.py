@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,9 +23,7 @@ from livery.workshop._packages import (
     release_tag,
 )
 from livery.workshop._pytest_layout import offenders
-from livery.workshop._release_driver import uncut_in_set
 from livery.workshop._seeds import derived
-from workshop_installed import skip_unless_installed
 
 _FAILURES = (BaseException,)
 
@@ -223,28 +220,8 @@ def test_a_release_tag_parses_at_any_depth_and_refuses_every_other_shape() -> No
     )
 
 
-def test_a_grouped_package_verifies_its_release_tag(tmp_path: Path) -> None:
-    from livery.workshop._release import verify_release
-
-    skip_unless_installed("python")
-    (tmp_path / "workshop.toml").write_text("[workspace]\n")
-    directory = _package(tmp_path, "extensions/ruff")
-    (directory / "pyproject.toml").write_text(
-        '[project]\nname = "livery-extensions-ruff"\nversion = "0.1.0"\n'
-        "dependencies = []\n"
-    )
-    (directory / "CHANGELOG.md").write_text("# Changelog\n\n## 0.1.0\n\n- x\n")
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    # The refusal first: the group directory is no package.
-    with pytest.raises(_FAILURES, match="not a workspace package"):
-        verify_release(tmp_path, "packages/extensions/v0.1.0")
-    plan = verify_release(tmp_path, "packages/extensions/ruff/v0.1.0")
-    assert plan.package.member == "extensions/ruff"
-    assert plan.version == "0.1.0"
-
-
 def test_the_newest_release_of_a_grouped_package_is_found() -> None:
-    from livery.workshop._update import latest_released
+    from livery.workshop._versions import latest_released
 
     tags = (
         "packages/extensions/ruff/v0.9.0",
@@ -256,14 +233,6 @@ def test_the_newest_release_of_a_grouped_package_is_found() -> None:
         "packages/extensions/ruff": "0.10.0",
         "packages/forge": "1.0.0",
     }
-
-
-def test_an_uncut_grouped_receipt_belongs_to_its_set(tmp_path: Path) -> None:
-    _package(tmp_path, "forge")
-    _package(tmp_path, "extensions/ruff")
-    ruff = next(p for p in discover_packages(tmp_path) if p.member != "forge")
-    missing = ("packages/extensions/ruff/v0.2.0", "packages/forge/v1.0.0")
-    assert uncut_in_set(missing, (ruff,)) == ("packages/extensions/ruff/v0.2.0",)
 
 
 def test_a_test_node_outside_packages_names_no_package() -> None:

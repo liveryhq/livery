@@ -52,3 +52,8 @@ selection = "on"
 path = "packages/strongroom"
 kind = "test"
 floor = "0.5.1"
+
+[[depends]]
+path = "packages/extensions/workflow"
+kind = "test"
+floor = "0.0.1"

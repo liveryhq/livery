@@ -710,7 +710,7 @@ def offline_security_findings(root: Path) -> list[Finding]:
 
 def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[Finding]:
     """Run live forge checks for protection, environments, and secret scopes."""
-    from livery.workshop._workflow_tasks import required_context_string
+    from livery.workshop._governance import required_context_string
 
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}

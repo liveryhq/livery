@@ -176,7 +176,6 @@ def test_the_verbs_import_no_optional_plugin() -> None:
 
     probe = (
         "import sys\n"
-        "import livery.workshop._submit\n"
         "import livery.workshop._traces\n"
         "import livery.workshop._ci_tasks\n"
         "rode = [n for n in sys.modules if n.endswith('footman.profile')]\n"

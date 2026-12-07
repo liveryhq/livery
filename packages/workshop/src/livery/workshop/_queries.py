@@ -334,6 +334,97 @@ class BalanceProposer(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class ChangeRequest:
+    """A proposed automated change to send to the repository.
+
+    Attributes:
+        branch: Suggested topic branch name (e.g. ``"chore/balance-20261207"``).
+        type: Conventional commit type (e.g. ``"chore"``).
+        subject: Imperative subject without the ``type(scope): `` prefix.
+        scope: Optional conventional scope (e.g. ``"ci"``).
+        body: Optional commit or pull request body text.
+        apply: Optional callable receiving the workspace root that mutates
+            files in place before committing.
+        armed: Whether auto-merge is requested when the active workflow
+            supports arming.
+        armed_reason: Human-readable reason for *armed* (or why unarmed).
+        allow_empty: Allow an empty commit (for example a birth setup check).
+        push_target: Optional git push remote or authenticated URL override.
+        local_check: Whether the workflow runs the local gate before sending.
+        repo: Optional already-connected forge repository handle.
+    """
+
+    branch: str
+    type: str
+    subject: str
+    scope: str = ""
+    body: str = ""
+    apply: Callable[[Path], None] | None = None
+    armed: bool = False
+    armed_reason: str = ""
+    allow_empty: bool = False
+    push_target: str = ""
+    local_check: bool = True
+    repo: Repository | None = None
+
+
+@dataclass(frozen=True)
+class ChangeResult:
+    """Outcome of sending a change through ``change.send``.
+
+    Attributes:
+        kind: How the change was sent: ``"pull-request"``, ``"push"``, or
+            ``"noop"``.
+        reference: Human-readable reference (e.g. ``"PR #42"`` or commit SHA).
+        armed: Whether auto-merge was armed.
+        pr_number: Pull request number when *kind* is ``"pull-request"``,
+            otherwise ``0``.
+    """
+
+    kind: str
+    reference: str
+    armed: bool = False
+    pr_number: int = 0
+
+
+class ChangeSender(Protocol):
+    """Send an automated workspace change according to the active workflow.
+
+    Extensions answer ``change.send`` with a sender callable. The default
+    ``workflow`` extension sends a change by branching, committing, and
+    opening a pull request; a direct-push workflow commits and pushes to the
+    default branch directly.
+    """
+
+    def __call__(self, root: Path, request: ChangeRequest) -> ChangeResult:
+        """Send *request* from workspace *root* and return its `ChangeResult`.
+
+        Args:
+            root: Workspace root directory.
+            request: Change specification to apply, commit, and deliver.
+        """
+        ...
+
+
+class SyncBranchHook(Protocol):
+    """Inspect a non-default branch before ``fm sync`` fast-forwards or rebases it.
+
+    Extensions answer ``sync.branch`` with hooks that return ``True`` when
+    they handled *branch* (for example stepping off a branch whose pull
+    request merged, or leaving a reserved ``workflow/`` branch untouched).
+    """
+
+    def __call__(self, root: Path, branch: str) -> bool:
+        """Handle *branch* in *root*, returning True to skip default branch sync.
+
+        Args:
+            root: Workspace root directory.
+            branch: Currently checked-out branch name.
+        """
+        ...
+
+
 #: The modules that declare the package's public API, by import path:
 #: what a type-completeness step verifies.
 PUBLIC_MODULES: Query[tuple[str, ...]] = Query("public-modules")
@@ -462,6 +553,31 @@ STATUS_VERDICT: Query[tuple[VerdictContributor, ...]] = Query("status.verdict")
 #: Tuning proposals extensions contribute to ``fm ci.balance`` beside the
 #: builtin shard balancer.
 BALANCE_PROPOSALS: Query[tuple[BalanceProposer, ...]] = Query("ci.balance.proposals")
+
+#: Automated change delivery seam answered by the active workflow extension.
+CHANGE_SEND: Query[ChangeSender | None] = Query("change.send")
+
+#: Non-default branch hooks run before ``fm sync`` fast-forwards or rebases.
+SYNC_BRANCH_HOOK: Query[tuple[SyncBranchHook, ...]] = Query("sync.branch")
+
+
+def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
+    """Send *request* through the active workflow's ``change.send`` seam.
+
+    Asks the workspace's listed extensions for [livery.workshop.CHANGE_SEND][].
+    Refuses cleanly when no extension answers it, naming the seam so a caller
+    or custom workflow knows what to register.
+    """
+    from livery.footman import fail
+
+    sender = answer(root, CHANGE_SEND)
+    if sender is None:
+        fail(
+            "no workflow extension answers `change.send`: list `workflow` in"
+            " `[workspace] extensions` (or register a custom `change.send`"
+            " provider) to send automated changes"
+        )
+    return sender(root, request)
 
 
 @functools.cache

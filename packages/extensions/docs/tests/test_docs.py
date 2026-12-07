@@ -2143,6 +2143,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "toolroom-env": "toolroom.env",
         "website": "website",
         "workshop": "workshop",
+        "workshop-e2e": "workshop.e2e",
         "extensions/agents": "workshop.extensions.agents",
         "extensions/astro": "workshop.extensions.astro",
         "extensions/basedpyright": "workshop.extensions.basedpyright",
@@ -2166,6 +2167,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/queue": "workshop.extensions.queue",
         "extensions/ruff": "workshop.extensions.ruff",
         "extensions/ty": "workshop.extensions.ty",
+        "extensions/workflow": "workshop.extensions.workflow",
     }
 
 

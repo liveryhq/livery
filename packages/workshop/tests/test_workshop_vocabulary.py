@@ -70,34 +70,15 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
 #: part of the kinds' removal (#1614), an issue, or a phase of the
 #: destination note; or the ruling that keeps it. Only falls.
 ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "nanobind"): (
-        1,
-        "the loop's check that a native member's wheels were built ahead;"
-        " phase 15 moves _e2e out of the base",
-    ),
-    ("_e2e", "pyproject.toml"): (
-        1,
-        "the loop's root project file, rendered again by the pass; phase 15"
-        " moves _e2e out of the base",
-    ),
     ("_new_project", "python"): (
         1,
         "fm new.project writes the stock list, which names python for the"
         " workspace's own tests; ruled to stay, #1673 F3",
     ),
     ("_publish", "python"): (1, "the python registry a publish targets; phase 13"),
-    ("_release", "python"): (1, "the python registry a release resolves; phase 13"),
-    ("_release_driver", "python"): (
-        1,
-        "the python registry the wave resolves; phase 13",
-    ),
     ("_templates", "python"): (
         1,
         "the python registry the root project file renders; phase 13",
-    ),
-    ("_update", "pyproject.toml"): (
-        1,
-        "a sibling's floor bumped in the project file; phase 13",
     ),
 }
 
@@ -231,14 +212,6 @@ def test_every_allowance_entry_states_its_reason(key: tuple[str, str]) -> None:
 #: removes it: a part of the kinds' removal (#1614), an issue, or a phase
 #: of the destination note.
 TOOL_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "cmake"): (
-        1,
-        "the loop's host allowance; phase 15 moves _e2e out of the base",
-    ),
-    ("_e2e", "ninja"): (
-        1,
-        "the loop's host allowance; phase 15 moves _e2e out of the base",
-    ),
     ("_new_project", "ruff"): (1, "fm new.project writes the stock list, as ruled"),
     ("_new_project", "basedpyright"): (
         1,
@@ -342,12 +315,7 @@ def test_every_tool_allowance_entry_states_its_reason(key: tuple[str, str]) -> N
 
 #: The coverage extension's verbs the base still names:
 #: (module, verb) to (count, reason).
-VERB_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "coverage.accept"): (
-        1,
-        "the loop's ratchet scenario lowers a mark through the extension's verb",
-    ),
-}
+VERB_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 def _coverage_verbs() -> set[str]:

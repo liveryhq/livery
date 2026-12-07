@@ -103,9 +103,33 @@ def _workspace(
     project file's own region sources the extension from.
     """
     from livery.workshop import _reconcile
-    from livery.workshop._e2e import write_dev_index
     from livery.workshop._shipped_files import deliver_project_file
     from livery.workshop._uv import run_uv
+
+    def _write_simple_index(directory: Path, wheel_files: list[Path]) -> Path:
+        import re
+        import shutil
+
+        directory.mkdir(parents=True, exist_ok=True)
+        by_pkg: dict[str, list[str]] = {}
+        for wheel in wheel_files:
+            pkg = re.sub(r"[-_.]+", "-", wheel.name.split("-", 1)[0]).lower()
+            pkg_dir = directory / pkg
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(wheel, pkg_dir / wheel.name)
+            by_pkg.setdefault(pkg, []).append(wheel.name)
+        for pkg, names in by_pkg.items():
+            links = "\n".join(f'<a href="{n}">{n}</a>' for n in sorted(names))
+            (directory / pkg / "index.html").write_text(
+                f"<!DOCTYPE html><html><body>\n{links}\n</body></html>\n",
+                encoding="utf-8",
+            )
+        root_links = "\n".join(f'<a href="{p}/">{p}</a>' for p in sorted(by_pkg))
+        (directory / "index.html").write_text(
+            f"<!DOCTYPE html><html><body>\n{root_links}\n</body></html>\n",
+            encoding="utf-8",
+        )
+        return directory
 
     for variable in (
         "VIRTUAL_ENV",
@@ -125,7 +149,7 @@ def _workspace(
         write_wheel(wheels, name, version)
     for version, entry_points in offered:
         write_wheel(wheels, DIST, version, entry_points=entry_points)
-    index = write_dev_index(tmp_path / "index", sorted(wheels.glob("*.whl")))
+    index = _write_simple_index(tmp_path / "index", sorted(wheels.glob("*.whl")))
     root = tmp_path / "acme"
     root.mkdir()
     _contract(root, index.as_uri(), ())

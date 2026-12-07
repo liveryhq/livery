@@ -77,14 +77,12 @@ def rig(seeds: Seeds, monkeypatch: pytest.MonkeyPatch) -> tuple[FakeForge, Path]
     return fake, root
 
 
-def test_status_answers_and_the_forge_doctor_reports(
-    rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
+def test_the_forge_doctor_reports(
+    rig: tuple[FakeForge, Path],
 ) -> None:
     from livery.workshop import _doctor
 
     _, _root = rig
-    _ci_tasks.status()  # no PR: exit 0, says so
-    assert "no pull request for feat/1-thing" in capsys.readouterr().out
     whats = [finding.what for finding in _doctor.forge()]
     assert any("fake-user on FakeForge" in w or w.startswith("grants:") for w in whats)
 
@@ -521,10 +519,10 @@ def test_the_store_shells_outside_ci(
     assert "no timing rows yet" in out
 
 
-def test_configure_if_changed_classifies_its_own_commit(
-    rig: tuple[FakeForge, Path], capsys: pytest.CaptureFixture[str]
+def test_contract_changed_classifies_its_own_commit(
+    rig: tuple[FakeForge, Path],
 ) -> None:
-    from livery.workshop._workflow_tasks import contract_changed, workflow_configure
+    from livery.workshop._governance import contract_changed
 
     _, root = rig
     (root / "packages" / "thing" / "src" / "livery" / "thing" / "mod.py").write_text(
@@ -532,40 +530,12 @@ def test_configure_if_changed_classifies_its_own_commit(
     )
     _git(root, "commit", "-am", "feat: code only")
     assert contract_changed(root) == ()
-    workflow_configure(if_changed=True)
-    assert "no contract or owners path changed" in capsys.readouterr().out
     (root / "workshop.toml").write_text("[workspace]\n# governed\n")
     (root / "packages" / "thing" / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-thing"\n# governed\n'
     )
     _git(root, "commit", "-am", "chore: contracts")
     assert contract_changed(root) == ("packages/thing/workshop.toml", "workshop.toml")
-
-
-def test_check_title_is_green_off_a_pull_request_and_off_a_release_branch(
-    rig: tuple[FakeForge, Path],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-) -> None:
-    from livery.workshop._release_driver import workflow_release_check_title
-
-    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
-    workflow_release_check_title()
-    assert "not a pull request: no title to check" in capsys.readouterr().out
-    event = tmp_path / "event.json"
-    event.write_text(
-        '{"pull_request": {"title": "feat: t",'
-        ' "head": {"ref": "feat/1-thing", "sha": "a"}}}'
-    )
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
-    workflow_release_check_title()
-    assert (
-        "feat/1-thing is not a release branch: nothing to check"
-        in capsys.readouterr().out
-    )
 
 
 def test_ci_rerun_names_a_run_still_in_progress(
