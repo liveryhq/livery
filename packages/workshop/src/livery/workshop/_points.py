@@ -1888,13 +1888,6 @@ BUILTIN: tuple[Entry, ...] = (
     # job: its timing row and every file their entries left go on its
     # per-run ref together.
     Entry("pull-request", "check", "ci.leg", ("--job={display}",), last=True),
-    # The title check first: it reads the pull request's title from
-    # the event payload, is green off a release branch, and refuses a
-    # release title the changelogs do not match before anything else
-    # is judged. It runs here so the legs never wait for a job of
-    # its own. The judges the extensions add run after it, before the
-    # collect, so what they leave rides the run's row.
-    Entry("pull-request", "gate", "workflow.release.check-title"),
     # The fold next, before any judge reads the run's refs: a platform
     # that ran as shards has one ref per shard, and the judges, the
     # collect and the stamp read one leg per platform.
@@ -1907,11 +1900,6 @@ BUILTIN: tuple[Entry, ...] = (
     # The verdict waits for the check and for every contributed job that
     # gates; `schedule` writes the composed list into this entry.
     Entry("pull-request", "gate", "ci.verdict", ("--needs=check",)),
-    # After a green verdict, so the forge's merge follows it as closely as
-    # it can: a release pull request whose base moved under its set is
-    # refused before the merge, where the publish would refuse it after.
-    # Green off a release branch.
-    Entry("pull-request", "gate", "workflow.release.check-fresh"),
     # Last of all, after a green verdict and whatever the extensions
     # add: the legs' per-run refs go only once this job has nothing
     # left to read from them, so a red attempt leaves them for its
@@ -1923,13 +1911,6 @@ BUILTIN: tuple[Entry, ...] = (
         ("--trigger=pull-request", "--job={display}"),
         last=True,
     ),
-    Entry("merge", "govern", "workflow.configure", ("--if-changed",)),
-    # The wave is dispatched from the gate job itself, right after
-    # main's own verdict: the verb reads the manifest at HEAD and the
-    # receipts on the remote, and is green unless a merged release is
-    # unpublished. A job of its own cost a runner's entry for a second
-    # of work.
-    Entry("merge", "gate", "workflow.release.dispatch"),
     # The janitor after the stamp, on the merge trigger alone, and after
     # whatever the extensions add to the job: every merge tidies the
     # remote store, and a pull request's run writes nothing it does
@@ -1945,13 +1926,6 @@ BUILTIN: tuple[Entry, ...] = (
     Entry("scheduled", "scheduled", "doctor", ("--fix",), if_changed=True),
     Entry("scheduled", "scheduled", "check", if_changed=True),
     Entry("scheduled", "suite", "check", sharded=True, if_changed=True),
-    # The unprivileged build job builds pure distributions and writes
-    # their SHA-256 manifest before the isolated publish job runs.
-    Entry("release", "build", "workflow.release.build", ("--ref={ref}",)),
-    # The wave, at the squash the dispatch names: the publish that cuts
-    # the receipts. The verb decides for itself what the ref holds, and
-    # whether a job of the run already built its wheels.
-    Entry("release", "publish", "workflow.release.publish", ("--ref={ref}",)),
 )
 
 

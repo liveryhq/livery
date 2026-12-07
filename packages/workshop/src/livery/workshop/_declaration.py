@@ -1173,24 +1173,24 @@ class _Reader:
             note=str(entry.get("note", "")),
             joins=joins,
         )
+
+        def _entry(raw: object, *, judges: bool = False) -> Entry:
+            parts = str(raw).split()
+            return Entry(
+                point,
+                name,
+                parts[0] if parts else "",
+                tuple(parts[1:]),
+                source=self.extension,
+                judges=judges,
+                access=access,
+            )
+
         return JobContribution(
             point,
             job,
-            entries=tuple(
-                Entry(point, name, str(task), source=self.extension, access=access)
-                for task in entry.get("entries", ())
-            )
-            + tuple(
-                Entry(
-                    point,
-                    name,
-                    str(task),
-                    source=self.extension,
-                    judges=True,
-                    access=access,
-                )
-                for task in entry.get("judges", ())
-            ),
+            entries=tuple(_entry(task) for task in entry.get("entries", ()))
+            + tuple(_entry(task, judges=True) for task in entry.get("judges", ())),
             gates=bool(entry.get("gates", False)),
             extension=self.extension,
         )
@@ -2663,20 +2663,22 @@ def task_docs(directory: Path) -> dict[str, str]:
         dotted = ".".join(part for part in relative.parts if part != "__init__")
         modules[dotted] = ast.parse(path.read_text("utf-8"), filename=str(path))
     groups: dict[tuple[str, str], str] = {}
-    for _round in range(2):
+    for _round in range(3):
         for dotted, tree in modules.items():
             for node in tree.body:
                 found = _group_assigned(node, dotted, groups)
                 if found is not None:
                     groups[(dotted, found[0])] = found[1]
-    for dotted, tree in modules.items():
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module is not None:
-                source = node.module.rpartition(f"{package}.")[2]
-                for alias in node.names:
-                    group = groups.get((source, alias.name))
-                    if group is not None:
-                        groups.setdefault((dotted, alias.asname or alias.name), group)
+        for dotted, tree in modules.items():
+            for node in tree.body:
+                if isinstance(node, ast.ImportFrom) and node.module is not None:
+                    source = node.module.rpartition(f"{package}.")[2]
+                    for alias in node.names:
+                        group = groups.get((source, alias.name))
+                        if group is not None:
+                            groups.setdefault(
+                                (dotted, alias.asname or alias.name), group
+                            )
     tasks: dict[str, str] = {}
     for dotted, tree in modules.items():
         for node in tree.body:

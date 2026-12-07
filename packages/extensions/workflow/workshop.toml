@@ -1,0 +1,57 @@
+# The package contract: everything the workshop knows about this
+# package it learns here. Declare dependencies on other workspace
+# members as [[depends]] edges with a kind and a floor.
+# The extensions this package is composed of.
+extensions = ["python"]
+name = "livery-extensions-workflow"
+description = "Trunk-based + pull-request + release-train workflow extension for the livery workshop."
+
+[[depends]]
+path = "packages/workshop"
+kind = "runtime"
+floor = "0.12.0"
+
+[[depends]]
+path = "packages/forge"
+kind = "runtime"
+floor = "0.9.0"
+
+[[depends]]
+path = "packages/git"
+kind = "runtime"
+floor = "0.4.0"
+
+[[depends]]
+path = "packages/footman"
+kind = "runtime"
+floor = "0.62.0"
+
+[[depends]]
+path = "packages/toolroom"
+kind = "runtime"
+floor = "0.12.1"
+
+[[depends]]
+path = "packages/strongroom"
+kind = "test"
+floor = "0.5.1"
+
+[coverage]
+# The coverage high-water mark the gate enforces; raise it as the
+# suite grows, lower it only deliberately.
+floor = 85
+
+[docs]
+# Inside the workshop's entry of the site's Packages tree.
+name = "workshop.extensions.workflow"
+
+[owners]
+users = ["willemkokke"]
+
+[tests]
+selection = "on"
+
+[[depends]]
+path = "packages/toolroom-env"
+kind = "test"
+floor = "0.5.1"

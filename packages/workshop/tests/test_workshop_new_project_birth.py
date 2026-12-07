@@ -101,7 +101,7 @@ def test_the_extension_arm_scaffolds_a_self_hosting_home(
     # written as their canonical list.
     assert (
         'extensions = ["acme_tools.brand", "basedpyright", "changelog", "coverage",'
-        ' "issues", "mkdocstrings", "pytest", "python", "ruff"]' in contract
+        ' "mkdocstrings", "pytest", "python", "ruff", "issues"]' in contract
     )
     pyproject = (member / "pyproject.toml").read_text()
     assert "footman.tasks" in pyproject
@@ -217,11 +217,11 @@ def test_a_birth_lists_the_stock_list_and_a_brand_s_own_canonically() -> None:
         "basedpyright",
         "changelog",
         "coverage",
-        "issues",
         "mkdocstrings",
         "pytest",
         "python",
         "ruff",
+        "issues",
     ]
     assert birth_extensions(()) == stock
     assert birth_extensions(("footman.profile", "livery.workshop")) == stock
@@ -232,11 +232,11 @@ def test_a_birth_lists_the_stock_list_and_a_brand_s_own_canonically() -> None:
         "changelog",
         "coverage",
         "dummy.brandx",
-        "issues",
         "mkdocstrings",
         "pytest",
         "python",
         "ruff",
+        "issues",
     ]
     # An App that does not carry the base lists its own alone.
     assert birth_extensions(("acme.only",)) == ["acme.only"]

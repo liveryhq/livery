@@ -48,7 +48,7 @@ observations and never written down.
 
 A consumer of the handles installs `livery-toolroom` alone. A
 workspace that keeps the handles current names the bench as an extension,
-and its verbs mount under `fm tools.*`:
+and its verbs mount under `fm toolroom.*`:
 
 - `fm toolroom.refresh` observes what is new on this platform and folds
   it into the records; with `--submit` it commits what moved on the

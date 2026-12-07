@@ -333,3 +333,8 @@ def pull_request_for(repo: Repository, root: Path, branch: str) -> PullRequest |
         return None
     _parent, start = _stack.stack(root, branch)
     return None if start == sha else pr
+
+
+def connect_forge(kind: str, url: str, token: str | None) -> Forge:
+    """Connect one forge backend; thin public alias of `_connect`."""
+    return _connect(kind, url, token)

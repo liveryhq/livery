@@ -147,8 +147,8 @@ def test_birth_end_to_end_and_the_second_run_resumes(
     root = tmp_path / "acme-tools"
     # Without --extensions, the stock list, as its canonical list.
     assert (
-        'extensions = ["basedpyright", "changelog", "coverage", "issues",'
-        ' "mkdocstrings", "pytest", "python", "ruff"]'
+        'extensions = ["basedpyright", "changelog", "coverage",'
+        ' "mkdocstrings", "pytest", "python", "ruff", "issues"]'
     ) in (root / "workshop.toml").read_text()
     assert (root / "pyproject.toml").is_file()
     assert (root / "README.md").is_file() and (root / "LICENSE").is_file()
@@ -173,7 +173,7 @@ _BOMBS = (
     ("deliver", "livery.workshop._shipped_files.deliver"),
     ("sync", "livery.workshop._sync.sync_workspace"),
     ("apply", "livery.workshop._templates.apply_project"),
-    ("configure", "livery.workshop._workflow_tasks.assert_configuration"),
+    ("configure", "livery.workshop._governance.assert_configuration"),
     ("setup-pr", "livery.workshop._new_project._open_setup_pr"),
 )
 

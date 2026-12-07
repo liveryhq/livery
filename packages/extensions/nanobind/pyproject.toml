@@ -46,7 +46,11 @@ dependencies = [
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-forge>=0.9.0", "livery-toolroom-env>=0.5.1"]
+test = [
+    "livery-forge>=0.9.0",
+    "livery-toolroom-env>=0.5.1",
+    "livery-extensions-workflow>=0.0.1",
+]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

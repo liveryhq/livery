@@ -219,8 +219,9 @@ Extract the toolenv lifecycle out of `workshop/_tools.py` into `Toolenv` in
 - Running `fm sync` creates `.toolenv/bin` and `.toolenv/receipts` (and no
   `.workshop/bin` or `.workshop/receipts`); running `fm sync` a second time
   changes nothing (idempotent refresh pinned by test).
-- `fm env.emit posix` and `fm env.emit windows` emit `.toolenv/bin` and match
-  all updated emission and receipt gap tests.
+- `fm env.emit posix` and `fm env.emit pwsh` emit `.toolenv/bin` (or tool store
+  directories under `mode = "path"`) and match all updated emission and receipt
+  gap tests (standalone `toolroom env --shell` accepts `posix|windows`).
 - `Toolenv.remove()` deletes bin links, trampolines, and receipts while leaving
   `Home.tools/<name>@<version>` intact (pinned by test).
 
@@ -337,19 +338,55 @@ beside `livery-toolroom-env`, following `packages/strongroom/spec/`.
 - 2026-12-06, Willem: move `_stub.py` into `livery-toolroom` and wire `restub`
   through `livery-extensions-python` so `livery-toolroom-env` stays 100%
   language-neutral and `livery-workshop` core knows nothing about Python stubs.
+- 2026-12-07, phase-audit (Phases 1–5 at `8da7fe7211`):
+  - **Verified:**
+    - `fm check` exited 0 (`4m38s`; `livery-toolroom-env`: 237 tests / 100.0%
+      local coverage; `livery-workshop`: 2,258 tests / 100.0% local coverage;
+      `lint.doclinks`, `lint.docrefs`, `drift.check`, `layering.*` all green).
+    - `fm layering.graph` exited 0 (`1.2s`).
+    - `fm sync` exited 0 twice (`2.8s`, `5.6s`, idempotent: `tools: up to date`).
+    - `fm docs.build` exited 0 (`3m12s`, 922 pages, `No issues found`).
+    - `fm env.emit posix` and `fm env.emit pwsh` exited 0.
+    - `git grep` for retired `toolroom-store` / `toolroom-bench` spellings
+      under `packages/`, `workshop.toml`, `pyproject.toml` returned only
+      `CHANGELOG.md` and historical `notes/` (zero live code/config hits).
+    - `toolroom.lock` parses cleanly with stdlib `tomllib` (`schema = 1`, 20
+      tools, 7 inline graphs: 1 `npm-lock`, 6 `pylock`), `.workshop/graphs/` is
+      absent, and `.toolenv/` holds `toolenv.json` + 18 receipts.
+    - All 9 ground-truth contracts hold: zero `footman`/`workshop` imports in
+      `packages/toolroom-env/src/`, zero `strongroom` imports in
+      `packages/workshop/src/`, standalone wheel install test
+      (`test_wheel_install_runs_toolroom_without_footman_or_workshop`),
+      parity test (`test_workshop_sync_and_toolroom_create_produce_identical_toolenv`),
+      governance test (`test_workshop_governance.py` guarding `/tools/recs/`),
+      all 6 vector files (`spec/vectors/*.json`) and conformance suite
+      (`spec/conformance/lifecycle.json`) executed fresh by pytest.
+  - **Drift found (reported, not silently fixed):**
+    - Phase 3 acceptance wording names `fm env.emit windows`; the actual CLI
+      target is `fm env.emit pwsh` (`fm env.emit windows` exits 64), whereas
+      standalone `toolroom env --shell` accepts `posix|windows`.
+    - `## Open` item 1 (`pylock.toml` vs `requirements.txt`) is still listed
+      under Open even though it was empirically resolved and adopted on
+      2026-12-06 (see Decision record above).
+    - `packages/toolroom-env/docs/cli.md` omits `[toolroom] index-key` from the
+      config keys table and omits `toolroom audit` from the Commands section
+      (added in Registry Plan Phases 1–2).
+    - Local checkout still retains an untracked pre-Phase-3
+      `.workshop/receipts/` directory (ignored by git, no code reads it).
+- 2026-12-07, audit follow-up: fixed Phase 3 acceptance wording (`fm env.emit
+  pwsh`), closed resolved Open item 1 (`pylock.toml`), updated `toolroom-env`
+  CLI docs (`index-key`, `toolroom audit`), and recorded Willem's ruling that
+  the Rust port waits for Rust support in livery after extension/workflow/queue
+  design settles.
 
 ## Open
 
-1. **Delegated pypi graph format (`pylock.toml` vs `requirements.txt`)**
-   (agent to verify empirically at start of Phase 2): test whether `uv pip
-   compile --format pylock.toml --universal` produces byte-deterministic output
-   and works with `uv pip install --require-hashes`. If yes, adopt PEP 751
-   `pylock.toml`; otherwise keep hashed `requirements.txt` embedded in TOML
-   `toolroom.lock`.
-2. **Delegated trees in strongroom** (agent, after Phase 4): measure whether
+1. **Delegated trees in strongroom** (agent, after Phase 4): measure whether
    deduplicating delegated venv/npm trees in strongroom is worth the
    relocatability work across this repository's delegated tools. Out of scope
    here.
-3. **Rust port of `livery-toolroom-env` and `toolroom`** (Willem, after Phase
-   5): separate plan targeting the frozen `spec/` and golden vectors from Phase
+2. **Rust port of `livery-toolroom-env` and `toolroom`** (Willem, parked):
+   deferred until livery implements Rust support (after the extension model,
+   workflow, and merge queue settle), at which point this will likely serve as
+   the test project targeting the frozen `spec/` and golden vectors from Phase
    5.

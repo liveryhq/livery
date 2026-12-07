@@ -1,10 +1,10 @@
-"""Where a branch's pull request stands, as one plain answer.
+"""Forge/CI run watching, rate-limit pacing, and verdict result types.
 
-One read of the forge plus two local git probes, folded into a
-livery.workshop._verdict.Verdict that names the state and the exit
-code a caller branches on. The codes are stable interface: skills,
-hooks, and humans read them, so a new state gets a new code, never a
-reused one.
+Holds the neutral run-watcher machinery (`follow`, `Pending`, `Pace`,
+`Transient`, `JobWatch`, `FollowTimedOut`, `ForgeUnreachable`) and the
+shared `Verdict` dataclass plus stable exit codes that workflow and
+queue extensions return. Pull request classification (`classify`,
+`follow_pull_request`) lives in the ``workflow`` extension.
 
 Exit codes:
     10: the merge would conflict; integrate the base and re-submit.
@@ -15,12 +15,7 @@ Exit codes:
     15: the forge was unreachable past the transient budget.
     16: green and armed with no merge; the server lost the evaluation.
     17: the head is behind the base; integrate and re-submit.
-
-A required-review blocker is not an error: readable protection with
-approvals outstanding reads as ``awaiting-approvals``, exit 0, and
-the message names the missing count and the eligible reviewers.
-Protection the token cannot read is never asserted as a blocker; the
-pull request reads as 16 and the message says what to check.
+    18: runs are still moving or none has started (`ci.status`).
 """
 
 from __future__ import annotations
@@ -28,21 +23,14 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TypeVar
 
-import livery.footman as footman
-from livery import git
 from livery.forge import (
-    CombinedStatus,
     ForgeError,
     Job,
-    PullRequest,
     RateBudget,
     RateLimited,
     Repository,
-    Run,
-    classify_merge_refusal,
 )
 
 EXIT_CONFLICTS = 10
@@ -171,10 +159,10 @@ class Transient:
     """
 
     def __init__(self, *, budget: int = _UNREACHABLE_BUDGET, interval: float = 15):
-        self.budget = budget
-        self.interval = interval
-        self.count = 0
-        self.last = ""
+        self.budget: int = budget
+        self.interval: float = interval
+        self.count: int = 0
+        self.last: str = ""
 
     def note(self, error: Exception) -> bool:
         """Print *error* as one failure of the run; True when the run is spent."""
@@ -348,19 +336,6 @@ def follow(
             pause(interval)
 
 
-#: Green-and-armed polls the watch grants the server to merge before
-#: probing for behind/conflicts and calling the evaluation lost.
-#: Forge evidence (livery PR #35): github.com's auto-merge can take
-#: over a minute after green, and three 15s polls declared it stalled
-#: 25 seconds before the merge landed.
-_MERGE_GRACE_POLLS = 8
-
-#: A blocker ends the watch only after holding this many
-#: consecutive polls (closed excepted): one-poll blips are races,
-#: not verdicts.
-_CONFIRM_POLLS = 2
-
-
 @dataclass(frozen=True)
 class Verdict:
     """One reading of where a branch's pull request stands.
@@ -380,67 +355,6 @@ class Verdict:
     exit_code: int
     detail: str
     pr_number: int = 0
-
-
-def _deciding_runs(runs: tuple[Run, ...]) -> tuple[Run, ...]:
-    """The runs that decide a commit: the newest run of each workflow at it.
-
-    A workflow that ran again at the same commit superseded its earlier
-    run, so a rehearsal dispatched by hand that failed and then passed,
-    or a red run re-run green, no longer counts against the commit.
-    """
-    newest: dict[str, Run] = {}
-    for run in runs:
-        held = newest.get(run.workflow)
-        if held is None or run.id > held.id:
-            newest[run.workflow] = run
-    return tuple(newest.values())
-
-
-def _failing_job(repo: Repository, head_sha: str) -> tuple[str, tuple[Run, ...]]:
-    """The first failing job among the runs that decide *head_sha*, and those runs.
-
-    A job carries its own conclusion while its run continues, so a red
-    leg is named the moment it ends, not when the last leg does. The
-    name is empty when no deciding run has failed: the red the forge
-    aggregates then belongs to a superseded run.
-    """
-    deciding = _deciding_runs(repo.checks.runs(head_sha=head_sha))
-    for run in deciding:
-        for job in repo.checks.jobs(run.id):
-            if job.conclusion in ("failure", "cancelled"):
-                tail = "" if run.conclusion else "; the run continues"
-                return f"{run.workflow}: {job.name} ({job.conclusion}){tail}", deciding
-        if run.conclusion in ("failure", "cancelled"):
-            return f"{run.workflow} ({run.conclusion})", deciding
-    return "", deciding
-
-
-def _published_conflict(
-    repo: Repository, root: Path, pr: PullRequest, status: CombinedStatus
-) -> str:
-    """The forge's own words for a pull request it cannot merge, or empty.
-
-    GitHub and GitLab publish a mergeability state beside the pull
-    request and start no run for one in conflict, so its combined
-    status stays ``none`` for as long as anyone waits. The local probe
-    can miss the conflict (a merge driver the forge ignores resolves it
-    here), so the forge's answer decides. Gitea publishes none.
-    """
-    from livery.workshop import _forge_lane
-
-    kind = _forge_lane.forge_kind(root)
-    if kind not in ("github", "gitlab"):
-        return ""
-    hold = repo.pr.merge_hold(pr.number)
-    if hold in ("", "clean", "mergeable"):
-        return ""
-    classified = classify_merge_refusal(
-        kind, "", combined=status, item_state=pr.state, merged=pr.merged, hold=hold
-    )
-    if classified.state != "conflict":
-        return ""
-    return f"{classified.message} (the forge reports {hold})"
 
 
 _GREEN_CONCLUSIONS = ("", "success", "skipped", "neutral")
@@ -528,472 +442,3 @@ def _failure_excerpt(repo: Repository, job: Job, *, limit: int = 12) -> list[str
     for annotation in _read_annotations(repo, job.id):
         fallback.extend(_format_annotation(annotation, indent=""))
     return fallback[:limit]
-
-
-def _head_of(
-    repo: Repository, branch: str, *, pr_number: int = 0, head_repo: str = ""
-) -> str:
-    """The pull request's head for *branch* (or *pr_number*), or empty without one."""
-    if pr_number:
-        pr = repo.pr.get(pr_number)
-    elif head_repo:
-        pr = repo.pr.find_by_head(branch, head_repo=head_repo)
-    else:
-        pr = repo.pr.find_by_head(branch)
-    return pr.head_sha if pr is not None else ""
-
-
-def _probe_head(root: Path, pr: PullRequest, *, own: bool) -> str:
-    """The git ref local probes check against ``origin/<base>``, or empty.
-
-    On the pull request's own branch, HEAD is ground truth; from
-    another branch, the pull request's head commit is probed when the
-    clone holds it, and skipped when it does not (e.g. a fork branch).
-    """
-    if own:
-        return "HEAD"
-    return git.sha_of(root, pr.head_sha) or git.sha_of(root, f"origin/{pr.head_branch}")
-
-
-def _extension_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | None:
-    """Ask listed extensions' ``status.verdict`` classifiers for *pr*."""
-    if not (root / "workshop.toml").is_file():
-        return None
-    from livery.workshop._queries import STATUS_VERDICT, answer
-
-    for contributor in answer(root, STATUS_VERDICT):
-        verdict = contributor(repo, root, pr)
-        if verdict is not None:
-            return verdict
-    return None
-
-
-def classify(
-    repo: Repository,
-    branch: str,
-    root: Path,
-    *,
-    grace_spent: bool = False,
-    pr: PullRequest | None = None,
-) -> Verdict:
-    """One reading of the branch (or an explicit *pr*), named and coded.
-
-    *grace_spent* is the watcher's signal that a green-and-armed pull
-    request has already been given time to merge, so the local probes
-    (behind, conflicts) may now decide between 10, 16, and 17. A
-    single un-watched read never reports 16: the server may simply not
-    have evaluated yet.
-    """
-    from livery.workshop._forge_lane import fork_context, pull_request_for
-
-    fork = fork_context(root)
-    if pr is None:
-        pr = pull_request_for(repo, root, branch)
-    if pr is None:
-        return Verdict("no-pr", 0, f"no pull request for {branch}")
-    if pr.merged:
-        return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-    if pr.state == "closed":
-        return Verdict(
-            "closed",
-            EXIT_CLOSED,
-            f"PR #{pr.number} is closed unmerged; `{footman.prog()} submit`"
-            " after reopening,"
-            " or start over",
-            pr.number,
-        )
-    # The local head is ground truth for a verdict: right after a
-    # push the forge's pull request read can lag and still report
-    # the previous head, and a verdict on that head judges the
-    # commit the push replaced. In-flight until the forge catches
-    # up; a branch checked out elsewhere (submit.merge or a numbered
-    # status from another tree) matches by construction.
-    standing, head = git.position(root)
-    own = standing == branch
-    local_head = head if own else ""
-    if local_head and pr.head_sha != local_head:
-        return Verdict(
-            "in-flight",
-            0,
-            f"the forge still reports {pr.head_sha[:10]}; the local head"
-            f" is {local_head[:10]}",
-            pr.number,
-        )
-    status = repo.checks.status(pr.head_sha)
-    state = status.state
-    if state == "failure":
-        failing, deciding = _failing_job(repo, pr.head_sha)
-        if failing or not deciding:
-            return Verdict(
-                "ci-failed", EXIT_CI_FAILED, failing or "CI is red", pr.number
-            )
-        # The red the forge aggregates belongs to a superseded run: a
-        # workflow that ran again at this commit. The runs that decide
-        # are green or still moving, so they judge the commit.
-        moving = any(run.status != "completed" for run in deciding)
-        state = "pending" if moving else "success"
-    if state == "none":
-        # A pull request whose merge ref the forge cannot build gets no
-        # run at all, so its status stays none for as long as anyone
-        # waits. The conflict probe decides at once instead: exit 10,
-        # and the self-heal integrates and re-submits. The forge's
-        # published state decides where the local probe cannot see the
-        # conflict.
-        if fork.base_remote != "origin":
-            git.fetch(root, remote=fork.base_remote)
-        else:
-            git.fetch(root)
-        probe = _probe_head(root, pr, own=own)
-        conflicts = (
-            (
-                git.conflicts_with_base(
-                    root, pr.base_branch, head=probe, remote=fork.base_remote
-                )
-                if fork.base_remote != "origin"
-                else git.conflicts_with_base(root, pr.base_branch, head=probe)
-            )
-            if probe
-            else False
-        )
-        if conflicts:
-            return Verdict(
-                "conflicts",
-                EXIT_CONFLICTS,
-                f"PR #{pr.number} conflicts with {pr.base_branch}, so the forge"
-                " runs nothing for it",
-                pr.number,
-            )
-        published = _published_conflict(repo, root, pr, status)
-        if published:
-            return Verdict(
-                "conflicts",
-                EXIT_CONFLICTS,
-                f"PR #{pr.number} cannot merge into {pr.base_branch}, so the"
-                f" forge runs nothing for it: {published}",
-                pr.number,
-            )
-    if state in ("pending", "none"):
-        contributed = _extension_verdict(repo, root, pr)
-        if contributed is not None:
-            return contributed
-        return Verdict("in-flight", 0, f"CI {state} for {pr.head_sha[:10]}", pr.number)
-    # Green. A conflict blocks the merge whatever the arming state, so
-    # it is classified first; behind matters only once an armed pull
-    # request has been given time, because without strict protection an
-    # armed behind head still merges.
-    if fork.base_remote != "origin":
-        git.fetch(root, remote=fork.base_remote)
-    else:
-        git.fetch(root)
-    probe = _probe_head(root, pr, own=own)
-    conflicts = (
-        (
-            git.conflicts_with_base(
-                root, pr.base_branch, head=probe, remote=fork.base_remote
-            )
-            if fork.base_remote != "origin"
-            else git.conflicts_with_base(root, pr.base_branch, head=probe)
-        )
-        if probe
-        else False
-    )
-    if conflicts:
-        return Verdict(
-            "conflicts",
-            EXIT_CONFLICTS,
-            f"PR #{pr.number} conflicts with {pr.base_branch}",
-            pr.number,
-        )
-    contributed = _extension_verdict(repo, root, pr)
-    if contributed is not None:
-        return contributed
-    if not repo.pr.is_armed(pr.number):
-        # Forge evidence (livery PR #21): a merge in flight consumes the
-        # schedule between the open-PR read and this one, so an armed
-        # merge can read as "green and not armed". Re-read before
-        # reporting: merged wins over any blocker derived from stale
-        # reads.
-        current = repo.pr.get(pr.number)
-        if current is not None and current.merged:
-            return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-        behind = (
-            (
-                git.behind_base(
-                    root, pr.base_branch, head=probe, remote=fork.base_remote
-                )
-                if fork.base_remote != "origin"
-                else git.behind_base(root, pr.base_branch, head=probe)
-            )
-            if probe
-            else 0
-        )
-        if behind:
-            # Without this, the parked answer says "merge it" while
-            # the merge verb refuses behindness, and the two point at
-            # each other with no exit.
-            return Verdict(
-                "disarmed",
-                EXIT_DISARMED,
-                f"PR #{pr.number} is green, parked unarmed, and {behind}"
-                f" commit(s) behind {pr.base_branch}:"
-                f" `{footman.prog()} integrate`, then"
-                f" `{footman.prog()} submit`, then merge",
-                pr.number,
-            )
-        return Verdict(
-            "disarmed",
-            EXIT_DISARMED,
-            f"PR #{pr.number} is green and parked unarmed; arm it with"
-            f" `{footman.prog()} submit --armed`, or merge it with"
-            f" `{footman.prog()} submit.merge`",
-            pr.number,
-        )
-    if not grace_spent:
-        return Verdict("in-flight", 0, "green and armed; awaiting the merge", pr.number)
-    behind = (
-        (
-            git.behind_base(root, pr.base_branch, head=probe, remote=fork.base_remote)
-            if fork.base_remote != "origin"
-            else git.behind_base(root, pr.base_branch, head=probe)
-        )
-        if probe
-        else 0
-    )
-    if behind > 0:
-        return Verdict(
-            "behind",
-            EXIT_BEHIND,
-            f"PR #{pr.number} is behind {pr.base_branch}, and protection"
-            " blocks outdated branches",
-            pr.number,
-        )
-    current = repo.pr.get(pr.number)
-    if current is not None and current.merged:
-        return Verdict("merged", 0, f"PR #{pr.number} merged", pr.number)
-    outstanding = _approvals_outstanding(
-        repo, pr.number, pr.base_branch, root, head=probe, base_remote=fork.base_remote
-    )
-    if outstanding is not None:
-        return Verdict("awaiting-approvals", 0, outstanding, pr.number)
-    return Verdict(
-        "stalled",
-        EXIT_STALLED,
-        f"PR #{pr.number} is green and armed with no merge: the server lost"
-        " the evaluation (or a required review is missing)",
-        pr.number,
-    )
-
-
-def _approvals_outstanding(
-    repo: Repository,
-    number: int,
-    base: str,
-    root: Path,
-    *,
-    head: str = "HEAD",
-    base_remote: str = "origin",
-) -> str | None:
-    """The awaiting-approvals message, or None when reviews are not it.
-
-    Green and armed with reviews missing is nobody's error: the arm
-    survives, and the last approval merges it with nothing to
-    re-run. Answered only when protection is readable and actually
-    requires approvals the pull request does not have; an unreadable
-    protection stays with the stalled verdict's softer wording,
-    because a blocker must never be asserted from a state that could
-    not be read.
-    """
-    try:
-        protection = repo.protection(base)
-    except ForgeError:
-        return None
-    if protection is None or protection.required_approvals <= 0:
-        return None
-    try:
-        reviews = repo.pr.reviews(number)
-        details = repo.pr.get(number)
-    except ForgeError:
-        return None
-    approved = {r.author for r in reviews if r.state == "approved"}
-    needed = protection.required_approvals - len(approved)
-    if needed <= 0:
-        return None
-    author = details.author if details is not None else ""
-    eligible = (
-        _eligible_reviewers(root, base, head=head, base_remote=base_remote)
-        - approved
-        - {author}
-    )
-    who = ", ".join(sorted(eligible)) if eligible else "the declared owners"
-    plural = "approval" if needed == 1 else "approvals"
-    return (
-        f"green and armed, awaiting {needed} {plural}: {who} can give"
-        " them. The arm survives, so the last approval merges it with"
-        " nothing to re-run."
-    )
-
-
-def _eligible_reviewers(
-    root: Path, base: str, *, head: str = "HEAD", base_remote: str = "origin"
-) -> set[str]:
-    """Owners of the touched paths, from the package declarations.
-
-    Best effort: an unreadable workspace answers empty and the
-    message falls back to naming the declared owners collectively.
-    """
-    if not head:
-        return set()
-    try:
-        from livery.workshop._governance import governance_entries
-
-        touched = git.run(
-            root, "diff", "--name-only", f"{base_remote}/{base}...{head}"
-        ).splitlines()
-        owners: set[str] = set()
-        for entry in governance_entries(root):
-            prefix = entry.path.strip("/")
-            if any(name.startswith(prefix) for name in touched if name):
-                owners.update(owner for owner in entry.owners if "/" not in owner)
-        return owners
-    except Exception:
-        return set()
-
-
-def follow_pull_request(
-    repo: Repository,
-    branch: str,
-    root: Path,
-    *,
-    pr_number: int = 0,
-    interval: float = 15,
-    timeout: float = 1800,
-    clock: Callable[[], float] | None = None,
-    sleep: Callable[[float], None] | None = None,
-) -> Verdict:
-    """Watch until a terminal verdict, or raise SystemExit with its code.
-
-    Returns the ``merged`` verdict on success, or ``awaiting-approvals``
-    once the arm holds and a review is what happens next. Every job's
-    status change prints as a line of its own as it happens
-    ([livery.workshop._verdict.JobWatch][]), and a job that fails
-    prints its failure lines under its name. Every terminal blocker
-    (10-13, 16, 17) raises SystemExit carrying its code, after printing
-    the detail; the deadline raises 14; a forge unreachable past the
-    transient budget raises 15, naming the last error and the pull
-    request. The polls, the transient budget, the API budget, and the
-    *clock* and *sleep* the deadline and the waits use are
-    [livery.workshop._verdict.follow][]'s.
-    """
-    from livery.workshop._forge_lane import fork_context
-
-    head_repo = fork_context(root).fork_owner
-    green_polls = 0
-    confirm_streak = 0
-    last_state = ""
-    last_verdict: Verdict | None = None
-    jobs = JobWatch()
-
-    def read() -> Verdict | Pending:
-        nonlocal green_polls, confirm_streak, last_state, last_verdict
-        grace_spent = green_polls >= _MERGE_GRACE_POLLS
-        current_pr = repo.pr.get(pr_number) if pr_number else None
-        active_branch = current_pr.head_branch if current_pr is not None else branch
-        verdict = classify(
-            repo, active_branch, root, grace_spent=grace_spent, pr=current_pr
-        )
-        # Every job's move prints as it happens, before the verdict
-        # line it may lead to: a red leg is named while the others
-        # run, with its failure lines, so the fix starts at once.
-        head_sha = (
-            current_pr.head_sha
-            if current_pr is not None
-            else _head_of(repo, active_branch, pr_number=pr_number, head_repo=head_repo)
-        )
-        jobs.report(repo, head_sha)
-        last_verdict = verdict
-        changed = verdict.state != last_state
-        last_state = verdict.state
-        if changed:
-            confirm_streak = 0
-        line = f"{jobs.stamp()}{verdict.state}: {verdict.detail}"
-        if verdict.state in ("merged", "awaiting-approvals"):
-            if changed:
-                print(line)
-            return verdict
-        if verdict.exit_code:
-            # A blocker must hold for two consecutive polls before it
-            # ends the watch: the submit-then-arm race, an async
-            # mergeability recompute, and a close-supersede all read
-            # as a blocker for one poll and clear on the next. CLOSED
-            # is the exception, definitive on a single read: a closed
-            # pull request does not reopen itself.
-            confirm_streak += 1
-            if verdict.state == "closed" or confirm_streak >= _CONFIRM_POLLS:
-                if changed:
-                    print(line)
-                return verdict
-            return Pending(line, key=verdict.state)
-        if verdict.state == "in-flight" and verdict.detail.startswith("green"):
-            green_polls += 1
-        else:
-            green_polls = 0
-        return Pending(line, key=verdict.state)
-
-    try:
-        verdict = follow(
-            repo,
-            read,
-            subject=lambda: _pull_request_words(
-                repo, branch, pr_number=pr_number, head_repo=head_repo
-            ),
-            interval=interval,
-            timeout=timeout,
-            quiet=None,
-            clock=clock,
-            sleep=sleep,
-        )
-    except ForgeUnreachable as exc:
-        print(exc.line)
-        raise SystemExit(EXIT_UNREACHABLE) from None
-    except FollowTimedOut:
-        print(f"  still in flight after {timeout:.0f}s")
-        if last_verdict is not None:
-            _record_ending(repo, last_verdict, branch, root)
-        raise SystemExit(EXIT_TIMEOUT) from None
-    if verdict.exit_code:
-        _record_ending(repo, verdict, branch, root)
-        raise SystemExit(verdict.exit_code)
-    return verdict
-
-
-def _pull_request_words(
-    repo: Repository, branch: str, *, pr_number: int = 0, head_repo: str = ""
-) -> str:
-    """The pull request to look at, or the branch when the forge cannot say."""
-    try:
-        if pr_number:
-            pr = repo.pr.get(pr_number)
-        elif head_repo:
-            pr = repo.pr.find_by_head(branch, state="all", head_repo=head_repo)
-        else:
-            pr = repo.pr.find_by_head(branch, state="all")
-    except ForgeError:
-        pr = None
-    if pr is None:
-        what = f"PR #{pr_number}" if pr_number else f"the pull request for {branch}"
-        return f"{what} could not be read"
-    return f"the pull request: PR #{pr.number} {pr.url}"
-
-
-def _record_ending(repo: Repository, verdict: Verdict, branch: str, root: Path) -> None:
-    """Write the diagnostic bundle for a non-merged ending; best effort."""
-    from livery.workshop._diagnostics import SERIES, record
-
-    name, why = record(root, repo, verdict, branch=branch)
-    if name:
-        print(
-            f"  diagnostics: {name} on {SERIES.ref}"
-            f" (`{footman.prog()} store.show {SERIES.name} --row={name}`)"
-        )
-    else:
-        print(f"  diagnostics: not recorded ({why})")

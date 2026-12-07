@@ -31,35 +31,13 @@ branch that conflicts with `origin/main`.
   broken happy path announces itself in daily use, a broken fallback
   hides until the day it is the only path left. A fallback without a
   test forcing it is untested code.
-
-- Everything through `fm`: a job with a verb goes through the verb,
-  never the tool it wraps, because the verb carries the guards the
-  raw call skips. Branch switching shows why: a workflow verb pairs
-  every switch with an alignment against origin and names the
-  commits it supersedes, where a raw `git switch` in a shared
-  checkout strands unpushed work silently. A job no verb covers
-  marks a missing verb: file the issue rather than script around
-  it.
-- Development goes through issues: file one (`fm issue.create` or
-  `fm start "title"`), work it in its worktree, and let the merge
-  close it. Branches follow `<kind>/<number>-<slug>` so the close
-  wires itself. A change that belongs to no issue (a note, a small
-  fix) starts as `fm start <kind>/<slug>`; its submit closes nothing.
-- Worktrees (`fm start`) live under the runner's data directory
-  (`worktrees/<repo>/`), outside every repository, and a merge takes
-  its worktree with it. Ad-hoc agent sessions may still use
-  `.claude/worktrees/`.
 - Global `fm` and handoff (`footman | handoff`): inside a worktree
   directory itself, bare `fm <verb>` resolves that worktree's
   `pyproject.toml` and `uv.lock` from the current directory and hands
   off into its environment automatically. When targeting a worktree from
   outside it (such as from the main checkout or an agent session working
   across worktrees), always invoke global `fm -C=<worktree>` (never
-  `cd <worktree> && fm`, `uv run fm`, or `.venv/bin/fm`). For humans
-  wanting an interactive shell directly inside a worktree,
-  `fm start <ref>` (default `--open=shell`) enters the worktree directly
-  (switching the current shell when the shell hook is installed, or
-  opening an entered child shell in that worktree), and `fm shell` (or
+  `cd <worktree> && fm`, `uv run fm`, or `.venv/bin/fm`). `fm shell` (or
   `fm -C=<worktree> shell`) opens a fully entered interactive shell
   (`bash`, `zsh`, or `pwsh`) wired via `fm env.emit`.
 - Person-wide configuration and tokens live in `.repo.shared.env`
@@ -75,8 +53,6 @@ branch that conflicts with `origin/main`.
 - Never pipe the output of a command whose verdict you depend on: a
   pipe replaces its exit code with the filter's and truncates the
   failing lines. Redirect to a file and slice the file instead.
-- Every workflow verb is idempotent: re-running it is the recovery
-  procedure.
 - Phases land daily, gate-green, mergeable alone.
 - A phase acceptance that ships deferred keeps an open line in the
   plan note until the evidence lands. "Shipped" with a silent
@@ -89,37 +65,12 @@ branch that conflicts with `origin/main`.
 - A warning or anomaly found live during other work gets an issue
   the same day, with a body an outsider can read. A patch where it
   was noticed leaves every other arm carrying the same fault.
-- The release train owns versions, tags, and receipts. No hand
-  stamps, no hand tags; an out-of-band claim (name-squatting on an
-  index included) is recorded as debt in the plan the day it is
-  made, and the gate refuses a release tag that is not an annotated
-  train receipt.
 - Notes in `notes/` describe current state; decisions carry dates in
   each note's decision record. A note is updated in the same change
   as the code it describes, or it is wrong. Two changes that both
   append to a note merge by union (the rendered `.gitattributes`),
   so an integrate never stops on a note; the merged note is read
   once before it ships, since two edits of one line land both.
-
-## Commits and tags
-
-The commit convention, machine-read by the release train: subjects
-are `type(scope): subject` with types feat, fix, docs, chore,
-refactor, test; a `!` before the colon or a `BREAKING CHANGE:`
-footer marks a break. Versions follow footman's practice: after 1.0
-a break bumps major, a feature minor, everything else patch; before
-1.0 a feature bumps minor (breaks ride along) and everything else is
-a patch. `fm release.prepare <path>` derives the bump and the entry
-through git-cliff, per the package's rendered `cliff.toml`, from the
-commits since the last release tag.
-
-
-Conventional prefixes (`feat:`, `fix:`, `docs:`, `chore:`,
-`refactor:`, `test:`), imperative subject, body only when the subject
-cannot carry it. No attribution trailers. `fm commit <type> "<subject>"` writes one,
-deriving the scope from the change and gating first. Commit and push only when
-asked. Tags are release tags, `<path>/v<semver>`, immutable and
-pushed alone.
 
 ## Layering
 

@@ -42,6 +42,11 @@ path = "packages/git"
 kind = "test"
 floor = "0.4.0"
 
+[[depends]]
+path = "packages/extensions/workflow"
+kind = "test"
+floor = "0.0.1"
+
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
 # suite grows, lower it only deliberately.

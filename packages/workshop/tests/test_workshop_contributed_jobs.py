@@ -189,8 +189,7 @@ def test_a_join_rides_the_point_and_its_entries_run_before_the_jobs_last() -> No
             for entry in builtin_schedule()
             if (entry.point, entry.job) == ("merge", "gate")
         ]
-        # The dispatch first, the joins' entries after it, the janitor last.
-        assert gate_entries[0] == "workflow.release.dispatch"
+        # The joins' entries run before the janitor last.
         assert gate_entries[-1] == "janitor"
         assert gate_entries.index("acme.book.publish") < gate_entries.index("janitor")
     assert "acme.book.publish" not in [e.task for e in builtin_schedule()]
@@ -221,7 +220,7 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     gate_tasks = [
         task for point, job, task in tasks if (point, job) == ("merge", "gate")
     ]
-    assert gate_tasks == ["workflow.release.dispatch", "docs.publish", "janitor"]
+    assert gate_tasks == ["docs.publish", "janitor"]
     verdict = next(entry for entry in entries if entry.task == "ci.verdict")
     assert verdict.args == ("--needs=check,docs",)
     assert all(

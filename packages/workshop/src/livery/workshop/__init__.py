@@ -202,53 +202,114 @@ if TYPE_CHECKING:
     from livery.workshop._ci_context import TRIGGER_VARIABLE as TRIGGER_VARIABLE
     from livery.workshop._ci_context import RunContext as RunContext
     from livery.workshop._ci_context import ci_run as ci_run
+    from livery.workshop._ci_context import event_payload as event_payload
     from livery.workshop._ci_context import state_store as state_store
-    from livery.workshop._composition import extension_set as extension_set
-    from livery.workshop._composition import (
-        nearest_extensions as nearest_extensions,
+    from livery.workshop._ci_generate import DRIVER_DIST as DRIVER_DIST
+    from livery.workshop._ci_tasks import RECENT_RUNS as RECENT_RUNS
+    from livery.workshop._ci_tasks import (
+        cancel_superseded_runs as cancel_superseded_runs,
     )
+    from livery.workshop._ci_tasks import follow_run as follow_run
+    from livery.workshop._ci_tasks import point_runs as point_runs
+    from livery.workshop._composition import canonical as canonical
+    from livery.workshop._composition import closure as closure
+    from livery.workshop._composition import extension_set as extension_set
+    from livery.workshop._composition import nearest_extensions as nearest_extensions
+    from livery.workshop._contract import CONTRACT as CONTRACT
+    from livery.workshop._contract import load_contract as load_contract
     from livery.workshop._contract import read_contract as read_contract
+    from livery.workshop._conventional import (
+        CONVENTIONAL_TITLE_RE as CONVENTIONAL_TITLE_RE,
+    )
+    from livery.workshop._conventional import CONVENTIONAL_TYPES as CONVENTIONAL_TYPES
+    from livery.workshop._diagnostics import DIAGNOSTICS_SERIES as DIAGNOSTICS_SERIES
+    from livery.workshop._diagnostics import record_diagnostic as record_diagnostic
+    from livery.workshop._env_tasks import START_PATH_VARIABLE as START_PATH_VARIABLE
     from livery.workshop._examples import is_example as is_example
+    from livery.workshop._extensions import SELF as SELF
     from livery.workshop._extensions import contributions_for as contributions_for
+    from livery.workshop._extensions import declaration as declaration
+    from livery.workshop._extensions import distribution_of as distribution_of
     from livery.workshop._extensions import extension_names as extension_names
+    from livery.workshop._extensions import (
+        installed_declaration as installed_declaration,
+    )
+    from livery.workshop._extensions import installed_extensions as installed_extensions
+    from livery.workshop._extensions import list_in_root as list_in_root
+    from livery.workshop._extensions import listing as listing
+    from livery.workshop._extensions import root_set as root_set
     from livery.workshop._extensions import shipped_content as shipped_content
     from livery.workshop._extensions import workspace_root as workspace_root
+    from livery.workshop._forge_lane import admin_repository as admin_repository
+    from livery.workshop._forge_lane import connect_forge as connect_forge
+    from livery.workshop._forge_lane import forge_kind as forge_kind
     from livery.workshop._forge_lane import forge_repository as forge_repository
+    from livery.workshop._forge_lane import fork_context as fork_context
+    from livery.workshop._forge_lane import pull_request_for as pull_request_for
     from livery.workshop._forge_lane import this_forge as this_forge
     from livery.workshop._forge_lane import this_repository as this_repository
+    from livery.workshop._fragment_engine import RENDERED_MANIFEST as RENDERED_MANIFEST
+    from livery.workshop._fragment_engine import read_rendered as read_rendered
+    from livery.workshop._fragment_engine import receipts_from as receipts_from
+    from livery.workshop._governance import GOVERNED_PATHS as GOVERNED_PATHS
+    from livery.workshop._governance import SCHEDULE_PREFIX as SCHEDULE_PREFIX
     from livery.workshop._governance import DeclaredFeatures as DeclaredFeatures
     from livery.workshop._governance import DeclaredLabel as DeclaredLabel
     from livery.workshop._governance import DeclaredProtection as DeclaredProtection
     from livery.workshop._governance import (
         GovernanceContribution as GovernanceContribution,
     )
+    from livery.workshop._governance import assert_configuration as assert_configuration
+    from livery.workshop._governance import contract_changed as contract_changed
+    from livery.workshop._governance import contract_config as contract_config
+    from livery.workshop._governance import extension_governance as extension_governance
+    from livery.workshop._governance import governance_entries as governance_entries
+    from livery.workshop._governance import governance_paths as governance_paths
+    from livery.workshop._governance import place_secret as place_secret
+    from livery.workshop._governance import reconcile_schedules as reconcile_schedules
     from livery.workshop._governance import (
-        extension_governance as extension_governance,
+        required_context_string as required_context_string,
     )
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
     from livery.workshop._lifecycle import build_release as build_release
+    from livery.workshop._lifecycle import current_version as current_version
+    from livery.workshop._lifecycle import distributions as distributions
+    from livery.workshop._lifecycle import has_isolated_test as has_isolated_test
+    from livery.workshop._lifecycle import isolated_test as isolated_test
+    from livery.workshop._lifecycle import package_registry as package_registry
+    from livery.workshop._lifecycle import publish_package as publish_package
+    from livery.workshop._lifecycle import stamp_package as stamp_package
+    from livery.workshop._lifecycle import verify_package as verify_package
+    from livery.workshop._lifecycle import version_files as version_files
+    from livery.workshop._metrics import METRICS_SERIES as METRICS_SERIES
     from livery.workshop._metrics import RUN_LEGS as RUN_LEGS
     from livery.workshop._metrics import RUNS as RUNS
     from livery.workshop._metrics import leave_leg_file as leave_leg_file
     from livery.workshop._metrics import leave_section as leave_section
     from livery.workshop._metrics import read_leg_json as read_leg_json
+    from livery.workshop._metrics import run_file as run_file
     from livery.workshop._metrics import run_leg_dirs as run_leg_dirs
+    from livery.workshop._new_project import SETUP_BRANCH as SETUP_BRANCH
+    from livery.workshop._new_project import birth_extensions as birth_extensions
+    from livery.workshop._new_project import (
+        canonical_extensions as canonical_extensions,
+    )
     from livery.workshop._packages import WORKSPACE_TESTS as WORKSPACE_TESTS
     from livery.workshop._packages import Edge as Edge
     from livery.workshop._packages import Neighbours as Neighbours
     from livery.workshop._packages import Package as Package
     from livery.workshop._packages import ReferencedName as ReferencedName
     from livery.workshop._packages import SourceReferences as SourceReferences
+    from livery.workshop._packages import declare_edge as declare_edge
     from livery.workshop._packages import discover_packages as discover_packages
     from livery.workshop._packages import (
         holds_runtime_language as holds_runtime_language,
     )
     from livery.workshop._packages import neighbours as neighbours
-    from livery.workshop._packages import (
-        package_directories as package_directories,
-    )
+    from livery.workshop._packages import package_directories as package_directories
+    from livery.workshop._packages import receipt_member as receipt_member
     from livery.workshop._packages import release_tag as release_tag
     from livery.workshop._packages import verify_workspace as verify_workspace
     from livery.workshop._packages import workspace_suite as workspace_suite
@@ -265,14 +326,18 @@ if TYPE_CHECKING:
     from livery.workshop._prose import Prose as Prose
     from livery.workshop._prose import guidance as guidance
     from livery.workshop._proved import NO_SELECT_VARIABLE as NO_SELECT_VARIABLE
+    from livery.workshop._proved import PROVED_FAMILY as PROVED_FAMILY
     from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
     from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
     from livery.workshop._proved import RanItems as RanItems
+    from livery.workshop._proved import ReadSetEntry as ReadSetEntry
+    from livery.workshop._proved import UnitRow as UnitRow
     from livery.workshop._proved import (
         active_escaped_packages as active_escaped_packages,
     )
+    from livery.workshop._proved import base_proved as base_proved
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import head_tree_id as head_tree_id
@@ -280,9 +345,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
     )
-    from livery.workshop._proved import (
-        proved_parts_prefixes as proved_parts_prefixes,
-    )
+    from livery.workshop._proved import proved_parts_prefixes as proved_parts_prefixes
     from livery.workshop._proved import proved_parts_series as proved_parts_series
     from livery.workshop._proved import proved_unit_key as proved_unit_key
     from livery.workshop._proved import proved_unit_keys as proved_unit_keys
@@ -297,16 +360,30 @@ if TYPE_CHECKING:
     from livery.workshop._proved import (
         record_selection_measure as record_selection_measure,
     )
+    from livery.workshop._proved import rows_for_run as rows_for_run
     from livery.workshop._proved import shadow_select_items as shadow_select_items
     from livery.workshop._provenance import generated_header as generated_header
+    from livery.workshop._publish import RELEASE_MANIFEST as RELEASE_MANIFEST
+    from livery.workshop._publish import ReleasePlan as ReleasePlan
+    from livery.workshop._publish import build_release_dists as build_release_dists
+    from livery.workshop._publish import collected as collected
     from livery.workshop._publish import discover_release as discover_release
+    from livery.workshop._publish import index_target as index_target
+    from livery.workshop._publish import mined_at as mined_at
+    from livery.workshop._publish import publish_release as publish_release
+    from livery.workshop._publish import read_manifest as read_manifest
+    from livery.workshop._publish import verify_release as verify_release
     from livery.workshop._pythons import python_matrix as python_matrix
     from livery.workshop._pythons import scripts_dir as scripts_dir
     from livery.workshop._pythons import venv_python as venv_python
+    from livery.workshop._quality import check_workspace as check_workspace
     from livery.workshop._quality import ci_changes as ci_changes
     from livery.workshop._quality import fix_files as fix_files
+    from livery.workshop._quality import proved_decision as proved_decision
     from livery.workshop._quality import run_phase_over as run_phase_over
+    from livery.workshop._quality import say_skipped as say_skipped
     from livery.workshop._queries import BALANCE_PROPOSALS as BALANCE_PROPOSALS
+    from livery.workshop._queries import CHANGE_SEND as CHANGE_SEND
     from livery.workshop._queries import COMPILE_COMMANDS as COMPILE_COMMANDS
     from livery.workshop._queries import CURRENT_VERSION as CURRENT_VERSION
     from livery.workshop._queries import DISTRIBUTIONS as DISTRIBUTIONS
@@ -317,23 +394,41 @@ if TYPE_CHECKING:
     from livery.workshop._queries import REQUIREMENTS as REQUIREMENTS
     from livery.workshop._queries import STATUS_VERDICT as STATUS_VERDICT
     from livery.workshop._queries import SUBMIT_ARM as SUBMIT_ARM
+    from livery.workshop._queries import SYNC_BRANCH_HOOK as SYNC_BRANCH_HOOK
     from livery.workshop._queries import TEST_ITEMS as TEST_ITEMS
     from livery.workshop._queries import VERSION_FILES as VERSION_FILES
     from livery.workshop._queries import ArmHandler as ArmHandler
     from livery.workshop._queries import BalanceProposer as BalanceProposer
+    from livery.workshop._queries import ChangeRequest as ChangeRequest
+    from livery.workshop._queries import ChangeResult as ChangeResult
+    from livery.workshop._queries import ChangeSender as ChangeSender
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
+    from livery.workshop._queries import SyncBranchHook as SyncBranchHook
     from livery.workshop._queries import VerdictContributor as VerdictContributor
     from livery.workshop._queries import answer as answer
+    from livery.workshop._queries import send_change as send_change
     from livery.workshop._registries import RegistryTarget as RegistryTarget
     from livery.workshop._registries import registry as registry
+    from livery.workshop._registries import resolve_registry as resolve_registry
+    from livery.workshop._release_notes import (
+        NO_RELEASE_NOTES_PROVIDER as NO_RELEASE_NOTES_PROVIDER,
+    )
     from livery.workshop._release_notes import ReleaseNotes as ReleaseNotes
     from livery.workshop._release_notes import release_notes as release_notes
+    from livery.workshop._runs import successor as successor
     from livery.workshop._scope import LegScope as LegScope
     from livery.workshop._scope import VerifiedBranch as VerifiedBranch
     from livery.workshop._scope import leg_scope as leg_scope
     from livery.workshop._scope import verified_branch as verified_branch
+    from livery.workshop._seeds import available_templates as available_templates
+    from livery.workshop._seeds import chain_needs as chain_needs
+    from livery.workshop._seeds import template_chain as template_chain
+    from livery.workshop._series import LOOP as LOOP
+    from livery.workshop._series import mirrored_prefixes as mirrored_prefixes
+    from livery.workshop._series import mirrored_series as mirrored_series
     from livery.workshop._shard import DURATIONS as DURATIONS
+    from livery.workshop._shard import ONE as ONE
     from livery.workshop._shard import Shard as Shard
     from livery.workshop._shard import ShardMarker as ShardMarker
     from livery.workshop._shard import VerifiedPlan as VerifiedPlan
@@ -346,14 +441,14 @@ if TYPE_CHECKING:
     from livery.workshop._shard import read_shard as read_shard
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
+    from livery.workshop._shell import launch_shell as launch_shell
     from livery.workshop._speed import SPEED_FILE_VARIABLE as SPEED_FILE_VARIABLE
     from livery.workshop._speed import SpeedMark as SpeedMark
+    from livery.workshop._speed import forge_shard_row as forge_shard_row
     from livery.workshop._speed import package_of as package_of
     from livery.workshop._speed import speed_marks as speed_marks
-    from livery.workshop._start import KINDS as KINDS
-    from livery.workshop._start import SLUG_CAP as SLUG_CAP
-    from livery.workshop._start import start_context as start_context
-    from livery.workshop._start import worktree_home as worktree_home
+    from livery.workshop._stack import record_stack as record_stack
+    from livery.workshop._stack import stack as stack
     from livery.workshop._steps import NONE as NONE
     from livery.workshop._steps import PACKAGE as PACKAGE
     from livery.workshop._steps import PACKAGES as PACKAGES
@@ -369,50 +464,108 @@ if TYPE_CHECKING:
     from livery.workshop._steps import step_extensions as step_extensions
     from livery.workshop._steps import step_option as step_option
     from livery.workshop._steps import tested as tested
-    from livery.workshop._submit import SubmitBodyHook as SubmitBodyHook
-    from livery.workshop._submit import ci_automerge as ci_automerge
-    from livery.workshop._submit import merged_pull_request as merged_pull_request
-    from livery.workshop._submit import only_local_work as only_local_work
-    from livery.workshop._submit import parse_number as parse_number
-    from livery.workshop._submit import submit_body_context as submit_body_context
-    from livery.workshop._submit import worktree_for as worktree_for
+    from livery.workshop._sync import continue_on_moved_code as continue_on_moved_code
+    from livery.workshop._sync import restack as restack
+    from livery.workshop._sync import stale_locks as stale_locks
+    from livery.workshop._sync import store_lines as store_lines
+    from livery.workshop._templates import apply_project as apply_project
+    from livery.workshop._templates import render_member as render_member
     from livery.workshop._tokens import forge_token as forge_token
     from livery.workshop._tools import ToolReceipt as ToolReceipt
+    from livery.workshop._tools import catalogue as catalogue
+    from livery.workshop._tools import sources as sources
     from livery.workshop._tools import store_home as store_home
+    from livery.workshop._tools import this_host as this_host
     from livery.workshop._tools import tool_receipts as tool_receipts
     from livery.workshop._tools import undeployed as undeployed
+    from livery.workshop._traces import drop_chain as drop_chain
+    from livery.workshop._traces import drop_run as drop_run
+    from livery.workshop._traces import runs_about as runs_about
+    from livery.workshop._uv import run_uv as run_uv
+    from livery.workshop._variables import declared_variables as declared_variables
+    from livery.workshop._variables import placed as placed
+    from livery.workshop._variables import workspace_variables as workspace_variables
+    from livery.workshop._verdict import EXIT_BEHIND as EXIT_BEHIND
+    from livery.workshop._verdict import EXIT_CI_FAILED as EXIT_CI_FAILED
+    from livery.workshop._verdict import EXIT_CLOSED as EXIT_CLOSED
+    from livery.workshop._verdict import EXIT_CONFLICTS as EXIT_CONFLICTS
+    from livery.workshop._verdict import EXIT_DISARMED as EXIT_DISARMED
+    from livery.workshop._verdict import EXIT_PENDING as EXIT_PENDING
+    from livery.workshop._verdict import EXIT_STALLED as EXIT_STALLED
+    from livery.workshop._verdict import EXIT_TIMEOUT as EXIT_TIMEOUT
+    from livery.workshop._verdict import EXIT_UNREACHABLE as EXIT_UNREACHABLE
+    from livery.workshop._verdict import FollowTimedOut as FollowTimedOut
+    from livery.workshop._verdict import ForgeUnreachable as ForgeUnreachable
+    from livery.workshop._verdict import JobWatch as JobWatch
+    from livery.workshop._verdict import Pace as Pace
+    from livery.workshop._verdict import Pending as Pending
+    from livery.workshop._verdict import Transient as Transient
     from livery.workshop._verdict import Verdict as Verdict
+    from livery.workshop._verdict import elapsed_label as elapsed_label
+    from livery.workshop._verdict import follow as follow
+    from livery.workshop._verdict import paced as paced
+    from livery.workshop._verdict import wait_for_reset as wait_for_reset
+    from livery.workshop._versions import derive_version as derive_version
+    from livery.workshop._versions import latest_released as latest_released
+    from livery.workshop._versions import release_pathspecs as release_pathspecs
 
 __version__ = "0.12.0"
 
 __all__ = [
     "AGENT",
     "BALANCE_PROPOSALS",
+    "CHANGE_SEND",
     "COMPILE_COMMANDS",
+    "CONTRACT",
+    "CONVENTIONAL_TITLE_RE",
+    "CONVENTIONAL_TYPES",
     "CURRENT_VERSION",
+    "DIAGNOSTICS_SERIES",
     "DISTRIBUTIONS",
+    "DRIVER_DIST",
     "DURATIONS",
     "EVERY_RUNNER_LABEL",
     "EXECUTABLES",
+    "EXIT_BEHIND",
+    "EXIT_CI_FAILED",
+    "EXIT_CLOSED",
+    "EXIT_CONFLICTS",
+    "EXIT_DISARMED",
+    "EXIT_PENDING",
+    "EXIT_STALLED",
+    "EXIT_TIMEOUT",
+    "EXIT_UNREACHABLE",
+    "GOVERNED_PATHS",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
-    "KINDS",
+    "LOOP",
+    "METRICS_SERIES",
     "MODULE_ROOTS",
     "NONE",
+    "NO_RELEASE_NOTES_PROVIDER",
     "NO_SELECT_VARIABLE",
+    "ONE",
     "PACKAGE",
     "PACKAGES",
     "PATHS",
     "POINT_VARIABLE",
+    "PROVED_FAMILY",
     "PROVED_PARTS",
     "PUBLIC_MODULES",
+    "RECENT_RUNS",
+    "RELEASE_MANIFEST",
+    "RENDERED_MANIFEST",
     "REQUIREMENTS",
     "RUNS",
     "RUN_LEGS",
-    "SLUG_CAP",
+    "SCHEDULE_PREFIX",
+    "SELF",
+    "SETUP_BRANCH",
     "SPEED_FILE_VARIABLE",
+    "START_PATH_VARIABLE",
     "STATUS_VERDICT",
     "SUBMIT_ARM",
+    "SYNC_BRANCH_HOOK",
     "TEST_ITEMS",
     "TRIGGER_VARIABLE",
     "VERSION_FILES",
@@ -421,88 +574,155 @@ __all__ = [
     "ArmHandler",
     "BalanceProposer",
     "Category",
+    "ChangeRequest",
+    "ChangeResult",
+    "ChangeSender",
     "Changes",
     "DeclaredFeatures",
     "DeclaredLabel",
     "DeclaredProtection",
     "Edge",
     "Escape",
+    "FollowTimedOut",
+    "ForgeUnreachable",
     "GovernanceContribution",
     "ItemReadSet",
     "ItemSelection",
+    "JobWatch",
     "LegScope",
     "Neighbours",
+    "Pace",
     "Package",
+    "Pending",
     "PhaseContext",
     "Proposal",
     "Prose",
     "Query",
     "RanItems",
+    "ReadSetEntry",
     "ReferencedName",
     "RegistryTarget",
     "ReleaseNotes",
+    "ReleasePlan",
     "RequirementWriter",
     "RunContext",
     "Shard",
     "ShardMarker",
     "SourceReferences",
     "SpeedMark",
-    "SubmitBodyHook",
+    "SyncBranchHook",
     "ToolReceipt",
+    "Transient",
+    "UnitRow",
     "Verdict",
     "VerdictContributor",
     "VerifiedBranch",
     "VerifiedPlan",
     "__version__",
     "active_escaped_packages",
+    "admin_repository",
     "answer",
+    "apply_project",
+    "assert_configuration",
+    "available_templates",
+    "base_proved",
+    "birth_extensions",
     "build_release",
+    "build_release_dists",
+    "cancel_superseded_runs",
+    "canonical",
+    "canonical_extensions",
+    "catalogue",
     "category_of",
+    "chain_needs",
     "check_legs",
     "check_shards",
+    "check_workspace",
     "checkout_time",
-    "ci_automerge",
     "ci_changes",
     "ci_run",
+    "closure",
+    "collected",
+    "connect_forge",
+    "continue_on_moved_code",
+    "contract_changed",
+    "contract_config",
     "contributions_for",
+    "current_version",
+    "declaration",
+    "declare_edge",
+    "declared_variables",
+    "derive_version",
     "detect_item_escapes",
     "dir_listing_digest",
     "discover_packages",
     "discover_release",
+    "distribution_of",
+    "distributions",
+    "drop_chain",
+    "drop_run",
+    "elapsed_label",
+    "event_payload",
     "extension_governance",
     "extension_names",
     "extension_set",
     "files_digest",
     "fix_files",
+    "follow",
+    "follow_run",
+    "forge_kind",
     "forge_repository",
+    "forge_shard_row",
     "forge_token",
+    "fork_context",
     "generated_header",
+    "governance_entries",
+    "governance_paths",
     "graph_changed",
     "guidance",
+    "has_isolated_test",
     "head_tree_id",
     "holds_runtime_language",
+    "index_target",
+    "installed_declaration",
+    "installed_extensions",
     "is_example",
+    "isolated_test",
     "item_read_set_matches",
     "item_selection_disabled",
+    "latest_released",
+    "launch_shell",
     "leave_leg_file",
     "leave_section",
     "leave_shard",
     "leg_scope",
+    "list_in_root",
+    "listing",
+    "load_contract",
     "main_check_policy",
-    "merged_pull_request",
+    "mined_at",
+    "mirrored_prefixes",
+    "mirrored_series",
     "nearest_extensions",
     "neighbours",
-    "only_local_work",
     "order_topologically",
+    "paced",
     "package_directories",
     "package_of",
-    "parse_number",
+    "package_registry",
     "partition",
+    "place_secret",
+    "placed",
     "platform_leg",
+    "point_runs",
+    "proved_decision",
     "proved_parts_prefixes",
     "proved_parts_series",
     "proved_unit_key",
     "proved_unit_keys",
+    "publish_package",
+    "publish_release",
+    "pull_request_for",
     "pull_request_legs",
     "pull_request_shards",
     "put_proved_part",
@@ -510,222 +730,372 @@ __all__ = [
     "read_contract",
     "read_durations",
     "read_leg_json",
+    "read_manifest",
     "read_proved_part",
     "read_ran_items",
+    "read_rendered",
     "read_shard",
     "read_verified_plan",
+    "receipt_member",
+    "receipts_from",
+    "reconcile_schedules",
+    "record_diagnostic",
     "record_escapes",
     "record_item_observations",
     "record_ran_items",
     "record_selection_measure",
+    "record_stack",
     "registry",
     "release_notes",
+    "release_pathspecs",
     "release_tag",
+    "render_member",
+    "required_context_string",
+    "resolve_registry",
+    "restack",
+    "root_set",
+    "rows_for_run",
     "run_batched",
+    "run_file",
     "run_leg_dirs",
     "run_phase",
     "run_phase_over",
+    "run_uv",
+    "runs_about",
+    "say_skipped",
     "scoped_files",
     "scoped_packages",
     "scoped_paths",
     "scoped_suite",
     "scripts_dir",
     "selected_files",
+    "send_change",
     "shadow_select_items",
     "shard_of",
     "shipped_content",
+    "sources",
     "speed_marks",
-    "start_context",
+    "stack",
+    "stale_locks",
+    "stamp_package",
     "state_store",
     "step_enabled",
     "step_extensions",
     "step_option",
     "store_home",
-    "submit_body_context",
+    "store_lines",
+    "successor",
+    "template_chain",
     "tested",
     "testing",
     "this_forge",
+    "this_host",
     "this_repository",
     "tool_receipts",
     "undeployed",
     "venv_python",
     "verified_branch",
+    "verify_package",
+    "verify_release",
     "verify_workspace",
+    "version_files",
+    "wait_for_reset",
     "workspace_root",
     "workspace_suite",
-    "worktree_for",
-    "worktree_home",
+    "workspace_variables",
 ]
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "AGENT": "livery.workshop._prose",
     "ArmHandler": "livery.workshop._queries",
     "BALANCE_PROPOSALS": "livery.workshop._queries",
     "BalanceProposer": "livery.workshop._queries",
+    "CHANGE_SEND": "livery.workshop._queries",
     "COMPILE_COMMANDS": "livery.workshop._queries",
+    "CONTRACT": "livery.workshop._contract",
+    "CONVENTIONAL_TITLE_RE": "livery.workshop._conventional",
+    "CONVENTIONAL_TYPES": "livery.workshop._conventional",
     "CURRENT_VERSION": "livery.workshop._queries",
+    "Category": "livery.workshop._categories",
+    "ChangeRequest": "livery.workshop._queries",
+    "ChangeResult": "livery.workshop._queries",
+    "ChangeSender": "livery.workshop._queries",
+    "Changes": "livery.workshop._influence",
+    "DIAGNOSTICS_SERIES": "livery.workshop._diagnostics",
     "DISTRIBUTIONS": "livery.workshop._queries",
+    "DRIVER_DIST": "livery.workshop._ci_generate",
+    "DURATIONS": "livery.workshop._shard",
     "DeclaredFeatures": "livery.workshop._governance",
     "DeclaredLabel": "livery.workshop._governance",
     "DeclaredProtection": "livery.workshop._governance",
+    "EVERY_RUNNER_LABEL": "livery.workshop._points",
     "EXECUTABLES": "livery.workshop._queries",
+    "EXIT_BEHIND": "livery.workshop._verdict",
+    "EXIT_CI_FAILED": "livery.workshop._verdict",
+    "EXIT_CLOSED": "livery.workshop._verdict",
+    "EXIT_CONFLICTS": "livery.workshop._verdict",
+    "EXIT_DISARMED": "livery.workshop._verdict",
+    "EXIT_PENDING": "livery.workshop._verdict",
+    "EXIT_STALLED": "livery.workshop._verdict",
+    "EXIT_TIMEOUT": "livery.workshop._verdict",
+    "EXIT_UNREACHABLE": "livery.workshop._verdict",
+    "Edge": "livery.workshop._packages",
+    "Escape": "livery.workshop._proved",
+    "FollowTimedOut": "livery.workshop._verdict",
+    "ForgeUnreachable": "livery.workshop._verdict",
+    "GOVERNED_PATHS": "livery.workshop._governance",
     "GovernanceContribution": "livery.workshop._governance",
+    "HUMAN": "livery.workshop._prose",
+    "ItemReadSet": "livery.workshop._proved",
+    "ItemSelection": "livery.workshop._proved",
+    "JOB_BUILT_MEMBERS": "livery.workshop._queries",
+    "JobWatch": "livery.workshop._verdict",
+    "LOOP": "livery.workshop._series",
+    "LegScope": "livery.workshop._scope",
+    "METRICS_SERIES": "livery.workshop._metrics",
     "MODULE_ROOTS": "livery.workshop._queries",
+    "NONE": "livery.workshop._steps",
+    "NO_RELEASE_NOTES_PROVIDER": "livery.workshop._release_notes",
+    "NO_SELECT_VARIABLE": "livery.workshop._proved",
+    "Neighbours": "livery.workshop._packages",
+    "ONE": "livery.workshop._shard",
+    "PACKAGE": "livery.workshop._steps",
+    "PACKAGES": "livery.workshop._steps",
+    "PATHS": "livery.workshop._steps",
+    "POINT_VARIABLE": "livery.workshop._pytest_common",
+    "PROVED_FAMILY": "livery.workshop._proved",
+    "PROVED_PARTS": "livery.workshop._proved",
     "PUBLIC_MODULES": "livery.workshop._queries",
+    "Pace": "livery.workshop._verdict",
+    "Package": "livery.workshop._packages",
+    "Pending": "livery.workshop._verdict",
+    "PhaseContext": "livery.workshop._phases",
     "Proposal": "livery.workshop._balance",
+    "Prose": "livery.workshop._prose",
+    "Query": "livery.workshop._queries",
+    "RECENT_RUNS": "livery.workshop._ci_tasks",
+    "RELEASE_MANIFEST": "livery.workshop._publish",
+    "RENDERED_MANIFEST": "livery.workshop._fragment_engine",
     "REQUIREMENTS": "livery.workshop._queries",
+    "RUNS": "livery.workshop._metrics",
+    "RUN_LEGS": "livery.workshop._metrics",
+    "RanItems": "livery.workshop._proved",
+    "ReadSetEntry": "livery.workshop._proved",
+    "ReferencedName": "livery.workshop._packages",
+    "RegistryTarget": "livery.workshop._registries",
+    "ReleaseNotes": "livery.workshop._release_notes",
+    "ReleasePlan": "livery.workshop._publish",
+    "RequirementWriter": "livery.workshop._queries",
+    "RunContext": "livery.workshop._ci_context",
+    "SCHEDULE_PREFIX": "livery.workshop._governance",
+    "SELF": "livery.workshop._extensions",
+    "SETUP_BRANCH": "livery.workshop._new_project",
+    "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
+    "START_PATH_VARIABLE": "livery.workshop._env_tasks",
     "STATUS_VERDICT": "livery.workshop._queries",
     "SUBMIT_ARM": "livery.workshop._queries",
+    "SYNC_BRANCH_HOOK": "livery.workshop._queries",
+    "Shard": "livery.workshop._shard",
+    "ShardMarker": "livery.workshop._shard",
+    "SourceReferences": "livery.workshop._packages",
+    "SpeedMark": "livery.workshop._speed",
+    "SyncBranchHook": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
+    "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
+    "ToolReceipt": "livery.workshop._tools",
+    "Transient": "livery.workshop._verdict",
+    "UnitRow": "livery.workshop._proved",
     "VERSION_FILES": "livery.workshop._queries",
     "Verdict": "livery.workshop._verdict",
     "VerdictContributor": "livery.workshop._queries",
-    "extension_governance": "livery.workshop._governance",
-    "JOB_BUILT_MEMBERS": "livery.workshop._queries",
-    "ToolReceipt": "livery.workshop._tools",
-    "build_release": "livery.workshop._lifecycle",
-    "discover_release": "livery.workshop._publish",
-    "python_matrix": "livery.workshop._pythons",
-    "store_home": "livery.workshop._tools",
-    "tool_receipts": "livery.workshop._tools",
-    "Neighbours": "livery.workshop._packages",
-    "ReferencedName": "livery.workshop._packages",
-    "SourceReferences": "livery.workshop._packages",
-    "neighbours": "livery.workshop._packages",
-    "graph_changed": "livery.workshop._steps",
-    "scripts_dir": "livery.workshop._pythons",
-    "venv_python": "livery.workshop._pythons",
-    "is_example": "livery.workshop._examples",
-    "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
-    "package_of": "livery.workshop._pytest_common",
-    "POINT_VARIABLE": "livery.workshop._pytest_common",
-    "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
-    "package_directories": "livery.workshop._pytest_common",
-    "SpeedMark": "livery.workshop._speed",
-    "speed_marks": "livery.workshop._speed",
-    "RUN_LEGS": "livery.workshop._metrics",
-    "RUNS": "livery.workshop._metrics",
-    "read_leg_json": "livery.workshop._metrics",
-    "run_leg_dirs": "livery.workshop._metrics",
-    "WORKSPACE_TESTS": "livery.workshop._packages",
-    "Category": "livery.workshop._categories",
-    "LegScope": "livery.workshop._scope",
     "VerifiedBranch": "livery.workshop._scope",
+    "VerifiedPlan": "livery.workshop._shard",
+    "WHOLE": "livery.workshop._steps",
+    "WORKSPACE_TESTS": "livery.workshop._packages",
+    "active_escaped_packages": "livery.workshop._proved",
+    "admin_repository": "livery.workshop._forge_lane",
+    "answer": "livery.workshop._queries",
+    "apply_project": "livery.workshop._templates",
+    "assert_configuration": "livery.workshop._governance",
+    "available_templates": "livery.workshop._seeds",
+    "base_proved": "livery.workshop._proved",
+    "birth_extensions": "livery.workshop._new_project",
+    "build_release": "livery.workshop._lifecycle",
+    "build_release_dists": "livery.workshop._publish",
+    "cancel_superseded_runs": "livery.workshop._ci_tasks",
+    "canonical": "livery.workshop._composition",
+    "canonical_extensions": "livery.workshop._new_project",
+    "catalogue": "livery.workshop._tools",
     "category_of": "livery.workshop._categories",
-    "EVERY_RUNNER_LABEL": "livery.workshop._points",
+    "chain_needs": "livery.workshop._seeds",
     "check_legs": "livery.workshop._points",
     "check_shards": "livery.workshop._points",
-    "main_check_policy": "livery.workshop._points",
-    "pull_request_shards": "livery.workshop._points",
-    "DURATIONS": "livery.workshop._shard",
-    "NO_SELECT_VARIABLE": "livery.workshop._proved",
-    "PROVED_PARTS": "livery.workshop._proved",
-    "Escape": "livery.workshop._proved",
-    "ItemReadSet": "livery.workshop._proved",
-    "ItemSelection": "livery.workshop._proved",
-    "RanItems": "livery.workshop._proved",
-    "active_escaped_packages": "livery.workshop._proved",
+    "check_workspace": "livery.workshop._quality",
+    "checkout_time": "livery.workshop._shard",
+    "ci_changes": "livery.workshop._quality",
+    "ci_run": "livery.workshop._ci_context",
+    "closure": "livery.workshop._composition",
+    "collected": "livery.workshop._publish",
+    "connect_forge": "livery.workshop._forge_lane",
+    "continue_on_moved_code": "livery.workshop._sync",
+    "contract_changed": "livery.workshop._governance",
+    "contract_config": "livery.workshop._governance",
+    "contributions_for": "livery.workshop._extensions",
+    "current_version": "livery.workshop._lifecycle",
+    "declaration": "livery.workshop._extensions",
+    "declare_edge": "livery.workshop._packages",
+    "declared_variables": "livery.workshop._variables",
+    "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
+    "discover_packages": "livery.workshop._packages",
+    "discover_release": "livery.workshop._publish",
+    "distribution_of": "livery.workshop._extensions",
+    "distributions": "livery.workshop._lifecycle",
+    "drop_chain": "livery.workshop._traces",
+    "drop_run": "livery.workshop._traces",
+    "elapsed_label": "livery.workshop._verdict",
+    "event_payload": "livery.workshop._ci_context",
+    "extension_governance": "livery.workshop._governance",
+    "extension_names": "livery.workshop._extensions",
+    "extension_set": "livery.workshop._composition",
+    "files_digest": "livery.workshop._shard",
+    "fix_files": "livery.workshop._quality",
+    "follow": "livery.workshop._verdict",
+    "follow_run": "livery.workshop._ci_tasks",
+    "forge_kind": "livery.workshop._forge_lane",
+    "forge_repository": "livery.workshop._forge_lane",
+    "forge_shard_row": "livery.workshop._speed",
+    "forge_token": "livery.workshop._tokens",
+    "fork_context": "livery.workshop._forge_lane",
+    "generated_header": "livery.workshop._provenance",
+    "governance_entries": "livery.workshop._governance",
+    "governance_paths": "livery.workshop._governance",
+    "graph_changed": "livery.workshop._steps",
+    "guidance": "livery.workshop._prose",
+    "has_isolated_test": "livery.workshop._lifecycle",
     "head_tree_id": "livery.workshop._proved",
+    "holds_runtime_language": "livery.workshop._packages",
+    "index_target": "livery.workshop._publish",
+    "installed_declaration": "livery.workshop._extensions",
+    "installed_extensions": "livery.workshop._extensions",
+    "is_example": "livery.workshop._examples",
+    "isolated_test": "livery.workshop._lifecycle",
     "item_read_set_matches": "livery.workshop._proved",
     "item_selection_disabled": "livery.workshop._proved",
+    "latest_released": "livery.workshop._versions",
+    "launch_shell": "livery.workshop._shell",
+    "leave_leg_file": "livery.workshop._metrics",
+    "leave_section": "livery.workshop._metrics",
+    "leave_shard": "livery.workshop._shard",
+    "leg_scope": "livery.workshop._scope",
+    "list_in_root": "livery.workshop._extensions",
+    "listing": "livery.workshop._extensions",
+    "load_contract": "livery.workshop._contract",
+    "main_check_policy": "livery.workshop._points",
+    "mined_at": "livery.workshop._publish",
+    "mirrored_prefixes": "livery.workshop._series",
+    "mirrored_series": "livery.workshop._series",
+    "nearest_extensions": "livery.workshop._composition",
+    "neighbours": "livery.workshop._packages",
+    "order_topologically": "livery.workshop._graph",
+    "paced": "livery.workshop._verdict",
+    "package_directories": "livery.workshop._pytest_common",
+    "package_of": "livery.workshop._pytest_common",
+    "package_registry": "livery.workshop._lifecycle",
+    "partition": "livery.workshop._shard",
+    "place_secret": "livery.workshop._governance",
+    "placed": "livery.workshop._variables",
+    "platform_leg": "livery.workshop._shard",
+    "point_runs": "livery.workshop._ci_tasks",
+    "proved_decision": "livery.workshop._quality",
     "proved_parts_prefixes": "livery.workshop._proved",
     "proved_parts_series": "livery.workshop._proved",
     "proved_unit_key": "livery.workshop._proved",
     "proved_unit_keys": "livery.workshop._proved",
+    "publish_package": "livery.workshop._lifecycle",
+    "publish_release": "livery.workshop._publish",
+    "pull_request_for": "livery.workshop._forge_lane",
+    "pull_request_legs": "livery.workshop._points",
+    "pull_request_shards": "livery.workshop._points",
     "put_proved_part": "livery.workshop._proved",
+    "python_matrix": "livery.workshop._pythons",
+    "read_contract": "livery.workshop._contract",
+    "read_durations": "livery.workshop._shard",
+    "read_leg_json": "livery.workshop._metrics",
+    "read_manifest": "livery.workshop._publish",
     "read_proved_part": "livery.workshop._proved",
     "read_ran_items": "livery.workshop._proved",
+    "read_rendered": "livery.workshop._fragment_engine",
+    "read_shard": "livery.workshop._shard",
+    "read_verified_plan": "livery.workshop._shard",
+    "receipt_member": "livery.workshop._packages",
+    "receipts_from": "livery.workshop._fragment_engine",
+    "reconcile_schedules": "livery.workshop._governance",
+    "record_diagnostic": "livery.workshop._diagnostics",
     "record_escapes": "livery.workshop._proved",
     "record_item_observations": "livery.workshop._proved",
     "record_ran_items": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",
-    "shadow_select_items": "livery.workshop._proved",
-    "Shard": "livery.workshop._shard",
-    "ShardMarker": "livery.workshop._shard",
-    "VerifiedPlan": "livery.workshop._shard",
-    "checkout_time": "livery.workshop._shard",
-    "files_digest": "livery.workshop._shard",
-    "leave_shard": "livery.workshop._shard",
-    "partition": "livery.workshop._shard",
-    "platform_leg": "livery.workshop._shard",
-    "read_durations": "livery.workshop._shard",
-    "read_shard": "livery.workshop._shard",
-    "read_verified_plan": "livery.workshop._shard",
-    "shard_of": "livery.workshop._shard",
-    "holds_runtime_language": "livery.workshop._packages",
-    "leave_leg_file": "livery.workshop._metrics",
-    "leave_section": "livery.workshop._metrics",
-    "leg_scope": "livery.workshop._scope",
-    "pull_request_legs": "livery.workshop._points",
-    "state_store": "livery.workshop._ci_context",
-    "tested": "livery.workshop._steps",
-    "verified_branch": "livery.workshop._scope",
-    "Query": "livery.workshop._queries",
-    "RequirementWriter": "livery.workshop._queries",
-    "answer": "livery.workshop._queries",
-    "AGENT": "livery.workshop._prose",
-    "Changes": "livery.workshop._influence",
-    "Edge": "livery.workshop._packages",
-    "HUMAN": "livery.workshop._prose",
-    "NONE": "livery.workshop._steps",
-    "PACKAGE": "livery.workshop._steps",
-    "PACKAGES": "livery.workshop._steps",
-    "PATHS": "livery.workshop._steps",
-    "Package": "livery.workshop._packages",
-    "PhaseContext": "livery.workshop._phases",
-    "Prose": "livery.workshop._prose",
-    "RegistryTarget": "livery.workshop._registries",
-    "ReleaseNotes": "livery.workshop._release_notes",
-    "RunContext": "livery.workshop._ci_context",
-    "WHOLE": "livery.workshop._steps",
-    "ci_changes": "livery.workshop._quality",
-    "ci_run": "livery.workshop._ci_context",
-    "contributions_for": "livery.workshop._extensions",
-    "discover_packages": "livery.workshop._packages",
-    "extension_names": "livery.workshop._extensions",
-    "extension_set": "livery.workshop._composition",
-    "nearest_extensions": "livery.workshop._composition",
-    "order_topologically": "livery.workshop._graph",
-    "forge_repository": "livery.workshop._forge_lane",
-    "this_forge": "livery.workshop._forge_lane",
-    "this_repository": "livery.workshop._forge_lane",
-    "forge_token": "livery.workshop._tokens",
-    "fix_files": "livery.workshop._quality",
-    "shipped_content": "livery.workshop._extensions",
-    "generated_header": "livery.workshop._provenance",
-    "guidance": "livery.workshop._prose",
-    "read_contract": "livery.workshop._contract",
+    "record_stack": "livery.workshop._stack",
     "registry": "livery.workshop._registries",
     "release_notes": "livery.workshop._release_notes",
+    "release_pathspecs": "livery.workshop._versions",
     "release_tag": "livery.workshop._packages",
+    "render_member": "livery.workshop._templates",
+    "required_context_string": "livery.workshop._governance",
+    "resolve_registry": "livery.workshop._registries",
+    "restack": "livery.workshop._sync",
+    "root_set": "livery.workshop._extensions",
+    "rows_for_run": "livery.workshop._proved",
     "run_batched": "livery.workshop._invoke",
+    "run_file": "livery.workshop._metrics",
+    "run_leg_dirs": "livery.workshop._metrics",
     "run_phase": "livery.workshop._phases",
     "run_phase_over": "livery.workshop._quality",
+    "run_uv": "livery.workshop._uv",
+    "runs_about": "livery.workshop._traces",
+    "say_skipped": "livery.workshop._quality",
     "scoped_files": "livery.workshop._steps",
     "scoped_packages": "livery.workshop._steps",
     "scoped_paths": "livery.workshop._steps",
     "scoped_suite": "livery.workshop._steps",
+    "scripts_dir": "livery.workshop._pythons",
     "selected_files": "livery.workshop._steps",
+    "send_change": "livery.workshop._queries",
+    "shadow_select_items": "livery.workshop._proved",
+    "shard_of": "livery.workshop._shard",
+    "shipped_content": "livery.workshop._extensions",
+    "sources": "livery.workshop._tools",
+    "speed_marks": "livery.workshop._speed",
+    "stack": "livery.workshop._stack",
+    "stale_locks": "livery.workshop._sync",
+    "stamp_package": "livery.workshop._lifecycle",
+    "state_store": "livery.workshop._ci_context",
     "step_enabled": "livery.workshop._steps",
     "step_extensions": "livery.workshop._steps",
     "step_option": "livery.workshop._steps",
+    "store_home": "livery.workshop._tools",
+    "store_lines": "livery.workshop._sync",
+    "successor": "livery.workshop._runs",
+    "template_chain": "livery.workshop._seeds",
+    "tested": "livery.workshop._steps",
+    "this_forge": "livery.workshop._forge_lane",
+    "this_host": "livery.workshop._tools",
+    "this_repository": "livery.workshop._forge_lane",
+    "tool_receipts": "livery.workshop._tools",
     "undeployed": "livery.workshop._tools",
+    "venv_python": "livery.workshop._pythons",
+    "verified_branch": "livery.workshop._scope",
+    "verify_package": "livery.workshop._lifecycle",
+    "verify_release": "livery.workshop._publish",
     "verify_workspace": "livery.workshop._packages",
+    "version_files": "livery.workshop._lifecycle",
+    "wait_for_reset": "livery.workshop._verdict",
     "workspace_root": "livery.workshop._extensions",
     "workspace_suite": "livery.workshop._packages",
-    "KINDS": "livery.workshop._start",
-    "SLUG_CAP": "livery.workshop._start",
-    "start_context": "livery.workshop._start",
-    "worktree_home": "livery.workshop._start",
-    "SubmitBodyHook": "livery.workshop._submit",
-    "ci_automerge": "livery.workshop._submit",
-    "merged_pull_request": "livery.workshop._submit",
-    "only_local_work": "livery.workshop._submit",
-    "parse_number": "livery.workshop._submit",
-    "submit_body_context": "livery.workshop._submit",
-    "worktree_for": "livery.workshop._submit",
+    "workspace_variables": "livery.workshop._variables",
 }
 
 #: The public packages beneath the root, served whole on first use.

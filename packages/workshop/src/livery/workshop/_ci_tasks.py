@@ -36,7 +36,7 @@ from typing import Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import doc, fail, group, pre_tasks, task
+from livery.footman import doc, fail, group, pre_tasks
 from livery.forge import (
     Annotation,
     ForgeError,
@@ -49,7 +49,6 @@ from livery.forge import (
 from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
 from livery.workshop._points import TRACE
-from livery.workshop._submit import PullRef
 from livery.workshop._verdict import (
     EXIT_CI_FAILED,
     EXIT_PENDING,
@@ -59,10 +58,13 @@ from livery.workshop._verdict import (
     ForgeUnreachable,
     JobWatch,
     Pending,
-    classify,
     follow,
-    follow_pull_request,
 )
+
+PullRef = Annotated[
+    str,
+    doc("pull request number (optional leading #); the current branch's PR when empty"),
+]
 
 ci = group("ci", help="The head commit's CI runs")
 
@@ -93,63 +95,19 @@ def _target_pr(
     repo: Repository, root: Path, ref: str, *, allow_closed: bool = False
 ) -> PullRequest | None:
     """Resolve an explicit pull request number, or None when absent."""
+    del root
     if not ref:
         return None
-    from livery.workshop._submit import pull_request_named
-
-    return pull_request_named(repo, root, ref, allow_closed=allow_closed)
-
-
-def status_flow(repo: Repository, root: Path, *, pr: PullRequest | None = None) -> int:
-    """Print where the branch (or *pr*) stands; return that state's exit code."""
-    branch = pr.head_branch if pr is not None else git.current_branch(root)
-    verdict = classify(repo, branch, root, pr=pr)
-    print(f"  {verdict.state}: {verdict.detail}")
-    return verdict.exit_code
-
-
-@task
-def status(
-    pr: PullRef = "",
-    watch: Annotated[bool, doc("follow until it lands or needs a person")] = False,
-    workflow: Annotated[bool, doc("the reserved workflows instead")] = False,
-    interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
-) -> None:
-    """Say where the branch's pull request (or the one numbered) stands; exit its code.
-
-    Exit 0 covers merged, in flight, and no pull request; each blocker
-    state keeps its own stable code (see livery.workshop._verdict), and
-    the printed sentence always says what to do next. ``--watch``
-    follows instead of reading once: the same classification, polled
-    until the pull request lands or a person is needed. ``--workflow``
-    reads the reserved workflows instead, one line each with its
-    state, author, and, for a mid-publish release, the members whose
-    receipt tag is already cut.
-    """
-    if pr and workflow:
-        fail("name a pull request or --workflow, not both")
-    repo, root = _resolved()
-    if workflow:
-        from livery.workshop._workflow_state import workflow_states
-        from livery.workshop._workflow_tasks import render_workflows
-
-        render_workflows(workflow_states(repo, root))
-        return
-    target = _target_pr(repo, root, pr, allow_closed=True)
-    if watch:
-        follow_pull_request(
-            repo,
-            target.head_branch if target is not None else git.current_branch(root),
-            root,
-            pr_number=target.number if target is not None else 0,
-            interval=interval,
-            timeout=timeout,
-        )
-        return
-    code = status_flow(repo, root, pr=target)
-    if code:
-        raise SystemExit(code)
+    cleaned = ref.strip().lstrip("#")
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        fail(f"{ref!r} is not a pull request number: pass digits (e.g. 42 or #42)")
+    number = int(cleaned)
+    found = repo.pr.get(number)
+    if found is None:
+        fail(f"PR #{number} does not exist in this repository")
+    if not allow_closed and found.state != "open":
+        fail(f"PR #{number} is {found.state}")
+    return found
 
 
 def _head_sha(repo: Repository, root: Path) -> str:

@@ -287,29 +287,3 @@ def test_a_declaration_the_hook_cannot_read_costs_its_variables_alone(
     assert "declared variables skipped (acme.cache and acme.other both" in (
         capsys.readouterr().err
     )
-
-
-def test_a_loop_pass_places_them_in_its_environment_s_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.workshop._devenv import Environment
-
-    fake_extensions(tmp_path / "fakes", monkeypatch, cache=DECLARING)
-    place = Environment("e2e", "host", tmp_path / "envs" / "e2e")
-    assert place.variables(("acme.cache",), {"ACME_HOME": "/person/acme"}) == {
-        "ACME_HOME": f"{place.directory}/acme"
-    }
-    assert place.variables((), {}) == {}
-
-
-def test_the_scale_fixture_places_them_in_its_own_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.workshop import _scale
-
-    root = _declaring_root(tmp_path, monkeypatch)
-    monkeypatch.setenv("ACME_HOME", "/person/acme")
-    monkeypatch.setenv("VIRTUAL_ENV", "/elsewhere/.venv")
-    env = _scale._environment(root)  # pyright: ignore[reportPrivateUsage]
-    assert env["ACME_HOME"] == f"{tmp_path}/acme"
-    assert "VIRTUAL_ENV" not in env
