@@ -3,7 +3,7 @@
 The drivers that enumerate a tool's releases, the observation of a
 release's help on the platform, the tool history, the stub generator
 that writes the checked-in stubs of `livery.toolroom.tools`, the pin
-verb, the docs generator for the per-tool pages, and the `fm tools.*`
+verb, the docs generator for the per-tool pages, and the `fm toolroom.*`
 verbs that run them. A consumer of the handles never installs this; a
 workspace that keeps the handles current names it as an extension, and
 footman's plugin loading is the only way in.
