@@ -42,9 +42,9 @@ description = "pull request is queued for serial merge"
 # `uv run --isolated --no-project` + `python3 -I` with `environment: automation`.
 [ci.triggers.queue]
 workflow = "queue.yml"
-events = ["push", "pull_request_target", "workflow_run", "workflow_dispatch"]
-pull-request-types = ["labeled"]
-note = "Serial merge queue: advances on pushes to main, PR labeling, completed CI runs, or manual dispatch."
+events = ["push", "workflow_run", "schedule", "workflow_dispatch"]
+cron = "*/15 * * * *"
+note = "Serial merge queue: advances on pushes to main, completed CI runs, a 15-minute polling fallback, or manual dispatch."
 
 [ci.triggers.queue.workflow-run]
 workflows = ["ci"]

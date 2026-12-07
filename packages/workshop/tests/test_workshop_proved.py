@@ -538,3 +538,34 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
     ctx2 = PhaseContext(root=root, packages=packages2)
     fp_relaxed = _proved.step_fingerprint(record, ctx2, "packages/one")
     assert fp_strict != fp_relaxed
+
+
+def test_dir_listing_digest_ignores_ephemeral_build_and_astro_dirs(
+    tmp_path: Path,
+) -> None:
+    """Ephemeral build and gitignored output dirs never shift the listing digest."""
+    (tmp_path / ".gitignore").write_text(
+        "# comment\n!keep/\ndist/\npackages/**/.astro/\n.docs-preview/\n*.tmp/\n",
+        encoding="utf-8",
+    )
+    site = tmp_path / "packages" / "website"
+    site.mkdir(parents=True)
+    (site / "package.json").write_text("{}\n", encoding="utf-8")
+
+    before = _proved.dir_listing_digest(tmp_path, "packages/website")
+    for ephemeral in (
+        ".astro",
+        ".docs-preview",
+        "dist",
+        "node_modules",
+        "site",
+        "build",
+    ):
+        (site / ephemeral).mkdir()
+        (site / ephemeral / "artifact.js").write_text("x\n", encoding="utf-8")
+
+    assert _proved.dir_listing_digest(tmp_path, "packages/website") == before
+
+    # A real source file or directory still invalidates the digest.
+    (site / "src").mkdir()
+    assert _proved.dir_listing_digest(tmp_path, "packages/website") != before

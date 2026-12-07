@@ -307,3 +307,222 @@ def test_fake_remove_label_and_update_branch_behaviour() -> None:
     with pytest.raises(ForgeError) as missing_upd:
         repo.pr.update_branch(999)
     assert missing_upd.value.status == 404
+
+
+# --- expected_head pinning on merge_now (mismatch refusal tested FIRST) ----
+
+
+def test_fake_merge_now_expected_head_refuses_mismatch_then_merges() -> None:
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws")
+    sha = fake.push("acme", "ws", "feat/pin")
+    fake.settle("acme", "ws", sha)
+    pr = repo.pr.open("feat/pin", "main", "feat: pin", "")
+
+    # Mismatch refusal FIRST: stale SHA raises 409 and leaves PR open.
+    with pytest.raises(ForgeError, match="does not match expected") as mismatch:
+        repo.pr.merge_now(pr.number, title=pr.title, expected_head="0" * 40)
+    assert mismatch.value.status == 409
+    still_open = repo.pr.get(pr.number)
+    assert still_open is not None and not still_open.merged
+
+    # Matching expected_head merges cleanly.
+    repo.pr.merge_now(pr.number, title=pr.title, expected_head=sha)
+    merged = repo.pr.get(pr.number)
+    assert merged is not None and merged.merged
+
+
+def test_github_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
+    url = f"{_GH}/repos/acme/ws/pulls/5/merge"
+    stale_body = json.dumps(
+        {
+            "merge_method": "squash",
+            "commit_title": "feat: pin",
+            "commit_message": "",
+            "sha": "stale111",
+        }
+    )
+    good_body = json.dumps(
+        {
+            "merge_method": "squash",
+            "commit_title": "feat: pin",
+            "commit_message": "",
+            "sha": "good222",
+        }
+    )
+    unpinned_body = json.dumps(
+        {
+            "merge_method": "squash",
+            "commit_title": "feat: pin",
+            "commit_message": "",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "PUT",
+                    url,
+                    409,
+                    '{"message": "Head branch was modified.'
+                    ' Review and try the merge again."}',
+                    request_body=stale_body,
+                ),
+                _exchange(
+                    "PUT",
+                    url,
+                    200,
+                    '{"sha": "merged333", "merged": true}',
+                    request_body=good_body,
+                ),
+                _exchange(
+                    "PUT",
+                    url,
+                    200,
+                    '{"sha": "merged444", "merged": true}',
+                    request_body=unpinned_body,
+                ),
+            ]
+        )
+    )
+    pulls = GithubForge(_GH, token="t", opener=opener).repository("acme", "ws").pr
+    # Mismatch refusal FIRST.
+    with pytest.raises(ForgeError, match="Head branch was modified") as mismatch:
+        pulls.merge_now(5, title="feat: pin", expected_head="stale111")
+    assert mismatch.value.status == 409
+    # Matching expected_head sends "sha" and succeeds.
+    pulls.merge_now(5, title="feat: pin", expected_head="good222")
+    # Omitted expected_head omits "sha".
+    pulls.merge_now(5, title="feat: pin")
+    opener.verify_exhausted()
+
+
+def test_gitlab_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
+    proj_url = f"{_GL}/projects/acme%2Fws"
+    mr_url = f"{_GL}/projects/acme%2Fws/merge_requests/5"
+    merge_url = f"{mr_url}/merge"
+    stale_body = json.dumps(
+        {
+            "sha": "stale111",
+            "squash": True,
+            "squash_commit_message": "feat: pin",
+            "should_remove_source_branch": True,
+        }
+    )
+    good_body = json.dumps(
+        {
+            "sha": "good222",
+            "squash": True,
+            "squash_commit_message": "feat: pin",
+            "should_remove_source_branch": True,
+        }
+    )
+    fallback_body = json.dumps(
+        {
+            "sha": "fetched333",
+            "squash": True,
+            "squash_commit_message": "feat: pin",
+            "should_remove_source_branch": True,
+        }
+    )
+    mr_payload = json.dumps(
+        {
+            "iid": 5,
+            "title": "feat: pin",
+            "description": "",
+            "state": "opened",
+            "source_branch": "feat/pin",
+            "target_branch": "main",
+            "sha": "fetched333",
+            "web_url": "http://gl.invalid/acme/ws/-/merge_requests/5",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                # Mismatch refusal FIRST: expected_head sent directly (no extra MR GET).
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange(
+                    "PUT",
+                    merge_url,
+                    409,
+                    '{"message": "SHA does not match HEAD of source branch"}',
+                    request_body=stale_body,
+                ),
+                # Matching expected_head succeeds directly.
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange("PUT", merge_url, 200, '{"iid": 5}', request_body=good_body),
+                # Omitted expected_head falls back to reading current.head_sha.
+                _exchange("GET", mr_url, 200, mr_payload),
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange(
+                    "PUT", merge_url, 200, '{"iid": 5}', request_body=fallback_body
+                ),
+            ]
+        )
+    )
+    pulls = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws").pr
+    with pytest.raises(ForgeError, match="SHA does not match") as mismatch:
+        pulls.merge_now(5, title="feat: pin", expected_head="stale111")
+    assert mismatch.value.status == 409
+    pulls.merge_now(5, title="feat: pin", expected_head="good222")
+    pulls.merge_now(5, title="feat: pin")
+    opener.verify_exhausted()
+
+
+def test_gitea_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
+    url = f"{_GT}/repos/acme/ws/pulls/5/merge"
+    stale_body = json.dumps(
+        {
+            "Do": "squash",
+            "merge_title_field": "feat: pin",
+            "merge_message_field": "",
+            "head_commit_id": "stale111",
+        }
+    )
+    good_body = json.dumps(
+        {
+            "Do": "squash",
+            "merge_title_field": "feat: pin",
+            "merge_message_field": "",
+            "head_commit_id": "good222",
+        }
+    )
+    unpinned_body = json.dumps(
+        {
+            "Do": "squash",
+            "merge_title_field": "feat: pin",
+            "merge_message_field": "",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    url,
+                    409,
+                    '{"message": "head commit id does not match"}',
+                    request_body=stale_body,
+                ),
+                _exchange("POST", url, 200, "", request_body=good_body),
+                _exchange("POST", url, 200, "", request_body=unpinned_body),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    # Mismatch refusal FIRST.
+    with pytest.raises(ForgeError, match="head commit id") as mismatch:
+        pulls.merge_now(5, title="feat: pin", expected_head="stale111")
+    assert mismatch.value.status == 409
+    # Matching expected_head sends "head_commit_id" and succeeds.
+    pulls.merge_now(5, title="feat: pin", expected_head="good222")
+    # Omitted expected_head omits "head_commit_id".
+    pulls.merge_now(5, title="feat: pin")
+    opener.verify_exhausted()

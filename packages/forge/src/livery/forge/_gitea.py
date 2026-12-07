@@ -872,27 +872,38 @@ class _GiteaPullRequests:
             f"{self._base}/pulls/{number}", method="PATCH", data={"state": "open"}
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged pull request is success.
 
         Gitea refuses the second merge with a 405, so the refusal is
         absorbed only after verifying the pull request really merged;
         every other 405 or 409 passes through verbatim.
         """
+        payload: dict[str, object] = {
+            "Do": "squash",
+            "merge_title_field": title,
+            "merge_message_field": message,
+        }
+        if expected_head:
+            payload["head_commit_id"] = expected_head
         try:
             self._client.request(
                 f"{self._base}/pulls/{number}/merge",
                 method="POST",
-                data={
-                    "Do": "squash",
-                    "merge_title_field": title,
-                    "merge_message_field": message,
-                },
+                data=payload,
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status == 405:
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def arm(self, number: int, *, title: str, message: str = "") -> None:
@@ -1144,6 +1155,7 @@ class _GiteaChecks:
                     started_at=_when(entry.get("started_at")),
                     completed_at=_when(entry.get("completed_at")),
                     ref=str(entry.get("head_branch") or ""),
+                    attempt=max(1, int(entry.get("run_attempt") or 1)),
                 )
             )
         runs.sort(key=lambda run: run.id, reverse=True)

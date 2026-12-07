@@ -399,6 +399,9 @@ class Run:
             name, the ref GitLab names. A caller that dispatched a
             workflow on a ref tells its run from another ref's by
             this. Empty when the forge did not say.
+        attempt: 1-based execution attempt for this run id. GitHub and
+            Gitea increment ``run_attempt`` when a run is re-run in
+            place; forges without in-place attempt numbering report 1.
     """
 
     id: int
@@ -412,6 +415,7 @@ class Run:
     started_at: str = ""
     completed_at: str = ""
     ref: str = ""
+    attempt: int = 1
 
 
 @dataclass(frozen=True)

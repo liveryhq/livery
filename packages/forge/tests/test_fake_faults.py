@@ -85,6 +85,17 @@ def test_slow_status_reads_answer_none_before_the_truth() -> None:
     assert repo.checks.status(sha).state == "success"
 
 
+def test_computing_mergeability_answers_unknown_before_the_truth() -> None:
+    driver = FakeDriver()
+    repo, pr, _ = _repo_with_open_pr(driver)
+    driver.fake.faults.computing_mergeability = 2
+    # The quirk: for 2-5 seconds after a push or workflow completion,
+    # GitHub reports mergeable_state == "unknown" while recomputing.
+    assert repo.pr.merge_hold(pr.number) == "unknown"
+    assert repo.pr.merge_hold(pr.number) == "unknown"
+    assert repo.pr.merge_hold(pr.number) == ""
+
+
 def test_dropped_connections_raise_then_the_next_read_answers() -> None:
     driver = FakeDriver()
     repo, _, sha = _repo_with_open_pr(driver)

@@ -1145,16 +1145,26 @@ class _GithubPullRequests:
             f"{self._base}/pulls/{number}", method="PATCH", data={"state": "open"}
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; 405 and 409 refusals pass through verbatim."""
+        payload: dict[str, object] = {
+            "merge_method": "squash",
+            "commit_title": title,
+            "commit_message": message,
+        }
+        if expected_head:
+            payload["sha"] = expected_head
         self._client.request(
             f"{self._base}/pulls/{number}/merge",
             method="PUT",
-            data={
-                "merge_method": "squash",
-                "commit_title": title,
-                "commit_message": message,
-            },
+            data=payload,
         )
 
     def _node_id(self, number: int) -> str:
@@ -1449,6 +1459,7 @@ class _GithubChecks:
                         else ""
                     ),
                     ref=str(entry.get("head_branch") or ""),
+                    attempt=max(1, int(entry.get("run_attempt") or 1)),
                 )
             )
         runs.sort(key=lambda run: run.id, reverse=True)

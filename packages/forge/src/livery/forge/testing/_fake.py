@@ -123,6 +123,11 @@ class Faults:
         rate_limit_reset: The reset time a `rate_limited` refusal
             names, as seconds since the epoch; None for a forge that
             does not say.
+        computing_mergeability: The next N calls to
+            livery.forge.PullRequests.merge_hold answer ``"unknown"``
+            before reporting the pull request's true mergeability
+            state, as GitHub does briefly after a push or workflow
+            completion while asynchronously recomputing mergeability.
     """
 
     lose_arm_schedule: int = 0
@@ -132,6 +137,7 @@ class Faults:
     drop_connections: int = 0
     rate_limited: int = 0
     rate_limit_reset: float | None = None
+    computing_mergeability: int = 0
 
     def drop(self, endpoint: str) -> None:
         """Raise the armed poll fault: a spent budget first, then a dropped one."""
@@ -211,6 +217,7 @@ class _RunState:
     ref: str = ""
     failure_reason: str = ""
     annotations: list[Annotation] = field(default_factory=list)
+    attempt: int = 1
 
 
 @dataclass
@@ -1100,7 +1107,14 @@ class _FakePullRequests:
             )
         pr.state = "open"
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately; a merged one is success."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
@@ -1108,6 +1122,18 @@ class _FakePullRequests:
             return
         if pr.state != "open":
             raise ForgeError(f"pull request {number} is not open", status=405)
+        head_state = (
+            self._fake._repos.get((pr.head_repo, self._name), state)
+            if pr.head_repo
+            else state
+        )
+        current_head = head_state.branches.get(pr.head_branch, pr.head_sha)
+        if expected_head and current_head != expected_head:
+            raise ForgeError(
+                f"pull request {number}: head commit {current_head}"
+                f" does not match expected {expected_head}",
+                status=409,
+            )
         if pr.conflict:
             raise ForgeError(
                 f"pull request {number}: merge conflict between {pr.base_branch}"
@@ -1208,6 +1234,9 @@ class _FakePullRequests:
         """Published hold state, or empty when nothing holds the pull request."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
+        if self._fake.faults.computing_mergeability > 0:
+            self._fake.faults.computing_mergeability -= 1
+            return "unknown"
         if pr.hold:
             return pr.hold
         if pr.conflict:
@@ -1343,6 +1372,7 @@ class _FakeChecks:
                 started_at=run.started_at,
                 completed_at=run.completed_at,
                 ref=run.ref,
+                attempt=run.attempt,
             )
             for run in selected
         )
@@ -1396,6 +1426,7 @@ class _FakeChecks:
         run_state.log = ""
         run_state.failure_reason = ""
         run_state.annotations.clear()
+        run_state.attempt += 1
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
         """Cancel run *run*; ``force`` needs the force_cancel capability."""

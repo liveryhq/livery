@@ -101,7 +101,7 @@ def _init_trunk_workspace(tmp_path: Path) -> tuple[Path, Path]:
     )
     (pkg / "pyproject.toml").write_text(
         "[build-system]\n"
-        'requires = ["uv_build>=0.11,<0.13"]\n'
+        'requires = ["uv_build>=0.11,<0.14"]\n'
         'build-backend = "uv_build"\n'
         "\n"
         "[project]\n"

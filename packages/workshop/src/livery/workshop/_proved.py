@@ -228,7 +228,7 @@ def read_set_blob_name(digest: str) -> str:
 
 
 def _is_ignored_dir_entry(name: str) -> bool:
-    """Whether directory entry *name* is an ephemeral VCS, cache, or profile file."""
+    """Whether *name* is an ephemeral VCS, cache, build, or profile entry."""
     return (
         name
         in (
@@ -239,6 +239,10 @@ def _is_ignored_dir_entry(name: str) -> bool:
             ".DS_Store",
             "fm-gate.json",
             "htmlcov",
+            "dist",
+            "build",
+            "site",
+            "node_modules",
         )
         or name.endswith("_cache")
         or name.startswith(".coverage")
@@ -246,16 +250,41 @@ def _is_ignored_dir_entry(name: str) -> bool:
     )
 
 
+def _gitignore_dir_names(root: Path) -> frozenset[str]:
+    """Simple directory-name patterns declared in *root*'s ``.gitignore``."""
+    gitignore = root / ".gitignore"
+    if not gitignore.is_file():
+        return frozenset()
+    try:
+        lines = gitignore.read_text("utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    names: set[str] = set()
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")) or not line.endswith("/"):
+            continue
+        body = line.rstrip("/")
+        if "/" not in body and not any(ch in body for ch in "*?["):
+            names.add(body)
+        elif "/**/" in body:
+            tail = body.rsplit("/**/", 1)[1]
+            if tail and "/" not in tail and not any(ch in tail for ch in "*?["):
+                names.add(tail)
+    return frozenset(names)
+
+
 def dir_listing_digest(root: Path, relative: str) -> str:
     """SHA-256 of sorted direct entry names under ``root / relative``."""
     target = root if relative in ("", ".") else root / relative
     if not target.is_dir():
         return "missing"
+    extra_ignored = _gitignore_dir_names(root)
     try:
         names = sorted(
             entry.name
             for entry in target.iterdir()
-            if not _is_ignored_dir_entry(entry.name)
+            if not _is_ignored_dir_entry(entry.name) and entry.name not in extra_ignored
         )
     except OSError:
         return "unreadable"
