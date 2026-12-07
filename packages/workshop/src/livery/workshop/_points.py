@@ -42,7 +42,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 import livery.footman as footman
 from livery.footman import Tasks, fail
@@ -82,6 +82,48 @@ EVENT_NAMES = (
 
 #: Valid access levels a CI task or job may declare.
 ACCESS_LEVELS: tuple[AccessLevel, ...] = ("minimal", "write", "admin")
+
+#: Valid ``[ci] main-check`` policy values.
+MainCheckPolicy: TypeAlias = Literal["always", "if-unproved", "never"]
+MAIN_CHECK_POLICIES: tuple[MainCheckPolicy, ...] = ("always", "if-unproved", "never")
+
+
+def queue_enabled(root: Path) -> bool:
+    """Whether the ``queue`` extension is listed in *root*'s workspace contract."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return False
+    from livery.workshop._contract_keys import listed_extensions
+
+    return "queue" in listed_extensions(load_contract(path))
+
+
+def main_check_policy(root: Path) -> MainCheckPolicy:
+    """Resolve the effective ``[ci] main-check`` policy for *root*.
+
+    An explicit ``[ci] main-check`` in ``workshop.toml`` always wins. When
+    omitted, defaults to ``"never"`` if ``queue`` is enabled in
+    ``[workspace] extensions``, and ``"if-unproved"`` otherwise.
+    """
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return "if-unproved"
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("main-check")
+    if raw is not None:
+        value = str(raw).strip()
+        if value == "always":
+            return "always"
+        if value == "if-unproved":
+            return "if-unproved"
+        if value == "never":
+            return "never"
+        fail(f"[ci] main-check is {raw!r}; use one of {', '.join(MAIN_CHECK_POLICIES)}")
+    from livery.workshop._contract_keys import listed_extensions
+
+    return "never" if "queue" in listed_extensions(contract) else "if-unproved"
+
 
 #: Maximum permitted access levels per builtin trigger.
 ALLOWED_ACCESS_BY_TRIGGER: dict[str, tuple[AccessLevel, ...]] = {

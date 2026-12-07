@@ -299,6 +299,7 @@ class CIWorkspaceSpec:
     environments: Mapping[str, str] = field(default_factory=dict)
     selection_enabled: bool = False
     due_triggers: tuple[str, ...] = ()
+    main_check: Literal["always", "if-unproved", "never"] = "if-unproved"
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
     header: str = ""

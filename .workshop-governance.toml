@@ -3,5 +3,11 @@
 # `fm sync`; an edit here is drift.
 [governance]
 
+[[governance.labels]]
+name = "ci:queued"
+name-from = "queue.label"
+color = "0e8a16"
+description = "pull request is queued for serial merge"
+
 [governance.features]
 issues = true

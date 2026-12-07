@@ -490,3 +490,372 @@ def test_sweep_proved_store_prunes_orphan_reads_and_expired_kept_parts(
 
     # Second sweep finds nothing to do.
     assert _proved.sweep_proved_store(work, dry_run=False, now=now, store=store) == []
+
+
+def test_main_check_policy_defaults_and_overrides(tmp_path: Path) -> None:
+    """[ci] main-check defaults to never with queue enabled, if-unproved otherwise."""
+    from livery.footman import Failed
+    from livery.workshop._points import main_check_policy, queue_enabled
+
+    # Missing workshop.toml defaults to if-unproved / queue disabled.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert queue_enabled(empty) is False
+    assert main_check_policy(empty) == "if-unproved"
+
+    # Without queue: defaults to if-unproved; explicit values win.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    assert queue_enabled(plain) is False
+    assert main_check_policy(plain) == "if-unproved"
+    (plain / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n[ci]\nmain-check = "always"\n'
+    )
+    assert main_check_policy(plain) == "always"
+    (plain / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n[ci]\nmain-check = "never"\n'
+    )
+    assert main_check_policy(plain) == "never"
+
+    # With queue enabled: defaults automatically to never unless explicitly set.
+    queued = tmp_path / "queued"
+    queued.mkdir()
+    (queued / "workshop.toml").write_text('[workspace]\nextensions = ["queue"]\n')
+    assert queue_enabled(queued) is True
+    assert main_check_policy(queued) == "never"
+
+    (queued / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n[ci]\nmain-check = "if-unproved"\n'
+    )
+    assert main_check_policy(queued) == "if-unproved"
+
+    (queued / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n[ci]\nmain-check = "always"\n'
+    )
+    assert main_check_policy(queued) == "always"
+
+    # Invalid value refuses cleanly.
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n[ci]\nmain-check = "sometimes"\n'
+    )
+    with pytest.raises(Failed, match="main-check"):
+        main_check_policy(bad)
+
+
+def test_main_check_always_runs_checks_even_on_proved_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[ci] main-check = 'always' (non-queue) never early-outs on proved trees."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml").read_text("utf-8") + 'main-check = "always"\n',
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-always",
+            run_id="900",
+            sha=sha,
+            legs=legs,
+            store=store,
+        )
+        == ""
+    )
+    out = tmp_path / "out.txt"
+    main_run = RunContext(
+        forge="github",
+        run_id="901",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    assert len(planned) == 2
+    assert "skip_check=false" in out.read_text("utf-8").splitlines()
+
+
+def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under main-check = 'never', gate promotes records and passes without check."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    # Enabling queue defaults main-check to "never" automatically.
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    branch = "feat-queue-fast"
+    legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+
+    for leg in legs:
+        branch_parts = _proved.PROVED_PARTS.series("coverage", branch, leg)
+        assert (
+            branch_parts.put(
+                store,
+                {"packages-alpha.json": {"path": "packages/alpha", "closure": "c1"}},
+                blobs={"blobs/facts/f1.json": '{"x":1}'},
+                message="seed branch coverage",
+            )
+            == ""
+        )
+        plat = _proved.Platform(
+            os=leg.split("-")[1] + "-latest", image="", python="3.14.6"
+        )
+        rs = _proved.ItemReadSet(files={"packages/alpha/tests/test_one.py": "h1"})
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step="test.pytest",
+                        target="packages/alpha/tests/test_one.py",
+                        verdict=_proved.GREEN,
+                        fingerprint=rs.fingerprint(),
+                        platform=plat,
+                        run="910",
+                        sha=sha,
+                        branch=branch,
+                        read_set=rs,
+                    )
+                ],
+                base=branch,
+                leg=git.slug(leg),
+                store=store,
+            )
+            == ""
+        )
+
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch=branch,
+            run_id="910",
+            sha=sha,
+            legs=legs,
+            store=store,
+        )
+        == ""
+    )
+
+    main_run = RunContext(
+        forge="github",
+        run_id="911",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    # Gate runs ci.fold directly (legs & check never ran): promotes proved + coverage.
+    _fold.fold_run(work, main_run)
+    for leg in legs:
+        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+        assert not main_proved.failed
+        assert any(
+            r.data.get("target") == "packages/alpha/tests/test_one.py"
+            for r in main_proved.rows
+        )
+        promoted_parts = git.read(
+            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+        )
+        assert promoted_parts.files is not None
+        assert "blobs/facts/f1.json" in promoted_parts.files
+
+    verified, plan_why = _shard.read_verified_plan(work, "911", store=store)
+    assert plan_why == ""
+    assert verified == _shard.VerifiedPlan(tree=tree_id, branch=branch, run="910")
+
+    # verdict_flow accepts skipped (or absent) legs+check when docs succeeded.
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
+
+    def _fake_repo(jobs: list[Any]) -> Any:
+        forge_run = SimpleNamespace(id="911", head_sha=sha)
+        checks = SimpleNamespace(
+            runs=lambda **_kw: [forge_run],
+            jobs=lambda _rid: jobs,
+        )
+        return SimpleNamespace(checks=checks)
+
+    repo_skipped = _fake_repo(
+        [
+            SimpleNamespace(name="legs", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="docs", status="completed", conclusion="success"),
+            SimpleNamespace(name="gate", status="in_progress", conclusion=None),
+        ]
+    )
+    assert (
+        _ci_tasks.verdict_flow(
+            repo_skipped, needs=("check", "docs"), job="gate", root=work
+        )
+        == []
+    )
+
+    # Absent legs & check (GitLab pipeline where check rule excluded push) also passes.
+    repo_gitlab = _fake_repo(
+        [
+            SimpleNamespace(name="docs", status="completed", conclusion="success"),
+            SimpleNamespace(name="gate", status="in_progress", conclusion=None),
+        ]
+    )
+    assert (
+        _ci_tasks.verdict_flow(
+            repo_gitlab, needs=("check", "docs"), job="gate", root=work
+        )
+        == []
+    )
+
+    # Red if docs failed.
+    repo_bad_docs = _fake_repo(
+        [
+            SimpleNamespace(name="legs", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+            SimpleNamespace(name="docs", status="completed", conclusion="failure"),
+        ]
+    )
+    assert any(
+        "docs" in line
+        for line in _ci_tasks.verdict_flow(
+            repo_bad_docs, needs=("check", "docs"), job="gate", root=work
+        )
+    )
+
+    # Direct plan_legs under main-check=never emits skip_check=true.
+    out = tmp_path / "never_out.txt"
+    _m, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    assert planned == {}
+    assert "skip_check=true" in out.read_text("utf-8").splitlines()
+
+
+def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue mode with explicit main-check fails loudly when narrowing did not hold."""
+    from livery.footman import Failed
+
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    base_toml = (
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]')
+    )
+    (work / "workshop.toml").write_text(
+        base_toml + 'main-check = "if-unproved"\n', encoding="utf-8"
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="920",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+
+    # 1. Missing proved/trees record -> loud error naming commit & tree.
+    pattern = (
+        rf"queue mode narrowing invariant failed on main.*{sha[:12]}"
+        rf".*{tree_id[:12]}.*no proved/trees record"
+    )
+    with pytest.raises(Failed, match=pattern):
+        _legs.plan_legs(work, run=main_run, store=store)
+
+    # 2. Unsharded repo hitting fold_run directly -> also fails loudly.
+    with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
+        _fold.fold_run(work, main_run)
+
+    # 3. Partial legs (missing macos) -> loud error naming missing leg.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-partial",
+            run_id="919",
+            sha=sha,
+            legs=("check-ubuntu-latest-3.14",),
+            store=store,
+        )
+        == ""
+    )
+    with pytest.raises(
+        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
+    ):
+        _legs.plan_legs(work, run=main_run, store=store)
+
+    # 4. workflow_dispatch on main never fails loudly (manual full gate).
+    dispatch_out = tmp_path / "dispatch.txt"
+    dispatch_run = RunContext(
+        forge="github",
+        run_id="921",
+        event="workflow_dispatch",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    _dm, d_planned = _legs.plan_legs(
+        work, run=dispatch_run, output=dispatch_out, store=store
+    )
+    assert d_planned
+    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+
+    # 5. Full proved tree under queue + main-check="if-unproved" -> narrows cleanly!
+    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="main",
+            run_id="922",
+            sha=sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    ok_out = tmp_path / "ok.txt"
+    _m, ok_planned = _legs.plan_legs(work, run=main_run, output=ok_out, store=store)
+    assert ok_planned == {}
+    assert "skip_check=true" in ok_out.read_text("utf-8").splitlines()
+
+    # 6. Queue + explicit main-check="always": checks narrowing AND runs checks.
+    (work / "workshop.toml").write_text(
+        base_toml + 'main-check = "always"\n', encoding="utf-8"
+    )
+    always_out = tmp_path / "always.txt"
+    _am, always_planned = _legs.plan_legs(
+        work, run=main_run, output=always_out, store=store
+    )
+    assert len(always_planned) == 2
+    assert "skip_check=false" in always_out.read_text("utf-8").splitlines()
+
+    # 7. Queue + explicit main-check="always" on an UNPROVED tree -> fails loudly!
+    (work / "packages" / "alpha" / "tests" / "test_one.py").write_text(
+        "def test_ok() -> None:\n    assert 1 + 1 == 2\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "feat: unproved")
+    new_sha = git.head_sha(work)
+    unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
+    with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
+        _legs.plan_legs(work, run=unproved_run, store=store)
