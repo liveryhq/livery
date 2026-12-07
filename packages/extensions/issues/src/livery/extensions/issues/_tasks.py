@@ -52,7 +52,7 @@ _PLAIN_BRANCH_RE = re.compile(rf"^({'|'.join(_KINDS)})/([a-z0-9][a-z0-9-]*)$")
 
 def _ci_automerge() -> bool:
     """Resolve ``ci_automerge`` lazily so capture never imports ``_submit``."""
-    from livery.workshop import ci_automerge
+    from livery.extensions.workflow import ci_automerge
 
     return ci_automerge()
 
@@ -159,7 +159,7 @@ def _assign(root: Path, repo: Repository, work: Issue) -> None:
 
 def _remove_local(root: Path, branch: str) -> list[str]:
     """Remove the branch's worktree and local branch; return what was removed."""
-    from livery.workshop import worktree_for
+    from livery.extensions.workflow import worktree_for
 
     removed: list[str] = []
     tree = worktree_for(root, branch)
@@ -177,7 +177,7 @@ def _remove_local(root: Path, branch: str) -> list[str]:
 
 def _held_by_pull_request(repo: Repository, root: Path, branch: str) -> str:
     """Return why a close keeps *branch* and its worktree, or ``""``."""
-    from livery.workshop import worktree_for
+    from livery.extensions.workflow import worktree_for
 
     what = f"{branch} and its worktree" if worktree_for(root, branch) else branch
     try:
@@ -395,7 +395,7 @@ def issue_stop(
     if not branch:
         fail(f"no branch for issue #{number} exists locally or on the remote")
 
-    from livery.workshop import merged_pull_request, only_local_work
+    from livery.extensions.workflow import merged_pull_request, only_local_work
 
     work = repo.issue.get(number)
     state = work.state if work is not None else "unknown"
@@ -496,7 +496,7 @@ def issue_close(
         _close_with_record(repo, number, reason, message, held)
         return
 
-    from livery.workshop import merged_pull_request, only_local_work
+    from livery.extensions.workflow import merged_pull_request, only_local_work
 
     try:
         landed = merged_pull_request(repo, root, branch) if branch else None
@@ -630,7 +630,7 @@ def start(
             f" `<kind>/<slug>` with a kind of {', '.join(_KINDS)} and a"
             " lowercase slug (`docs/the-plan`)"
         )
-    from livery.workshop import start_context
+    from livery.extensions.workflow import start_context
 
     if plain is not None:
         with start_context(started=f"{ref} (no issue; submit closes nothing)"):
@@ -720,7 +720,7 @@ def submit_default(
         print(f"  Closes #{linked} on merge")
         return with_closes(current_body, linked)
 
-    from livery.workshop import submit_body_context
+    from livery.extensions.workflow import submit_body_context
 
     with submit_body_context(_attach_closes):
         inherited()(

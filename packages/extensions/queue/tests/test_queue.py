@@ -842,7 +842,7 @@ def test_submit_armed_intercepted_by_queue_applies_label_instead_of_pr_arm(
 ) -> None:
     import subprocess
 
-    from livery.workshop._submit import arm_flow, submit_flow
+    from livery.extensions.workflow._submit import arm_flow, submit_flow
 
     bare = tmp_path / "origin.git"
     root = tmp_path / "ws"
@@ -951,8 +951,8 @@ def test_status_reports_queued_position_and_preserves_terminal_states(
 ) -> None:
     import subprocess
 
-    from livery.workshop._ci_tasks import status_flow
-    from livery.workshop._verdict import EXIT_CI_FAILED, EXIT_DISARMED, classify
+    from livery.extensions.workflow._verdict import classify, status_flow
+    from livery.workshop._verdict import EXIT_CI_FAILED, EXIT_DISARMED
 
     bare = tmp_path / "origin.git"
     root = tmp_path / "ws"

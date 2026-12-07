@@ -602,3 +602,53 @@ def _set_of(package: Package) -> tuple[str, ...]:
     from livery.workshop._composition import extension_set
 
     return extension_set(package)
+
+
+def package_registry(package: Package) -> Registry:
+    """Return the registry probe for *package*; thin public alias of `registry`."""
+    return registry(package)
+
+
+def publish_package(
+    package: Package,
+    root: Path,
+    *,
+    version: str,
+    target: RegistryTarget,
+    prebuilt: bool = False,
+) -> bool:
+    """Upload *package*'s built artifacts to *target*; public alias of `publish`."""
+    return publish(package, root, version=version, target=target, prebuilt=prebuilt)
+
+
+def stamp_package(
+    package: Package,
+    root: Path,
+    version: str,
+    *,
+    floors: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Write *version* and raise *package*'s floors; thin public alias of `stamp`."""
+    return stamp(package, root, version, floors=floors)
+
+
+def verify_package(
+    package: Package,
+    root: Path,
+    *,
+    tree: Path,
+    version: str,
+    python: str,
+    index: str,
+    extras: str,
+) -> int:
+    """Verify *package*'s released *version*; thin public alias of `verify`."""
+    return verify(
+        package,
+        root,
+        tree=tree,
+        version=version,
+        python=python,
+        index=index,
+        extras=extras,
+    )

@@ -784,7 +784,7 @@ def test_the_entry_installs_the_job_built_uv_members_after_the_tools(
 def test_the_find_links_are_the_set_s_existing_dist_directories(
     tmp_path: Path,
 ) -> None:
-    from livery.workshop._release_driver import MemberPlan, _wheel_dists
+    from livery.extensions.workflow._release_driver import MemberPlan, _wheel_dists
 
     root = _workspace(tmp_path / "acme")
     members = _born(root, *THREE)

@@ -1966,6 +1966,22 @@ combine = "union"
 level = "workspace"
 combine = "union"
 
+# Send an automated workspace change according to the active workflow (for
+# example opening a pull request in trunk+PR workflows, or pushing directly
+# to the default branch in direct-push workflows). Nearest answering
+# extension wins.
+[queries."change.send"]
+level = "workspace"
+combine = "nearest"
+
+# Branch-aware sync hooks run before ``fm sync`` fast-forwards or rebases a
+# non-default branch (for example stepping off a branch whose pull request
+# merged, or respecting reserved ``workflow/`` branches). Each callable takes
+# ``(root, branch)`` and returns True when it handled the branch.
+[queries."sync.branch"]
+level = "workspace"
+combine = "union"
+
 # The base's presets, in the grammar an extension declares one in
 # under the same table of its extension.toml; files belonging to no
 # extension live under content/presets/<name>/ beside this file. The

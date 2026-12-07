@@ -760,36 +760,6 @@ def test_a_contribution_mounts_once_both_are_listed_whichever_is_later(
     assert "    for: acme.python" in _extensions.describe_extensions(tmp_path)
 
 
-def test_a_workspace_listing_coverage_without_docs_mounts(tmp_path: Path) -> None:
-    """The plain pass's stack mounts: pytest measures for coverage, and no site.
-
-    Coverage is awake there, and its tables for the docs extension apply
-    to nothing while docs is unlisted, so the mount refuses none of them.
-    Its table for python applies, since the stack lists python.
-    """
-    import livery.workshop
-    from livery.workshop._e2e import loop_stack
-
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(ROOT):
-        # The release train's isolated leg installs the workshop's wheel
-        # alone, and the stack's other extensions ship in wheels of their own.
-        pytest.skip("the plain pass's stack names extensions this checkout installs")
-    stack = loop_stack()
-    assert "coverage" in stack and "docs" not in stack
-    root_contract(tmp_path, "[" + ", ".join(f'"{name}"' for name in stack) + "]")
-    assert _extensions.dormancy(tmp_path) == {}
-    assert _extensions.resolved_targets(tmp_path)["coverage"] == ("python",)
-    from livery.footman import _registry as registry
-
-    # The stack names nanobind, so its set takes in python, cpp and conan,
-    # and the mount takes the whole set.
-    with registry.capture():
-        assert _extensions.mount_extensions(tmp_path) == _extensions.installed_set(
-            tmp_path
-        )
-    assert set(stack) < set(_extensions.installed_set(tmp_path))
-
-
 #: A phase outside the gate, declared by an extension that adds no step to it.
 _BOOK = """\
 [phases.book]

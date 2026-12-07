@@ -1140,3 +1140,35 @@ def caches_clear() -> None:
         ".cache",
     ):
         shutil.rmtree(root / name, ignore_errors=True)
+
+
+def check_workspace(
+    *paths: str,
+    full: bool = False,
+    fix: bool = False,
+    safe_fix: bool = False,
+    base: str = "main",
+    trigger: str = "",
+    shard: str = "",
+) -> None:
+    """Run the workspace gate; thin public alias of `check`."""
+    kwargs: dict[str, Any] = {"full": full, "fix": fix, "base": base}
+    if safe_fix:
+        kwargs["safe_fix"] = safe_fix
+    if trigger:
+        kwargs["trigger"] = trigger
+    if shard:
+        kwargs["shard"] = shard
+    check(*paths, **kwargs)
+
+
+def proved_decision(
+    root: Path,
+    *,
+    run: RunContext | None,
+    point: str,
+    shard: Shard,
+    pre_fix: Callable[[], None] | None = None,
+) -> tuple[PhaseContext, Any, Any] | None:
+    """Compute the proved-record gate decision; public alias of `_proved_decision`."""
+    return _proved_decision(root, run=run, point=point, shard=shard, pre_fix=pre_fix)

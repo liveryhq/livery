@@ -52,7 +52,7 @@ def test_the_release_path_rehearses_on_the_true_graph(tmp_path: Path) -> None:
     _git(clone, "add", "-A")
     _git(clone, "commit", "-qm", "feat: the rehearsal probe rides in the clone")
 
-    from livery.workshop._release_driver import local_release, resolve_set
+    from livery.extensions.workflow._release_driver import local_release, resolve_set
 
     members = resolve_set(clone, ("packages/forge", "packages/workshop"))
     local_release(clone, members)

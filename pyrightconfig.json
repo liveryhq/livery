@@ -30,6 +30,8 @@
   // basedpyright reads as private-import use.
   "executionEnvironments": [
     { "root": "packages/footman/tests", "reportPrivateImportUsage": false },
+    { "root": "packages/extensions/workflow/tests", "extraPaths": ["packages/workshop/tests"] },
+    { "root": "packages/workshop-e2e/tests", "extraPaths": ["packages/workshop/tests"] },
   ],
   // -- workshop: end settings --
 }

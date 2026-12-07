@@ -3610,3 +3610,6 @@ def promote_proved_tree_to_main(
             return False, why
 
     return True, ""
+
+
+PROVED_FAMILY = FAMILY

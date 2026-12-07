@@ -502,7 +502,7 @@ def setup_credential(
     the target scope (never echoing the secret value).
     """
     from livery.forge import ROLE_PERMISSIONS, parse_rsa_private_key_pem
-    from livery.workshop._workflow_tasks import place_secret
+    from livery.workshop._governance import place_secret
 
     creds = {c.name: c for c in all_credentials(root)}
     cred = creds.get(name)

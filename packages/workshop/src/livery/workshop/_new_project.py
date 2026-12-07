@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated
 import livery.footman as footman
 from livery import git
 from livery.footman import Arg, doc, fail, group, hidden
-from livery.forge import Forge, ForgeError, Repository
+from livery.forge import Forge, Repository
 from livery.workshop._contract import toml_string
 from livery.workshop._templates import NEW_HELP, PACKAGE_HELP
 
@@ -548,7 +548,7 @@ def _finish(
         else:
             fail(f"git push exited {pushed.code}:\n{pushed.stdout}{pushed.stderr}")
 
-    from livery.workshop._workflow_tasks import assert_configuration
+    from livery.workshop._governance import assert_configuration
 
     assert_configuration(root)
 
@@ -633,36 +633,38 @@ _SETUP_BRANCH = "chore/setup-check"
 
 
 def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
-    """Open the unarmed setup PR; find it instead when it exists."""
-    found = repo.pr.find_by_head(_SETUP_BRANCH)
-    if found is not None:
-        print(f"  setup PR: already open (#{found.number})")
-        return
-    branches = _git(root, "branch", "--list", _SETUP_BRANCH)
-    if not branches.strip():
-        _git(root, "branch", _SETUP_BRANCH, "main")
-    _git(root, "push", "-q", push_to, _SETUP_BRANCH)
-    # The branch needs a diff or some forges refuse the PR; an empty
-    # commit rides it, evaporating in the squash.
-    tip = _git(root, "rev-parse", _SETUP_BRANCH).strip()
-    main = _git(root, "rev-parse", "main").strip()
-    if tip == main:
-        _git(root, "switch", "-q", _SETUP_BRANCH)
-        _git(root, "commit", "-q", "--allow-empty", "-m", "chore: setup check")
-        _git(root, "push", "-q", push_to, _SETUP_BRANCH)
-        _git(root, "switch", "-q", "main")
-    try:
-        opened = repo.pr.open(
-            _SETUP_BRANCH,
-            "main",
-            "chore: setup check",
-            "The birth verb's proof: CI runs, the gate reports, branch"
-            " protection holds. Merge when green; the squash evaporates"
-            " the empty commit.",
+    """Send the birth setup verification change through ``change.send``."""
+    from livery.workshop._queries import CHANGE_SEND, ChangeRequest, answer
+
+    sender = answer(root, CHANGE_SEND) if (root / "workshop.toml").is_file() else None
+    if sender is not None:
+        result = sender(
+            root,
+            ChangeRequest(
+                branch=_SETUP_BRANCH,
+                type="chore",
+                subject="setup check",
+                body=(
+                    "The birth verb's proof: CI runs, the gate reports, branch"
+                    " protection holds. Merge when green; the squash evaporates"
+                    " the empty commit."
+                ),
+                armed=False,
+                allow_empty=True,
+                push_target=push_to,
+                local_check=False,
+                repo=repo,
+            ),
         )
-    except ForgeError as error:
-        fail(f"the setup PR did not open:\n{error}")
-    print(f"  setup PR: opened #{opened.number}, unarmed")
+        if result.kind == "pull-request":
+            if result.reference.startswith("already-open:"):
+                print(f"  setup PR: already open (#{result.pr_number})")
+            else:
+                print(f"  setup PR: opened #{result.pr_number}, unarmed")
+        else:
+            print(f"  setup check: sent ({result.kind}) {result.reference}")
+        return
+    print("  setup check: no change.send workflow listed; main is pushed and live")
 
 
 @new_group.task(name="wire", hidden=True)
@@ -836,3 +838,6 @@ def new_answer(
     print(f"  answer: {where} {key.replace('-', '_')} = {value!r}")
     for line in lines:
         print(line)
+
+
+SETUP_BRANCH = _SETUP_BRANCH

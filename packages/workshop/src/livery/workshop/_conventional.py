@@ -20,3 +20,6 @@ TYPES = ("feat", "fix", "docs", "chore", "refactor", "test")
 
 #: The title grammar submit enforces.
 TITLE_RE = re.compile(rf"^({'|'.join(TYPES)})(\([^)]+\))?(!)?: .+$")
+
+CONVENTIONAL_TITLE_RE = TITLE_RE
+CONVENTIONAL_TYPES = TYPES

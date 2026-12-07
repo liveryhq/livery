@@ -338,7 +338,6 @@ def publish_release(
     the job. Such a member's publish phase gets ``prebuilt`` true.
     """
     from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
-    from livery.workshop._release import verify_release
 
     resolved_ref = ref or git.head_sha(root)
     discovered = discover_release(root, resolved_ref)
@@ -735,7 +734,6 @@ def isolated_publish_release(
     """
     from livery.forge import SimpleRegistry
     from livery.workshop._registries import resolve_registries
-    from livery.workshop._release import verify_release
 
     resolved_ref = ref or git.head_sha(root)
     discovered = discover_release(root, resolved_ref)
@@ -890,3 +888,70 @@ def isolated_publish_release(
             " walked past."
         )
     return tuple(receipts[p.path] for p in ordered)
+
+
+RELEASE_MANIFEST = MANIFEST
+
+
+@dataclass(frozen=True)
+class ReleasePlan:
+    """One verified release: the package and the version the tag names.
+
+    Attributes:
+        package: The workspace package being released.
+        version: The semver the tag carries.
+    """
+
+    package: Package
+    version: str
+
+
+def verify_release(
+    root: Path, tag: str, *, coreleased: frozenset[str] = frozenset()
+) -> ReleasePlan:
+    """Check *tag* against the tree; every finding fails verbatim."""
+    from livery.workshop._lifecycle import current_version, version_files
+    from livery.workshop._packages import holds_runtime_language, release_tag
+    from livery.workshop._release_notes import release_notes
+
+    found = release_tag(tag)
+    if found is None:
+        fail(f"tag {tag!r} does not match packages/<member>/v<semver>")
+    path, version = found
+    packages = {package.path: package for package in discover_packages(root)}
+    package = packages.get(path)
+    if package is None:
+        fail(f"tag names {path}, which is not a workspace package")
+    problems = []
+    declared = current_version(package)
+    if declared != version:
+        problems.append(f"tag says {version}, the package declares {declared}")
+    notes = release_notes(root)
+    if notes is not None:
+        problems += notes.verify(package, version)
+    if holds_runtime_language(package):
+        modules = [
+            home
+            for home in version_files(package)
+            if home.name == "__init__.py" and home.is_file()
+        ]
+        stamp = f'__version__ = "{version}"'
+        if modules and not any(
+            stamp in module.read_text("utf-8") for module in modules
+        ):
+            problems.append(f"no __init__.py under src/ declares {stamp}")
+    released = set(git.tags(root))
+    for edge in package.depends:
+        if not edge.floor:
+            continue
+        wanted = f"{edge.path}/v{edge.floor}"
+        if wanted in coreleased:
+            continue
+        if wanted not in released:
+            problems.append(
+                f"the floor on {edge.path} is {edge.floor}, and no tag"
+                f" {wanted} exists: floors must name released versions"
+            )
+    if problems:
+        fail(f"release {tag} refused:\n  " + "\n  ".join(problems))
+    return ReleasePlan(package=package, version=version)

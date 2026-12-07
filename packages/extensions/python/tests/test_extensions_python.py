@@ -145,28 +145,6 @@ def test_python_conforms(clause: Clause, tmp_path: Path) -> None:
     assert clause.judge(subject) == []
 
 
-def test_the_loop_s_dev_wheels_hold_this_distribution() -> None:
-    # The loop's members loop-echo and loop-native are python
-    # distributions. The dev wheels the pass builds and publishes before
-    # the birth hold this distribution, so the newborn installs it, and
-    # each python member builds and publishes through python's steps
-    # from it.
-    from livery.workshop._composition import closure
-    from livery.workshop._e2e import LOOP_MEMBERS, dev_members, loop_stack
-    from livery.workshop._extensions import installed_declaration
-
-    _in_this_checkout()
-    # The loop's members need nanobind too, so the stack is read where it
-    # is installed.
-    skip_unless_installed("nanobind")
-    templates = {member.name: member.template for member in LOOP_MEMBERS}
-    assert templates["loop-echo"] == "python-library"
-    # The canonical list leaves python out, since nanobind requires it,
-    # and the stack's set holds it.
-    assert "python" in closure(loop_stack(), installed_declaration)
-    assert "extensions/python" in dev_members(ROOT, loop_stack())
-
-
 # --- the build ------------------------------------------------------------------
 
 

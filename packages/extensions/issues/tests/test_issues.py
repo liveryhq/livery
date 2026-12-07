@@ -20,6 +20,7 @@ from livery.extensions.issues import (
     with_closes,
     worktree_path,
 )
+from livery.extensions.workflow import worktree_home
 from livery.footman import Failed
 from livery.footman import _compose as compose
 from livery.footman import _registry as footman_registry
@@ -27,7 +28,6 @@ from livery.footman._registry import Group
 from livery.footman.testing import Runner
 from livery.forge import ForgeError, Label, RepoConfig
 from livery.forge.testing import FakeForge
-from livery.workshop import worktree_home
 
 # Load plugin modules under a fresh footman capture so their groups never
 # collide with or pollute footman's ambient root registry.
@@ -78,9 +78,9 @@ def _instance(tmp_path: Path) -> Path:
 
 
 def _tree_with_issues() -> Group:
+    from livery.extensions.workflow import _start, _submit
     from livery.footman import _compose as compose
     from livery.footman import _registry as footman_registry
-    from livery.workshop import _start, _submit
 
     base = Group("root")
     base.tasks["start"] = _start.start
@@ -102,7 +102,7 @@ def _quiet_provision(monkeypatch: pytest.MonkeyPatch) -> None:
     import livery.toolroom.tools as toolroom
 
     monkeypatch.setattr(
-        "livery.workshop._start.tools",
+        "livery.extensions.workflow._start.tools",
         SimpleNamespace(
             uv=SimpleNamespace(
                 opts=lambda **_k: (
@@ -113,7 +113,9 @@ def _quiet_provision(monkeypatch: pytest.MonkeyPatch) -> None:
             ToolError=toolroom.ToolError,
         ),
     )
-    monkeypatch.setattr("livery.workshop._sweep.sweep_worktrees", lambda home, **_k: [])
+    monkeypatch.setattr(
+        "livery.extensions.workflow._sweep.sweep_worktrees", lambda home, **_k: []
+    )
 
 
 @pytest.fixture()

@@ -333,6 +333,7 @@ def test_its_own_distribution_ships_nanobind_and_the_workshop_wheel_none() -> No
         _floor_cut(line)
         for line in required
         if line.startswith(("livery-workshop", "livery-extensions-"))
+        and "; extra ==" not in line
     ] == [
         "livery-extensions-conan>=<floor>",
         "livery-extensions-cpp>=<floor>",
@@ -354,8 +355,8 @@ def test_its_own_distribution_ships_nanobind_and_the_workshop_wheel_none() -> No
 def test_the_local_act_refuses_an_edit_to_the_recipe_the_stamp_writes(
     tmp_path: Path,
 ) -> None:
+    from livery.extensions.workflow._release_driver import local_release, resolve_set
     from livery.workshop import _lifecycle
-    from livery.workshop._release_driver import local_release, resolve_set
 
     skip_unless_installed("nanobind")
     # The refusal first: the recipe names no version, and nanobind's
@@ -707,25 +708,6 @@ def test_nanobind_conforms(clause: Clause, tmp_path: Path) -> None:
     assert steps == ()
     subject = Subject("livery.extensions.nanobind", sets=(("nanobind",),))
     assert clause.judge(subject) == []
-
-
-def test_the_loop_s_dev_wheels_hold_this_distribution() -> None:
-    # The loop's plain pass creates loop-native from nanobind-module, so
-    # its stack lists nanobind, and the dev wheels the pass builds and
-    # publishes before the birth hold this distribution: the newborn
-    # installs it, and its wheels job runs nanobind.wheels from it.
-    from livery.workshop._e2e import LOOP_MEMBERS, dev_members, loop_stack
-    from livery.workshop._extensions import installed_set
-
-    root = Path(__file__).resolve().parents[4]
-    # The dev wheels are read from this checkout's packages, whose
-    # contracts read right only beside every extension the workspace
-    # mounts.
-    skip_unless_installed(*installed_set(root))
-    templates = {member.name: member.template for member in LOOP_MEMBERS}
-    assert templates["loop-native"] == "nanobind-module"
-    assert "nanobind" in loop_stack()
-    assert "extensions/nanobind" in dev_members(root, loop_stack())
 
 
 # --- the verb -------------------------------------------------------------------

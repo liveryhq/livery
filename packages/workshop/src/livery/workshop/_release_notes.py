@@ -71,3 +71,5 @@ def release_notes(root: Path) -> ReleaseNotes | None:
 
 #: What the train prints where it would have written notes and has no provider.
 NO_PROVIDER = "no release notes: no listed extension writes them, so none are written"
+
+NO_RELEASE_NOTES_PROVIDER = NO_PROVIDER

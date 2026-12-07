@@ -16,14 +16,13 @@ from livery.forge import (
 )
 from livery.forge.testing import FakeForge
 from livery.workshop._ci_generate import generate
-from livery.workshop._governance import codeowners_file
+from livery.workshop._governance import codeowners_file, place_secret
 from livery.workshop._security import (
     format_tier_summary,
     live_security_findings,
     offline_security_findings,
     security_findings,
 )
-from livery.workshop._workflow_tasks import place_secret
 
 ALL_CAPABILITIES: frozenset[Capability] = frozenset(get_args(Capability))
 
