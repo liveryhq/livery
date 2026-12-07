@@ -93,6 +93,7 @@ def _watch_loop(
     *,
     base_branch: str,
     interval: int,
+    root: Path | None = None,
     sleep: Callable[[float], None] | None = None,
     max_ticks: int | None = None,
 ) -> None:
@@ -109,6 +110,7 @@ def _watch_loop(
                 required_context=cfg.required_context,
                 base_branch=base_branch,
                 forge_kind=cfg.forge_kind,
+                root=root,
             )
             summary = (
                 "empty"
@@ -132,7 +134,7 @@ def _watch_loop(
 @queue.task(name="tick")
 def tick() -> None:
     """Run one deterministic tick of the serial merge queue."""
-    _root_dir, repo, cfg, base = _context()
+    root, repo, cfg, base = _context()
     result = queue_tick(
         repo,
         label=cfg.label,
@@ -140,6 +142,7 @@ def tick() -> None:
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
+        root=root,
     )
     _print_tick(result)
 
@@ -152,9 +155,9 @@ def watch(
     ] = 0,
 ) -> None:
     """Poll the serial merge queue on the configured cadence until interrupted."""
-    _root_dir, repo, cfg, base = _context()
+    root, repo, cfg, base = _context()
     cadence = interval if interval > 0 else cfg.poll_seconds
-    _watch_loop(repo, cfg, base_branch=base, interval=cadence)
+    _watch_loop(repo, cfg, base_branch=base, interval=cadence, root=root)
 
 
 @queue.task(name="status")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from livery.forge import (
     classify_gitlab_detailed_status,
     classify_merge_refusal,
 )
-from livery.workshop import read_contract
+from livery.workshop import flaky_failing_units, read_contract
 
 #: Default label marking pull requests queued for serial merge.
 DEFAULT_LABEL = "ci:queued"
@@ -356,7 +357,14 @@ class _CheckVerdict:
     state: Literal["green", "pending", "unfinished", "red"]
     detail: str
     unfinished_run: Run | None = None
+    failed_run: Run | None = None
     attempts: int = 1
+
+
+def _run_attempts(all_runs: tuple[Run, ...], run: Run) -> int:
+    """How many attempts *run*'s workflow has had on its commit."""
+    same_workflow = sum(1 for item in all_runs if item.workflow == run.workflow)
+    return max(same_workflow, run.attempt)
 
 
 def _check_verdict(
@@ -372,14 +380,25 @@ def _check_verdict(
         deciding = _deciding_runs(all_runs)
         if not deciding:
             return _CheckVerdict("red", f"{required_context} failed")
+        failed_runs: list[Run] = []
+        first_failure = ""
         unfinished: tuple[Run, str] | None = None
         for run in deciding:
             jobs = repo.checks.jobs(run.id)
+            run_failed = False
             for job in jobs:
                 if job.conclusion == "failure":
-                    return _CheckVerdict("red", f"{run.workflow}: {job.name} (failure)")
-            if run.conclusion == "failure":
-                return _CheckVerdict("red", f"{run.workflow} (failure)")
+                    if not first_failure:
+                        first_failure = f"{run.workflow}: {job.name} (failure)"
+                    run_failed = True
+                    break
+            if not run_failed and run.conclusion == "failure":
+                if not first_failure:
+                    first_failure = f"{run.workflow} (failure)"
+                run_failed = True
+            if run_failed:
+                failed_runs.append(run)
+                continue
             if unfinished is None:
                 for job in jobs:
                     if job.conclusion in _UNFINISHED_CONCLUSIONS:
@@ -390,19 +409,28 @@ def _check_verdict(
                         break
                 if unfinished is None and run.conclusion in _UNFINISHED_CONCLUSIONS:
                     unfinished = (run, f"{run.workflow} ({run.conclusion})")
+        if failed_runs:
+            target_run = failed_runs[0] if len(failed_runs) == 1 else None
+            attempts = (
+                _run_attempts(all_runs, target_run) if target_run is not None else 2
+            )
+            return _CheckVerdict(
+                "red",
+                first_failure,
+                failed_run=target_run,
+                attempts=attempts,
+            )
         if any(run.status != "completed" for run in deciding):
             return _CheckVerdict(
                 "pending", f"waiting for {required_context} (re-run in progress)"
             )
         if unfinished is not None:
             run, detail = unfinished
-            same_workflow = sum(1 for item in all_runs if item.workflow == run.workflow)
-            attempts = max(same_workflow, run.attempt)
             return _CheckVerdict(
                 "unfinished",
                 detail,
                 unfinished_run=run,
-                attempts=attempts,
+                attempts=_run_attempts(all_runs, run),
             )
         return _CheckVerdict("green", "")
     if status.state in ("pending", "none"):
@@ -561,6 +589,46 @@ def _update_or_evict(
     )
 
 
+def _format_flaky_units(units: Sequence[str], *, limit: int = 3) -> str:
+    """Format failing flaky unit ids concisely for a queue waiting detail."""
+    shown = list(dict.fromkeys(units))
+    if len(shown) <= limit:
+        return ", ".join(shown)
+    return f"{', '.join(shown[:limit])} (+{len(shown) - limit} more)"
+
+
+def _flaky_retry_entry(
+    repo: Repository,
+    pr: PullRequest,
+    verdict: _CheckVerdict,
+    *,
+    root: Path | None,
+    flaky_lookup: Callable[[str, str], Sequence[str]] | None,
+) -> QueueEntry | None:
+    """Trigger one bounded rerun when *verdict* failed solely on flagged flaky units."""
+    if verdict.failed_run is None or verdict.attempts > 1:
+        return None
+    if flaky_lookup is not None:
+        flaky = tuple(flaky_lookup(pr.head_sha, pr.head_branch))
+    elif root is not None:
+        flaky = flaky_failing_units(root, pr.head_sha, branch=pr.head_branch)
+    else:
+        return None
+    if not flaky:
+        return None
+    try:
+        repo.checks.rerun(verdict.failed_run.id)
+    except (ForgeError, Unsupported):
+        return None
+    names = _format_flaky_units(flaky)
+    return QueueEntry(
+        pr_number=pr.number,
+        action="waiting",
+        detail=f"re-running flagged flaky unit(s): {names}",
+        head_sha=pr.head_sha,
+    )
+
+
 def queue_tick(
     repo: Repository,
     *,
@@ -569,6 +637,8 @@ def queue_tick(
     required_context: str = DEFAULT_REQUIRED_CONTEXT,
     base_branch: str = "main",
     forge_kind: str = "",
+    root: Path | None = None,
+    flaky_lookup: Callable[[str, str], Sequence[str]] | None = None,
 ) -> QueueTickResult:
     """Advance the serial merge queue by one deterministic tick.
 
@@ -583,8 +653,12 @@ def queue_tick(
       and stops so CI can run on the new head. If the update itself reports a
       conflict, evicts the PR as ``evicted-conflict`` and continues.
     - **CI pending / running** -> records ``waiting`` and stops.
-    - **CI failed / red** -> comments naming the failing context or job,
-      removes queue labels, records ``evicted-red``, and continues to the next PR.
+    - **CI failed / red** -> when every failing unit for ``head_sha`` is
+      already flagged flaky in the proved store and the run has not yet been
+      retried, triggers one bounded rerun via ``repo.checks.rerun`` and
+      records ``waiting`` naming the flaky unit(s). Otherwise comments naming
+      the failing context or job, removes queue labels, records
+      ``evicted-red``, and continues to the next PR.
     - **Review or governance hold** -> records ``held`` and stops without
       removing the label.
     - **Up-to-date and green** -> calls ``repo.pr.merge_now``, records
@@ -598,6 +672,9 @@ def queue_tick(
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
+        root: Optional workspace root for reading proved-store flaky records.
+        flaky_lookup: Optional ``(head_sha, branch) -> units`` override returning
+            the failing flaky unit ids when every failing unit is flagged flaky.
 
     Returns:
         A [livery.extensions.queue.QueueTickResult][] describing every action
@@ -649,6 +726,19 @@ def queue_tick(
 
         verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
         if verdict.state == "red":
+            retried = _flaky_retry_entry(
+                repo,
+                pr,
+                verdict,
+                root=root,
+                flaky_lookup=flaky_lookup,
+            )
+            if retried is not None:
+                actions.append(retried)
+                return QueueTickResult(
+                    actions=tuple(actions),
+                    remaining=tuple(item.number for item in queued[index:]),
+                )
             actions.append(
                 _evict_red(
                     repo,
@@ -735,6 +825,8 @@ def queue_tick(
                 urgent_label=urgent_label,
                 required_context=required_context,
                 forge_kind=forge_kind,
+                root=root,
+                flaky_lookup=flaky_lookup,
             )
             actions.append(outcome)
             if outcome.action in ("merged", "evicted-conflict", "evicted-red"):
@@ -765,6 +857,8 @@ def _handle_merge_refusal(
     urgent_label: str = DEFAULT_URGENT_LABEL,
     required_context: str,
     forge_kind: str,
+    root: Path | None = None,
+    flaky_lookup: Callable[[str, str], Sequence[str]] | None = None,
 ) -> QueueEntry:
     """Classify a ``merge_now`` refusal into its deterministic queue transition."""
     if exc.status == 409:
@@ -817,6 +911,16 @@ def _handle_merge_refusal(
                 detail=verdict.detail,
                 head_sha=pr.head_sha,
             )
+        if verdict.state == "red":
+            retried = _flaky_retry_entry(
+                repo,
+                pr,
+                verdict,
+                root=root,
+                flaky_lookup=flaky_lookup,
+            )
+            if retried is not None:
+                return retried
         return _evict_red(
             repo,
             pr,

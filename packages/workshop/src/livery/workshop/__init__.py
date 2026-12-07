@@ -340,6 +340,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import base_proved as base_proved
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
+    from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
@@ -670,6 +671,7 @@ __all__ = [
     "extension_set",
     "files_digest",
     "fix_files",
+    "flaky_failing_units",
     "follow",
     "follow_run",
     "forge_kind",
@@ -965,6 +967,7 @@ _EXPORTS: dict[str, str] = {
     "extension_set": "livery.workshop._composition",
     "files_digest": "livery.workshop._shard",
     "fix_files": "livery.workshop._quality",
+    "flaky_failing_units": "livery.workshop._proved",
     "follow": "livery.workshop._verdict",
     "follow_run": "livery.workshop._ci_tasks",
     "forge_kind": "livery.workshop._forge_lane",
