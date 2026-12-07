@@ -511,3 +511,85 @@ def test_ci_generate_helpers_pull_request_shards_and_checkout_refusals(
     hand = wf_dir / "custom.yml"
     hand.write_text("# Hand-written workflow\nname: custom\n")
     assert retired_files(root) == (stale,)
+
+
+def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
+    tmp_path: Path,
+) -> None:
+    # 1. GitHub Actions with dynamic legs (sharded + selection) and static legs.
+    gh_dyn = tmp_path / "gh-dyn"
+    gh_dyn.mkdir()
+    (gh_dyn / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.13"]\n'
+        'shards = { "ubuntu-latest" = 2, "macos-latest" = 2 }\n'
+        'main-check = "never"\n',
+        encoding="utf-8",
+    )
+    (gh_dyn / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    pkg = gh_dyn / "packages" / "alpha"
+    pkg.mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    gh_doc = yaml.safe_load(generate(gh_dyn)[".github/workflows/ci.yml"])
+    assert gh_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
+    assert "github.event_name != 'push'" in gh_doc["jobs"]["check"]["if"]
+    assert gh_doc["jobs"]["gate"]["if"] == "always()"
+
+    # 2. GitHub Actions with static legs (PR-runner subset, no dynamic selection).
+    gh_static = tmp_path / "gh-static"
+    gh_static.mkdir()
+    (gh_static / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.13"]\n'
+        'main-check = "never"\n',
+        encoding="utf-8",
+    )
+    (gh_static / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    gh_static_doc = yaml.safe_load(generate(gh_static)[".github/workflows/ci.yml"])
+    assert gh_static_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
+    assert gh_static_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+
+    # 3. Gitea Actions without legs job (single runner) still guards check job.
+    gt_root = _workspace(tmp_path / "gitea", 'main-check = "never"\n', kind="gitea")
+    gt_doc = yaml.safe_load(generate(gt_root)[".gitea/workflows/ci.yml"])
+    assert "legs" not in gt_doc["jobs"]
+    assert gt_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert gt_doc["jobs"]["gate"]["if"] == "always()"
+
+    # 4. GitLab CI excludes push-to-main from check and marks gate's need optional.
+    gl_root = _workspace(tmp_path / "gitlab", 'main-check = "never"\n', kind="gitlab")
+    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
+    check_rules = str(gl_doc["check"]["rules"])
+    assert (
+        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+        not in check_rules
+    )
+    assert "merge_request_event" in check_rules
+    assert gl_doc["gate"]["needs"] == [{"job": "check", "optional": True}]
+
+    # 5. Enabling queue automatically defaults main-check to "never" in rendered CI.
+    q_root = tmp_path / "queue-auto"
+    q_root.mkdir()
+    (q_root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (q_root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    q_doc = yaml.safe_load(generate(q_root)[".github/workflows/ci.yml"])
+    assert q_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"

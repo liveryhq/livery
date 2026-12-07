@@ -37,3 +37,29 @@ description = "pull request is queued for serial merge"
 [queries]
 "submit.arm" = "livery.extensions.queue._hooks:arm_handler"
 "status.verdict" = "livery.extensions.queue._hooks:verdict_contributors"
+
+# Isolated CI merge queue trigger and job: runs in Tier 1 isolation under
+# `uv run --isolated --no-project` + `python3 -I` with `environment: automation`.
+[ci.triggers.queue]
+workflow = "queue.yml"
+events = ["push", "pull_request_target", "workflow_run", "workflow_dispatch"]
+pull-request-types = ["labeled"]
+note = "Serial merge queue: advances on pushes to main, PR labeling, completed CI runs, or manual dispatch."
+
+[ci.triggers.queue.workflow-run]
+workflows = ["ci"]
+activities = ["completed"]
+
+[ci.triggers.queue.concurrency]
+group = "merge-queue"
+cancel-in-progress = false
+
+[ci.jobs.queue.queue]
+access = "write"
+environment = "automation"
+isolated = "livery.extensions.queue._entry"
+isolated-package = "livery-extensions-queue"
+note = "Run one deterministic tick of the serial merge queue in Tier 1 isolation."
+
+[ci.hosts.github-actions.write.permissions]
+pull-requests = "write"

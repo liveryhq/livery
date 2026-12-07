@@ -313,6 +313,33 @@ def _isolated_block_ok(block: str, module: str) -> bool:
     )
 
 
+def _extra_isolated_jobs(root: Path) -> list[tuple[str, str, str, str]]:
+    """Non-builtin isolated Tier 1 jobs: ``(workflow, job, module, environment)``."""
+    from livery.workshop._points import emitted_points, queue_enabled
+
+    builtin = {("ci.yml", "govern"), ("release.yml", "publish")}
+    found: list[tuple[str, str, str, str]] = []
+    seen: set[tuple[str, str]] = set(builtin)
+    try:
+        all_points = emitted_points(root)
+    except Exception:
+        all_points = ()
+    for point in all_points:
+        for job in point.jobs:
+            if job.joins or not job.isolated:
+                continue
+            key = (point.workflow, job.name)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append((point.workflow, job.name, job.isolated, job.environment))
+    if queue_enabled(root) and ("queue.yml", "queue") not in seen:
+        found.append(
+            ("queue.yml", "queue", "livery.extensions.queue._entry", "automation")
+        )
+    return found
+
+
 def _check_workflows(root: Path) -> list[Finding]:
     """Verify generated workflows isolate Tier 1 jobs and never wire secrets to PRs."""
     from livery.forge import default_ci_host
@@ -366,6 +393,17 @@ def _check_workflows(root: Path) -> list[Finding]:
                         "security: workflows",
                         "publish job in .gitlab-ci.yml is not isolated under"
                         " python3 -I",
+                        f"run `{prog} sync` to regenerate .gitlab-ci.yml",
+                    )
+                )
+        for _wf, job_name, module, _job_env in _extra_isolated_jobs(root):
+            block = _gitlab_job_block(text, job_name)
+            if block and not _isolated_block_ok(block, module):
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"{job_name} job in .gitlab-ci.yml is not isolated"
+                        " under python3 -I",
                         f"run `{prog} sync` to regenerate .gitlab-ci.yml",
                     )
                 )
@@ -498,6 +536,34 @@ def _check_workflows(root: Path) -> list[Finding]:
                         f"run `{prog} sync` to regenerate workflows",
                     )
                 )
+
+    for wf_name, job_name, module, job_env in _extra_isolated_jobs(root):
+        wf_path = wf_dir / wf_name
+        if not wf_path.is_file():
+            continue
+        block = _actions_job_block(wf_path.read_text("utf-8"), job_name)
+        if not block:
+            continue
+        if host_kind == "github-actions" and job_env:
+            resolved_env = envs.get(job_env, job_env)
+            if f"    environment: {resolved_env}\n" not in block:
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"{job_name} job in {wf_path.relative_to(root)} does not"
+                        f" declare environment: {resolved_env}",
+                        f"run `{prog} sync` to regenerate workflows",
+                    )
+                )
+        if not _isolated_block_ok(block, module):
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"{job_name} job in {wf_path.relative_to(root)} is not"
+                    " isolated under python3 -I",
+                    f"run `{prog} sync` to regenerate workflows",
+                )
+            )
 
     if not findings:
         findings.append(

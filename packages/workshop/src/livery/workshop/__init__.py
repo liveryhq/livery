@@ -257,6 +257,7 @@ if TYPE_CHECKING:
     from livery.workshop._points import EVERY_RUNNER_LABEL as EVERY_RUNNER_LABEL
     from livery.workshop._points import check_legs as check_legs
     from livery.workshop._points import check_shards as check_shards
+    from livery.workshop._points import main_check_policy as main_check_policy
     from livery.workshop._points import pull_request_legs as pull_request_legs
     from livery.workshop._points import pull_request_shards as pull_request_shards
     from livery.workshop._prose import AGENT as AGENT
@@ -472,6 +473,7 @@ __all__ = [
     "leave_section",
     "leave_shard",
     "leg_scope",
+    "main_check_policy",
     "nearest_extensions",
     "neighbours",
     "order_topologically",
@@ -591,6 +593,7 @@ _EXPORTS: dict[str, str] = {
     "EVERY_RUNNER_LABEL": "livery.workshop._points",
     "check_legs": "livery.workshop._points",
     "check_shards": "livery.workshop._points",
+    "main_check_policy": "livery.workshop._points",
     "pull_request_shards": "livery.workshop._points",
     "DURATIONS": "livery.workshop._shard",
     "NO_SELECT_VARIABLE": "livery.workshop._proved",

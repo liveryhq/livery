@@ -129,6 +129,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         LegScope,
         ci_run,
         head_tree_id,
+        main_check_policy,
         read_verified_plan,
     )
 
@@ -155,6 +156,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         " coverage parts promoted to main"
                     )
                     return ()
+        if (
+            run.event == "push"
+            and run.ref == "refs/heads/main"
+            and main_check_policy(root) == "never"
+        ):
+            print("  coverage: main-check=never; check skipped on main")
+            return ()
         fail(
             f"no check leg left its parts on run {run.run_id}'s refs: every leg"
             f" puts its scope and its parts there ({RUN_FILE}) at its end, and"

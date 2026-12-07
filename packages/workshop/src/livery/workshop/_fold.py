@@ -253,9 +253,19 @@ def fold_run(
             be put; the shards' refs then stay for the next run.
     """
     store = state_store(root)
+    from livery.workshop._legs import (
+        main_expected_legs,
+        promote_main_from_proved_tree,
+        verify_queue_main_narrowing,
+    )
+    from livery.workshop._points import main_check_policy, queue_enabled
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import read_shard_plan, read_verified_plan
 
+    is_main_push = run.event == "push" and run.ref == "refs/heads/main"
+    if is_main_push and main_check_policy(root) == "never":
+        promote_main_from_proved_tree(root, run=run, store=store)
+        return
     if run.run_id:
         verified, verified_why = read_verified_plan(root, run.run_id, store=store)
         if not verified_why and verified is not None:
@@ -267,6 +277,14 @@ def fold_run(
                     " nothing to fold"
                 )
                 return
+    if is_main_push and queue_enabled(root):
+        verify_queue_main_narrowing(
+            root,
+            active_run=run,
+            expected_legs=main_expected_legs(root),
+            policy=main_check_policy(root),
+            store=store,
+        )
     refs = [_read_leg(slug, leg_dir) for slug, leg_dir in run_leg_dirs(root)]
     expected = expected_shards(root, run)
     planned_counts: dict[str, int] = {}

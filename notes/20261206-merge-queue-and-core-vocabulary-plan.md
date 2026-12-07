@@ -237,30 +237,40 @@ Starts once Tracks 1A, 1B, and 1E merge.
 
 Starts once Tracks 2A and 2B merge.
 
-#### Track 3A (Target milestone): Merge Queue Slice 2 — CI-hosted isolated queue and `main-check` skip
+#### Track 3A (Target milestone): Merge Queue Slice 2 — CI-hosted isolated queue, `[ci] main-check`, and loud narrowing check
+**Status:** Done (2026-12-07, `feat/wave-3a-ci-queue`).
+
 **Deliverables:**
-- Declare the isolated CI queue task in `packages/extensions/queue/extension.toml`
+- Declare the isolated CI queue task in `packages/extensions/queue/src/livery/extensions/queue/extension.toml`
   on Plan 2's schema: `access = "write"`, `environment = "automation"`,
-  isolated entry `livery.extensions.queue._entry` calling `queue_tick(repo)`,
-  triggered on `merge`, `pull-request` labeled, and `workflow_run` completed
-  with non-cancelling concurrency group `merge-queue`.
-- Add `[ci] main-check = "always" | "if-unproved" | "never"` (default
-  `"if-unproved"` matching today's `proved/trees` early-out): when `"never"`,
-  `merge` skips `legs` and `check` entirely and `gate` promotes proved +
-  coverage records directly.
-- Register `queue`'s `ci.balance.proposals` contributor: when `queue` or
-  `strict = true` protection is active and the last N consecutive `merge` runs
-  skipped `check`, emit an unarmed (`auto_merge = False`) proposal to set
-  `[ci] main-check = "never"`.
+  isolated entry `livery.extensions.queue._entry` calling `queue_tick(repo)`
+  across GitHub, GitLab, and Gitea, triggered on `push` (`main`),
+  `pull_request_target` (`labeled`), `workflow_run` (`ci` `completed`), and
+  `workflow_dispatch`, with non-cancelling concurrency group `merge-queue`.
+- Add `[ci] main-check = "always" | "if-unproved" | "never"`: defaults
+  automatically to `"never"` when `queue` is enabled in `[workspace] extensions`
+  and `"if-unproved"` otherwise, with any explicit `[ci] main-check` taking
+  precedence. When effective `"never"`, `merge` skips `legs` and `check`
+  across GitHub Actions, Gitea Actions, and GitLab CI, and `gate` promotes
+  proved + coverage records directly.
+- In queue mode with explicit `[ci] main-check` (`"if-unproved"` or `"always"`),
+  raise a loud error on `merge` if `proved/trees` narrowing does not hold on
+  `main` (superseded the old `ci.balance` threshold proposal per Willem's
+  2026-12-07 ruling).
+- Dogfood on `livery`: enable `"queue"` in `[workspace] extensions` and set
+  explicit `[ci] main-check = "if-unproved"` during queue development so any
+  narrowing break on `main` fails loudly.
 
 **Acceptance:**
-- `fm sync && fm drift.check && fm security.check` exits 0; rendered queue
-  workflow runs isolated under `python3 -I` with `environment: automation`, and
-  `privileged_paths(root)` automatically guards `packages/extensions/queue/` in
-  this self-hosting repository.
-- `pytest packages/extensions/queue/tests packages/workshop/tests/test_workshop_balance.py packages/workshop/tests/test_workshop_proved_trees.py` exits 0.
-- Live verification on `livery`: queued PRs advance and squash-merge
-  unattended in CI with zero LLM tokens and zero HTTP 403s.
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0;
+  rendered `.github/workflows/queue.yml` runs isolated under
+  `uv run --isolated --no-project` + `python3 -I` with `environment: automation`,
+  and `privileged_paths(root)` automatically guards `/packages/extensions/queue/`
+  in `.github/CODEOWNERS`.
+- [x] `fm test.pytest -- packages/extensions/queue/tests packages/workshop/tests/test_workshop_balance.py packages/workshop/tests/test_workshop_proved_trees.py packages/workshop/tests/test_workshop_ci_model.py` exits 0.
+- [x] Full `fm check` exits 0.
+- [ ] Live verification on `livery` (post-merge): queued PRs advance and
+  squash-merge unattended in CI with zero LLM tokens and zero HTTP 403s.
 
 #### Track 3B (Remaining CV): Core Vocabulary Plans 3 and 4 — Identities and Destinations
 **Deliverables:**
@@ -331,15 +341,23 @@ Starts once Tracks 2A and 2B merge.
   PR + release-train workflow for 95% of users while extracting workflow blocks
   out of core; park Formalized Agent Sessions (`notes/20261122-sessions.md`)
   until `workshop` settles.
+- 2026-12-07, Willem: `[ci] main-check` defaults automatically to `"never"`
+  whenever `queue` is enabled in `[workspace] extensions` (and `"if-unproved"`
+  otherwise), unless explicitly overridden in `workshop.toml` — superseding the
+  consecutive-run `ci.balance.proposals` threshold. When `queue` is enabled and
+  `[ci] main-check` is explicitly set (e.g. `"if-unproved"` or `"always"`, as
+  configured on `livery` during queue dogfooding), any `merge` commit landing on
+  `main` whose tree is not already proved in `proved/trees` emits a loud error.
 
 ## Open
 
 1. **Table placement for `automation` config:** `[forge.automation]` vs
    `[identity.automation]`. Owner: Willem (needed before Track 3B).
-2. **`main-check` recommendation threshold:** how many consecutive skipped-`check`
-   `merge` runs before `queue`'s `ci.balance` proposal suggests
-   `[ci] main-check = "never"` (proposed default: `20`). Owner: Willem
-   (needed before Track 3A).
+2. ~~**`main-check` recommendation threshold**~~ — **Resolved (2026-12-07, Willem):**
+   `[ci] main-check` defaults automatically to `"never"` whenever `queue` is
+   enabled (no consecutive-run threshold proposal needed), and explicit
+   `[ci] main-check` in queue mode fails loudly if `proved/trees` narrowing does
+   not hold on `main`.
 3. **Batched/speculative queue mode (v2):** whether to add read-set-disjoint
    batching (`main + A + B + C`) as a follow-up after serial Slice 2 proves
    itself in daily 10-agent runs. Owner: Willem (post-Wave 3).

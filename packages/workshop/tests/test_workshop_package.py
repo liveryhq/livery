@@ -176,6 +176,7 @@ def test_the_surface_is_declared() -> None:
         "leave_section",
         "leave_shard",
         "leg_scope",
+        "main_check_policy",
         "nearest_extensions",
         "neighbours",
         "order_topologically",

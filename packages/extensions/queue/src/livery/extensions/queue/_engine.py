@@ -168,6 +168,52 @@ class QueueStatusEntry:
     detail: str
 
 
+def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
+    """Parse ``[queue]``, ``[ci]``, and ``[forge]`` settings from raw *contract* data.
+
+    Pure data extraction: does not trigger workspace contract judging, so
+    isolated Tier 1 entries can read ``workshop.toml`` without installing
+    unrelated workspace extensions.
+    """
+    queue_table = contract.get("queue")
+    ci_table = contract.get("ci")
+    forge_table = contract.get("forge")
+    label = DEFAULT_LABEL
+    mode = DEFAULT_MODE
+    poll_seconds = DEFAULT_POLL_SECONDS
+    if isinstance(queue_table, dict):
+        raw_label = queue_table.get("label")
+        if isinstance(raw_label, str) and raw_label:
+            label = raw_label
+        raw_mode = queue_table.get("mode")
+        if isinstance(raw_mode, str) and raw_mode:
+            mode = raw_mode
+        raw_poll = queue_table.get("poll-seconds")
+        if (
+            isinstance(raw_poll, int)
+            and not isinstance(raw_poll, bool)
+            and raw_poll > 0
+        ):
+            poll_seconds = raw_poll
+    required_context = DEFAULT_REQUIRED_CONTEXT
+    if isinstance(ci_table, dict):
+        raw_context = ci_table.get("required-context")
+        if isinstance(raw_context, str) and raw_context:
+            required_context = raw_context
+    forge_kind = ""
+    if isinstance(forge_table, dict):
+        raw_kind = forge_table.get("kind")
+        if isinstance(raw_kind, str):
+            forge_kind = raw_kind
+    return QueueConfig(
+        label=label,
+        mode=mode,
+        poll_seconds=poll_seconds,
+        required_context=required_context,
+        forge_kind=forge_kind,
+    )
+
+
 def read_queue_config(root: Path) -> QueueConfig:
     """Read ``[queue]`` settings from *root*'s ``workshop.toml`` with defaults.
 
@@ -180,38 +226,7 @@ def read_queue_config(root: Path) -> QueueConfig:
     path = root / "workshop.toml"
     if not path.is_file():
         return QueueConfig()
-    contract = read_contract(root)
-    queue_table = contract.get("queue")
-    ci_table = contract.get("ci")
-    forge_table = contract.get("forge")
-    label = DEFAULT_LABEL
-    mode = DEFAULT_MODE
-    poll_seconds = DEFAULT_POLL_SECONDS
-    if isinstance(queue_table, dict):
-        if isinstance(queue_table.get("label"), str) and queue_table["label"]:
-            label = queue_table["label"]
-        if isinstance(queue_table.get("mode"), str) and queue_table["mode"]:
-            mode = queue_table["mode"]
-        raw_poll = queue_table.get("poll-seconds")
-        if (
-            isinstance(raw_poll, int)
-            and not isinstance(raw_poll, bool)
-            and raw_poll > 0
-        ):
-            poll_seconds = raw_poll
-    required_context = DEFAULT_REQUIRED_CONTEXT
-    if isinstance(ci_table, dict) and isinstance(ci_table.get("required-context"), str):
-        required_context = ci_table["required-context"] or DEFAULT_REQUIRED_CONTEXT
-    forge_kind = ""
-    if isinstance(forge_table, dict) and isinstance(forge_table.get("kind"), str):
-        forge_kind = forge_table["kind"]
-    return QueueConfig(
-        label=label,
-        mode=mode,
-        poll_seconds=poll_seconds,
-        required_context=required_context,
-        forge_kind=forge_kind,
-    )
+    return parse_queue_config(read_contract(root))
 
 
 def _queued_prs(
