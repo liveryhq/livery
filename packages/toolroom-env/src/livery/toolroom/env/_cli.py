@@ -1,8 +1,8 @@
 """Standalone `toolroom` command-line interface (zero footman/workshop dependency).
 
-Provides `lock`, `create`, `env`, `list`, `check`, `remove`, and `run`
-over [livery.toolroom.env.Toolenv][], [livery.toolroom.env.Catalogue][],
-and [livery.toolroom.env.Home][].
+Provides `lock`, `create`, `env`, `list`, `check`, `audit`, `remove`,
+and `run` over [livery.toolroom.env.Toolenv][],
+[livery.toolroom.env.Catalogue][], and [livery.toolroom.env.Home][].
 """
 
 from __future__ import annotations
@@ -340,6 +340,50 @@ def _cmd_run(args: argparse.Namespace, home: Home) -> int:
     return proc.returncode
 
 
+def _cmd_audit(args: argparse.Namespace, home: Home) -> int:
+    directory = Path(args.dir).resolve()
+    config = Path(args.config) if args.config else None
+    table = dict(read_table(directory, path=config))
+    if args.index:
+        table["index"] = args.index
+    if args.records:
+        table["records"] = args.records
+    lock_path = Path(args.lock) if args.lock else directory / LOCK_FILE
+    lock = Lock.load(lock_path)
+    catalogue = Catalogue.from_table(directory, table, home=home, offline=args.offline)
+    lagging = 0
+    yanked_count = 0
+    for name in sorted(lock.tools):
+        entry = lock.tools[name]
+        if name not in catalogue.tools:
+            print(f"{name}\t{entry.version}\t-\tunlisted\tunverified")
+            lagging += 1
+            continue
+        listed = catalogue.listed(name)
+        live = [
+            v
+            for v in sorted(listed.versions, key=version_key)
+            if not listed.yanked.get(v)
+        ]
+        latest = live[-1] if live else "-"
+        prov = listed.provenance.get(entry.version, {})
+        method = str(
+            prov.get("method") or listed.verify.get("method") or "pin-on-first-sight"
+        )
+        if listed.yanked.get(entry.version):
+            status = f"yanked ({listed.yanked[entry.version]})"
+            yanked_count += 1
+        elif latest != "-" and version_key(latest) > version_key(entry.version):
+            status = "behind"
+            lagging += 1
+        else:
+            status = "current"
+        print(f"{name}\t{entry.version}\t{latest}\t{status}\t{method}")
+    if args.strict and (lagging or yanked_count):
+        return 1
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="toolroom",
@@ -438,6 +482,27 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument("--lock", default=None, help="Path to toolroom.lock.")
     p_check.set_defaults(handler=_cmd_check)
+
+    p_audit = sub.add_parser(
+        "audit",
+        help="Report lag, yank status, and verification method per locked tool.",
+    )
+    p_audit.add_argument("dir", nargs="?", default=".", help="Project directory.")
+    p_audit.add_argument("--lock", default=None, help="Path to toolroom.lock.")
+    p_audit.add_argument("--config", default=None, help="Explicit config TOML path.")
+    p_audit.add_argument("--index", default="", help="Override [toolroom] index.")
+    p_audit.add_argument("--records", default="", help="Override [toolroom] records.")
+    p_audit.add_argument(
+        "--offline",
+        action="store_true",
+        help="Read only cached store objects without touching the network.",
+    )
+    p_audit.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero when any locked tool is behind, yanked, or unlisted.",
+    )
+    p_audit.set_defaults(handler=_cmd_audit)
 
     p_remove = sub.add_parser(
         "remove",

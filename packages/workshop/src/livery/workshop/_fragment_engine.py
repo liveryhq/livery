@@ -18,11 +18,9 @@ How the fragments of one target combine depends on the target's type:
 
 The fragments apply in the order the caller gives: for a sync, the base
 first, then the extensions in composition order, each after the ones it
-requires, and the repository's own fragments last. An extension that
-takes over or removes a fragment that applies before its own declares
-it, with a reason, through `replaces` or `deletes`; a second owner of a
-one-owner file without that declaration refuses, and so does a
-declaration naming a fragment no listed extension ships.
+requires, and the repository's own fragments last. For a single-owner
+file, when two extensions both render it, the extension that requires
+the other wins, and unrelated owners refuse naming both.
 
 A target is a path at the root, or `package/<path>` for that path in
 every package whose extensions include the owner.
@@ -40,6 +38,7 @@ committed file and written back in place on every render.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -55,8 +54,34 @@ PACKAGE_PREFIX = "package/"
 RENDERED_MANIFEST = ".workshop-rendered"
 """The receipt file, name to digest, at the root and in each package."""
 
+ONCE_KEY = "$once"
+"""The receipt key recording written-once files delivered in this directory."""
+
+ANSWERS_KEY = "$answers"
+"""The receipt key recording birth answers with no file trace in this directory."""
+
+AnswerValue = str | int | bool
+"""A scalar birth answer recorded in a receipt."""
+
 Composition = Literal["tables", "lines", "json", "whole"]
 """How the fragments of one target combine."""
+
+
+@dataclass
+class Receipts:
+    """The committed receipts in one directory's `.workshop-rendered` file.
+
+    Attributes:
+        rendered: Kept rendered files in this directory, path to digest.
+        once: Written-once files already delivered in this directory; a
+            user-deleted file listed here is never written again.
+        answers: Birth answers with no file trace recorded for this
+            directory, option variable name to scalar value.
+    """
+
+    rendered: dict[str, str] = field(default_factory=dict)
+    once: set[str] = field(default_factory=set)
+    answers: dict[str, AnswerValue] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -64,7 +89,7 @@ class Fragment:
     """One piece of content an extension delivers.
 
     Exactly one of *content*, *source* and *dynamic* carries the
-    template, except on a fragment that only `deletes`.
+    template.
 
     Attributes:
         owner: The extension that ships it, by its listed name.
@@ -75,15 +100,16 @@ class Fragment:
         source: A file in the extension's wheel holding the template.
         dynamic: A function of the render data returning the template
             source, for content no static template can express.
-        replaces: `<owner>:<name>` of a lower fragment this one takes
-            the place of.
-        deletes: `<owner>:<name>` of a lower fragment this one removes.
-        reason: Why the replacement or deletion is wanted; required
-            with either.
         contributes: Whether the fragment is data for its target's one
             template rather than text: its rendered content is a JSON
             object, merged by key with every other contribution to the
             target, and the template reads the result.
+        once: Whether the fragment is written once: delivered when
+            absent and not yet recorded in the directory's receipt, then
+            owned by the workspace and never rewritten or compared.
+        when: Optional guard expression over render data / birth answers
+            (for example ``"command"`` or ``'package_type == "application"'``).
+            When false, the fragment is skipped and not recorded.
     """
 
     owner: str
@@ -94,14 +120,13 @@ class Fragment:
     dynamic: Callable[[Mapping[str, Any]], str] | None = field(
         default=None, compare=False
     )
-    replaces: str = ""
-    deletes: str = ""
-    reason: str = ""
     contributes: bool = False
+    once: bool = False
+    when: str = ""
 
     @property
     def ref(self) -> str:
-        """The fragment as `replaces` and `deletes` name it: `<owner>:<name>`."""
+        """The fragment as errors and receipts name it: `<owner>:<name>`."""
         return f"{self.owner}:{self.name}"
 
     def template(self, data: Mapping[str, Any]) -> str:
@@ -127,6 +152,8 @@ class Output:
         local: Whether the output belongs to this checkout alone and is
             never committed: a link into an installed wheel, a copy the
             agent reads. Its receipt is the checkout's own.
+        once: Whether the output is written once: delivered when absent
+            and unrecorded in `$once`, then owned by the workspace.
     """
 
     path: str
@@ -134,6 +161,7 @@ class Output:
     owners: tuple[str, ...]
     link: Path | None = None
     local: bool = False
+    once: bool = False
 
 
 def composition(target: str) -> Composition:
@@ -148,8 +176,39 @@ def composition(target: str) -> Composition:
     return "whole"
 
 
+def _requires_transitive(
+    owner: str, target: str, requires: Mapping[str, Sequence[str]]
+) -> bool:
+    """Whether *owner* requires *target*, transitively, per *requires*."""
+    seen: set[str] = set()
+    pending = list(requires.get(owner, ()))
+    while pending:
+        needed = pending.pop()
+        if needed == target:
+            return True
+        if needed not in seen:
+            seen.add(needed)
+            pending.extend(requires.get(needed, ()))
+    return False
+
+
+def _nearest_owners(
+    owners: Sequence[str], requires: Mapping[str, Sequence[str]]
+) -> tuple[str, ...]:
+    """Of *owners*, those no other listed owner requires, transitively."""
+    implied: set[str] = set()
+    for owner in owners:
+        pending = list(requires.get(owner, ()))
+        while pending:
+            needed = pending.pop()
+            if needed not in implied:
+                implied.add(needed)
+                pending.extend(requires.get(needed, ()))
+    return tuple(owner for owner in dict.fromkeys(owners) if owner not in implied)
+
+
 def _resolve(fragments: Sequence[Fragment], order: Sequence[str]) -> list[Fragment]:
-    """The fragments left once every `replaces` and `deletes` has applied."""
+    """Validate *fragments* against *order* and return them."""
     rank = {owner: index for index, owner in enumerate(order)}
     by_ref: dict[str, Fragment] = {}
     for fragment in fragments:
@@ -163,33 +222,7 @@ def _resolve(fragments: Sequence[Fragment], order: Sequence[str]) -> list[Fragme
                 f"fragment {fragment.ref} is shipped twice; a name is unique per owner"
             )
         by_ref[fragment.ref] = fragment
-    gone: set[str] = set()
-    for fragment in fragments:
-        for verb, ref in (
-            ("replaces", fragment.replaces),
-            ("deletes", fragment.deletes),
-        ):
-            if not ref:
-                continue
-            if not fragment.reason:
-                fail(f"fragment {fragment.ref} {verb} {ref} without a reason; give one")
-            lower = by_ref.get(ref)
-            if lower is None:
-                fail(
-                    f"fragment {fragment.ref} {verb} {ref}, which no listed"
-                    " extension ships"
-                )
-            if rank[lower.owner] >= rank[fragment.owner]:
-                fail(
-                    f"fragment {fragment.ref} {verb} {ref}, which applies after"
-                    f" it; a fragment {verb} one that applies before it"
-                )
-            gone.add(ref)
-    return [
-        fragment
-        for fragment in fragments
-        if fragment.ref not in gone and not fragment.deletes
-    ]
+    return list(fragments)
 
 
 def _targets(fragment: Fragment, packages: Mapping[str, Sequence[str]]) -> list[str]:
@@ -278,9 +311,15 @@ def _render(fragment: Fragment, data: Mapping[str, Any]) -> str:
 
 
 def _merge(
-    into: dict[str, Any], part: Mapping[str, Any], owners: dict[str, str], ref: str
+    into: dict[str, Any],
+    part: Mapping[str, Any],
+    owners: dict[str, str],
+    ref: str,
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
-    """Merge *part* into *into* by key; two owners of one value refuse."""
+    """Merge *part* into *into* by key; requiring owner wins, unrelated refuse."""
+    reqs: Mapping[str, Sequence[str]] = requires or {}
 
     def walk(target: dict[str, Any], incoming: Mapping[str, Any], prefix: str) -> None:
         for key, value in incoming.items():
@@ -306,10 +345,18 @@ def _merge(
                     for end in range(len(path), 0, -1)
                     if ".".join(path[:end]) in owners
                 )
-                fail(
-                    f"{where} is set by both {first} and {ref}; declare"
-                    " `replaces` with a reason on the later one"
-                )
+                first_owner = first.partition(":")[0]
+                incoming_owner = ref.partition(":")[0]
+                if _requires_transitive(incoming_owner, first_owner, reqs):
+                    target[key] = value
+                    owners[where] = ref
+                elif _requires_transitive(first_owner, incoming_owner, reqs):
+                    continue
+                else:
+                    fail(
+                        f"{where} is set by both {first} and {ref};"
+                        " neither requires the other"
+                    )
 
     walk(into, part, "")
 
@@ -336,15 +383,20 @@ def _regions_apart(text: str) -> tuple[list[str], list[str]]:
     return outside, inside
 
 
-def _compose(path: str, parts: list[tuple[Fragment, str]]) -> str:
+def _compose(
+    path: str,
+    parts: list[tuple[Fragment, str]],
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     """The text of *path* from its rendered *parts*, in the order they apply."""
     kind = composition(path)
     if kind == "whole":
         if len(parts) > 1:
             names = " and ".join(fragment.ref for fragment, _text in parts)
             fail(
-                f"{path} has one owner, and {names} both render it; declare"
-                " `replaces` or `deletes` with a reason on the later one"
+                f"{path} has one owner, and {names} both render it;"
+                " neither requires the other"
             )
         return parts[0][1]
     if kind == "tables":
@@ -389,7 +441,13 @@ def _compose(path: str, parts: list[tuple[Fragment, str]]) -> str:
             fail(f"{path}: fragment {fragment.ref} is not JSON: {error}")
         if not isinstance(part, dict):
             fail(f"{path}: fragment {fragment.ref} is not a JSON object")
-        _merge(merged, cast("dict[str, Any]", part), owners, fragment.ref)
+        _merge(
+            merged,
+            cast("dict[str, Any]", part),
+            owners,
+            fragment.ref,
+            requires=requires,
+        )
     return json.dumps(merged, indent=2) + "\n"
 
 
@@ -414,7 +472,11 @@ def _entries(merged: Mapping[str, Any]) -> str:
 
 
 def _contributed(
-    path: str, contributions: list[Fragment], data: Mapping[str, Any]
+    path: str,
+    contributions: list[Fragment],
+    data: Mapping[str, Any],
+    *,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """The contributions to *path* merged by key, in the order they apply."""
     merged: dict[str, Any] = {}
@@ -427,7 +489,13 @@ def _contributed(
             fail(f"{path}: contribution {fragment.ref} is not JSON: {error}")
         if not isinstance(part, dict):
             fail(f"{path}: contribution {fragment.ref} is not a JSON object")
-        _merge(merged, cast("dict[str, Any]", part), owners, fragment.ref)
+        _merge(
+            merged,
+            cast("dict[str, Any]", part),
+            owners,
+            fragment.ref,
+            requires=requires,
+        )
     return merged
 
 
@@ -448,6 +516,124 @@ def _splice(rendered: str, committed: str) -> str:
     return "\n".join(out)
 
 
+def _evaluate_when(expr: str, data: Mapping[str, Any], ref: str) -> bool:
+    """Evaluate a fragment's `when` guard expression against *data*.
+
+    Supports bare answer/variable names (kebab-case normalised to
+    snake_case), ``not`` / ``!``, ``and`` / ``or``, and comparisons
+    (``==``, ``!=``, ``in``, ``not in``) against scalar or tuple/list
+    literals. Missing variables evaluate to ``None`` (falsy).
+    """
+    text = expr.strip()
+    if not text:
+        return True
+    # Normalise a bare kebab-case name or negated kebab-case name such
+    # as "package-type" or "!my-flag" before AST parsing.
+    negated = text.startswith("!")
+    candidate = text[1:].strip() if negated else text
+    if candidate.replace("-", "_").isidentifier():
+        value = data.get(candidate.replace("-", "_"))
+        return (not bool(value)) if negated else bool(value)
+    if negated:
+        text = f"not ({candidate})"
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError as error:
+        fail(f"fragment {ref}: invalid `when` guard {expr!r}: {error.msg}")
+
+    def eval_node(node: ast.AST) -> Any:
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            return data.get(node.id)
+        if isinstance(node, ast.Tuple | ast.List):
+            return tuple(eval_node(item) for item in node.elts)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not bool(eval_node(node.operand))
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                return all(bool(eval_node(v)) for v in node.values)
+            if isinstance(node.op, ast.Or):
+                return any(bool(eval_node(v)) for v in node.values)
+        if isinstance(node, ast.Compare):
+            left = eval_node(node.left)
+            for op, comparator in zip(node.ops, node.comparators, strict=True):
+                right = eval_node(comparator)
+                if isinstance(op, ast.Eq):
+                    ok = left == right
+                elif isinstance(op, ast.NotEq):
+                    ok = left != right
+                elif isinstance(op, ast.In):
+                    if isinstance(right, str):
+                        ok = isinstance(left, str) and left in right
+                    elif isinstance(right, tuple | list):
+                        ok = left in cast("tuple[object, ...] | list[object]", right)
+                    else:
+                        ok = False
+                elif isinstance(op, ast.NotIn):
+                    if isinstance(right, str):
+                        ok = not (isinstance(left, str) and left in right)
+                    elif isinstance(right, tuple | list):
+                        ok = left not in cast(
+                            "tuple[object, ...] | list[object]", right
+                        )
+                    else:
+                        ok = True
+                else:
+                    fail(
+                        f"fragment {ref}: unsupported operator in `when` guard {expr!r}"
+                    )
+                if not ok:
+                    return False
+                left = right
+            return True
+        fail(f"fragment {ref}: unsupported expression in `when` guard {expr!r}")
+
+    return bool(eval_node(tree.body))
+
+
+def _resolve_once_members(
+    path: str,
+    members: list[Fragment],
+    overrides: Mapping[str, frozenset[str]],
+) -> Fragment:
+    """Choose the winning written-once fragment for *path*, refusing unrelated clashes.
+
+    A fragment whose owner requires (or is a preset layered over) an
+    earlier fragment's owner wins over that earlier fragment, and a
+    later fragment from the same owner (such as a preset file over an
+    extension's own starter) wins too. Two unrelated owners refuse,
+    naming both.
+    """
+    winners: list[Fragment] = []
+    for candidate in members:
+        allowed = overrides.get(candidate.owner, frozenset())
+        remaining: list[Fragment] = []
+        for prior in winners:
+            if prior.owner == candidate.owner or prior.owner in allowed:
+                continue
+            remaining.append(prior)
+        remaining.append(candidate)
+        winners = remaining
+    if len(winners) > 1:
+        names = " and ".join(fragment.ref for fragment in winners)
+        fail(
+            f"{path} has one owner, and {names} both render it; declare"
+            " `replaces` or `deletes` with a reason on the later one"
+        )
+    return winners[0]
+
+
+def _render_path(fragment: Fragment, raw_path: str, data: Mapping[str, Any]) -> str:
+    """Render template variables inside *raw_path* when it contains jinja markers."""
+    if "{{" not in raw_path and "{%" not in raw_path:
+        return raw_path
+    return _render(
+        Fragment(fragment.owner, f"{fragment.name} (path)", "", raw_path),
+        data,
+    )
+
+
 def plan(
     root: Path,
     fragments: Sequence[Fragment],
@@ -456,6 +642,8 @@ def plan(
     *,
     packages: Mapping[str, Sequence[str]] | None = None,
     package_data: Mapping[str, Mapping[str, Any]] | None = None,
+    overrides: Mapping[str, frozenset[str]] | None = None,
+    requires: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Output, ...]:
     """Every file the listed fragments render, composed and with its regions kept.
 
@@ -472,21 +660,37 @@ def plan(
         package_data: Render data for one package's files, by its
             path: what differs per package, such as its name and its
             release baseline.
+        overrides: For written-once fragments, each owner to the lower
+            owners its files may override (for example, extensions it
+            requires, or extensions under a preset).
+        requires: Each owner to the owners it requires, used to resolve
+            single-owner file and JSON key conflicts by the
+            requiring-extension-wins rule.
 
     Returns:
         One output per file, sorted by path.
 
     Raises:
-        Failed: for a second owner of a one-owner file, a `replaces`
-            or `deletes` without a reason or naming a fragment no
-            listed extension ships, a template that does not render,
-            and parts that do not compose.
+        Failed: for two unrelated owners of a one-owner file or JSON
+            key, a template that does not render, and parts that do not
+            compose.
     """
     packaged = dict(packages or {})
+    override_map = dict(overrides or {})
+    reqs: Mapping[str, Sequence[str]] = requires or {}
     rank = {owner: index for index, owner in enumerate(order)}
     grouped: dict[str, list[Fragment]] = {}
     for fragment in _resolve(fragments, order):
-        for path in _targets(fragment, packaged):
+        for raw_path in _targets(fragment, packaged):
+            package = _package_of(raw_path, packaged)
+            seen = (
+                {**data, **(package_data or {}).get(package, {}), "package": package}
+                if package
+                else dict(data)
+            )
+            if fragment.when and not _evaluate_when(fragment.when, seen, fragment.ref):
+                continue
+            path = _render_path(fragment, raw_path, seen)
             grouped.setdefault(path, []).append(fragment)
     outputs: list[Output] = []
     for path, members in sorted(grouped.items()):
@@ -497,15 +701,34 @@ def plan(
             if package
             else dict(data)
         )
-        contributions = [fragment for fragment in members if fragment.contributes]
-        templates = [fragment for fragment in members if not fragment.contributes]
+        kept_members = [fragment for fragment in members if not fragment.once]
+        once_members = [fragment for fragment in members if fragment.once]
+        if once_members and not kept_members:
+            winner = _resolve_once_members(path, once_members, override_map)
+            source = winner.source
+            if (
+                source is not None
+                and winner.dynamic is None
+                and not source.name.endswith(".jinja")
+            ):
+                body = source.read_bytes()
+            else:
+                text = _render(winner, seen)
+                if not winner.when and not text.strip():
+                    continue
+                body = text.encode("utf-8")
+            outputs.append(Output(path, body, (winner.ref,), once=True))
+            continue
+        active = kept_members if kept_members else members
+        contributions = [fragment for fragment in active if fragment.contributes]
+        templates = [fragment for fragment in active if not fragment.contributes]
         if contributions or (len(templates) == 1 and _collects(templates[0], seen)):
             if len(templates) != 1:
                 fail(
                     f"{path}: contributions need one template to render them;"
                     f" it has {len(templates)}"
                 )
-            merged = _contributed(path, contributions, seen)
+            merged = _contributed(path, contributions, seen, requires=reqs)
             seen = {
                 **seen,
                 "contributed": merged,
@@ -513,14 +736,26 @@ def plan(
             }
             text = _render(templates[0], seen)
         else:
+            if composition(path) == "whole" and len(active) > 1:
+                winners = _nearest_owners([f.owner for f in active], reqs)
+                winning = [f for f in active if f.owner in winners]
+                if len(winning) == 1:
+                    active = winning
+                else:
+                    competing = winning if winning else active
+                    names = " and ".join(fragment.ref for fragment in competing)
+                    fail(
+                        f"{path} has one owner, and {names} both render it;"
+                        " neither requires the other"
+                    )
             seen = {**seen, "contributed": {}, "contributed_entries": ""}
-            parts = [(fragment, _render(fragment, seen)) for fragment in members]
-            text = _compose(path, parts)
+            parts = [(fragment, _render(fragment, seen)) for fragment in active]
+            text = _compose(path, parts, requires=reqs)
         committed = root / path
         if committed.is_file():
             text = _splice(text, committed.read_text(encoding="utf-8"))
         outputs.append(
-            Output(path, text.encode(), tuple(fragment.ref for fragment in members))
+            Output(path, text.encode(), tuple(fragment.ref for fragment in active))
         )
     return tuple(outputs)
 
@@ -552,21 +787,79 @@ def _committed(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
-def read_rendered(directory: Path) -> dict[str, str]:
-    """The receipts in *directory*, name to digest; empty without any."""
+def read_receipts(directory: Path) -> Receipts:
+    """The receipt book in *directory*: kept digests, written-once paths, answers."""
     path = directory / RENDERED_MANIFEST
-    return receipts_from(path.read_text("utf-8")) if path.is_file() else {}
+    return receipts_book_from(path.read_text("utf-8")) if path.is_file() else Receipts()
 
 
-def receipts_from(text: str) -> dict[str, str]:
-    """The receipts *text* spells, name to digest; empty for anything else."""
+def receipts_book_from(text: str) -> Receipts:
+    """Parse *text* into a `Receipts` book; empty for invalid or non-object JSON."""
     try:
         loaded = json.loads(text)
     except ValueError:
-        return {}
+        return Receipts()
     if not isinstance(loaded, dict):
-        return {}
-    return {str(k): str(v) for k, v in cast("dict[object, object]", loaded).items()}
+        return Receipts()
+    rendered: dict[str, str] = {}
+    once: set[str] = set()
+    answers: dict[str, AnswerValue] = {}
+    for key, value in cast("dict[object, object]", loaded).items():
+        name = str(key)
+        if name == ONCE_KEY and isinstance(value, list):
+            once = {str(item) for item in cast("list[object]", value)}
+        elif name == ANSWERS_KEY and isinstance(value, dict):
+            for ans_key, ans_val in cast("dict[object, object]", value).items():
+                if isinstance(ans_val, str | int | bool):
+                    answers[str(ans_key)] = ans_val
+        elif not name.startswith("$") and isinstance(value, str):
+            rendered[name] = value
+    return Receipts(rendered=rendered, once=once, answers=answers)
+
+
+def write_receipts(directory: Path, book: Receipts) -> None:
+    """Write *book* into *directory*'s receipt file, removing it when empty."""
+    path = directory / RENDERED_MANIFEST
+    if not book.rendered and not book.once and not book.answers:
+        if path.is_file():
+            path.unlink()
+        return
+    payload: dict[str, Any] = {}
+    if book.answers:
+        payload[ANSWERS_KEY] = dict(sorted(book.answers.items()))
+    if book.once:
+        payload[ONCE_KEY] = sorted(book.once)
+    for name, digest in sorted(book.rendered.items()):
+        payload[name] = digest
+    directory.mkdir(parents=True, exist_ok=True)
+    _write_changed(path, (json.dumps(payload, indent=2) + "\n").encode())
+
+
+def read_once(directory: Path) -> set[str]:
+    """Written-once file paths already delivered in *directory*."""
+    return read_receipts(directory).once
+
+
+def read_answers(directory: Path) -> dict[str, AnswerValue]:
+    """Recorded traceless birth answers in *directory*."""
+    return read_receipts(directory).answers
+
+
+def write_answers(directory: Path, answers: Mapping[str, AnswerValue]) -> None:
+    """Record *answers* in *directory*'s receipt, preserving kept and once entries."""
+    book = read_receipts(directory)
+    book.answers = dict(answers)
+    write_receipts(directory, book)
+
+
+def read_rendered(directory: Path) -> dict[str, str]:
+    """The kept file receipts in *directory*, name to digest; empty without any."""
+    return read_receipts(directory).rendered
+
+
+def receipts_from(text: str) -> dict[str, str]:
+    """The kept file receipts *text* spells, name to digest; empty for anything else."""
+    return receipts_book_from(text).rendered
 
 
 def receipt_of(path: Path) -> str | None:
@@ -581,7 +874,7 @@ def merge_receipts(
     *,
     beside: Path,
 ) -> dict[str, str]:
-    """Two sides' receipts merged key by key, over the *base* they share.
+    """Two sides' kept file receipts merged key by key, over the *base* they share.
 
     A receipt one side changed takes that side's digest, a removal
     included, and one both changed alike takes it too. One both
@@ -605,16 +898,40 @@ def merge_receipts(
     return merged
 
 
-def write_rendered(directory: Path, receipts: Mapping[str, str]) -> None:
-    """Write the receipts, or remove the file when there are none."""
-    path = directory / RENDERED_MANIFEST
-    if not receipts:
-        if path.is_file():
-            path.unlink()
-        return
-    _write_changed(
-        path, (json.dumps(dict(sorted(receipts.items())), indent=2) + "\n").encode()
+def merge_receipt_books(
+    base: Receipts,
+    ours: Receipts,
+    theirs: Receipts,
+    *,
+    beside: Path,
+) -> Receipts:
+    """Three-way merge of two `Receipts` books over *base*, beside *beside*."""
+    rendered = merge_receipts(
+        base.rendered, ours.rendered, theirs.rendered, beside=beside
     )
+    removed = (base.once - ours.once) | (base.once - theirs.once)
+    once = (ours.once | theirs.once) - removed
+    answers: dict[str, AnswerValue] = {}
+    for name in sorted({*base.answers, *ours.answers, *theirs.answers}):
+        was = base.answers.get(name)
+        mine = ours.answers.get(name)
+        yours = theirs.answers.get(name)
+        if mine == yours or yours == was:
+            chosen = mine
+        elif mine == was:
+            chosen = yours
+        else:
+            chosen = mine
+        if chosen is not None:
+            answers[name] = chosen
+    return Receipts(rendered=rendered, once=once, answers=answers)
+
+
+def write_rendered(directory: Path, receipts: Mapping[str, str]) -> None:
+    """Write kept receipts, preserving `$once` and `$answers`, or remove when empty."""
+    book = read_receipts(directory)
+    book.rendered = dict(receipts)
+    write_receipts(directory, book)
 
 
 def _write_changed(path: Path, body: bytes) -> None:
@@ -673,31 +990,57 @@ def write_root_file(root: Path, output: Output) -> list[str]:
     return [line] if line else []
 
 
+def _prune_empty_parents(directory: Path, stop_at: Path) -> None:
+    """Remove empty parent directories from *directory* up to (excluding) *stop_at*."""
+    current = directory
+    boundary = stop_at.resolve()
+    while current.resolve() != boundary and boundary in current.resolve().parents:
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
 def apply(
     root: Path,
     outputs: Sequence[Output],
     *,
     packages: Sequence[str] = (),
+    write_local: bool = True,
 ) -> list[str]:
     """Write *outputs*, withdraw what is gone, and say what changed.
 
-    A file is written when it is missing, and rewritten when its bytes
-    are still what the engine last wrote. A file edited since is kept
-    and named, and so is a file the engine has no receipt for whose
-    bytes differ. A receipted file no output renders any more is
-    removed when unedited and kept and named otherwise; either way its
-    receipt goes, so a kept file is the repository's from then on.
+    A kept file is written when it is missing, and rewritten when its
+    bytes are still what the engine last wrote. A file edited since is
+    kept and named, and so is a file the engine has no receipt for whose
+    bytes differ. A receipted kept file no output renders any more is
+    removed when unedited (along with any now-empty parent directories)
+    and kept and named otherwise; either way its receipt goes, so a kept
+    file is the repository's from then on.
+
+    A written-once file (`output.once`) is written when absent and not
+    yet recorded in `$once`, then recorded in `$once` and never written
+    or removed again, so a user-deleted file stays deleted.
 
     Args:
         root: The workspace root.
         outputs: What `plan` rendered.
         packages: The package paths whose receipts the engine keeps,
             relative to the root.
+        write_local: Whether to write checkout-local outputs and
+            `.workshop/rendered/receipts.json`. Pass `False` when
+            applying into a package directory rather than a workspace
+            root.
 
     Returns:
         One line per file written, removed or kept, in path order.
     """
-    lines = _apply_local(root, [output for output in outputs if output.local])
+    lines = (
+        _apply_local(root, [output for output in outputs if output.local])
+        if write_local
+        else []
+    )
     outputs = [output for output in outputs if not output.local]
     homes = ["", *sorted(packages, key=len, reverse=True)]
 
@@ -707,35 +1050,47 @@ def apply(
                 return home
         return ""
 
-    receipts = {home: read_rendered(root / home) for home in homes}
+    books = {home: read_receipts(root / home) for home in homes}
     rendered: set[str] = set()
     for output in outputs:
-        rendered.add(output.path)
         home = home_of(output.path)
         name = output.path.removeprefix(f"{home}/") if home else output.path
-        held, line = _write(root, output, receipts[home].get(name))
+        if output.once:
+            if name in books[home].once:
+                continue
+            target = root / output.path
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(output.body)
+                lines.append(f"  wrote {output.path}")
+            books[home].once.add(name)
+            continue
+        rendered.add(output.path)
+        held, line = _write(root, output, books[home].rendered.get(name))
         if line:
             lines.append(line)
         if held:
-            receipts[home][name] = _owned(output.body)
+            books[home].rendered[name] = _owned(output.body)
     for home in homes:
-        for name, recorded in sorted(receipts[home].items()):
+        home_dir = root / home
+        for name, recorded in sorted(books[home].rendered.items()):
             path = f"{home}/{name}" if home else name
             if path in rendered:
                 continue
-            del receipts[home][name]
+            del books[home].rendered[name]
             target = root / path
             if not target.is_file():
                 continue
             if _owned(_committed(target)) == recorded:
                 target.unlink()
+                _prune_empty_parents(target.parent, home_dir)
                 lines.append(f"  removed {path}: no listed extension renders it")
             else:
                 lines.append(
                     f"  kept {path}: no listed extension renders it, and it was"
                     " edited here, so it stays as the repository's own"
                 )
-        write_rendered(root / home, receipts[home])
+        write_receipts(home_dir, books[home])
     return sorted(lines, key=lambda line: line.split()[1])
 
 
@@ -941,9 +1296,10 @@ def drift(
     repository's and says nothing.
     """
     lines: list[str] = []
-    # What a checkout holds for itself alone is never committed, so the
-    # gate does not judge it.
-    outputs = [output for output in outputs if not output.local]
+    # What a checkout holds for itself alone is never committed, and
+    # written-once files belong to the workspace once delivered, so the
+    # gate judges neither.
+    outputs = [output for output in outputs if not output.local and not output.once]
     rendered = {output.path for output in outputs}
     for home in ["", *packages]:
         for name, recorded in sorted(read_rendered(root / home).items()):

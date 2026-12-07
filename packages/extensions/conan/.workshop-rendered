@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/conan/__init__.py",
+    "src/livery/extensions/conan/py.typed",
+    "tests/test_conan_package.py"
+  ],
   "cliff.toml": "d98c1b0d726c77b942f588260221e48a515bb863ee2a180a21ff6e221622fa63"
 }

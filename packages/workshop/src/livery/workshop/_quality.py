@@ -279,19 +279,20 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
     from dataclasses import replace
 
     from livery.workshop._packages import workspace_suite
-    from livery.workshop._phases import set_deletions, step_address
+    from livery.workshop._phases import superseded_steps
 
     if ctx.catalogue is None:
         cat = _steps.catalogue(ctx)
         if cat is not None:
             ctx = replace(ctx, catalogue=cat)
     suite = workspace_suite(ctx.root) if ctx.subset is None else None
-    removed: dict[str, dict[str, tuple[str, str]]] = {}
+    superseded: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
 
     def _applicable(record: _steps.StepRecord, package: Package) -> bool:
-        if package.path not in removed:
-            removed[package.path] = set_deletions(package)
-        if step_address(record) in removed[package.path]:
+        key = (package.path, record.phase)
+        if key not in superseded:
+            superseded[key] = superseded_steps(package, record.phase)
+        if record.name in superseded[key]:
             return False
         if not _steps.option_value(record, package, "enabled"):
             return False

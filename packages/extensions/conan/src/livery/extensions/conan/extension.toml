@@ -63,7 +63,7 @@ provides = { changed = "strs" }
 [phases.build.conan]
 main = "livery.extensions.conan._steps:build"
 isolated = true
-provides = { dist = "path" }
+provides = { "conan-package" = "path" }
 
 # A package a job of the run built (prebuilt) is restored into this
 # job's conan cache from every host's file the run collected before the
@@ -71,24 +71,26 @@ provides = { dist = "path" }
 [phases.publish.conan]
 main = "livery.extensions.conan._steps:publish"
 reads = ["version", "registry-target", "prebuilt"]
-provides = { published = "bool" }
+provides = { "conan-published" = "bool" }
 
 # The conan workspace at the root, written while a package's set holds
 # conan: each member resolves its siblings from their sources through it.
 [fragments."conanws.yml"]
 render = "livery.extensions.conan._package:workspace_file"
 
-# The template fm new.package.cpp-package creates a C++ package from,
-# built with CMake and packaged by conan. Its files live under
-# content/templates/cpp-package/ beside this file.
-[templates.cpp-package]
+# The preset fm new.package.cpp-package creates a C++ package from,
+# built with CMake and packaged by conan. Starter files live under
+# cmake's and conan's content/once/package/, and cmake's .gitignore is a
+# kept fragment.
+[presets.cpp-package]
 doc = "a C++ package built with CMake and packaged by conan: a library, or with --package-type another of conan's package types"
 extensions = ["cmake", "conan"]
 
 # The answer is the recipe's package_type, and it decides the CMake
 # target: a library, an interface library for header-library, or a
 # program with the library its tests link for application.
-[templates.cpp-package.options.package-type]
+[presets.cpp-package.options.package-type]
 doc = "conan's package type, which the recipe's package_type and the CMake target follow"
 choices = ["library", "application", "header-library", "static-library", "shared-library"]
 default = "library"
+read = "livery.extensions.conan._answers:package_type_option"

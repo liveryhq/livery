@@ -1,0 +1,18 @@
+{
+  "$once": [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "LICENSE",
+    "README.md",
+    "conanfile.py",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/acme/native/__init__.py",
+    "src/acme/native/_native.cpp",
+    "src/acme/native/_native.pyi",
+    "src/acme/native/py.typed",
+    "tests/test_native_package.py"
+  ],
+  ".gitignore": "df3b411e9d57e6c8621e1f43dc361aaeb46bac9a1b4f528aafbf365a97e9b3ac"
+}

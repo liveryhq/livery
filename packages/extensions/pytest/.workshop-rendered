@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/pytest/__init__.py",
+    "src/livery/extensions/pytest/py.typed",
+    "tests/test_pytest_package.py"
+  ],
   "cliff.toml": "ab82619b9945cbc19129728e981635910c0768c9b5d72b859f01ca18d4700f67"
 }

@@ -1,3 +1,14 @@
 {
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/forge/__init__.py",
+    "src/livery/forge/py.typed",
+    "tests/test_forge_package.py"
+  ],
   "cliff.toml": "eefa679532578d9f103f095e151ef73f9ee5724f4b5209593ba716fe4991d3bd"
 }

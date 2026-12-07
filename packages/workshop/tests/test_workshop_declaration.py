@@ -109,13 +109,12 @@ def test_a_key_spelled_with_an_underscore_refuses_naming_its_spelling(
         f"{package / 'extension.toml'}: keys are kebab-case; found"
         " extension.api_version (spell it api-version)"
     )
-    # A name the author chooses is data: a fragment's file, a slot, a
-    # shipped file's reference.
+    # A name the author chooses is data: a fragment's file, an env variable.
     _declare(
         package,
         STEP
         + '[phases.lint.acme.fragments]\n".vscode/settings.json" = "{}"\n'
-        + '[replaces]\n"acme.base:root/my_file.txt" = "ours"\n',
+        + '[env.MY_VAR]\nvalue = "1"\ndoc = "sets a test variable"\n',
     )
 
 
@@ -351,85 +350,19 @@ def test_a_steps_own_keys_refuse_off_their_shape(package: Path) -> None:
         f"{where}: phases.lint.acme.reads names wheel, which its provides names"
         " too; a step reads what another step provides"
     )
-    assert _refusal(package, STEP + 'replaces = { "lint.acme" = "faster" }\n') == (
-        f"{where}: phases.lint.acme.replaces names 'lint.acme'; a step of another"
-        " extension is <owner>:<phase>.<step>"
+    # Removed replaces and deletes keys are refused by the extension contract.
+    assert "has no key 'replaces'" in _refusal(
+        package, STEP + 'replaces = { "acme.base:lint.acme" = "faster" }\n'
     )
-    assert _refusal(package, STEP + 'deletes = { "acme.base:lint" = "gone" }\n') == (
-        f"{where}: phases.lint.acme.deletes names 'acme.base:lint'; a step of"
-        " another extension is <owner>:<phase>.<step>"
+    assert "has no key 'deletes'" in _refusal(
+        package, STEP + 'deletes = { "acme.base:lint.acme" = "gone" }\n'
     )
-    assert _refusal(package, STEP + 'replaces = { "acme.base:lint.acme" = " " }\n') == (
-        f'{where}: phases.lint.acme.replaces."acme.base:lint.acme" states no reason;'
-        " a step names each step it replaces or deletes with the reason"
+    assert "has no key 'replaces'" in _refusal(
+        package, '[replaces]\n"acme.base:x.txt" = "ours"\n'
     )
-
-
-#: An extension's identity and its one build step, which the
-#: deletion refusals hang a ``deletes`` table on.
-BUILD_STEP = '[extension]\n[phases.build.acme]\nmain = "acme_declared._steps:judge"\n'
-
-
-def test_a_deletion_naming_no_installed_step_refuses(package: Path) -> None:
-    skip_unless_installed("python")
-    where = package / "extension.toml"
-    # A step its owner does not declare: the refusal names the phase's
-    # installed steps, every installed extension's.
-    refused = _refusal(
-        package, BUILD_STEP + 'deletes = { "python:build.wheel" = "it builds twice" }\n'
+    assert "has no key 'deletes'" in _refusal(
+        package, '[deletes]\n"acme.base:x.txt" = "gone"\n'
     )
-    assert refused.startswith(
-        f'{where}: phases.build.acme.deletes."python:build.wheel" names no step an'
-        " installed extension or the base declares; the build phase's are "
-    )
-    listed = refused.rpartition("the build phase's are ")[2].split(", ")
-    assert "python:build.python" in listed
-    # An owner nothing installs, in a phase no step is installed in.
-    empty_phase = '[phases.empty]\nlevel = "package"\ngated = false\n'
-    assert _refusal(
-        package,
-        empty_phase
-        + BUILD_STEP
-        + 'deletes = { "acme.gone:empty.all" = "it runs twice" }\n',
-    ) == (
-        f'{where}: phases.build.acme.deletes."acme.gone:empty.all" names no step an'
-        " installed extension or the base declares; the empty phase has none"
-    )
-
-
-def test_a_deletion_without_a_reason_refuses(package: Path) -> None:
-    where = package / "extension.toml"
-    assert _refusal(
-        package, BUILD_STEP + 'deletes = { "python:build.python" = "  " }\n'
-    ) == (
-        f'{where}: phases.build.acme.deletes."python:build.python" states no reason;'
-        " a step names each step it replaces or deletes with the reason"
-    )
-
-
-def test_a_deletion_of_a_step_run_once_over_the_workspace_refuses(
-    package: Path,
-) -> None:
-    skip_unless_installed("python")
-    where = package / "extension.toml"
-    # The base's render comparison runs once over the workspace, where no
-    # package's set decides anything.
-    assert _refusal(
-        package,
-        BUILD_STEP + 'deletes = { "livery.workshop:drift.check" = "it renders" }\n',
-    ) == (
-        f'{where}: phases.build.acme.deletes."livery.workshop:drift.check" names a'
-        " step that runs once over the workspace; a deletion takes a step off each"
-        " package whose set holds this extension, so it names a step that runs once"
-        " per package"
-    )
-    # A step that runs once per package is taken.
-    found = _declare(
-        package,
-        BUILD_STEP + 'deletes = { "python:build.python" = "it builds twice" }\n',
-    )
-    (record,) = found.phases["build"]
-    assert record.deletes == (("python:build.python", "it builds twice"),)
 
 
 def test_a_step_reads_every_key_it_takes(package: Path) -> None:
@@ -447,8 +380,6 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         ' on-removal = true, widen = "acme_declared._steps:mend",'
         " per-file = false }\n"
         'enabled = false\nreads = ["wheel"]\n'
-        'replaces = { "acme.base:lint.acme" = "it reads faster" }\n'
-        'deletes = { "python:test.python" = "it reads nothing" }\n'
         '[phases.lint.acme.provides]\nreport = "path"\n'
         '[phases.lint.acme.options.strict]\ntype = "bool"\ndefault = false\n'
         'doc = "refuses warnings too"\n'
@@ -492,15 +423,11 @@ def test_a_step_reads_every_key_it_takes(package: Path) -> None:
         record.isolated,
         record.reads,
         record.provides,
-        record.replaces,
-        record.deletes,
     ) == (
         False,
         None,
         ("wheel",),
         (("report", "path"),),
-        (("acme.base:lint.acme", "it reads faster"),),
-        (("python:test.python", "it reads nothing"),),
     )
     # A step in code targeting extensions narrows by packages; one that names
     # tools takes the words after --.

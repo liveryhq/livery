@@ -41,9 +41,10 @@ def _zip_executable(name: str, version: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         if sys.platform == "win32":
-            zf.writestr(f"bin/{name}.cmd", f"@echo {name} {version}\r\n".encode())
+            info = zipfile.ZipInfo(f"bin/{name}.cmd", date_time=(2026, 1, 1, 0, 0, 0))
+            zf.writestr(info, f"@echo {name} {version}\r\n".encode())
         else:
-            info = zipfile.ZipInfo(f"bin/{name}")
+            info = zipfile.ZipInfo(f"bin/{name}", date_time=(2026, 1, 1, 0, 0, 0))
             info.external_attr = (stat.S_IFREG | 0o755) << 16
             zf.writestr(info, f"#!/bin/sh\necho '{name} {version}'\n".encode())
     return buf.getvalue()
@@ -586,3 +587,133 @@ def test_wheel_install_runs_toolroom_without_footman_or_workshop(
             check=False,
         )
         assert probe.returncode != 0
+
+
+def test_cli_audit_reports_lag_yanked_unlisted_and_verification_method(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`toolroom audit` reports locked vs latest versions, yank status, and verify method."""
+    from livery.toolroom.env import Locked
+
+    records_dir = tmp_path / "records"
+    extra_dir = tmp_path / "extra"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    home_dir = tmp_path / "home"
+
+    Record(
+        "ruff",
+        kind="pypi",
+        verify={"method": "attestation", "repo": "astral-sh/ruff"},
+        deltas=(
+            RecordDelta(
+                1,
+                "0.14.0",
+                "2026-01-01",
+                surface=Surface(("Linux",), 1, "Ruff.", {}),
+                provenance={"method": "attestation"},
+            ),
+            RecordDelta(
+                2,
+                "0.15.0",
+                "2026-02-01",
+                surface=Surface(("Linux",), 1),
+                provenance={"method": "attestation"},
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "badtool",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                surface=Surface(("Linux",), 1, "Bad.", {}),
+                yanked="CVE-2026-9999",
+            ),
+        ),
+    ).save(records_dir)
+    Record(
+        "currenttool",
+        kind="pypi",
+        verify={"method": "checksum"},
+        deltas=(
+            RecordDelta(
+                1,
+                "2.0.0",
+                "2026-01-01",
+                surface=Surface(("Linux",), 1, "Current.", {}),
+            ),
+        ),
+    ).save(extra_dir)
+
+    (proj / "toolroom.toml").write_text("[toolroom]\nrequires = []\n", encoding="utf-8")
+    Lock(
+        (HERE,),
+        {
+            "ruff": Locked("0.14.0"),
+            "badtool": Locked("1.0.0"),
+            "currenttool": Locked("2.0.0"),
+            "vanished": Locked("0.1.0"),
+        },
+    ).save(proj / LOCK_FILE)
+    monkeypatch.chdir(proj)
+
+    # Non-strict audit exits 0 and prints all four statuses + methods.
+    rc = _cli.main(
+        [
+            "--home",
+            str(home_dir),
+            "audit",
+            "--index",
+            str(records_dir),
+            "--records",
+            str(extra_dir),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "ruff\t0.14.0\t0.15.0\tbehind\tattestation" in out
+    assert "badtool\t1.0.0\t-\tyanked (CVE-2026-9999)\tpin-on-first-sight" in out
+    assert "currenttool\t2.0.0\t2.0.0\tcurrent\tchecksum" in out
+    assert "vanished\t0.1.0\t-\tunlisted\tunverified" in out
+
+    # Strict audit exits 1 when behind/yanked/unlisted, and 0 when everything is current.
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "audit",
+                "--index",
+                str(records_dir),
+                "--records",
+                str(extra_dir),
+                "--strict",
+            ]
+        )
+        == 1
+    )
+    capsys.readouterr()
+
+    Lock((HERE,), {"currenttool": Locked("2.0.0")}).save(proj / LOCK_FILE)
+    (proj / "toolroom.toml").write_text(
+        f'[toolroom]\nindex = "{extra_dir.as_posix()}"\nrequires = ["currenttool"]\n',
+        encoding="utf-8",
+    )
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "audit",
+                "--strict",
+            ]
+        )
+        == 0
+    )
+    assert "currenttool\t2.0.0\t2.0.0\tcurrent\tchecksum" in capsys.readouterr().out

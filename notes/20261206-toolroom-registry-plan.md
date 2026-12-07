@@ -147,8 +147,8 @@ once consumers lock against the published central index.
 
 ### Phase 2: Automated vendor verification and ingestion on the registry side
 
-Automate release discovery and cryptographic verification on the registry side
-before versions are admitted to the index.
+Status: **complete** (2026-12-06). Automate release discovery and cryptographic
+verification on the registry side before versions are admitted to the index.
 
 **Deliverables:**
 - `packages/toolroom-registry/src/livery/toolroom/registry/_ingest.py` and

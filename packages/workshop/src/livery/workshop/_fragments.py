@@ -18,6 +18,7 @@ bytes are the bytes the render last wrote.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -85,11 +86,15 @@ def _render(text: str, data: dict[str, Any]) -> str:
     return environment.render_str(text, **plain)
 
 
-def compose_project(data: dict[str, Any]) -> dict[str, str]:
+def compose_project(
+    data: dict[str, Any], *, owners: Collection[str] | None = None
+) -> dict[str, str]:
     """Each project file's composed fragments, by file, in step-name order.
 
     A file no step has a fragment for maps to the empty string, so a
-    template's ``{{ fragments['...'] }}`` always resolves.
+    template's ``{{ fragments['...'] }}`` always resolves. When *owners*
+    is given, only steps owned by extensions in *owners* contribute, so
+    an unlisted or unmounted extension leaves no fragment behind.
     """
     from livery.workshop._steps import steps_by_name
 
@@ -98,6 +103,8 @@ def compose_project(data: dict[str, Any]) -> dict[str, str]:
         found[file] = ""
     for name in sorted(steps_by_name()):
         record = steps_by_name()[name]
+        if owners is not None and record.extension not in owners:
+            continue
         for fragment in record.fragments:
             if fragment.file in PROJECT_FILES:
                 rendered = _render(fragment.text, data)
@@ -128,18 +135,27 @@ def package_files() -> tuple[str, ...]:
     )
 
 
-def package_fragment(extensions: tuple[str, ...], file: str) -> tuple[str, str] | None:
+def package_fragment(
+    extensions: tuple[str, ...],
+    file: str,
+    *,
+    owners: Collection[str] | None = None,
+) -> tuple[str, str] | None:
     """The fragment text a package holding *extensions* renders as *file*, and its step.
 
     The first step by name whose fragment names one of *extensions*
     wins; None when no step has one, which is what a withdrawn step
-    looks like to the apply.
+    looks like to the apply. When *owners* is given, only steps owned
+    by extensions in *owners* are considered.
     """
     from livery.workshop._steps import steps_by_name
 
     held = set(extensions)
     for name in sorted(steps_by_name()):
-        for fragment in steps_by_name()[name].fragments:
+        record = steps_by_name()[name]
+        if owners is not None and record.extension not in owners:
+            continue
+        for fragment in record.fragments:
             if fragment.file == file and held & set(fragment.extensions):
                 return fragment.text, name
     return None

@@ -12,13 +12,9 @@ extension, delivered while its `[for.<target>]` table applies
 [livery.workshop._fragment_engine.apply][]; the gate's ``drift.check``
 judges them with [livery.workshop._fragment_engine.drift][].
 
-An extension takes the place of a shipped file of the base or of an
-extension it requires by declaring it in its `extension.toml`:
-`[replaces] "<owner>:<name>" = "<reason>"`, where its own file of the
-same name is the replacement, or `[deletes]` with the same shape to
-remove it. Each applies after what it requires, so the replacement
-follows no list's order. The same declarations govern seeds
-([livery.workshop._seeds.create][]).
+For a single-owner file, when two extensions both ship or render the
+same path, the extension that requires the other wins, and unrelated
+owners refuse naming both.
 
 An extension also writes files from its own code: each
 `[fragments."<target>"]` table in its `extension.toml` names a render
@@ -34,7 +30,7 @@ more ([livery.workshop._shipped_files.delivery_order][]).
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from collections.abc import Sequence
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, cast
@@ -43,9 +39,12 @@ import livery.footman as footman
 from livery.footman import fail
 from livery.workshop._extensions import (
     SELF,
+    composes_per_package,
     contributing,
     declaration,
     extension_content,
+    installed_declaration,
+    root_set,
     stack_names,
 )
 from livery.workshop._fragment_engine import (
@@ -55,6 +54,7 @@ from livery.workshop._fragment_engine import (
     apply,
     drift,
     plan,
+    read_answers,
     write_root_file,
 )
 
@@ -63,6 +63,9 @@ ROOT_CONTENT = "root"
 
 PACKAGE_CONTENT = "package"
 """The `content/` subdirectory whose files land in each package."""
+
+ONCE_CONTENT = "once"
+"""The `content/` subdirectory for written-once files (`once/root/`, `package/`)."""
 
 FOR_CONTENT = "for"
 """The `content/` subdirectory holding, per target, the files an extension
@@ -75,6 +78,116 @@ otherwise be read as one by the tool that searches the tree for it."""
 
 PROJECT_FILE = "pyproject.toml"
 """The workspace's project file, which renders from the contract's identity."""
+
+
+def ownership_overrides(order: list[str]) -> dict[str, frozenset[str]]:
+    """For each owner in *order*, the lower owners its written-once files may override.
+
+    An extension may override the base and any extension it requires
+    (transitively). Two unrelated extensions do not override each other.
+    """
+    from livery.workshop._composition import closure
+
+    result: dict[str, frozenset[str]] = {}
+    for extension in order:
+        if extension == SELF:
+            result[extension] = frozenset()
+            continue
+        found = declaration(extension)
+        if found is None:
+            result[extension] = frozenset({SELF})
+            continue
+        result[extension] = frozenset(
+            {SELF, *closure(found.requires, installed_declaration)}
+        )
+    return result
+
+
+def _fragment_overlays(
+    extension: str, targets: tuple[str, ...]
+) -> dict[str, tuple[bool, str]]:
+    """Declarative ``(once, when)`` overlays from ``[fragments."<target>"]`` tables."""
+    if extension == SELF:
+        return {}
+    found = declaration(extension)
+    if found is None:
+        return {}
+    overlays: dict[str, tuple[bool, str]] = {}
+    declared_outputs = list(found.fragments)
+    for target in targets:
+        declared_outputs += list(found.target_fragments.get(target, ()))
+    for item in declared_outputs:
+        if item.render is None:
+            overlays[item.target] = (item.once, item.when)
+    return overlays
+
+
+def _shipped_from_tree(
+    extension: str,
+    tree: Path,
+    named: str,
+    overlays: dict[str, tuple[bool, str]],
+) -> list[Fragment]:
+    """Collect kept and written-once shipped files under *tree* for *extension*."""
+    from livery.workshop._seeds import PACKAGE_BASE, PROJECT, SEEDS
+
+    fragments: list[Fragment] = []
+    # Kept files under root/ and package/
+    for kind, prefix in ((ROOT_CONTENT, ""), (PACKAGE_CONTENT, PACKAGE_PREFIX)):
+        base = tree / kind
+        if not base.is_dir():
+            continue
+        for source in sorted(base.rglob("*")):
+            if not source.is_file() or "__pycache__" in source.parts:
+                continue
+            relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
+            target = f"{prefix}{relative}"
+            once, when = overlays.get(target, (False, ""))
+            fragments.append(
+                Fragment(
+                    extension,
+                    f"{named}{relative}",
+                    target,
+                    source=source,
+                    once=once,
+                    when=when,
+                )
+            )
+    # Written-once files under once/root/, once/package/, and legacy seeds/
+    once_dirs = (
+        (
+            tree / ONCE_CONTENT / ROOT_CONTENT,
+            "",
+            f"{ONCE_CONTENT}/{ROOT_CONTENT}/",
+        ),
+        (
+            tree / ONCE_CONTENT / PACKAGE_CONTENT,
+            PACKAGE_PREFIX,
+            f"{ONCE_CONTENT}/{PACKAGE_CONTENT}/",
+        ),
+        (tree / SEEDS / PROJECT, "", f"{SEEDS}/{PROJECT}/"),
+        (tree / SEEDS / PACKAGE_BASE, PACKAGE_PREFIX, f"{SEEDS}/{PACKAGE_BASE}/"),
+    )
+    for base, prefix, tag in once_dirs:
+        if not base.is_dir():
+            continue
+        for source in sorted(base.rglob("*")):
+            if not source.is_file() or "__pycache__" in source.parts:
+                continue
+            relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
+            target = f"{prefix}{relative}"
+            _once_flag, when = overlays.get(target, (True, ""))
+            fragments.append(
+                Fragment(
+                    extension,
+                    f"{named}{tag}{relative}",
+                    target,
+                    source=source,
+                    once=True,
+                    when=when,
+                )
+            )
+    return fragments
 
 
 def delivery_order(root: Path) -> list[str]:
@@ -103,99 +216,44 @@ def shipped(root: Path) -> tuple[list[Fragment], list[str]]:
         content = extension_content(extension)
         if content is None:
             continue
+        targets = contributes.get(extension, ())
+        overlays = _fragment_overlays(extension, targets)
         trees = [(content, "")] + [
             (content / FOR_CONTENT / target, f"{FOR_CONTENT}/{target}/")
-            for target in contributes.get(extension, ())
+            for target in targets
         ]
         for tree, named in trees:
-            for kind, prefix in ((ROOT_CONTENT, ""), (PACKAGE_CONTENT, PACKAGE_PREFIX)):
-                base = tree / kind
-                if not base.is_dir():
-                    continue
-                for source in sorted(base.rglob("*")):
-                    if not source.is_file() or "__pycache__" in source.parts:
-                        continue
-                    relative = (
-                        source.relative_to(base).as_posix().removesuffix(TEMPLATE)
-                    )
-                    fragments.append(
-                        Fragment(
-                            extension,
-                            f"{named}{relative}",
-                            f"{prefix}{relative}",
-                            source=source,
-                        )
-                    )
+            fragments += _shipped_from_tree(extension, tree, named, overlays)
     fragments = declared(fragments, order)
     fragments += _editor_contributions(order, root)
     from livery.workshop._identity import is_born
 
     if not is_born(root):
-        # The project file renders from the contract's identity: the
-        # name, the namespace, the authors. A workspace whose contract
-        # names no project composes none.
-        fragments = [f for f in fragments if f.target != PROJECT_FILE]
+        # The project file and written-once starter files render from the
+        # contract's identity: the name, the namespace, the authors. A
+        # workspace whose contract names no project composes none of them.
+        fragments = [f for f in fragments if f.target != PROJECT_FILE and not f.once]
     return fragments, order
+
+
+def _requires_map(order: Sequence[str]) -> dict[str, tuple[str, ...]]:
+    """Each extension in *order* to the extensions it declares it requires."""
+    found: dict[str, tuple[str, ...]] = {}
+    for extension in order:
+        if extension == SELF:
+            continue
+        decl = declaration(extension)
+        if decl is not None and decl.requires:
+            found[extension] = decl.requires
+    return found
 
 
 def declared(
     fragments: list[Fragment], order: list[str], *, seeds: bool = False
 ) -> list[Fragment]:
-    """*fragments* with each listed extension's `[replaces]` and `[deletes]` applied.
-
-    A replacement marks the declaring extension's own fragment of the
-    lower one's name; a deletion adds a fragment that only deletes. The
-    lower fragment is the base's or that of an extension the declaring
-    one requires, transitively, so it applies first in *order*, which is
-    composition order. The engine's resolution then checks that the
-    lower fragment exists. Seed declarations (names under `seeds/`)
-    apply with *seeds* set, every other one without.
-
-    Raises:
-        Failed: for a replacement whose extension ships no file of that
-            name, and for a replacement or a deletion of a file of an
-            extension the declaring one does not require.
-    """
-    from livery.workshop._composition import closure
-    from livery.workshop._extensions import installed_declaration
-    from livery.workshop._seeds import SEEDS
-
-    by_ref = {fragment.ref: index for index, fragment in enumerate(fragments)}
-    result = list(fragments)
-    for extension in order:
-        found = None if extension == SELF else declaration(extension)
-        if found is None:
-            continue
-        reached = {SELF, *closure(found.requires, installed_declaration)}
-        for verb, held in (("replaces", found.replaces), ("deletes", found.deletes)):
-            for ref in held:
-                owner = ref.partition(":")[0]
-                named = ref.partition(":")[2].startswith(f"{SEEDS}/") == seeds
-                if named and owner not in reached:
-                    fail(
-                        f"{extension} {verb} {ref} in its extension.toml, and does"
-                        f" not require {owner}; add {owner} to its [extension]"
-                        " requires"
-                    )
-        for ref, reason in found.deletes.items():
-            if ref.partition(":")[2].startswith(f"{SEEDS}/") == seeds:
-                result.append(
-                    Fragment(
-                        extension, f"deletes {ref}", "", deletes=ref, reason=reason
-                    )
-                )
-        for ref, reason in found.replaces.items():
-            name = ref.partition(":")[2]
-            if name.startswith(f"{SEEDS}/") != seeds:
-                continue
-            index = by_ref.get(f"{extension}:{name}")
-            if index is None:
-                fail(
-                    f"{extension} replaces {ref} in its extension.toml and ships no"
-                    f" {name} of its own to take its place"
-                )
-            result[index] = replace(result[index], replaces=ref, reason=reason)
-    return result
+    """Return *fragments* unchanged (retained for seed callers)."""
+    del order, seeds
+    return list(fragments)
 
 
 def _editor_contributions(order: list[str], root: Path) -> list[Fragment]:
@@ -263,7 +321,61 @@ def _data(root: Path) -> dict[str, Any]:
     if is_born(root):
         answers = project_facts(root)
         data = fragment_data({**data, **answers, **render_injections(root, answers)})
+    stored = read_answers(root)
+    if stored:
+        data = {**data, **stored}
     return data
+
+
+def package_option_answers(
+    directory: Path, held_extensions: tuple[str, ...]
+) -> dict[str, Any]:
+    """Option answers for *directory*, combining defaults, file traces and receipts.
+
+    Defaults come from available presets whose extensions are held by
+    *held_extensions*; file-trace answers are read back through each
+    option's ``read`` callable when declared; traceless answers come
+    from the package's `.workshop-rendered` receipt (`$answers`).
+    """
+    from livery.workshop._seeds import (
+        available_templates,
+        chain_options,
+        template_chain,
+    )
+
+    answers: dict[str, Any] = {}
+    held = set(held_extensions)
+    try:
+        available = available_templates()
+    except Exception:
+        available = {}
+    for name, preset in available.items():
+        exact = (preset.extension != SELF and preset.extension in held) or set(
+            preset.extensions
+        ).issubset(held)
+        if not (exact or bool(set(preset.extensions) & held)):
+            continue
+        try:
+            options, fixed = chain_options(template_chain(name, available))
+        except Exception:
+            continue
+        for option in options.values():
+            if option.default is not None:
+                answers.setdefault(option.variable, option.default)
+            if option.read is not None:
+                try:
+                    traced = option.read(directory)
+                except Exception:
+                    traced = None
+                if traced is not None:
+                    answers[option.variable] = traced
+        if exact:
+            for opt_name, val in fixed.items():
+                answers.setdefault(opt_name.replace("-", "_"), val)
+    stored = read_answers(directory)
+    if stored:
+        answers.update(stored)
+    return answers
 
 
 def _packaged(
@@ -285,7 +397,7 @@ def _packaged(
     files = package_files()
     for package in packages:
         for file in files:
-            found = package_fragment(extension_set(package), file)
+            found = package_fragment(extension_set(package), file, owners=order)
             if found is None:
                 continue
             text, step = found
@@ -300,29 +412,40 @@ def _packaged(
                     )
                 )
     from livery.workshop._identity import package_facts
+    from livery.workshop._seeds import derived
     from livery.workshop._templates import (
         _release_baseline,
         _release_exclude,
         package_injections,
     )
 
-    # Every package takes the base and every extension the workspace
-    # lists, so each one's `content/package/` files (the changelog
-    # extension's cliff.toml) reach every member, rendered with the
-    # member's own facts.
+    # Each package receives fragments from the base, workspace-level
+    # extensions (those that do not compose per-package, such as
+    # changelog), and the package's own extension set. Removing a
+    # per-package extension from a package therefore withdraws that
+    # extension's package fragments cleanly even when another package
+    # still lists it.
+    workspace_wide = tuple(
+        ext for ext in root_set(root) if not composes_per_package(ext)
+    )
     paths: dict[str, tuple[str, ...]] = {
-        package.path: tuple(order) for package in packages
+        package.path: tuple(
+            dict.fromkeys((SELF, *workspace_wide, *extension_set(package)))
+        )
+        for package in packages
     }
     injected = package_injections(root) if packages else {}
-    data: dict[str, dict[str, Any]] = {
-        package.path: {
+    data: dict[str, dict[str, Any]] = {}
+    for package in packages:
+        facts = {
             **package_facts(root, package.directory),
             **injected,
             "release_baseline": _release_baseline(package.directory),
             "release_exclude": _release_exclude(package.directory),
         }
-        for package in packages
-    }
+        facts.update(derived(facts))
+        facts.update(package_option_answers(package.directory, extension_set(package)))
+        data[package.path] = facts
     return fragments, paths, data
 
 
@@ -337,12 +460,18 @@ def outputs(root: Path) -> tuple[Output, ...]:
         _data(root),
         packages=packages,
         package_data=package_data,
+        overrides=ownership_overrides(order),
+        requires=_requires_map(order),
     )
     # Every output beside the composed ones: an output the list leaves
     # out is one the delivery withdraws.
     rest = _schema_outputs(root)
     taken = {output.path: output.owners[0] for output in (*planned, *rest)}
-    return (*planned, *computed_outputs(root, order, taken), *rest)
+    computed = computed_outputs(root, order, taken)
+    overridden = {output.path for output in computed}
+    kept_planned = tuple(o for o in planned if o.path not in overridden)
+    kept_rest = [o for o in rest if o.path not in overridden]
+    return (*kept_planned, *computed, *kept_rest)
 
 
 def _schema_outputs(root: Path) -> list[Output]:
@@ -410,7 +539,9 @@ def deliver_project_file(root: Path) -> list[str]:
         it already held the render or none renders.
     """
     fragments, order = shipped(root)
-    for output in plan(root, fragments, order, _data(root)):
+    for output in plan(
+        root, fragments, order, _data(root), requires=_requires_map(order)
+    ):
         if output.path == PROJECT_FILE:
             return write_root_file(root, output)
     return []
@@ -496,7 +627,7 @@ def relocate(root: Path) -> list[str]:
             continue
         text = rendered.split("\n")
         text[regions[0].last - 1 : regions[0].last - 1] = added
-        target.write_text("\n".join(text), encoding="utf-8")
+        target.write_text("\n".join(text), encoding="utf-8", newline="\n")
     return lines
 
 
@@ -540,7 +671,7 @@ def settle_package(member: Path, extensions: tuple[str, ...]) -> list[str]:
     conformance kit and a birth's probe settle a package directory this
     way. *extensions* is the set the package holds, its list completed.
     """
-    return apply(member, _package_outputs(member, extensions))
+    return apply(member, _package_outputs(member, extensions), write_local=False)
 
 
 def judge_package(member: Path, extensions: tuple[str, ...]) -> list[str]:
@@ -571,8 +702,13 @@ def computed_outputs(
         Failed: for a path two writers claim: another extension's
             render, or a file *taken* names by its owner.
     """
+    from livery.workshop._fragment_engine import (
+        _requires_transitive,  # pyright: ignore[reportPrivateUsage]
+    )
+
     held = dict(taken or {})
-    outputs: list[Output] = []
+    reqs = _requires_map(order)
+    outputs_by_path: dict[str, Output] = {}
     contributes = contributing(root)
     for extension in order:
         found = None if extension == SELF else declaration(extension)
@@ -582,6 +718,17 @@ def computed_outputs(
         for target in contributes.get(extension, ()):
             renders += found.target_fragments.get(target, ())
         for fragment in renders:
+            if fragment.render is None:
+                continue
+            if fragment.when:
+                from livery.workshop._fragment_engine import (
+                    _evaluate_when,  # pyright: ignore[reportPrivateUsage]
+                )
+
+                if not _evaluate_when(
+                    fragment.when, _data(root), f"{extension}:{fragment.target}"
+                ):
+                    continue
             owner = f"{extension}:{fragment.target}"
             answer = fragment.render(root)
             written: list[tuple[str, object]]
@@ -592,16 +739,29 @@ def computed_outputs(
                 written = [(fragment.target, answer)] if answer else []
             for path, value in sorted(written, key=itemgetter(0)):
                 if path in held:
-                    fail(
-                        f"{path} has one writer, and {held[path]} and {owner}"
-                        " both write it"
-                    )
+                    prior_ext = held[path].partition(":")[0]
+                    if not _requires_transitive(extension, prior_ext, reqs):
+                        fail(
+                            f"{path} has one writer, and {held[path]} and {owner}"
+                            " both write it"
+                        )
                 held[path] = owner
                 if isinstance(value, Path):
-                    outputs.append(
-                        Output(path, b"", (owner,), link=value, local=fragment.local)
+                    outputs_by_path[path] = Output(
+                        path,
+                        b"",
+                        (owner,),
+                        link=value,
+                        local=fragment.local,
+                        once=fragment.once,
                     )
                 else:
                     body = str(value).encode("utf-8")
-                    outputs.append(Output(path, body, (owner,), local=fragment.local))
-    return outputs
+                    outputs_by_path[path] = Output(
+                        path,
+                        body,
+                        (owner,),
+                        local=fragment.local,
+                        once=fragment.once,
+                    )
+    return list(outputs_by_path.values())

@@ -7,9 +7,7 @@ requires, the
 phases it declares and the steps it adds to a package's lifecycle
 phases and to the gate's phases, the queries it declares and the ones
 it answers, the tools it runs, its CI jobs, the contract keys it owns,
-what it adds to another extension while that one is listed, and the
-shipped files of the base and of the extensions it requires that it
-replaces or deletes. The file is
+and what it adds to another extension while that one is listed. The file is
 a contract, read as ``workshop.toml`` is: kebab-case keys, every key
 judged, every refusal naming the file. Every extension is one kind:
 the root's ``[workspace] extensions`` and a package's ``extensions``
@@ -58,14 +56,6 @@ An ``[env.<NAME>]`` table declares an environment variable the
 extension needs (``DeclaredVariable``): its ``value``, ``always``, and
 its ``doc``. A ``[for.<target>]`` table declares none, since a variable
 an extension needs does not depend on what else is listed.
-
-A step table's ``deletes`` names the steps of other extensions that
-never run for a package whose set holds this one, each
-``<owner>:<phase>.<step>`` to the reason: the base's, or those of an
-extension this one requires, or, in a ``[for.<target>]`` table, the
-target's, which the mount judges. A deletion naming no step an
-installed extension or the base declares, one naming a step that runs
-once over the workspace, and one without a reason refuse here.
 
 A step is declared at ``[phases.<phase>.<step>]`` and reads into one
 record whatever its phase's level
@@ -219,26 +209,34 @@ class DeclaredValue:
 
 @dataclass(frozen=True)
 class DeclaredOutput:
-    """A file an extension's code writes: a ``[fragments."<target>"]`` table.
+    """A file an extension writes or configures: ``[fragments."<target>"]``.
 
     The file is written while the workspace's installed set holds the
     extension, the root's list or a package's set, and withdrawn when
-    none does.
+    none does (unless written once).
 
     Attributes:
-        target: The file's path from the workspace root; a path ending
-            in ``/`` is a directory whose files the render names.
-        render: The function the workshop calls with the workspace root.
-            For a file it answers the text, or nothing for no file; for
-            a directory, each file's path under it to its text, or to
-            the shipped file or directory the file links to.
+        target: The file's path from the workspace root (or
+            ``package/<path>`` for a per-package shipped fragment); a
+            path ending in ``/`` is a directory whose files the render
+            names.
+        render: The function the workshop calls with the workspace root,
+            or None when this table configures a shipped file (with
+            ``once`` and/or ``when``).
         local: Whether the files belong to this checkout alone and are
             never committed.
+        once: Whether the fragment is written once (delivered when
+            absent and recorded in the receipt, never rewritten or
+            compared).
+        when: Optional guard expression over render data and birth
+            answers; when false, the fragment is not delivered.
     """
 
     target: str
-    render: Reference
+    render: Reference | None = None
     local: bool = False
+    once: bool = False
+    when: str = ""
 
 
 @dataclass(frozen=True)
@@ -307,11 +305,6 @@ class Declaration:
         target_tables: Each ``[for.<target>]`` table as the file holds it.
         tables: The file's top-level tables but ``[extension]`` and
             ``[for]``, as the file holds them.
-        replaces: Each shipped file of the base or of an extension it
-            requires, ``<owner>:<name>``, its own file of that name
-            replaces, to the reason.
-        deletes: Each shipped file of the base or of an extension it
-            requires that it deletes, to the reason.
         fragments: The files its code writes, by target.
         target_fragments: The files each ``[for.<target>]`` table's code
             writes, by target; a target whose table writes none is left
@@ -354,8 +347,6 @@ class Declaration:
         default_factory=dict[str, dict[str, Any]]
     )
     tables: dict[str, Any] = field(default_factory=dict[str, Any])
-    replaces: dict[str, str] = field(default_factory=dict[str, str])
-    deletes: dict[str, str] = field(default_factory=dict[str, str])
     fragments: tuple[DeclaredOutput, ...] = ()
     target_fragments: dict[str, tuple[DeclaredOutput, ...]] = field(
         default_factory=dict[str, tuple[DeclaredOutput, ...]]
@@ -431,17 +422,13 @@ _NAMED = (
     ("for", "*", "phases", "*", "*", "fragments"),
     ("phases", "*", "*", "env"),
     ("for", "*", "phases", "*", "*", "env"),
-    ("phases", "*", "*", "replaces"),
-    ("phases", "*", "*", "deletes"),
-    ("replaces",),
-    ("for", "*", "replaces"),
-    ("deletes",),
-    ("for", "*", "deletes"),
     ("queries", "*", "default"),
     ("queries", "*", "value"),
     ("for", "*", "queries", "*", "value"),
     ("fragments",),
     ("for", "*", "fragments"),
+    ("templates", "*", "when"),
+    ("presets", "*", "when"),
     ("env",),
 )
 
@@ -575,7 +562,7 @@ def _read(
         for target, table in held.items()
     }
     contract_keys_of(data, path)  # judged here as well, so a mount names it
-    templates = template_specs_of(data, path, extension=extension)
+    templates = template_specs_of(data, path, extension=extension, package=package)
     queries = reader.answers(data, ())
     answered = {
         target: reader.answers(table, ("for", target)) for target, table in held.items()
@@ -604,8 +591,6 @@ def _read(
         tables={
             key: value for key, value in data.items() if key not in ("extension", "for")
         },
-        replaces={str(ref): str(why) for ref, why in data.get("replaces", {}).items()},
-        deletes={str(ref): str(why) for ref, why in data.get("deletes", {}).items()},
         fragments=tuple(
             reader.output(str(target), table)
             for target, table in data.get("fragments", {}).items()
@@ -1191,12 +1176,6 @@ class _Reader:
             )
         run, fix, words = self.step_bodies(entry, where)
         provides, reads = self.context_keys(entry, where, "another step")
-        others = {
-            key: self.other_steps(entry.get(key, {}), (*where, key))
-            for key in ("replaces", "deletes")
-        }
-        for address, _reason in others["deletes"]:
-            self.deletion(address, (*where, "deletes", address))
         record = self.record(step, phase, entry, where, run, fix, words)
         if self.specs[phase].level == PACKAGE_LEVEL:
             # The phase's level says how often the step runs: once per
@@ -1230,68 +1209,7 @@ class _Reader:
             provides=tuple(provides.items()),
             reads=reads,
             isolated=None if "isolated" not in entry else bool(entry["isolated"]),
-            replaces=others["replaces"],
-            deletes=others["deletes"],
         )
-
-    def other_steps(
-        self, table: dict[str, Any], where: tuple[str, ...]
-    ) -> tuple[tuple[str, str], ...]:
-        """The steps of other extensions *table* names, each to the reason it states.
-
-        A step is ``<owner>:<phase>.<step>``, and the reason is a line
-        of text; a step named with no reason refuses.
-        """
-        found: list[tuple[str, str]] = []
-        for text, reason in table.items():
-            if not _step_address(text):
-                raise self.refuse(
-                    where,
-                    f"names {text!r}; a step of another extension is"
-                    " <owner>:<phase>.<step>",
-                )
-            if not str(reason).strip():
-                raise self.refuse(
-                    (*where, text),
-                    "states no reason; a step names each step it replaces or"
-                    " deletes with the reason",
-                )
-            found.append((text, str(reason)))
-        return tuple(found)
-
-    def deletion(self, address: str, where: tuple[str, ...]) -> None:
-        """Refuse a deletion of a step nothing installed declares, or of a workspace's.
-
-        A deletion takes a step off each package whose set holds this
-        extension, so it names a step that runs once per package.
-        """
-        from livery.workshop._steps import PACKAGE
-
-        steps = installed_steps()
-        scope = steps.get(address)
-        if scope is None:
-            phase = address.partition(":")[2].partition(".")[0]
-            held = sorted(
-                other
-                for other in steps
-                if other.partition(":")[2].partition(".")[0] == phase
-            )
-            listed = (
-                f"the {phase} phase's are {', '.join(held)}"
-                if held
-                else f"the {phase} phase has none"
-            )
-            raise self.refuse(
-                where,
-                f"names no step an installed extension or the base declares; {listed}",
-            )
-        if scope != PACKAGE:
-            raise self.refuse(
-                where,
-                "names a step that runs once over the workspace; a deletion takes"
-                " a step off each package whose set holds this extension, so it"
-                " names a step that runs once per package",
-            )
 
     def record(
         self,
@@ -1514,21 +1432,31 @@ class _Reader:
     def output(
         self, target: str, table: dict[str, Any], prefix: tuple[str, ...] = ()
     ) -> DeclaredOutput:
-        """The file *target* names, written by the render its table references.
+        """The file *target* names, written by the render or configured by *table*.
 
         *prefix* is the ``[for.<target>]`` table the fragment is under,
-        empty for the top level.
+        empty for the top level. A table without ``render`` must set
+        ``once`` or ``when`` to configure a shipped file.
         """
         where = (*prefix, "fragments", target)
-        if "render" not in table:
+        once = bool(table.get("once", False))
+        when = str(table.get("when", "")).strip()
+        if "render" not in table and not once and not when:
             raise self.refuse(
                 where,
                 "names no render; a fragment's code is render = 'module:function'",
             )
+        render = (
+            self.reference(table["render"], (*where, "render"))
+            if "render" in table
+            else None
+        )
         return DeclaredOutput(
             target,
-            self.reference(table["render"], (*where, "render")),
+            render,
             local=bool(table.get("local", False)),
+            once=once,
+            when=when,
         )
 
     def variables(self, data: dict[str, Any]) -> tuple[DeclaredVariable, ...]:
@@ -2020,11 +1948,19 @@ def query_declarations(extension: str, package: str) -> tuple[QuerySpec, ...]:
 #: A template's name: the last word of its verb, ``fm new.package.<name>``.
 _TEMPLATE_NAME = re.compile(r"[a-z][a-z0-9-]*")
 
-#: The keys a ``[templates.<name>]`` table takes.
-_TEMPLATE_KEYS = ("doc", "extensions", "extends", "options", "fixes")
+#: The keys a ``[templates.<name>]`` or ``[presets.<name>]`` table takes.
+_TEMPLATE_KEYS = (
+    "doc",
+    "extensions",
+    "extends",
+    "options",
+    "fixes",
+    "contract",
+    "when",
+)
 
 #: The keys a ``[templates.<name>.options.<option>]`` table takes.
-_OPTION_KEYS = ("doc", "choices", "type", "default")
+_OPTION_KEYS = ("doc", "choices", "type", "default", "read")
 
 #: The types a template's option takes in place of choices, each to the
 #: Python type of its answer.
@@ -2058,6 +1994,10 @@ class TemplateOption:
             ``str`` for an option with choices.
         default: The answer when the command line gives none; None for
             a required option.
+        read: Optional callable reference ``module:function`` that reads
+            this option's answer back from its file trace in a package
+            directory; None when the option has no file trace and is
+            recorded in the receipt at birth.
     """
 
     name: str
@@ -2065,6 +2005,7 @@ class TemplateOption:
     choices: tuple[str, ...]
     type: str
     default: Answer | None
+    read: Reference | None = None
 
     @property
     def variable(self) -> str:
@@ -2112,6 +2053,12 @@ class DeclaredTemplate:
         fixes: Each option of a template it extends to the answer it
             gives it, in declaration order: a birth from this template
             takes no answer for it.
+        contract: Extra TOML lines appended to the package's generated
+            ``workshop.toml`` at birth.
+        when: Guard expressions for preset-only files, relative target
+            path to guard expression.
+        is_preset: Whether declared under ``[presets.<name>]`` rather
+            than ``[templates.<name>]``.
     """
 
     name: str
@@ -2122,6 +2069,9 @@ class DeclaredTemplate:
     path: Path
     options: tuple[TemplateOption, ...] = ()
     fixes: tuple[tuple[str, Answer], ...] = ()
+    contract: str = ""
+    when: tuple[tuple[str, str], ...] = ()
+    is_preset: bool = False
 
 
 def _option_specs(
@@ -2174,7 +2124,7 @@ def _option_specs(
                 raise reader.refuse(
                     (*at, key),
                     "is not a key of a template's option: it takes doc, choices,"
-                    " type and default",
+                    " type, default and read",
                 )
         doc = entry.get("doc")
         if not isinstance(doc, str) or not doc.strip():
@@ -2206,12 +2156,16 @@ def _option_specs(
             answer_type = kind
         else:
             raise reader.refuse((*at, "type"), f"is one of {', '.join(OPTION_TYPES)}")
+        read_ref = (
+            reader.reference(entry["read"], (*at, "read")) if "read" in entry else None
+        )
         option = TemplateOption(
             name,
             doc.strip(),
             tuple(cast("list[str]", choices or [])),
             answer_type,
             None,
+            read=read_ref,
         )
         if "default" in entry:
             default: object = entry["default"]
@@ -2223,6 +2177,7 @@ def _option_specs(
                 option.choices,
                 option.type,
                 cast("Answer", default),
+                read=read_ref,
             )
         found.append(option)
     return tuple(found)
@@ -2256,106 +2211,148 @@ def _fix_specs(
     return tuple(found)
 
 
-def template_specs_of(
-    data: dict[str, Any], path: Path, *, extension: str
-) -> dict[str, DeclaredTemplate]:
-    """The templates *data*'s ``[templates.<name>]`` tables declare, judged, by name.
+def _when_specs(
+    reader: _Reader, where: tuple[str, ...], table: object
+) -> tuple[tuple[str, str], ...]:
+    """The file guard expressions a preset's ``when`` table gives, judged."""
+    if table is None:
+        return ()
+    if not isinstance(table, dict):
+        raise reader.refuse(
+            (*where, "when"),
+            "is a table of relative target paths to guard expressions",
+        )
+    found: list[tuple[str, str]] = []
+    for target, expr in cast("dict[str, Any]", table).items():
+        if not isinstance(expr, str) or not expr.strip():
+            raise reader.refuse(
+                (*where, "when", target),
+                "is a non-empty guard expression",
+            )
+        found.append((target, expr.strip()))
+    return tuple(found)
 
+
+def template_specs_of(
+    data: dict[str, Any], path: Path, *, extension: str, package: str = ""
+) -> dict[str, DeclaredTemplate]:
+    """The presets and templates *data* declares, judged, by name.
+
+    Reads both ``[presets.<name>]`` and ``[templates.<name>]`` tables.
     The same reader serves the base's contract file and an extension's
     declaration file, *extension* naming the declarer. ``doc`` and
-    ``extensions`` are required; ``extends``, ``options`` and ``fixes``
-    are optional, and a table takes nothing else.
+    ``extensions`` are required; ``extends``, ``options``, ``fixes``,
+    ``contract`` and ``when`` are optional.
 
     Raises:
-        DeclarationError: when a template is off its shape: a name that
-            is not lower-case letters, digits and hyphens, a key it does
-            not take, a missing ``doc`` or ``extensions``, a value of the
-            wrong type, or an option or a fixed answer off its shape.
+        DeclarationError: when a preset or template is off its shape: a
+            name that is not lower-case letters, digits and hyphens, a
+            key it does not take, a missing ``doc`` or ``extensions``, a
+            value of the wrong type, or an option or a fixed answer off
+            its shape.
     """
-    reader = _Reader(extension, extension, path)
+    reader = _Reader(extension, package or extension, path)
     found: dict[str, DeclaredTemplate] = {}
-    templates = data.get("templates")
-    if templates is None:
-        return found
-    if not isinstance(templates, dict):
-        raise reader.refuse(
-            ("templates",), "is a table of templates, each [templates.<name>]"
-        )
-    for name, table in cast("dict[str, Any]", templates).items():
-        where = ("templates", name)
-        if not _TEMPLATE_NAME.fullmatch(name):
+    for section, is_preset in (("presets", True), ("templates", False)):
+        templates = data.get(section)
+        if templates is None:
+            continue
+        if not isinstance(templates, dict):
             raise reader.refuse(
-                where,
-                "is no template name: lower-case letters, digits and hyphens,"
-                " starting with a letter, as fm new.package.<template> spells it",
+                (section,),
+                f"is a table of {section}, each [{section}.<name>]",
             )
-        if not isinstance(table, dict):
-            raise reader.refuse(
-                where, "is a table: doc, extensions, extends, options and fixes"
-            )
-        entry = cast("dict[str, Any]", table)
-        for key in entry:
-            if key not in _TEMPLATE_KEYS:
+        for name, table in cast("dict[str, Any]", templates).items():
+            where = (section, name)
+            if not _TEMPLATE_NAME.fullmatch(name):
                 raise reader.refuse(
-                    (*where, key),
-                    "is not a key of a template: it takes doc, extensions,"
-                    " extends, options and fixes",
+                    where,
+                    "is no template name: lower-case letters, digits and hyphens,"
+                    " starting with a letter, as fm new.package.<template> spells it",
                 )
-        doc = entry.get("doc")
-        if doc is None:
-            raise reader.refuse(
-                (*where, "doc"),
-                "is missing: one line saying what a package born from the"
-                " template is, which the template's verb shows as its help",
+            if name in found:
+                raise reader.refuse(
+                    where,
+                    f"declares {name} twice (in both [presets] and [templates])",
+                )
+            if not isinstance(table, dict):
+                raise reader.refuse(
+                    where,
+                    "is a table: doc, extensions, extends, options, fixes,"
+                    " contract and when",
+                )
+            entry = cast("dict[str, Any]", table)
+            for key in entry:
+                if key not in _TEMPLATE_KEYS:
+                    raise reader.refuse(
+                        (*where, key),
+                        "is not a key of a template: it takes doc, extensions,"
+                        " extends, options, fixes, contract and when",
+                    )
+            doc = entry.get("doc")
+            if doc is None:
+                raise reader.refuse(
+                    (*where, "doc"),
+                    "is missing: one line saying what a package born from the"
+                    " template is, which the template's verb shows as its help",
+                )
+            if not isinstance(doc, str) or not doc.strip():
+                raise reader.refuse(
+                    (*where, "doc"),
+                    "is one line of text saying what a package born from the"
+                    " template is",
+                )
+            listed = entry.get("extensions")
+            if listed is None:
+                raise reader.refuse(
+                    (*where, "extensions"),
+                    "is missing: the extensions a package born from the template"
+                    " lists, [] for none",
+                )
+            if not isinstance(listed, list) or not all(
+                isinstance(item, str) for item in cast("list[object]", listed)
+            ):
+                raise reader.refuse((*where, "extensions"), "is a list of extensions")
+            extends = entry.get("extends", "")
+            if not isinstance(extends, str):
+                raise reader.refuse((*where, "extends"), "is a template's name")
+            contract = entry.get("contract", "")
+            if not isinstance(contract, str):
+                raise reader.refuse((*where, "contract"), "is extra TOML text")
+            found[name] = DeclaredTemplate(
+                name,
+                extension,
+                doc.strip(),
+                tuple(cast("list[str]", listed)),
+                extends,
+                path,
+                _option_specs(reader, where, entry.get("options")),
+                _fix_specs(reader, where, entry.get("fixes")),
+                contract=contract,
+                when=_when_specs(reader, where, entry.get("when")),
+                is_preset=is_preset,
             )
-        if not isinstance(doc, str) or not doc.strip():
-            raise reader.refuse(
-                (*where, "doc"),
-                "is one line of text saying what a package born from the template is",
-            )
-        listed = entry.get("extensions")
-        if listed is None:
-            raise reader.refuse(
-                (*where, "extensions"),
-                "is missing: the extensions a package born from the template"
-                " lists, [] for none",
-            )
-        if not isinstance(listed, list) or not all(
-            isinstance(item, str) for item in cast("list[object]", listed)
-        ):
-            raise reader.refuse((*where, "extensions"), "is a list of extensions")
-        extends = entry.get("extends", "")
-        if not isinstance(extends, str):
-            raise reader.refuse((*where, "extends"), "is a template's name")
-        found[name] = DeclaredTemplate(
-            name,
-            extension,
-            doc.strip(),
-            tuple(cast("list[str]", listed)),
-            extends,
-            path,
-            _option_specs(reader, where, entry.get("options")),
-            _fix_specs(reader, where, entry.get("fixes")),
-        )
     return found
 
 
 def template_declarations(extension: str, package: str) -> tuple[DeclaredTemplate, ...]:
-    """The templates the declaration beside *package* declares, for *extension*.
+    """The presets and templates declared beside *package*, for *extension*.
 
     Empty without a declaration file. Read without judging the rest of
     the file, and without importing anything, so an installed
-    extension's templates are known whether a workspace lists it or not.
+    extension's presets are known whether a workspace lists it or not.
 
     Raises:
-        DeclarationError: when the file does not parse or a template is
+        DeclarationError: when the file does not parse or a preset is
             off its shape.
     """
     path = declaration_file(package)
     if path is None:
         return ()
     data = _parsed(path, path.read_text("utf-8"))
-    return tuple(template_specs_of(data, path, extension=extension).values())
+    return tuple(
+        template_specs_of(data, path, extension=extension, package=package).values()
+    )
 
 
 def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec]:
@@ -2410,11 +2407,57 @@ def _step_tables(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def _step_address(text: str) -> bool:
-    """Whether *text* is ``<owner>:<phase>.<step>``, its step one word."""
-    owner, colon, address = text.partition(":")
-    phase, dot, step = address.partition(".")
-    return bool(owner and colon and phase and dot and step) and "." not in step
+def installed_provides() -> dict[str, frozenset[str]]:
+    """Every output key an installed extension or the base provides, by phase.
+
+    Reads builtin steps and every installed extension's ``extension.toml``
+    (top-level and ``[for.<target>]`` tables) without importing anything.
+    Used to distinguish a read no extension of any set could ever provide
+    (refused statically) from one whose provider is merely absent from a
+    given package's set (skipped cleanly at runtime and shown in
+    ``fm explain``).
+
+    Raises:
+        DeclarationError: when a declaration file does not parse.
+    """
+    from livery.footman import installed_entry_points
+    from livery.workshop._steps import snapshot
+
+    found: dict[str, set[str]] = {}
+    for record in snapshot(initial=True).values():
+        if record.provides:
+            found.setdefault(record.phase, set()).update(
+                key for key, _kind in record.provides
+            )
+    for entry in installed_entry_points("workshop.extensions"):
+        path = declaration_file(entry.value.partition(":")[0])
+        if path is None:
+            continue
+        data = _parsed(path, path.read_text("utf-8"))
+        targets = data.get("for", {})
+        tables = [data]
+        if isinstance(targets, dict):
+            tables += [
+                cast("dict[str, Any]", table)
+                for table in cast("dict[str, Any]", targets).values()
+                if isinstance(table, dict)
+            ]
+        for table in tables:
+            held = table.get("phases", {})
+            if not isinstance(held, dict):
+                continue
+            for phase, steps in cast("dict[str, Any]", held).items():
+                if not isinstance(steps, dict):
+                    continue
+                for _step, declared in _step_tables(
+                    cast("dict[str, Any]", steps)
+                ).items():
+                    provides = declared.get("provides", {})
+                    if isinstance(provides, dict) and provides:
+                        found.setdefault(phase, set()).update(
+                            cast("dict[str, Any]", provides)
+                        )
+    return {phase: frozenset(keys) for phase, keys in found.items()}
 
 
 def installed_steps() -> dict[str, str]:

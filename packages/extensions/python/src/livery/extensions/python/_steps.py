@@ -27,7 +27,9 @@ def stamp(ctx: PhaseContext) -> None:
 def build(ctx: PhaseContext) -> None:
     """Build the package's wheel and sdist into its ``dist/``, at the engine's epoch."""
     epoch = cast("int", ctx.read("epoch"))
-    ctx.provide("dist", _backend.build(ctx.member, ctx.root, epoch=epoch))
+    ctx.provide(
+        "python-distributions", _backend.build(ctx.member, ctx.root, epoch=epoch)
+    )
 
 
 def publish(ctx: PhaseContext) -> None:
@@ -41,7 +43,7 @@ def publish(ctx: PhaseContext) -> None:
     published = _backend.publish_artifact(
         ctx.member, ctx.root, version=version, target=target
     )
-    ctx.provide("published", published)
+    ctx.provide("python-published", published)
 
 
 def isolated_test(ctx: PhaseContext) -> None:

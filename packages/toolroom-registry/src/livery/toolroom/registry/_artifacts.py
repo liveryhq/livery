@@ -21,13 +21,15 @@ forge-tier tool.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from livery.toolroom.env import HOSTS
 
 if TYPE_CHECKING:
     from livery.toolroom.env import Record, Store
     from livery.toolroom.registry._drivers import Driver
+    from livery.toolroom.registry._verify import VerifierRunner
 
 FORGE_TIERS = ("github", "gitlab", "gitea", "bun")
 """The provision tiers whose releases publish per-host assets on a forge."""
@@ -39,6 +41,10 @@ node's own release index, and Microsoft's for the .NET SDK."""
 
 class ArtifactError(Exception):
     """A version's artifacts could not be recorded; the message says why."""
+
+
+class VerificationRejectedError(ArtifactError):
+    """An artifact failed origin pinning or its record's `verify` rule."""
 
 
 @dataclass(frozen=True)
@@ -93,24 +99,30 @@ def record_version(
     *,
     store: Store,
     hosts: tuple[str, ...] = HOSTS,
+    runner: VerifierRunner | None = None,
+    now: datetime | None = None,
 ) -> tuple[Record, Recorded]:
     """*record* with *version*'s artifacts for every host that has an asset.
 
     Lists the release at *tag* (the version when the tag is empty),
-    picks one asset per host, downloads and hashes each, lands the
-    bytes in *store*, and writes the artifacts on the version line.
-    Hosts already recorded on the version are left as they are. The
-    record's `hosts` gains every host recorded. The record validates
-    itself as it is rebuilt, so a layout the record lacks refuses
-    here, naming what is missing, and never on disk.
+    picks one asset per host, enforces `allowed-origins`, downloads and
+    hashes each, verifies each against `record.verify`, lands the bytes
+    in *store*, and writes the artifacts, `published-at`, and
+    `provenance` on the version line. Hosts already recorded on the
+    version are left as they are. The record's `hosts` gains every host
+    recorded. The record validates itself as it is rebuilt, so a layout
+    the record lacks refuses here, naming what is missing, and never on
+    disk.
 
     Raises:
+        VerificationRejectedError: when an artifact URL falls outside
+            `allowed-origins` or fails `record.verify`.
         ArtifactError: for a driver on a package tier, a version the
             record does not track, a release with no asset for any
             host, or a host whose deployment does not resolve whole.
     """
     from livery.toolroom.env import Artifact, RecordError
-    from livery.toolroom.registry import _provision
+    from livery.toolroom.registry import _provision, _verify
 
     if not lists_assets(driver):
         raise ArtifactError(
@@ -143,6 +155,8 @@ def record_version(
     artifacts = dict(delta.artifacts)
     found: dict[str, tuple[str, int]] = {}
     absent: list[str] = []
+    per_host_prov: dict[str, dict[str, Any]] = {}
+    stamp = (now or datetime.now(tz=UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     for host in hosts:
         if host in artifacts:
             continue
@@ -153,21 +167,68 @@ def record_version(
         except _provision.ProvisionError:
             absent.append(host)
             continue
+        if record.allowed_origins and not any(
+            url.startswith(origin) for origin in record.allowed_origins
+        ):
+            raise VerificationRejectedError(
+                f"{record.name} {version} ({host}): url {url!r} is outside"
+                f" allowed-origins ({', '.join(record.allowed_origins)})"
+            )
         try:
             data = _fetch(url)
         except OSError as error:
             raise ArtifactError(f"{record.name} {version}: {url}: {error}") from None
+        verdict = _verify.verify_artifact(
+            data,
+            url=url,
+            asset_name=asset,
+            rule=record.verify,
+            release_assets=assets,
+            fetch=_fetch,
+            runner=runner,
+            now=now,
+        )
+        if not verdict.passed:
+            raise VerificationRejectedError(
+                f"{record.name} {version} ({host}): verification ({verdict.method})"
+                f" failed: {verdict.detail}"
+            )
         digest = store.objects.put(data)
         artifacts[host] = Artifact(url, digest.encoded)
         found[host] = (asset, len(data))
+        per_host_prov[host] = verdict.provenance
     if not found and not delta.artifacts:
         raise ArtifactError(
             f"{record.name} {version}: the release at {tag or version} has no asset"
             f" for any of {', '.join(hosts)}; it has {_names(assets)}"
         )
     ordered = {host: artifacts[host] for host in HOSTS if host in artifacts}
+    method = str(record.verify.get("method") or "pin-on-first-sight")
+    existing_hosts = (
+        dict(delta.provenance.get("hosts", {}))
+        if isinstance(delta.provenance.get("hosts"), dict)
+        else {}
+    )
+    existing_hosts.update(per_host_prov)
+    provenance: dict[str, Any] = (
+        {
+            "method": method,
+            "verified-at": stamp,
+            "hosts": existing_hosts,
+        }
+        if found
+        else dict(delta.provenance)
+    )
+    published_at = delta.published_at or (stamp if found else "")
     deltas = tuple(
-        replace(d, artifacts=ordered) if d.version == version else d
+        replace(
+            d,
+            artifacts=ordered,
+            published_at=published_at,
+            provenance=provenance,
+        )
+        if d.version == version
+        else d
         for d in record.deltas
     )
     known = tuple(host for host in HOSTS if host in record.hosts or host in ordered)

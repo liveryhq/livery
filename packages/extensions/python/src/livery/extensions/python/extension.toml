@@ -75,12 +75,12 @@ provides = { changed = "strs" }
 main = "livery.extensions.python._steps:build"
 isolated = true
 reads = ["epoch"]
-provides = { dist = "path" }
+provides = { "python-distributions" = "path" }
 
 [phases.publish.python]
 main = "livery.extensions.python._steps:publish"
 reads = ["version", "registry-target"]
-provides = { published = "bool" }
+provides = { "python-published" = "bool" }
 
 # The built wheel in a fresh venv at the engine's resolution, its tests
 # run against the installed copy: the release's isolated test, which
@@ -189,15 +189,25 @@ reason = { types = ["str"], doc = "why the reach stays, and the public seam that
 "python.examples.runner" = "livery.extensions.python._answers:examples_runner"
 reaches = "livery.extensions.python._answers:plugin_reaches"
 
-# The template fm new.package.python-library creates a python package from; its
-# files live under content/templates/<name>/ beside this file.
-[templates.python-library]
+# Written-once starter files guarded on the --command answer.
+[fragments."package/src/{{ source_path }}/__main__.py"]
+once = true
+when = "command"
+
+[fragments."package/tests/test_{{ project_slug }}_cli.py"]
+once = true
+when = "command"
+
+# The preset fm new.package.python-library creates a python package from;
+# starter files live under content/once/package/ beside this file.
+[presets.python-library]
 doc = "a python library: a typed module, its tests, a pyproject.toml uv builds, and with --command a script on PATH"
 extensions = ["python"]
 
 # The answer names the console script the package's installation puts
 # on PATH, which runs the main() of its __main__ module.
-[templates.python-library.options.command]
+[presets.python-library.options.command]
 doc = "the name of a script on PATH that runs the package's main(); none by default"
 type = "str"
 default = ""
+read = "livery.extensions.python._answers:command_option"

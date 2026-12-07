@@ -70,10 +70,13 @@ if TYPE_CHECKING:
     from livery.workshop._declaration import Answer, DeclaredTemplate, TemplateOption
 
 SEEDS = "seeds"
-"""The `content/` subdirectory an extension's seeds live under."""
+"""The legacy `content/` subdirectory an extension's seeds lived under."""
 
 TEMPLATES = "templates"
 """The `content/` subdirectory a template's files live under, by its name."""
+
+PRESETS = "presets"
+"""The `content/` subdirectory for a preset's extension-less files, by name."""
 
 TEMPLATE = ".jinja"
 """The suffix of a file rendered with minijinja; any other is copied."""
@@ -82,14 +85,35 @@ PROJECT = "project"
 """The tree a workspace's birth writes."""
 
 PACKAGE_BASE = "package-base"
-"""The tree every package's birth writes before its template's files.
-
-The base's own holds the docs page and its nav, and a listed extension
-may ship seeds of its own under the same tree.
-"""
+"""The tree every package's birth writes before its preset's files."""
 
 #: The base's project seeds, which `fm explain` names as seeds.
 PROJECT_SEEDS = ("docs/index.md", "README.md", "LICENSE")
+
+
+def app_option(directory: Path) -> str:
+    """Read the ``app`` birth option back from the extension's project file scripts."""
+    import tomllib
+
+    from livery.workshop._shipped_files import PROJECT_FILE
+
+    manifest = directory / PROJECT_FILE
+    if not manifest.is_file():
+        return ""
+    try:
+        scripts = (
+            tomllib.loads(manifest.read_text("utf-8"))
+            .get("project", {})
+            .get("scripts", {})
+        )
+    except tomllib.TOMLDecodeError:
+        return ""
+    if not isinstance(scripts, dict):
+        return ""
+    for name, target in scripts.items():
+        if isinstance(target, str) and target.endswith("._app:main"):
+            return str(name)
+    return ""
 
 
 def derived(facts: Mapping[str, Any]) -> dict[str, str]:
@@ -120,13 +144,19 @@ def derived(facts: Mapping[str, Any]) -> dict[str, str]:
 
 
 def template_files(template: DeclaredTemplate) -> Path:
-    """The directory *template*'s files live in, beside the file declaring it."""
-    return template.path.resolve().parent / "content" / TEMPLATES / template.name
+    """The directory *template*'s own files live in, beside the file declaring it."""
+    content = template.path.resolve().parent / "content"
+    if template.is_preset:
+        return content / PRESETS / template.name
+    preset_dir = content / PRESETS / template.name
+    if preset_dir.is_dir():
+        return preset_dir
+    return content / TEMPLATES / template.name
 
 
 @functools.cache
 def base_templates() -> dict[str, DeclaredTemplate]:
-    """The templates the base declares in its contract file, by name.
+    """The presets and templates the base declares in its contract file, by name.
 
     Read from the one parse of the file its other readers share.
 
@@ -138,7 +168,9 @@ def base_templates() -> dict[str, DeclaredTemplate]:
     from livery.workshop._extensions import SELF
 
     try:
-        return template_specs_of(base_contract(), BASE_FILE, extension=SELF)
+        return template_specs_of(
+            base_contract(), BASE_FILE, extension=SELF, package=SELF
+        )
     except DeclarationError as error:
         fail(str(error))
 
@@ -595,7 +627,7 @@ def _judged(chain: Sequence[DeclaredTemplate]) -> tuple[str, ...]:
 
     for template in chain:
         files = template_files(template)
-        if not files.is_dir():
+        if not template.is_preset and not files.is_dir():
             fail(
                 f"the template {template.name} has no files: {files} is missing"
                 f" beside {template.path.name}, which declares it"
@@ -622,26 +654,74 @@ def _judged(chain: Sequence[DeclaredTemplate]) -> tuple[str, ...]:
 
 
 def _shipped(order: Sequence[str], tree: str) -> list[Fragment]:
-    """Each listed extension's seeds in *tree*, one fragment each."""
+    """Each listed extension's written-once fragments for *tree*.
+
+    Reads `content/once/root/` for ``project`` and `content/once/package/`
+    for ``package-base``, plus legacy `content/seeds/<tree>/`, with any
+    ``[fragments."<target>"]`` `when` guard overlay applied.
+    """
+    from livery.workshop._fragment_engine import PACKAGE_PREFIX
+    from livery.workshop._shipped_files import (
+        ONCE_CONTENT,
+        PACKAGE_CONTENT,
+        ROOT_CONTENT,
+        _fragment_overlays,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    once_sub = ROOT_CONTENT if tree == PROJECT else PACKAGE_CONTENT
+    target_prefix = "" if tree == PROJECT else PACKAGE_PREFIX
     found: list[Fragment] = []
     for extension in order:
         content = extension_content(extension)
         if content is None:
             continue
-        found += _fragments(extension, content / SEEDS / tree, f"{SEEDS}/{tree}")
+        overlays = _fragment_overlays(extension, ())
+        for base, named in (
+            (content / ONCE_CONTENT / once_sub, f"{ONCE_CONTENT}/{once_sub}"),
+            (content / SEEDS / tree, f"{SEEDS}/{tree}"),
+        ):
+            for frag in _fragments(extension, base, named, once=True):
+                _once, when = overlays.get(f"{target_prefix}{frag.target}", (True, ""))
+                if when:
+                    frag = Fragment(
+                        frag.owner,
+                        frag.name,
+                        frag.target,
+                        source=frag.source,
+                        once=True,
+                        when=when,
+                    )
+                found.append(frag)
     return found
 
 
-def _fragments(owner: str, base: Path, named: str) -> list[Fragment]:
+def _fragments(
+    owner: str,
+    base: Path,
+    named: str,
+    *,
+    once: bool = False,
+    when_map: Mapping[str, str] | None = None,
+) -> list[Fragment]:
     """Each file under *base*, a fragment of *owner* named under *named*."""
     if not base.is_dir():
         return []
+    guards = dict(when_map or {})
     found: list[Fragment] = []
     for source in sorted(base.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
-        found.append(Fragment(owner, f"{named}/{relative}", relative, source=source))
+        found.append(
+            Fragment(
+                owner,
+                f"{named}/{relative}",
+                relative,
+                source=source,
+                once=once,
+                when=guards.get(relative, ""),
+            )
+        )
     return found
 
 
@@ -654,21 +734,21 @@ def plan(
 ) -> dict[str, Fragment]:
     """Each file's path, rendered, to the fragment that writes it.
 
-    The seeds of *tree* that the stack ships come first, then each of
-    *templates* in order; a template's file takes a path from the seeds
-    and from the templates before it.
+    The written-once fragments of *tree* that the stack ships come
+    first, then each of *templates* in order; a preset's file takes a
+    path from extensions and from presets before it.
 
     Raises:
-        Failed: for two extensions seeding one path with no declaration
-            between them, a declaration naming a seed no listed extension
-            ships, and one naming a seed of an extension the declaring
-            one does not require.
+        Failed: for two unrelated extensions shipping one path with no
+            declaration between them, a declaration naming a fragment no
+            listed extension ships, and one naming a fragment of an
+            extension the declaring one does not require.
     """
     from livery.workshop._fragment_engine import (
         _render,  # pyright: ignore[reportPrivateUsage]
         _resolve,  # pyright: ignore[reportPrivateUsage]
     )
-    from livery.workshop._shipped_files import declared
+    from livery.workshop._shipped_files import declared, ownership_overrides
 
     def rendered(fragment: Fragment) -> str:
         return _render(
@@ -677,6 +757,7 @@ def plan(
         )
 
     order = list(stack_names(root))
+    overrides = ownership_overrides(order)
     rank = {name: index for index, name in enumerate(order)}
     chosen: dict[str, Fragment] = {}
     seeds = _shipped(order, tree)
@@ -685,15 +766,24 @@ def plan(
         held = chosen.get(path)
         if held is not None and held.owner != fragment.owner:
             low, high = sorted((held, fragment), key=lambda f: rank[f.owner])
-            fail(
-                f"{path} is seeded by both {low.ref} and {high.ref}: {high.owner}"
-                f' declares [replaces] "{low.ref}" = "<reason>" in its'
-                " extension.toml to take it, or [deletes] to drop it"
-            )
-        chosen[path] = fragment
+            if low.owner not in overrides.get(high.owner, frozenset()):
+                fail(
+                    f"{path} is seeded by both {low.ref} and {high.ref}: {high.owner}"
+                    f' declares [replaces] "{low.ref}" = "<reason>" in its'
+                    " extension.toml to take it, or [deletes] to drop it"
+                )
+            chosen[path] = high
+        else:
+            chosen[path] = fragment
     for template in templates:
-        named = f"{TEMPLATES}/{template.name}"
-        for fragment in _fragments(template.extension, template_files(template), named):
+        named = f"{PRESETS if template.is_preset else TEMPLATES}/{template.name}"
+        for fragment in _fragments(
+            template.extension,
+            template_files(template),
+            named,
+            once=True,
+            when_map=dict(template.when),
+        ):
             chosen[rendered(fragment)] = fragment
     return chosen
 
@@ -706,43 +796,118 @@ def create(
     *,
     templates: Sequence[DeclaredTemplate] = (),
 ) -> list[str]:
-    """Write the seeds of *tree*, then *templates*' files, into *destination*.
+    """Write the written-once fragments of *tree* and *templates* into *destination*.
+
+    Uses the unified fragment engine (`plan` + `apply`) so written-once
+    files are recorded in *destination*'s receipt and stay deleted if
+    removed later.
 
     Args:
-        root: The workspace whose stack ships the seeds.
+        root: The workspace whose stack ships the fragments.
         destination: Where the files land: the root for a project, the
             member's directory for a package.
-        tree: The seed tree, ``project`` or ``package-base``.
+        tree: The tree, ``project`` or ``package-base``.
         data: What the files read when they render.
-        templates: The templates whose files come after the seeds, in
+        templates: The presets/templates whose files come after, in
             order: a later one wins for a path.
 
     Returns:
-        The paths written, relative to *destination*. A path that
-        already exists is left alone and is not listed, and so is a
-        ``.jinja`` file that renders to whitespace alone.
+        The paths written, relative to *destination*.
     """
+    from livery.workshop._fragment_engine import (
+        apply as engine_apply,
+    )
+    from livery.workshop._fragment_engine import (
+        plan as engine_plan,
+    )
+    from livery.workshop._shipped_files import ownership_overrides
+
+    order = list(stack_names(root))
+    overrides = ownership_overrides(order)
+    fragments: list[Fragment] = list(_shipped(order, tree))
+    full_order = list(order)
+    prior_owners: set[str] = set(order)
+    for template in templates:
+        preset_owner = f"__preset__:{template.name}"
+        full_order.append(preset_owner)
+        overrides[preset_owner] = frozenset(prior_owners)
+        prior_owners.add(preset_owner)
+        named = f"{PRESETS if template.is_preset else TEMPLATES}/{template.name}"
+        fragments += _fragments(
+            preset_owner,
+            template_files(template),
+            named,
+            once=True,
+            when_map=dict(template.when),
+        )
+    outputs = engine_plan(destination, fragments, full_order, data, overrides=overrides)
+    lines = engine_apply(destination, outputs, write_local=False)
+    return [
+        line.strip().split(" ", 1)[1]
+        for line in lines
+        if line.strip().startswith("wrote ")
+    ]
+
+
+def _write_package_contract(
+    destination: Path,
+    chain: Sequence[DeclaredTemplate],
+    full: Mapping[str, Any],
+) -> bool:
+    """Write ``workshop.toml`` into *destination* if absent; whether written.
+
+    If a template in *chain* ships its own ``workshop.toml`` or
+    ``workshop.toml.jinja``, that file renders the contract; otherwise
+    the birth writes the standard contract plus any ``contract`` extras
+    declared by presets in *chain*.
+    """
+    from livery.workshop._contract import toml_string
     from livery.workshop._fragment_engine import (
         _render,  # pyright: ignore[reportPrivateUsage]
     )
 
-    written: list[str] = []
-    for path, fragment in sorted(plan(root, tree, data, templates=templates).items()):
-        target = destination / path
-        if target.exists():
-            continue
-        source = fragment.source
+    target = destination / "workshop.toml"
+    if target.exists():
+        return False
+    destination.mkdir(parents=True, exist_ok=True)
+    custom: Fragment | None = None
+    for template in chain:
+        files = template_files(template)
+        for suffix in (TEMPLATE, ""):
+            candidate = files / f"workshop.toml{suffix}"
+            if candidate.is_file():
+                custom = Fragment(
+                    template.extension,
+                    f"{template.name}/workshop.toml",
+                    "workshop.toml",
+                    source=candidate,
+                    once=True,
+                )
+    if custom is not None:
+        source = custom.source
         if source is not None and not source.name.endswith(TEMPLATE):
             body = source.read_bytes()
         else:
-            text = _render(fragment, data)
-            if not text.strip():
-                continue  # the file depends on an answer that rendered it away
-            body = text.encode("utf-8")
-        target.parent.mkdir(parents=True, exist_ok=True)
+            body = _render(custom, full).encode("utf-8")
         target.write_bytes(body)
-        written.append(path)
-    return written
+        return True
+    born = chain[-1].name
+    name = str(full.get("package_name", destination.name))
+    description = str(full.get("package_description", ""))
+    extensions_spelled = str(full.get("package_extensions", "[]"))
+    lines = [
+        f"# Seeded from the {born} preset at birth; this file is the",
+        "# workspace's own. Edit it directly: nothing rewrites it.",
+        f"extensions = {extensions_spelled}",
+        f"name = {toml_string(name)}",
+        f"description = {toml_string(description)}",
+    ]
+    extras = [t.contract.strip() for t in chain if t.contract.strip()]
+    text = "\n".join(lines) + "\n"
+    if extras:
+        text += "\n" + "\n\n".join(extras) + "\n"
+    target.write_text(text, encoding="utf-8", newline="\n")
+    return True
 
 
 def create_package(
@@ -752,18 +917,13 @@ def create_package(
     data: Mapping[str, Any],
     answers: Mapping[str, object] | None = None,
 ) -> list[str]:
-    """Write a package born from *template* into *destination*; the paths written.
+    """Create a package born from *template* in *destination*; the paths written.
 
-    The ``package-base`` seeds come first, then the files of each
-    template of the chain, the one extended first and *template* last
-    (`template_chain`). The files read the born template's
-    ``extensions``, in their canonical form, as ``package_extensions``,
-    spelled as a contract spells the list: the contract writes it. They
-    read the answers to the chain's options as variables, *answers*
-    holding each by its variable (`answered`). Nothing is written until
-    every template of the chain and every answer is judged, and nothing
-    is installed: the workspace at *root* holds and has installed every
-    extension the chain needs (`birth_chain`).
+    Writes the package's contract (`workshop.toml`), records any
+    traceless birth answers in the package's `.workshop-rendered`
+    receipt, and runs the unified fragment engine over the package's
+    owners (base, workspace-level extensions, and the preset's
+    extensions) plus any preset-only files.
 
     Raises:
         Failed: for a template the workspace cannot take
@@ -774,7 +934,31 @@ def create_package(
             (`answered`), and an option whose variable *data* holds
             already; each refusal names what to change.
     """
+    from livery.workshop._composition import closure, order_or_sorted
     from livery.workshop._contract import spelled_list
+    from livery.workshop._extensions import (
+        SELF,
+        composes_per_package,
+        installed_declaration,
+        root_set,
+    )
+    from livery.workshop._fragment_engine import (
+        PACKAGE_PREFIX,
+        write_answers,
+    )
+    from livery.workshop._fragment_engine import (
+        apply as engine_apply,
+    )
+    from livery.workshop._fragment_engine import (
+        plan as engine_plan,
+    )
+    from livery.workshop._shipped_files import (
+        ONCE_CONTENT,
+        PACKAGE_CONTENT,
+        _fragment_overlays,  # pyright: ignore[reportPrivateUsage]
+        declared,
+        ownership_overrides,
+    )
 
     chain = birth_chain(root, template)
     listed = _judged(chain)
@@ -786,5 +970,130 @@ def create_package(
                 f" {variable}, which every birth sets already; the extension"
                 " that declares it renames the option"
             )
-    full = {**data, **variables, "package_extensions": spelled_list(listed)}
-    return create(root, destination, PACKAGE_BASE, full, templates=chain)
+    from livery.workshop._identity import is_born, project_facts
+    from livery.workshop._templates import package_injections
+
+    defaults: dict[str, Any] = {
+        "prog": prog(),
+        "runner_prog": prog(),
+        "package_dir": destination.name,
+        "release_baseline": "",
+        "release_exclude": (),
+    }
+    if is_born(root):
+        defaults.update(project_facts(root))
+        defaults.update(package_injections(root))
+    full: dict[str, Any] = {
+        **defaults,
+        **data,
+        **variables,
+        "package_extensions": spelled_list(listed),
+    }
+    for key, val in derived(full).items():
+        full.setdefault(key, val)
+    full.setdefault("prog", str(full.get("runner_prog", prog())))
+    written: list[str] = []
+    if _write_package_contract(destination, chain, full):
+        written.append("workshop.toml")
+
+    # Record birth answers that leave no file trace (options without `read`)
+    # in the package's committed receipt.
+    options, _fixed = chain_options(chain)
+    traceless = {
+        option.variable: variables[option.variable]
+        for option in options.values()
+        if option.read is None and option.variable in variables
+    }
+    if traceless:
+        write_answers(destination, traceless)
+
+    # Active owners for this package: base, workspace-level extensions,
+    # and the extensions this package's contract lists (plus requirements).
+    workspace_wide = [ext for ext in root_set(root) if not composes_per_package(ext)]
+    pkg_exts = list(
+        order_or_sorted(closure(listed, installed_declaration), installed_declaration)
+    )
+    owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))
+    overrides = ownership_overrides(owners)
+
+    fragments: list[Fragment] = []
+    for ext in owners:
+        content = extension_content(ext)
+        if content is None:
+            continue
+        overlays = _fragment_overlays(ext, ())
+        # Kept package fragments (e.g. cmake's .gitignore, changelog's cliff.toml)
+        kept_dir = content / PACKAGE_CONTENT
+        if kept_dir.is_dir():
+            for source in sorted(kept_dir.rglob("*")):
+                if not source.is_file() or "__pycache__" in source.parts:
+                    continue
+                relative = (
+                    source.relative_to(kept_dir).as_posix().removesuffix(TEMPLATE)
+                )
+                once, when = overlays.get(f"{PACKAGE_PREFIX}{relative}", (False, ""))
+                fragments.append(
+                    Fragment(
+                        ext,
+                        relative,
+                        relative,
+                        source=source,
+                        once=once,
+                        when=when,
+                    )
+                )
+        # Written-once package fragments (extensions' starter files + legacy seeds)
+        for base_dir, tag in (
+            (content / ONCE_CONTENT / PACKAGE_CONTENT, f"{ONCE_CONTENT}/"),
+            (content / SEEDS / PACKAGE_BASE, f"{SEEDS}/{PACKAGE_BASE}/"),
+        ):
+            if not base_dir.is_dir():
+                continue
+            for source in sorted(base_dir.rglob("*")):
+                if not source.is_file() or "__pycache__" in source.parts:
+                    continue
+                relative = (
+                    source.relative_to(base_dir).as_posix().removesuffix(TEMPLATE)
+                )
+                _once_flag, when = overlays.get(
+                    f"{PACKAGE_PREFIX}{relative}", (True, "")
+                )
+                fragments.append(
+                    Fragment(
+                        ext,
+                        f"{tag}{relative}",
+                        relative,
+                        source=source,
+                        once=True,
+                        when=when,
+                    )
+                )
+    fragments = declared(fragments, owners)
+
+    # Preset-only files (files belonging to no extension, e.g. workshop-extension)
+    full_order = list(owners)
+    prior_owners: set[str] = set(owners)
+    for item in chain:
+        preset_owner = f"__preset__:{item.name}"
+        full_order.append(preset_owner)
+        overrides[preset_owner] = frozenset(prior_owners)
+        prior_owners.add(preset_owner)
+        named = f"{PRESETS if item.is_preset else TEMPLATES}/{item.name}"
+        for frag in _fragments(
+            preset_owner,
+            template_files(item),
+            named,
+            once=True,
+            when_map=dict(item.when),
+        ):
+            if frag.target == "workshop.toml":
+                continue  # written above as the package contract
+            fragments.append(frag)
+
+    outputs = engine_plan(destination, fragments, full_order, full, overrides=overrides)
+    lines = engine_apply(destination, outputs, write_local=False)
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("wrote "):
+            written.append(stripped.split(" ", 1)[1])
+    return sorted(written)

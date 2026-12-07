@@ -408,24 +408,16 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
         ("version", "floors"),
         (("changed", "strs"),),
     )
-    # One step of a package reports what the stamp changed, so python's
-    # and conan's stamp steps go where nanobind is held.
-    assert [address for address, _reason in stamp.deletes] == [
-        "python:stamp.python",
-        "conan:stamp.conan",
-    ]
     (build,) = declared.phases["build"]
     assert (build.name, str(build.run), build.isolated) == (
         "build.nanobind",
         "livery.extensions.nanobind._build:build",
         True,
     )
-    assert (build.reads, build.provides) == (("epoch",), (("dist", "path"),))
-    assert [address for address, _reason in build.deletes] == [
-        "python:build.python",
-        "conan:build.conan",
-        "conan:publish.conan",
-    ]
+    assert (build.reads, build.provides) == (
+        ("epoch",),
+        (("python-distributions", "path"),),
+    )
     assert list(declared.phases) == ["stamp", "build"]
     # The members its wheels job builds, a question about the workspace,
     # and the venv's line an editor's configure of the module reads.
@@ -484,12 +476,13 @@ def test_nanobind_declares_its_key_its_job_and_its_verb() -> None:
 def test_a_package_listing_nanobind_releases_through_its_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Python's version, stamp and publish, nanobind's build, and none of conan's.
+    """Python's version and publish, nanobind's stamp and build, and none of conan's.
 
     The member's recipe is a consumer's, so conan answers no version for
-    it, and nanobind deletes conan's stamp, build and publish and
-    python's build in every set that holds it: any of them running would
-    fail here.
+    it and skips conan build/publish; nanobind requires python and conan,
+    so nanobind wins ``changed`` in stamp and ``python-distributions`` in
+    build with no replaces/deletes declarations: any superseded step
+    running would fail here.
     """
     from livery.extensions.conan import _package as conan_package
     from livery.extensions.nanobind import _build

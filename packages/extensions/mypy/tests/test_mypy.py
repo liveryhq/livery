@@ -233,6 +233,12 @@ def test_the_file_names_a_member_s_directory_only_while_it_holds_python(
             ""
         )
         (directory / "tests" / f"test_{name}.py").write_text("")
+        if not source:
+            # Record python's starter __init__.py as already delivered so sync
+            # respects this member's data-only src directory.
+            (directory / ".workshop-rendered").write_text(
+                f'{{"$once": ["src/acme/{name}/__init__.py"]}}\n'
+            )
     deliver(root)
     written = _read(root / "mypy.ini")
     assert written["mypy"]["files"].split() == [
