@@ -26,6 +26,7 @@ if _WORKSHOP_TESTS.is_dir():
         purge_cache: bool = False,
         extension: str = "",
         from_main: bool = False,
+        with_queue: bool = False,
     ) -> None:
         """Exercise the CI and release story on a local environment, by scenario."""
         _e2e_impl(
@@ -36,6 +37,7 @@ if _WORKSHOP_TESTS.is_dir():
             purge_cache=purge_cache,
             extension=extension,
             from_main=from_main,
+            with_queue=with_queue,
         )
 
 

@@ -45,6 +45,11 @@ path = "packages/extensions/conan"
 kind = "test"
 floor = "0.0.1"
 
+[[depends]]
+path = "packages/extensions/queue"
+kind = "test"
+floor = "0.0.1"
+
 [coverage]
 # The e2e loop verb's orchestration is proven by the live loop against
 # the local forge, not by unit tests; this floor tracks the unit-tested
