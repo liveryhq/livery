@@ -87,8 +87,10 @@ consults every recent release squash on the base and re-dispatches
 the oldest with an uncut receipt for a package of the requested set,
 naming any other set's uncut squash for its own recovery. A dispatch
 with no set named takes the oldest uncut squash overall. The wave is
-sent only to a release squash, recognised by the `Mined-At` line the
-pull request body becomes at the merge: a checkout standing on a
+sent only to a release squash, recognised by the `Changelog-At` line the
+pull request body becomes at the merge (historical release squashes
+already on the base carrying the legacy `Mined-At` line are still
+accepted on read): a checkout standing on a
 release branch, whose last stamp commit carries no such line, is
 refused with the squash on the base named, so a wave that would
 refuse is never sent. The release act itself returns to the branch

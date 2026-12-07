@@ -680,6 +680,8 @@ def test_the_driver_prepares_commits_and_the_engine_lands_it(
     assert pr is not None and pr.merged
     assert pr.title == "chore(release): released livery-core v0.3.0, livery-tool v0.3.0"
     assert "- **livery-core** v0.3.0" in pr.body
+    assert f"Changelog-At: {sha}" in pr.body
+    assert "Mined-At:" not in pr.body
     # The act returned to main and dropped its local copy of the
     # reserved branch; origin's copy under the pull request holds it.
     assert git.current_branch(root) == "main"
@@ -855,6 +857,8 @@ def test_recovery_reads_the_branch_and_rebuilds_nothing(
     driver = ReleaseDriver(root, fake.repository(OWNER, NAME), members, armed=False)
     first = driver.prepare()
     assert first is not None
+    assert f"Changelog-At: {sha}" in first.body
+    assert "Mined-At:" not in first.body
     rebuilt: list[str] = []
     monkeypatch.setattr(
         "livery.extensions.workflow._release_driver.derive_plans",
@@ -864,6 +868,8 @@ def test_recovery_reads_the_branch_and_rebuilds_nothing(
     recovered = again.prepare()
     assert recovered is not None
     assert recovered.title == first.title  # from the ref, not the tree
+    assert f"Changelog-At: {sha}" in recovered.body
+    assert "Mined-At:" not in recovered.body
     assert rebuilt == []  # recovery derives nothing
 
 

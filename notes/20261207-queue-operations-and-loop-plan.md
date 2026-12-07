@@ -99,6 +99,8 @@ Each phase lands alone, gate-green, in a day or two.
 
 ### Phase 4: Release trailer rename (`Mined-At` to `Changelog-At`)
 
+Status: done 2026-12-07.
+
 **Deliverables:**
 - Rename the release squash body marker `Mined-At:` to `Changelog-At:` in
   the release driver, publish parser, docs, and tests (`_publish.py`,
@@ -109,11 +111,11 @@ Each phase lands alone, gate-green, in a day or two.
   PR. Land while no release wave is in flight.
 
 **Acceptance:**
-- `pytest packages/workshop/tests packages/extensions/nanobind/tests` (and
+- [x] `pytest packages/workshop/tests packages/extensions/nanobind/tests` (and
   `packages/extensions/workflow/tests` or `packages/extensions/release/tests`)
   exits 0, including a test proving new release PRs write `Changelog-At:`
   and historical `Mined-At:` squashes still parse.
-- `fm check` exits 0.
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
