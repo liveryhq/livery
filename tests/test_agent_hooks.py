@@ -1,4 +1,4 @@
-"""The pre-bash guard refuses the two silently-breaking command shapes.
+"""The pre-bash guard refuses silently-breaking command shapes.
 
 Each case drives `fm hooks.pre-bash` exactly as Claude Code does: the
 hook event on stdin, the verdict in the exit code (2 refuses, 0
@@ -41,7 +41,19 @@ def test_quoted_fm_text_is_data() -> None:
 
 
 def test_a_separator_splits_the_segments() -> None:
-    assert _guard("uv run fm check && echo done | tail -1").returncode == 0
+    assert _guard("fm check && echo done | tail -1").returncode == 0
+
+
+def test_non_global_fm_is_refused_and_global_dash_c_passes() -> None:
+    for command in (
+        "uv run fm check",
+        ".venv/bin/fm check",
+        "cd .claude/worktrees/x && fm check",
+    ):
+        result = _guard(command)
+        assert result.returncode == 2, command
+        assert "handoff" in result.stdout + result.stderr
+    assert _guard("fm -C=.claude/worktrees/x check").returncode == 0
 
 
 def test_an_ordinary_pipe_passes() -> None:

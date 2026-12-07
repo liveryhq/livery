@@ -17,14 +17,17 @@ text at
 Put this in `CLAUDE.md` for Claude Code; the identical text works as
 `AGENTS.md` for Codex, Cursor, Copilot, Zed, and most other agents (Gemini
 CLI reads it as `GEMINI.md`). Two blanks to fill for your project: the
-runner prefix and the gate task.
+runner command (`fm` when installed globally, or `uv run fm` when not)
+and the gate task.
 
 ```markdown
 ## Tasks (footman)
 
-Tasks are typed Python functions in `tasks.py`, run with `uv run fm`.
-The gate is `uv run fm check`. Run it before calling any change done;
-it must exit 0.
+Tasks are typed Python functions in `tasks.py`, run with bare `fm` when
+`fm` is installed globally (or `fm -C=<dir>` to target another
+directory, checkout, or worktree; never `cd <dir> && fm`, `uv run fm`,
+or `.venv/bin/fm`). The gate is `fm check`. Run it before calling any
+change done; it must exit 0.
 
 - Discover: `fm --list` (tasks + descriptions), or `fm --json --list`
   for the full tree with parameter types, choices, and defaults.
@@ -56,6 +59,35 @@ refused the line (the stderr message states the fix) · 130 interrupted ·
 To add or change tasks, edit `tasks.py`: the signature is the CLI.
 Never edit the completion cache under `~/.cache/footman/`; it's derived.
 ```
+
+## Handoff
+
+When `fm` is installed globally, invoke bare `fm` directly rather than
+`cd <dir> && fm`, `uv run fm`, or `.venv/bin/fm`:
+
+- Inside a checkout or worktree directory, bare `fm <task>` already runs
+  in that directory's environment. Footman resolves the current
+  directory's `pyproject.toml` and `uv.lock` and hands off
+  automatically.
+- From outside a target directory (such as from the main checkout or an
+  agent session working across worktrees), pass `-C=<dir>`:
+  `fm -C=<dir> <task>`.
+
+Footman parses `-C=<dir>` before running any task, locates the target
+directory's `pyproject.toml` (including `[tool.footman] uv-handoff`)
+and `uv.lock`, and checks whether the lockfile pins footman. When it
+does and the running process is not already inside that project's
+`.venv`, footman re-execs through `uv run --project <root>` into that
+project's pinned virtual environment automatically (passing `--no-sync`
+when `uv-handoff = "enter"` and the target venv already contains the
+runner).
+
+For humans wanting an interactive shell inside a worktree in a
+`livery-workshop` repository, `fm start <ref>` (default `--open=shell`)
+enters the worktree directly (switching the current shell when the shell
+hook is installed, or opening an entered child shell in that worktree),
+and `fm shell` (or `fm -C=<worktree> shell`) opens a fully entered
+interactive shell (`bash`, `zsh`, or `pwsh`) wired via `fm env.emit`.
 
 ## Hooks: Claude Code
 
