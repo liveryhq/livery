@@ -44,3 +44,18 @@ def docs_jobs() -> Iterator[None]:
         if found is not None:
             register_jobs("docs", found.additions.jobs)
         yield
+
+
+@pytest.fixture(autouse=True)
+def pages_jobs() -> Iterator[None]:
+    """Add the pages extension's jobs from its declaration file, for the test alone.
+
+    None while the extension is not installed.
+    """
+    from livery.workshop._extensions import declaration, register_jobs
+
+    found = declaration("pages")
+    with jobs_restored():
+        if found is not None:
+            register_jobs("pages", found.additions.jobs)
+        yield

@@ -89,14 +89,15 @@ def test_the_values_the_file_writes_are_the_ones_the_code_reads() -> None:
         if contract == "root"
         and path.startswith("registries.")
         and path.count(".") == 1
+        and not path.endswith("[]")
     }
     assert registries == set(_ENV_VARS)
     prerelease = {
-        path.split(".")[1]
+        path.split(".")[1].removesuffix("[]")
         for contract, path in keys
         if path.startswith("registries.") and path.endswith(".prerelease")
     }
-    assert prerelease == set(_ECOSYSTEM)
+    assert prerelease <= set(_ECOSYSTEM) and "python" in prerelease
     # A phase's declaration: its levels and the types its keys take, the
     # types a context value has.
     from livery.workshop._phases import LEVELS, TYPES

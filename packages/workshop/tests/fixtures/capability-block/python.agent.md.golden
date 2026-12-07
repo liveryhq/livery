@@ -8,6 +8,7 @@ Python distributions: each package's version stamped, its wheel and sdist built,
 - template `python-library`, `fm new.package.python-library <name>`: a python library: a typed module, its tests, a pyproject.toml uv builds, and with --command a script on PATH
 - option `--command` of `fm new.package.python-library`, str, default "": the name of a script on PATH that runs the package's main(); none by default
 - `[python]` in the root contract: the python extension's settings for the workspace
+- `[python] trusted-publishing` in the root contract: whether Python releases authenticate to PyPI with OIDC trusted publishing instead of a stored token; refuses on Gitea
 - `[python] private-reaches` in the root contract: each reach into another distribution's private name the private-reaches rule allows, with its reason; an entry no source uses any more refuses
 - `[python] private-reaches[]` in the root contract: one allowed reach: the distribution that reaches, the private it reaches, and why
 - `[python] private-reaches[].from` in the root contract: the distribution whose source reaches

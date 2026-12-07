@@ -53,14 +53,6 @@ GITHUB_ACTIONS_PINS: dict[str, str] = {
     "cache": _pinned(
         "actions/cache", "55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "v6.1.0"
     ),
-    "upload-pages": _pinned(
-        "actions/upload-pages-artifact",
-        "7b1f4a764d45c48632c6b24a0339c27f5614fb0b",
-        "v4.0.0",
-    ),
-    "deploy-pages": _pinned(
-        "actions/deploy-pages", "d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e", "v4.0.5"
-    ),
 }
 
 #: Pinned action SHAs for Gitea Actions (proven on the v4 line).
@@ -101,18 +93,6 @@ _EVENT_ORDER: tuple[str, ...] = (
     "workflow_run",
     "workflow_dispatch",
 )
-
-_PAGES_GRANT = """    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-"""
 
 
 def _comment(text: str, indent: str = "") -> str:
@@ -388,12 +368,17 @@ class _ActionsHostBase:
         elif job.fetch:
             with_lines.append(f"          fetch-depth: {job.fetch}")
         if job.pushes:
-            token = (
-                "${{ secrets.FORGE_TOKEN || github.token }}"
-                if self._kind == "github-actions"
-                else "${{ secrets.FORGE_TOKEN }}"
-            )
-            with_lines.append(f"          token: {token}")
+            secret = job.token_secret or "FORGE_TOKEN"
+            if job.token_var and job.token_var != "FORGE_TOKEN":
+                token = "${{ github.token }}" if self._kind == "github-actions" else ""
+            else:
+                token = (
+                    f"${{{{ secrets.{secret} || github.token }}}}"
+                    if self._kind == "github-actions"
+                    else f"${{{{ secrets.{secret} }}}}"
+                )
+            if token:
+                with_lines.append(f"          token: {token}")
         lines = [f"      - uses: {action}\n"]
         if with_lines:
             lines.append("        with:\n")
@@ -479,49 +464,9 @@ class _ActionsHostBase:
             ' --workshop="${{ inputs.workshop }}"\n'
         )
 
-    def _pages_upload_step(self, condition: str = "") -> str:
-        if not self.supports("pages_deploy"):
-            return ""
-        return (
-            f"      - uses: {self._pins['upload-pages']}\n"
-            + _if_line(condition)
-            + "        with:\n          path: site\n"
-        )
-
-    def _pages_deploy_step(self) -> str:
-        if not self.supports("pages_deploy"):
-            return ""
-        return f"      - id: deployment\n        uses: {self._pins['deploy-pages']}\n"
-
-    def _pages_followup_job(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
-        if not self.supports("pages_deploy"):
-            return ""
-        first = spec.runners[0]
-        gate_ok = f"always() && needs.{job.name}.result == 'success'"
-        pages_if = (
-            f"{gate_ok} && {job.pages_followup_condition}"
-            if job.pages_followup_condition
-            else gate_ok
-        )
-        return (
-            _comment(
-                f"The forge's pages deploy of the site the {job.name} job uploaded:"
-                " no checkout and no entry, the pages environment alone.",
-                "  ",
-            )
-            + "  pages:\n"
-            + f"    if: {pages_if}\n"
-            + f"    needs: [{job.name}]\n"
-            + _PAGES_GRANT
-            + f"    runs-on: {first}\n    steps:\n"
-            + self._pages_deploy_step()
-        )
-
-    def _grants(self, job: CIJobSpec, *, pages: bool) -> str:
+    def _grants(self, job: CIJobSpec) -> str:
         if self._kind != "github-actions":
             return ""
-        if pages:
-            return _PAGES_GRANT
         perms: list[tuple[str, str]] = []
         seen: set[str] = set()
 
@@ -530,12 +475,13 @@ class _ActionsHostBase:
                 seen.add(key)
                 perms.append((key, value))
 
-        if job.publishes_index or (job.access == "write" and job.oidc_audiences):
-            add("id-token", "write")
-        if job.writes:
-            add("contents", "write")
-        if job.dispatches:
-            add("actions", "write")
+        if not job.host_only:
+            if job.publishes_index or (job.access == "write" and job.oidc_audiences):
+                add("id-token", "write")
+            if job.writes:
+                add("contents", "write")
+            if job.dispatches:
+                add("actions", "write")
         for key, value in job.host_permissions:
             add(key, value)
         if not perms:
@@ -558,14 +504,23 @@ class _ActionsHostBase:
         if job.token == "job":
             add_env("FORGE_TOKEN", "${{ secrets.GITHUB_TOKEN }}")
         elif job.token == "repository":
-            add_env(
-                "FORGE_TOKEN",
-                "${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}",
-            )
+            var = job.token_var or "FORGE_TOKEN"
+            secret = job.token_secret or "FORGE_TOKEN"
+            if job.token_var and job.token_var != "FORGE_TOKEN":
+                add_env(var, f"${{{{ secrets.{secret} }}}}")
+            else:
+                add_env(
+                    var,
+                    f"${{{{ secrets.{secret} || secrets.GITHUB_TOKEN }}}}",
+                )
         elif job.token == "secret":
-            add_env("FORGE_TOKEN", "${{ secrets.FORGE_TOKEN }}")
+            var = job.token_var or "FORGE_TOKEN"
+            secret = job.token_secret or "FORGE_TOKEN"
+            add_env(var, f"${{{{ secrets.{secret} }}}}")
         elif job.token == "admin":
-            add_env("FORGE_ADMIN_TOKEN", "${{ secrets.FORGE_ADMIN_TOKEN }}")
+            var = job.token_var or "FORGE_ADMIN_TOKEN"
+            secret = job.token_secret or "FORGE_ADMIN_TOKEN"
+            add_env(var, f"${{{{ secrets.{secret} }}}}")
 
         if job.publishes_index:
             secret = (
@@ -758,11 +713,12 @@ class _ActionsHostBase:
     ) -> str:
         runners = list(spec.runners)
         first = runners[0]
-        pages = self.supports("pages_deploy") and job.deploy_seam == "pages"
         lines = [_comment(job.note, "  "), f"  {job.name}:\n"]
         conditions: list[str] = []
         if job.always:
             conditions.append("always()")
+        if job.if_condition:
+            conditions.append(job.if_condition)
         if job.event_filter:
             conditions.append(job.event_filter)
         if self._needs_due(trigger, spec):
@@ -787,11 +743,18 @@ class _ActionsHostBase:
         if needs:
             lines.append(f"    needs: [{', '.join(needs)}]\n")
 
-        lines.append(self._grants(job, pages=pages))
-        if self.supports("environments") and job.environment and not pages:
+        lines.append(self._grants(job))
+        if self.supports("environments") and job.environment:
             env_name = spec.environments.get(job.environment, job.environment)
-            lines.append(f"    environment: {env_name}\n")
-        if job.concurrency is not None and self.supports("concurrency") and not pages:
+            if job.environment_url:
+                lines.append(
+                    "    environment:\n"
+                    f"      name: {env_name}\n"
+                    f"      url: {job.environment_url}\n"
+                )
+            else:
+                lines.append(f"    environment: {env_name}\n")
+        if job.concurrency is not None and self.supports("concurrency"):
             lines.append(_render_concurrency(job.concurrency, indent="    "))
 
         if job.matrix == "legs":
@@ -842,6 +805,11 @@ class _ActionsHostBase:
             lines.append(f"    runs-on: {first}\n")
 
         lines.append("    steps:\n")
+        if job.host_only:
+            for host_step in job.host_steps:
+                lines.append(_render_host_step(host_step))
+            return "".join(lines)
+
         lines.append(self._checkout_step(spec, trigger, job))
         lines.append(self._verify_ref_step(trigger))
         lines.append(self._setup_uv_step(spec))
@@ -882,10 +850,6 @@ class _ActionsHostBase:
             )
         for host_step in job.host_steps:
             lines.append(_render_host_step(host_step))
-        for condition in job.pages_upload_conditions:
-            lines.append(self._pages_upload_step(condition))
-        if pages:
-            lines.append(self._pages_upload_step() + self._pages_deploy_step())
         return "".join(lines)
 
     def _render_workflow(self, spec: CIWorkspaceSpec, workflow: str) -> str:
@@ -963,12 +927,6 @@ class _ActionsHostBase:
                     else:
                         lines.append(self._legs_job(spec))
                 lines.append(self._render_job(spec, trigger, job))
-
-        if self.supports("pages_deploy"):
-            for trigger in owners_all:
-                for job in trigger.jobs:
-                    if job.pages_deploy_after:
-                        lines.append(self._pages_followup_job(spec, job))
         return "".join(lines)
 
 

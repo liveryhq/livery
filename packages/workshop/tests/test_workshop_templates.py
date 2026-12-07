@@ -18,8 +18,8 @@ from livery.workshop._templates import (
 )
 from workshop_composed import IDENTITY, compose_into, seed_into
 
-# The site's jobs are the docs extension's, added as the mount adds them.
-from workshop_docs_declared import docs_jobs  # noqa: F401
+# The site's and pages' jobs are their extensions', added as the mount adds them.
+from workshop_docs_declared import docs_jobs, pages_jobs  # noqa: F401
 from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, seed_copier  # noqa: F401
 
@@ -862,35 +862,55 @@ def test_the_registry_injections_read_the_contract_or_stay_empty(
     # default.
     from livery.workshop._templates import registry_injections
 
-    empty = {"python_registry": "", "python_prerelease": ""}
+    empty = {"python_registry": "", "python_registries": [], "python_prerelease": ""}
     root = tmp_path
     (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     assert registry_injections(root) == empty
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n[registries]\nconan = "x"\n'
+        '[workspace]\nextensions = []\n[[registries.conan]]\nurl = "x"\n'
     )
     assert registry_injections(root) == empty
-    # The string form declares the read index alone.
+    # The [[registries.python]] array form declares ordered read indexes.
     (root / "workshop.toml").write_text(
         "[workspace]\n"
         "extensions = []\n"
-        "[registries]\n"
-        'python = "http://gitea:3000/api/packages/livery/pypi/simple"\n'
+        "[[registries.python]]\n"
+        'url = "http://gitea:3000/api/packages/livery/pypi/simple"\n'
     )
     assert registry_injections(root) == {
         "python_registry": "http://gitea:3000/api/packages/livery/pypi/simple",
+        "python_registries": [
+            {
+                "name": "workshop",
+                "url": "http://gitea:3000/api/packages/livery/pypi/simple",
+            }
+        ],
         "python_prerelease": "",
     }
-    # The table form carries the prerelease policy beside the index.
+    # Multiple entries preserve declaration order and skip store = "releases".
     (root / "workshop.toml").write_text(
         "[workspace]\n"
         "extensions = []\n"
-        "[registries.python]\n"
+        "[[registries.python]]\n"
         'url = "http://gitea:3000/api/packages/livery/pypi/simple"\n'
         'prerelease = "allow"\n'
+        "[[registries.python]]\n"
+        'store = "releases"\n'
+        "[[registries.python]]\n"
+        'url = "https://mirror.example/simple"\n'
     )
     assert registry_injections(root) == {
         "python_registry": "http://gitea:3000/api/packages/livery/pypi/simple",
+        "python_registries": [
+            {
+                "name": "workshop",
+                "url": "http://gitea:3000/api/packages/livery/pypi/simple",
+            },
+            {
+                "name": "workshop-2",
+                "url": "https://mirror.example/simple",
+            },
+        ],
         "python_prerelease": "allow",
     }
 
@@ -908,7 +928,7 @@ def test_a_declared_registry_renders_into_the_root_pyproject(
     contract = root / "workshop.toml"
     contract.write_text(
         contract.read_text()
-        + "\n[registries.python]\n"
+        + "\n[[registries.python]]\n"
         + 'url = "http://gitea:3000/api/packages/livery/pypi/simple"\n'
         + 'prerelease = "allow"\n'
     )

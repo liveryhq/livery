@@ -218,13 +218,17 @@ class Job:
     installs: Callable[[Path], Sequence[str]] | None = None
     conan_cache: bool = False
     cache_dir: str = ""
-    deploy: Callable[[Path], str] | None = None
     publishes: str = ""
     paths: tuple[str, ...] = ()
     upload_always: bool = False
     retention_days: int = 0
     collects: str = ""
     environment: str = ""
+    environment_url: str = ""
+    if_condition: str = ""
+    host_only: bool = False
+    when: Callable[[Path], bool] | None = None
+    per_host: tuple[HostContribution, ...] = ()
     isolated: str = ""
     isolated_args: tuple[str, ...] = ()
     isolated_package: str = ""
@@ -830,12 +834,13 @@ class TriggerContribution:
 
 @dataclass(frozen=True)
 class HostContribution:
-    """Host-keyed steps and permissions an extension adds for a CI host and access."""
+    """Host-keyed steps, permissions, and artifact paths for a CI host."""
 
     host: CIHostKind
     access: AccessLevel
     permissions: tuple[tuple[str, str], ...] = ()
     steps: tuple[HostStepSpec, ...] = ()
+    artifact_paths: tuple[str, ...] = ()
     extension: str = ""
 
 
@@ -999,7 +1004,7 @@ def _apply_access_defaults(job: Job, *, extension: str) -> Job:
     token = job.token
     environment = job.environment
     writes = job.writes
-    if not job.joins:
+    if not job.joins and not job.host_only:
         if job.access == "write":
             if not token:
                 token = "repository"
@@ -1320,23 +1325,6 @@ def job_installs(
         for point in everything
         for job in point.jobs
         if job.installs is not None
-    }
-
-
-def job_seams(
-    root: Path, everything: tuple[Point, ...] | None = None
-) -> dict[tuple[str, str], str]:
-    """The seam each deploying job publishes through, by its point and its name.
-
-    Only a job that names a ``deploy`` function has an entry.
-    *everything* is the points to read; *root*'s when absent.
-    """
-    everything = everything if everything is not None else points(root)
-    return {
-        (point.name, job.name): job.deploy(root)
-        for point in everything
-        for job in point.jobs
-        if job.deploy is not None
     }
 
 

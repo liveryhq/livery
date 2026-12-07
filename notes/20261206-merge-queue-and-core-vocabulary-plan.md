@@ -263,19 +263,24 @@ Starts once Tracks 2A and 2B merge.
   unattended in CI with zero LLM tokens and zero HTTP 403s.
 
 #### Track 3B (Remaining CV): Core Vocabulary Plans 3 and 4 — Identities and Destinations
+**Status:** Done (2026-12-07, `feat/wave-3b-identities-destinations`).
+
 **Deliverables:**
-- **Plan 3 (Identities):** GitHub App / `org` credential role and unified
-  `fm credential.setup <name>` / `fm credential.status` across core and
-  extensions.
+- **Plan 3 (Identities):** `[forge.identity.{automation,admin,org}]` contract
+  tables, pure-stdlib GitHub App RS256 JWT + installation access token minting
+  and `org` credential role in `packages/forge` and `packages/workshop`,
+  identity-aware `fm security.check`, and unified `fm credential.setup <name>`
+  / `fm credential.status` across core and extensions.
 - **Plan 4 (Destinations):** extract `pages` into `packages/extensions/pages/`
-  (removing `_PAGES_GRANT` / `_PAGES_DEPLOY` from core), unify
-  `[[registries.<kind>]]` destinations, and wire Python/Cargo trusted
-  publishing settings.
+  (removing `_PAGES_GRANT` / `_PAGES_DEPLOY` and Pages branches from core),
+  unify `[[registries.<kind>]]` destinations (including `cargo`, `store = "releases"`,
+  foreign read-only repos, `token-env`, and `oidc`), and wire Python/Cargo
+  trusted publishing settings.
 
 **Acceptance:**
-- `pytest packages/forge/tests packages/extensions/pages/tests packages/extensions/docs/tests packages/extensions/python/tests` exits 0.
-- `fm credential.status` and `fm security.check` exit 0.
-- `fm check` exits 0.
+- [x] `fm test.pytest -- packages/forge/tests packages/extensions/pages/tests packages/extensions/docs/tests packages/extensions/python/tests` exits 0.
+- [x] `fm credential.status` and `fm security.check --offline` exit 0.
+- [x] `fm check` exits 0.
 
 #### Track 3C (Remaining CV): Core Vocabulary Plan 7b — Extract `ci.e2e` loop and Workflow extension
 **Deliverables:**
@@ -331,11 +336,15 @@ Starts once Tracks 2A and 2B merge.
   PR + release-train workflow for 95% of users while extracting workflow blocks
   out of core; park Formalized Agent Sessions (`notes/20261122-sessions.md`)
   until `workshop` settles.
+- 2026-12-07, Willem: forge identity configuration tables live under
+  `[forge.identity.automation]`, `[forge.identity.admin]`, and
+  `[forge.identity.org]` in `workshop.toml` (resolving Open #1).
 
 ## Open
 
-1. **Table placement for `automation` config:** `[forge.automation]` vs
-   `[identity.automation]`. Owner: Willem (needed before Track 3B).
+1. ~~**Table placement for `automation` config:**~~ Resolved 2026-12-07:
+   `[forge.identity.automation]`, `[forge.identity.admin]`, and
+   `[forge.identity.org]` (see Decision record).
 2. **`main-check` recommendation threshold:** how many consecutive skipped-`check`
    `merge` runs before `queue`'s `ci.balance` proposal suggests
    `[ci] main-check = "never"` (proposed default: `20`). Owner: Willem

@@ -219,6 +219,32 @@ class GithubForge:
             )
         return cls(api, token=resolved, opener=opener)
 
+    @classmethod
+    def connect_app(
+        cls,
+        app_id: int,
+        private_key_pem: str,
+        *,
+        owner: str,
+        repo: str = "",
+        role: str = "automation",
+        url: str = "",
+        opener: Opener | None = None,
+    ) -> GithubForge:
+        """Connect using a GitHub App installation token narrowed to *role*.
+
+        Mints a short-lived installation token scoped to *owner* (and *repo*
+        for non-``org`` roles) with the permissions of *role* via
+        `livery.forge.GithubAppAuth`.
+        """
+        from typing import cast
+
+        from livery.forge._github_app import GithubAppAuth, IdentityRole
+
+        auth = GithubAppAuth(app_id, private_key_pem, url=url, opener=opener)
+        minted = auth.mint_token(owner, repo, role=cast("IdentityRole", role))
+        return cls.connect(url=url, token=minted.token, opener=opener)
+
     def whoami(self) -> str:
         """The authenticated user's login name (``GET /user``)."""
         data = self._client.request("/user")

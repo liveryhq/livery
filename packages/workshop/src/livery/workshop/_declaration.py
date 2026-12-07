@@ -979,12 +979,14 @@ class _Reader:
         from livery.forge import (
             DEFAULT_CI_HOSTS,
             ConcurrencySpec,
+            HostStepSpec,
             OidcAudience,
         )
         from livery.workshop._points import (
             ACCESS_LEVELS,
             DECLARED,
             Entry,
+            HostContribution,
             Job,
             JobContribution,
             contributed_jobs,
@@ -1079,6 +1081,54 @@ class _Reader:
                 cancel_in_progress=bool(raw_conc.get("cancel-in-progress", False)),
             )
 
+        per_host: list[HostContribution] = []
+        raw_per_host = entry.get("per-host")
+        if isinstance(raw_per_host, dict):
+            for host_name, htbl in raw_per_host.items():
+                host_str = str(host_name)
+                if host_str == "github-actions":
+                    host_kind: CIHostKind = "github-actions"
+                elif host_str == "gitlab-ci":
+                    host_kind = "gitlab-ci"
+                elif host_str == "gitea-actions":
+                    host_kind = "gitea-actions"
+                else:
+                    allowed_hosts = ", ".join(sorted(valid_hosts))
+                    raise self.refuse(
+                        (*where, "per-host", host_str),
+                        f"unknown CI host {host_str!r}; use one of {allowed_hosts}",
+                    )
+                raw_perms = htbl.get("permissions") or {}
+                perms = tuple((str(k), str(v)) for k, v in raw_perms.items())
+                h_steps: list[HostStepSpec] = []
+                for step_tbl in htbl.get("steps") or ():
+                    raw_with = step_tbl.get("with") or {}
+                    raw_env = step_tbl.get("env") or {}
+                    h_steps.append(
+                        HostStepSpec(
+                            step_id=str(step_tbl.get("id", "")),
+                            name=str(step_tbl.get("name", "")),
+                            uses=str(step_tbl.get("uses", "")),
+                            run=str(step_tbl.get("run", "")),
+                            if_condition=str(step_tbl.get("if", "")),
+                            with_inputs=tuple(
+                                (str(k), str(v)) for k, v in raw_with.items()
+                            ),
+                            env=tuple((str(k), str(v)) for k, v in raw_env.items()),
+                        )
+                    )
+                art_paths = tuple(str(p) for p in htbl.get("artifact-paths", ()))
+                per_host.append(
+                    HostContribution(
+                        host=host_kind,
+                        access=access,
+                        permissions=perms,
+                        steps=tuple(h_steps),
+                        artifact_paths=art_paths,
+                        extension=self.extension,
+                    )
+                )
+
         labels = (
             self.reference(entry["labels"], (*where, "labels"))
             if "labels" in entry
@@ -1089,6 +1139,7 @@ class _Reader:
             matrix="runners" if labels is not None else "",
             labels=labels,
             needs=tuple(str(need) for need in entry.get("needs", ())),
+            always=bool(entry.get("always", False)),
             fetch=str(entry.get("fetch", "")),
             access=access,
             token=str(entry.get("token", "")),
@@ -1099,13 +1150,17 @@ class _Reader:
             else None,
             conan_cache=bool(entry.get("conan-cache", False)),
             cache_dir=str(entry.get("cache-dir", "")),
-            deploy=self.reference(entry["deploy"], (*where, "deploy"))
-            if "deploy" in entry
-            else None,
             publishes=str(entry.get("publishes", "")),
             paths=tuple(str(path) for path in entry.get("paths", ())),
             collects=str(entry.get("collects", "")),
             environment=str(entry.get("environment", "")),
+            environment_url=str(entry.get("environment-url", "")),
+            if_condition=str(entry.get("if", "")),
+            host_only=bool(entry.get("host-only", False)),
+            when=self.reference(entry["when"], (*where, "when"))
+            if "when" in entry
+            else None,
+            per_host=tuple(per_host),
             isolated=str(entry.get("isolated", "")),
             isolated_args=tuple(str(a) for a in entry.get("isolated-args", ())),
             isolated_package=str(entry.get("isolated-package", "")),

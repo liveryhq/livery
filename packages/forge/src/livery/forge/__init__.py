@@ -55,6 +55,14 @@ if TYPE_CHECKING:
     from livery.forge._gitea import gitea_configured_host as gitea_configured_host
     from livery.forge._gitea import gitea_is_configured_host as gitea_is_configured_host
     from livery.forge._github import GithubForge as GithubForge
+    from livery.forge._github_app import ROLE_PERMISSIONS as ROLE_PERMISSIONS
+    from livery.forge._github_app import AppToken as AppToken
+    from livery.forge._github_app import GithubAppAuth as GithubAppAuth
+    from livery.forge._github_app import IdentityRole as IdentityRole
+    from livery.forge._github_app import (
+        parse_rsa_private_key_pem as parse_rsa_private_key_pem,
+    )
+    from livery.forge._github_app import sign_app_jwt as sign_app_jwt
     from livery.forge._gitlab import GitlabForge as GitlabForge
     from livery.forge._gitlab import gitlab_configured_host as gitlab_configured_host
     from livery.forge._gitlab import (
@@ -124,9 +132,11 @@ __all__ = [
     "DEFAULT_CI_HOSTS",
     "GITEA_ACTIONS_PINS",
     "GITHUB_ACTIONS_PINS",
+    "ROLE_PERMISSIONS",
     "AccessLevel",
     "Annotation",
     "AnnotationLevel",
+    "AppToken",
     "ArtifactCollect",
     "ArtifactPublish",
     "Asset",
@@ -153,10 +163,12 @@ __all__ = [
     "GiteaActionsHost",
     "GiteaForge",
     "GithubActionsHost",
+    "GithubAppAuth",
     "GithubForge",
     "GitlabCIHost",
     "GitlabForge",
     "HostStepSpec",
+    "IdentityRole",
     "Issue",
     "Issues",
     "Job",
@@ -205,6 +217,8 @@ __all__ = [
     "gitlab_configured_host",
     "gitlab_is_configured_host",
     "merge_state",
+    "parse_rsa_private_key_pem",
+    "sign_app_jwt",
     "testing",
 ]
 
@@ -214,6 +228,7 @@ _EXPORTS: dict[str, str] = {
     "AccessLevel": "livery.forge._ci_types",
     "Annotation": "livery.forge._types",
     "AnnotationLevel": "livery.forge._types",
+    "AppToken": "livery.forge._github_app",
     "ArtifactCollect": "livery.forge._ci_types",
     "ArtifactPublish": "livery.forge._ci_types",
     "Asset": "livery.forge._types",
@@ -243,10 +258,12 @@ _EXPORTS: dict[str, str] = {
     "GiteaActionsHost": "livery.forge._ci_actions",
     "GiteaForge": "livery.forge._gitea",
     "GithubActionsHost": "livery.forge._ci_actions",
+    "GithubAppAuth": "livery.forge._github_app",
     "GithubForge": "livery.forge._github",
     "GitlabCIHost": "livery.forge._ci_gitlab",
     "GitlabForge": "livery.forge._gitlab",
     "HostStepSpec": "livery.forge._ci_types",
+    "IdentityRole": "livery.forge._github_app",
     "Issue": "livery.forge._types",
     "Issues": "livery.forge._protocol",
     "Job": "livery.forge._types",
@@ -257,6 +274,7 @@ _EXPORTS: dict[str, str] = {
     "Protection": "livery.forge._types",
     "PullRequest": "livery.forge._types",
     "PullRequests": "livery.forge._protocol",
+    "ROLE_PERMISSIONS": "livery.forge._github_app",
     "Registry": "livery.forge._protocol",
     "RegistryKind": "livery.forge._types",
     "Release": "livery.forge._types",
@@ -294,6 +312,8 @@ _EXPORTS: dict[str, str] = {
     "gitlab_configured_host": "livery.forge._gitlab",
     "gitlab_is_configured_host": "livery.forge._gitlab",
     "merge_state": "livery.forge._merge_state",
+    "parse_rsa_private_key_pem": "livery.forge._github_app",
+    "sign_app_jwt": "livery.forge._github_app",
 }
 
 

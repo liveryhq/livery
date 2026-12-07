@@ -16,7 +16,6 @@ from livery.workshop._points import (
     contribute_job,
     contributed_jobs,
     job_installs,
-    job_seams,
     point_by_name,
     restore,
     snapshot,
@@ -206,15 +205,15 @@ def test_the_docs_extension_declares_the_build_and_joins_the_merge_points_jobs(
     assert pull_request.jobs[-1].needs == ("check", "docs")
     assert pull_request.jobs[1].fetch == "tags"
     merge = point_by_name(None)["merge"]
-    assert [job.name for job in merge.jobs if not job.joins] == ["govern"]
-    joins = {job.name: job for job in merge.jobs if job.joins}
-    assert joins["docs"].publishes == "site" and joins["docs"].paths == ("site",)
-    assert joins["gate"].collects == "site" and joins["gate"].deploy is not None
+    assert "govern" in [job.name for job in merge.jobs if not job.joins]
+    joins = [job for job in merge.jobs if job.joins]
+    docs_join = next(job for job in joins if job.name == "docs")
+    assert docs_join.publishes == "site" and docs_join.paths == ("site",)
+    assert any(job.name == "gate" and job.collects == "site" for job in joins)
     # The functions the jobs name answer from the root contract.
     (tmp_path / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "gitea"\nowner = "acme"\n'
     )
-    assert job_seams(tmp_path) == {("merge", "gate"): "container"}
     assert job_installs(tmp_path) == {("pull-request", "docs"): ()}
     entries = builtin_schedule()
     tasks = [(entry.point, entry.job, entry.task) for entry in entries]

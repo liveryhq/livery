@@ -396,9 +396,15 @@ def assert_configuration(root: Path) -> None:
             f" serves several forges) and re-run"
             f" `{footman.prog()} workflow.configure`."
         )
-    from livery.workshop._points import job_seams
+    from livery.workshop._points import emitted_points
 
-    if "pages" in job_seams(root).values() and forge.supports("pages_config"):
+    pages_active = any(
+        job.name == "pages" and (job.when is None or job.when(root))
+        for point in emitted_points(root)
+        for job in point.jobs
+        if not job.joins
+    )
+    if pages_active and forge.supports("pages_config"):
         repo.ensure_pages(build_type="workflow")
         print("  pages hosting asserted (workflow build type)")
     for line in reconcile_schedules(repo, forge):

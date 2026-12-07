@@ -621,7 +621,7 @@ def test_a_jobs_functions_resolve_against_the_extensions_sources(
         package, JOB + 'installs = "acme_declared._steps:gone"\n'
     )
     assert "outside the extension's package acme_declared" in _refusal(
-        package, JOB + 'deploy = "elsewhere._seams:pages"\n'
+        package, JOB + 'when = "elsewhere._seams:pages"\n'
     )
     where = package / "extension.toml"
     assert _refusal(package, JOB + 'labels = "acme_declared._runners:labels"\n') == (
@@ -777,7 +777,7 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
         '[ci.jobs.merge.book]\nentries = ["acme.book.build", "acme.book.publish"]\n'
         'needs = ["gate"]\nfetch = "tags"\ntoken = "job"\n'
         'installs = "acme_declared._steps:judge"\n'
-        'deploy = "acme_declared._steps:mend"\nnote = "The book."\n'
+        'when = "acme_declared._steps:mend"\nnote = "The book."\n'
         '[for."acme.other".ci.jobs.pull-request.prose]\nentries = ["acme.prose"]\n'
         "gates = true\n",
     )
@@ -795,14 +795,14 @@ def test_a_job_reads_into_a_contribution_named_for_the_extension(
         "The book.",
     )
     assert str(book.job.installs) == "acme_declared._steps:judge"
-    assert str(book.job.deploy) == "acme_declared._steps:mend"
+    assert str(book.job.when) == "acme_declared._steps:mend"
     assert [(e.point, e.job, e.task, e.source) for e in book.entries] == [
         ("merge", "book", "acme.book.build", "acme"),
         ("merge", "book", "acme.book.publish", "acme"),
     ]
     (prose,) = found.targets["acme.other"].jobs
     assert (prose.point, prose.job.name, prose.gates) == ("pull-request", "prose", True)
-    assert (prose.job.installs, prose.job.deploy) == (None, None)
+    assert (prose.job.installs, prose.job.when) == (None, None)
     # A job without labels runs once, on one runner, and keeps no conan home.
     assert (book.job.matrix, book.job.labels, book.job.conan_cache) == ("", None, False)
 

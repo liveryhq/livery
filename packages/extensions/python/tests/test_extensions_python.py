@@ -572,7 +572,7 @@ def test_publish_refuses_without_an_upload_address(tmp_path: Path) -> None:
         publish_wheels(package, index_url="", token="t")
     message = str(caught.value)
     assert "never defaulted" in message
-    assert "[registries.python] publish" in message
+    assert "[[registries.python]] publish" in message
 
 
 def test_an_empty_publish_token_variable_never_reaches_uv(

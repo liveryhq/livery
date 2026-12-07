@@ -160,6 +160,7 @@ def test_this_workspace_lists_its_extensions_and_never_the_base() -> None:
         "docs",
         "mkdocstrings",
         "mypy",
+        "pages",
         "pyrefly",
         "pytest",
         "python",

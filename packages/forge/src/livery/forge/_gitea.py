@@ -248,18 +248,21 @@ class GiteaForge:
         return self._version
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """Gitea hosts all three: its package registry serves them.
+        """Gitea hosts all four: its package registry serves them.
 
         ``python`` answers the pypi registry base (its ``/simple``
         child is the read index, the base itself takes uploads);
-        ``conan`` the conan remote; ``container`` the image
-        reference prefix, which on Gitea is the web host itself.
+        ``conan`` the conan remote; ``cargo`` the Cargo sparse registry;
+        ``container`` the image reference prefix, which on Gitea is the
+        web host itself.
         """
         host = self._web_root
         if kind == "python":
             return f"{host}/api/packages/{owner}/pypi"
         if kind == "conan":
             return f"{host}/api/packages/{owner}/conan"
+        if kind == "cargo":
+            return f"{host}/api/packages/{owner}/cargo"
         bare = host.split("://", 1)[-1]
         return f"{bare}/{owner}"
 

@@ -207,6 +207,69 @@ doc = "the user or organisation that owns the repository on the forge"
 types = ["str"]
 doc = "the forge server's web address; github.com on GitHub, and GITEA_URL or GITLAB_URL from the environment otherwise, when absent"
 
+[contract.root.forge.identity]
+types = ["table"]
+doc = "per-role forge authentication settings: automation, admin and org"
+
+[contract.root.forge.identity.automation]
+types = ["table"]
+doc = "authentication settings for the automation role (FORGE_TOKEN by default)"
+
+[contract.root.forge.identity.automation.source]
+types = ["str"]
+values = ["token", "app"]
+doc = "credential source for the automation role: token (default) or app (GitHub App)"
+
+[contract.root.forge.identity.automation.app-id]
+types = ["int"]
+doc = "GitHub App ID for the automation role when source is app"
+
+[contract.root.forge.identity.automation.secret]
+types = ["str"]
+doc = "CI secret name supplying the automation credential; FORGE_TOKEN for token source, FORGE_APP_KEY for app source"
+
+[contract.root.forge.identity.automation.deploy-key-secret]
+types = ["str"]
+doc = "CI secret name holding the SSH deploy key used for receipt tags on GitLab Free; FORGE_DEPLOY_KEY when absent"
+
+[contract.root.forge.identity.admin]
+types = ["table"]
+doc = "authentication settings for the admin role (FORGE_ADMIN_TOKEN by default)"
+
+[contract.root.forge.identity.admin.source]
+types = ["str"]
+values = ["token", "app"]
+doc = "credential source for the admin role: token (default) or app (GitHub App)"
+
+[contract.root.forge.identity.admin.app-id]
+types = ["int"]
+doc = "GitHub App ID for the admin role when source is app"
+
+[contract.root.forge.identity.admin.secret]
+types = ["str"]
+doc = "CI secret name supplying the admin credential; FORGE_ADMIN_TOKEN for token source, FORGE_ADMIN_APP_KEY for app source"
+
+[contract.root.forge.identity.org]
+types = ["table"]
+doc = "authentication settings for the org role (FORGE_ORG_TOKEN by default)"
+
+[contract.root.forge.identity.org.source]
+types = ["str"]
+values = ["token", "app"]
+doc = "credential source for the org role: token (default) or app (GitHub App)"
+
+[contract.root.forge.identity.org.app-id]
+types = ["int"]
+doc = "GitHub App ID for the org role when source is app"
+
+[contract.root.forge.identity.org.secret]
+types = ["str"]
+doc = "CI secret name supplying the org credential; FORGE_ORG_TOKEN for token source, FORGE_ORG_APP_KEY for app source"
+
+[contract.root.forge.identity.org.owner]
+types = ["str"]
+doc = "organisation or namespace owner targeted by the org role; [forge] owner when absent"
+
 [contract.root.issues]
 types = ["table"]
 doc = "the issue verbs' policy"
@@ -253,48 +316,68 @@ doc = "whether the step registers, for a step its extension declares enabled = f
 
 [contract.root.registries]
 types = ["table"]
-doc = "where each kind of artifact is read and published: conan, container, python; an environment variable for a kind wins over its entry here"
+doc = "where each kind of artifact is read and published: cargo, conan, container, python (as [[registries.<kind>]] arrays of tables); an environment variable for a kind wins over its entries here"
+
+[contract.root.registries.cargo]
+types = ["list"]
+doc = "ordered cargo registry destinations ([[registries.cargo]]); the forge's cargo registry, else crates.io, when absent"
+
+[contract.root.registries."cargo[]"]
+types = ["table"]
+doc = "one cargo registry destination: an address, a local folder, or store = 'releases'"
+audience = { types = ["str"], doc = "OIDC token audience override when oidc = true; crates-io when absent" }
+oidc = { types = ["bool"], doc = "whether this cargo destination authenticates with OIDC trusted publishing; refuses on Gitea" }
+publish = { types = ["str"], doc = "upload endpoint for this cargo registry; defaults to url when absent" }
+repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
+store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
+token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
+url = { types = ["str"], doc = "registry index address or local folder" }
 
 [contract.root.registries.conan]
-types = ["str", "table"]
-doc = "the conan remote: its address, or a table naming it; the forge's conan registry, else its releases, when absent"
+types = ["list"]
+doc = "ordered conan remote destinations ([[registries.conan]]); the forge's conan registry, else its releases, when absent"
 
-[contract.root.registries.conan.publish]
-types = ["str"]
-doc = "the conan remote's address when url is absent; conan reads and uploads at one address"
-
-[contract.root.registries.conan.url]
-types = ["str"]
-doc = "the conan remote's address: a URL or a local folder"
+[contract.root.registries."conan[]"]
+types = ["table"]
+doc = "one conan destination: a remote URL, a local folder, or store = 'releases'"
+audience = { types = ["str"], doc = "OIDC token audience override when oidc = true" }
+oidc = { types = ["bool"], doc = "whether this destination authenticates with OIDC; refuses on Gitea" }
+publish = { types = ["str"], doc = "conan remote address when url is absent" }
+repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
+store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
+token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
+url = { types = ["str"], doc = "conan remote address: a URL or a local folder" }
 
 [contract.root.registries.container]
-types = ["str", "table"]
-doc = "the container registry the site's image pushes to: its reference prefix, or a table naming it; ghcr.io/<owner> on GitHub and the forge's own on Gitea when absent"
+types = ["list"]
+doc = "ordered container registry destinations ([[registries.container]]); ghcr.io/<owner> on GitHub and the forge's own on Gitea when absent"
 
-[contract.root.registries.container.publish]
-types = ["str"]
-doc = "the registry's reference prefix when url is absent; a container registry reads and pushes at one address"
-
-[contract.root.registries.container.url]
-types = ["str"]
-doc = "the registry's reference prefix, such as ghcr.io/<owner>"
+[contract.root.registries."container[]"]
+types = ["table"]
+doc = "one container registry destination: a reference prefix, local folder, or store = 'releases'"
+audience = { types = ["str"], doc = "OIDC token audience override when oidc = true" }
+oidc = { types = ["bool"], doc = "whether this destination authenticates with OIDC; refuses on Gitea" }
+publish = { types = ["str"], doc = "registry reference prefix when url is absent" }
+repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
+store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
+token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
+url = { types = ["str"], doc = "registry reference prefix, such as ghcr.io/<owner>" }
 
 [contract.root.registries.python]
-types = ["str", "table"]
-doc = "the python index: its read address, or a table with its read and upload addresses; the forge's own on Gitea, else pypi.org, when absent"
+types = ["list"]
+doc = "ordered python index destinations ([[registries.python]]); the forge's own on Gitea, else pypi.org, when absent"
 
-[contract.root.registries.python.prerelease]
-types = ["str"]
-values = ["disallow", "allow", "if-necessary", "explicit", "if-necessary-or-explicit"]
-doc = "uv's prerelease policy for the workspace's resolution; uv's own when absent"
-
-[contract.root.registries.python.publish]
-types = ["str"]
-doc = "where the release uploads its wheels; required for a declared index, or the release refuses"
-
-[contract.root.registries.python.url]
-types = ["str"]
-doc = "the index the workspace resolves from first, which the release also probes; the publish address when absent"
+[contract.root.registries."python[]"]
+types = ["table"]
+doc = "one python destination: an index table, a local folder, or store = 'releases'"
+audience = { types = ["str"], doc = "OIDC token audience override when oidc = true; pypi when absent" }
+oidc = { types = ["bool"], doc = "whether this python destination authenticates with OIDC trusted publishing; refuses on Gitea" }
+prerelease = { types = ["str"], values = ["disallow", "allow", "if-necessary", "explicit", "if-necessary-or-explicit"], doc = "uv's prerelease policy for the workspace's resolution; uv's own when absent" }
+publish = { types = ["str"], doc = "where the release uploads its wheels; required for a declared HTTP index" }
+repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
+store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
+token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
+url = { types = ["str"], doc = "index read address (or local folder); defaults to publish when absent" }
 
 [contract.root.release]
 types = ["table"]
@@ -544,6 +627,10 @@ types = ["str"]
 values = ["minimal", "write", "admin"]
 doc = "access level granted to the job: minimal (default), write, or admin; untrusted triggers permit minimal only"
 
+[contract.extension.ci.jobs."*"."*".always]
+types = ["bool"]
+doc = "whether the job runs even when a needed job failed; false when absent"
+
 [contract.extension.ci.jobs."*"."*".cache-dir]
 types = ["str"]
 doc = "a workspace-relative directory restored before the job enters and saved after, keyed on the job name, runner, uv.lock and commit; none when absent"
@@ -568,10 +655,6 @@ doc = "concurrency group name"
 types = ["bool"]
 doc = "whether newer runs cancel in-progress runs; false when absent"
 
-[contract.extension.ci.jobs."*"."*".deploy]
-types = ["str"]
-doc = "the function naming the seam the job publishes a site through, module:function given the workspace's root; none when absent"
-
 [contract.extension.ci.jobs."*"."*".entries]
 types = ["strs"]
 doc = "the tasks the job runs, in order, each by its dotted name and each one the extension defines"
@@ -579,6 +662,10 @@ doc = "the tasks the job runs, in order, each by its dotted name and each one th
 [contract.extension.ci.jobs."*"."*".environment]
 types = ["str"]
 doc = "deployment environment name for a write or admin job (for example automation, govern, or pypi)"
+
+[contract.extension.ci.jobs."*"."*".environment-url]
+types = ["str"]
+doc = "optional deployment environment URL expression rendered beside environment on hosts that support it"
 
 [contract.extension.ci.jobs."*"."*".fetch]
 types = ["str"]
@@ -589,9 +676,70 @@ values = ["full", "tags", "2"]
 types = ["bool"]
 doc = "whether the gate point's verdict waits for the job; false when absent"
 
+[contract.extension.ci.jobs."*"."*".host-only]
+types = ["bool"]
+doc = "whether the job runs only its host-keyed steps without checkout, setup-uv, or workspace entry; false when absent"
+
 [contract.extension.ci.jobs."*"."*".hosts]
 types = ["strs"]
 doc = "CI hosts this job supports (github-actions, gitlab-ci, gitea-actions); every host when absent"
+
+[contract.extension.ci.jobs."*"."*".if]
+types = ["str"]
+doc = "optional host condition expression gating the job"
+
+[contract.extension.ci.jobs."*"."*".per-host]
+types = ["table"]
+doc = "per-CI-host steps, permissions, and artifact paths attached specifically to this job or join"
+
+[contract.extension.ci.jobs."*"."*".per-host."*"]
+types = ["table"]
+doc = "CI-host-specific contributions for one host (github-actions, gitlab-ci, or gitea-actions)"
+
+[contract.extension.ci.jobs."*"."*".per-host."*".artifact-paths]
+types = ["strs"]
+doc = "paths kept as job artifacts on hosts that pass outputs via artifact paths (such as GitLab CI)"
+
+[contract.extension.ci.jobs."*"."*".per-host."*".permissions]
+types = ["table"]
+doc = "host-specific permission key-value pairs (for example pages = 'write')"
+
+[contract.extension.ci.jobs."*"."*".per-host."*".permissions."*"]
+types = ["str"]
+doc = "permission level (read or write)"
+
+[contract.extension.ci.jobs."*"."*".per-host."*".steps]
+types = ["list"]
+doc = "host-specific steps appended to this job"
+
+[contract.extension.ci.jobs."*"."*".per-host."*"."steps[]"]
+types = ["table"]
+doc = "one host-keyed step"
+id = { types = ["str"], doc = "optional step identifier" }
+name = { types = ["str"], doc = "optional display name for the step" }
+uses = { types = ["str"], doc = "pinned action reference for Actions hosts" }
+run = { types = ["str"], doc = "shell command to execute" }
+if = { types = ["str"], doc = "optional step condition expression" }
+
+[contract.extension.ci.jobs."*"."*".per-host."*"."steps[]".with]
+types = ["table"]
+doc = "action input parameters"
+
+[contract.extension.ci.jobs."*"."*".per-host."*"."steps[]".with."*"]
+types = ["str"]
+doc = "action input value"
+
+[contract.extension.ci.jobs."*"."*".per-host."*"."steps[]".env]
+types = ["table"]
+doc = "step environment variables"
+
+[contract.extension.ci.jobs."*"."*".per-host."*"."steps[]".env."*"]
+types = ["str"]
+doc = "step environment variable value"
+
+[contract.extension.ci.jobs."*"."*".when]
+types = ["str"]
+doc = "optional predicate module:function(root) -> bool deciding whether this job or join renders for the workspace"
 
 [contract.extension.ci.jobs."*"."*".isolated]
 types = ["str"]

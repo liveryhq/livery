@@ -299,7 +299,14 @@ def test_the_admin_ladder_prefers_the_admin_variable(
     from livery.workshop._forge_lane import admin_forge
 
     root = _workspace(tmp_path)
-    for name in ("FORGE_ADMIN_TOKEN", "FORGE_ADMIN_TOKEN__GITHUB_COM"):
+    for name in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "GITEA_ACTIONS",
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_ADMIN_TOKEN__GITHUB_COM",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "everyday")
     _forge, var = admin_forge(root)

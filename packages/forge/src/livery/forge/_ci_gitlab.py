@@ -185,11 +185,9 @@ class GitlabCIHost:
         image: str,
     ) -> str:
         first = spec.runners[0]
-        pages = job.deploy_seam == "pages"
-        name = "pages" if pages else job.name
         lines = [
             _comment(job.note),
-            f"{name}:\n",
+            f"{job.name}:\n",
             f"  stage: {job.gitlab_stage}\n",
             f"  image: {image}\n",
         ]
@@ -218,12 +216,22 @@ class GitlabCIHost:
                 seen_vars.add(key)
                 variables.append(f"    {key}: {value}")
 
-        if job.fetch in ("full", "tags"):
-            add_var("GIT_DEPTH", '"0"')
-        elif job.fetch:
-            add_var("GIT_DEPTH", f'"{job.fetch}"')
-        if job.token == "admin":
-            add_var("FORGE_ADMIN_TOKEN", "$FORGE_ADMIN_TOKEN")
+        if not job.host_only:
+            if job.fetch in ("full", "tags"):
+                add_var("GIT_DEPTH", '"0"')
+            elif job.fetch:
+                add_var("GIT_DEPTH", f'"{job.fetch}"')
+            if job.token == "admin":
+                var = job.token_var or "FORGE_ADMIN_TOKEN"
+                secret = job.token_secret or "FORGE_ADMIN_TOKEN"
+                add_var(var, f"${secret}")
+            elif job.token in ("repository", "secret") and (
+                job.token_var or job.token_secret
+            ):
+                var = job.token_var or "FORGE_TOKEN"
+                secret = job.token_secret or "FORGE_TOKEN"
+                if var != secret or var != "FORGE_TOKEN":
+                    add_var(var, f"${secret}")
         for cred in job.credentials:
             if cred.env_var != cred.secret_name:
                 add_var(cred.env_var, f"${cred.secret_name}")
@@ -232,9 +240,22 @@ class GitlabCIHost:
 
         events = _trigger_events_with_inheritors(trigger, spec.triggers)
         lines.append(
-            _gitlab_rules_for_events(events, trigger.workflow, always=job.always)
+            _gitlab_rules_for_events(
+                events, trigger.workflow, always=job.always and not job.host_only
+            )
         )
         lines.append("  script:\n")
+
+        if job.host_only:
+            for host_step in job.host_steps:
+                if host_step.run:
+                    lines.append(f"    - {host_step.run}\n")
+            artifact_paths = list(dict.fromkeys(job.gitlab_artifact_paths))
+            if artifact_paths:
+                spelled = ", ".join(artifact_paths)
+                lines.append(f"  artifacts:\n    paths: [{spelled}]\n")
+            return "".join(lines) + "\n"
+
         if trigger.ref_input:
             lines.append(
                 f'    - \'git merge-base --is-ancestor "${trigger.ref_input}" HEAD ||'
@@ -282,10 +303,6 @@ class GitlabCIHost:
             if host_step.run:
                 lines.append(f"    - {host_step.run}\n")
 
-        if pages:
-            lines.append("    - mv site public\n  artifacts:\n    paths: [public]\n")
-            return "".join(lines) + "\n"
-
         kept: list[str] = []
         upload_always = False
         retention = 0
@@ -297,36 +314,23 @@ class GitlabCIHost:
                 upload_always = True
             if pub.retention_days and not retention:
                 retention = pub.retention_days
-        joined_paths = [
-            path for path in job.gitlab_joined_artifact_paths if path not in kept
-        ]
-        paths = kept + joined_paths
-        if paths:
-            spelled = ", ".join(f'"{path}"' for path in paths)
+        for path in (*job.gitlab_artifact_paths, *job.gitlab_joined_artifact_paths):
+            if path not in kept:
+                kept.append(path)
+        if kept:
+            spelled = ", ".join(f'"{path}"' for path in kept)
             lines.append(f"  artifacts:\n    paths: [{spelled}]\n")
             if upload_always:
                 lines.append("    when: always\n")
             effective_retention = retention or (
-                1 if job.gitlab_joined_artifact_paths else 0
+                1
+                if (job.gitlab_artifact_paths or job.gitlab_joined_artifact_paths)
+                else 0
             )
             if effective_retention:
                 unit = "day" if effective_retention == 1 else "days"
                 lines.append(f"    expire_in: {effective_retention} {unit}\n")
         return "".join(lines) + "\n"
-
-    def _render_pages_followup(self, job: CIJobSpec, *, image: str) -> str:
-        return (
-            _comment(
-                f"GitLab Pages' deploy of the site the {job.name} job kept: no"
-                " entry, the artifact moved to public/."
-            )
-            + f"pages:\n  stage: release\n  image: {image}\n  needs: [{job.name}]\n"
-            + _gitlab_rules_for_events(
-                job.pages_followup_events,
-                job.pages_followup_workflow,
-            )
-            + "  script:\n    - mv site public\n  artifacts:\n    paths: [public]\n\n"
-        )
 
     def _render_document(self, spec: CIWorkspaceSpec) -> str:
         python = spec.python_versions[0]
@@ -335,6 +339,4 @@ class GitlabCIHost:
         for trigger in spec.triggers:
             for job in trigger.jobs:
                 lines.append(self._render_job(spec, trigger, job, image=image))
-                if job.pages_deploy_after:
-                    lines.append(self._render_pages_followup(job, image=image))
         return "".join(lines)

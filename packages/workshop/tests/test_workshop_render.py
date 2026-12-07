@@ -27,8 +27,8 @@ from livery.workshop._ci_generate import (
 )
 from livery.workshop._points import Input, Job, Point
 
-# The site's jobs are the docs extension's, added as the mount adds them.
-from workshop_docs_declared import docs_jobs  # noqa: F401
+# The site's and pages' jobs are their extensions', added as the mount adds them.
+from workshop_docs_declared import docs_jobs, pages_jobs  # noqa: F401
 from workshop_installed import skip_unless_installed
 
 # The wheels job is nanobind's, added as the mount adds it.
@@ -224,7 +224,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
 def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
     tmp_path: Path,
 ) -> None:
-    skip_unless_installed("docs")
+    skip_unless_installed("docs", "pages")
     # The grants are GitHub's words: organisation defaults are
     # read-only, so a job that pushes says so. Starting the wave
     # through the API needs the actions grant on the gate job, which
@@ -623,8 +623,8 @@ def test_the_gitlab_document_names_its_pipelines_and_runs_every_declared_job(
         "check",
         "docs",
         "gate",
-        "pages",
         "govern",
+        "pages",
         "scheduled",
         "suite",
         "build",

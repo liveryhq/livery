@@ -80,11 +80,57 @@ class TierEntry:
     exposure: str
 
 
+def _configured_privileged_secrets(root: Path) -> set[str]:
+    """All secret names requiring scoping/protection, including identities."""
+    from livery.workshop._tokens import all_identity_configs
+
+    names = set(PRIVILEGED_SECRETS)
+    contract = load_contract(root / "workshop.toml")
+    try:
+        identities = all_identity_configs(contract)
+    except BaseException:
+        return names
+    for cfg in identities.values():
+        names.add(cfg.effective_secret)
+        if cfg.deploy_key_secret:
+            names.add(cfg.deploy_key_secret)
+    return names
+
+
 def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
     """Classify the workspace's declared CI credentials into Tiers 1, 2, and 3."""
+    from livery.workshop._tokens import all_identity_configs
+
     contract = load_contract(root / "workshop.toml")
     kind = str((contract.get("forge") or {}).get("kind", ""))
     envs = ci_environments(contract)
+    try:
+        identities = all_identity_configs(contract)
+    except BaseException:
+        identities = None
+
+    admin_label = "FORGE_ADMIN_TOKEN"
+    auto_label = "FORGE_TOKEN (and any in-workspace extension credentials)"
+    if identities is not None:
+        admin_cfg = identities["admin"]
+        if admin_cfg.source == "app":
+            admin_label = (
+                f"{admin_cfg.effective_secret} (GitHub App #{admin_cfg.app_id})"
+            )
+        elif admin_cfg.secret:
+            admin_label = admin_cfg.effective_secret
+        auto_cfg = identities["automation"]
+        if auto_cfg.source == "app":
+            auto_label = (
+                f"{auto_cfg.effective_secret} (GitHub App #{auto_cfg.app_id};"
+                " plus any in-workspace extension credentials)"
+            )
+        elif auto_cfg.secret:
+            auto_label = (
+                f"{auto_cfg.effective_secret} (and any in-workspace extension"
+                " credentials)"
+            )
+
     if kind == "gitlab":
         govern_scope = "protected CI variable (main only)"
         automation_scope = "protected CI variable (main only)"
@@ -97,10 +143,10 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         govern_scope = f"environment {envs['govern']!r} (protected branches)"
         automation_scope = f"environment {envs['automation']!r} (protected branches)"
         pypi_scope = f"environment {envs['pypi']!r} (protected branches)"
-    return (
+    entries: list[TierEntry] = [
         TierEntry(
             tier=1,
-            secret="FORGE_ADMIN_TOKEN",
+            secret=admin_label,
             scope=govern_scope,
             jobs="govern (isolated python3 -I)",
             exposure=(
@@ -125,7 +171,7 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         ),
         TierEntry(
             tier=2,
-            secret="FORGE_TOKEN (and any in-workspace extension credentials)",
+            secret=auto_label,
             scope=automation_scope,
             jobs="scheduled / workspace jobs on main",
             exposure=(
@@ -134,6 +180,27 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
                 " secrets"
             ),
         ),
+    ]
+    if identities is not None and identities["org"].declared:
+        org_cfg = identities["org"]
+        org_label = (
+            f"{org_cfg.effective_secret} (GitHub App #{org_cfg.app_id})"
+            if org_cfg.source == "app"
+            else org_cfg.effective_secret
+        )
+        entries.append(
+            TierEntry(
+                tier=1,
+                secret=org_label,
+                scope=govern_scope,
+                jobs=f"org role (owner: {org_cfg.owner or 'default'})",
+                exposure=(
+                    "organisation-scoped credential; never shared with PR jobs"
+                    " or mixed with other stored roles"
+                ),
+            )
+        )
+    entries.append(
         TierEntry(
             tier=3,
             secret="PR-wired or repo-scoped secrets",
@@ -143,8 +210,9 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
                 "exfiltrable without merging; any repo-scoped secret on GitHub"
                 " or PR-wired secret is a failure"
             ),
-        ),
+        )
     )
+    return tuple(entries)
 
 
 def _normalize_owners(owners: tuple[str, ...]) -> tuple[str, ...]:
@@ -509,6 +577,35 @@ def _check_workflows(root: Path) -> list[Finding]:
     return findings
 
 
+def _check_identities(root: Path) -> list[Finding]:
+    """Validate ``[forge.identity.*]`` declarations in ``workshop.toml``."""
+    from livery.footman import Failed
+    from livery.workshop._tokens import all_identity_configs
+
+    contract = load_contract(root / "workshop.toml")
+    identities_raw = (contract.get("forge") or {}).get("identity")
+    if not identities_raw:
+        return []
+    try:
+        configs = all_identity_configs(contract)
+    except Failed as error:
+        return [
+            Finding(
+                "security: identities",
+                str(error),
+                "fix [forge.identity.*] in workshop.toml",
+            )
+        ]
+    declared = [
+        f"{role}={cfg.source}({cfg.effective_secret})"
+        for role, cfg in configs.items()
+        if cfg.declared
+    ]
+    if not declared:
+        return []
+    return [Finding(f"security: identities: {', '.join(declared)}")]
+
+
 def offline_security_findings(root: Path) -> list[Finding]:
     """Run all offline admin-secret isolation checks against *root*."""
     contract = load_contract(root / "workshop.toml")
@@ -539,6 +636,7 @@ def offline_security_findings(root: Path) -> list[Finding]:
             )
         )
 
+    findings.extend(_check_identities(root))
     findings.extend(_check_codeowners(root))
     findings.extend(_check_workflows(root))
     return findings
@@ -664,8 +762,9 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
             )
     elif kind == "gitlab":
         variables = repo.secret_names()
+        privileged = _configured_privileged_secrets(root)
         for var in variables:
-            if var.name in PRIVILEGED_SECRETS and not var.protected:
+            if var.name in privileged and not var.protected:
                 findings.append(
                     Finding(
                         "security: secrets",
