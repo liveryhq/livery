@@ -146,7 +146,10 @@ def plan_r2_sync(
 
     existing = set(remote_keys)
     local_files: dict[str, Path] = {}
-    for entry in sorted(directory.rglob("*")):
+    for entry in sorted(
+        directory.rglob("*"),
+        key=lambda p: p.relative_to(directory).as_posix(),
+    ):
         if entry.is_file():
             rel = entry.relative_to(directory).as_posix()
             local_files[rel] = entry
