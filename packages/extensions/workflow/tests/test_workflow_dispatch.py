@@ -37,13 +37,18 @@ def rig(seeds: Seeds) -> tuple[FakeForge, Path]:
     return fake, root
 
 
-def _stamp(root: Path, fake: FakeForge, *members: tuple[str, str]) -> str:
+def _stamp(
+    root: Path,
+    fake: FakeForge,
+    *members: tuple[str, str],
+    trailer: str = "Changelog-At",
+) -> str:
     """Commit a release manifest naming *members*; the stamping sha."""
     (root / MANIFEST).write_text(
         json.dumps({"members": [{"dir": d, "version": v} for d, v in members]})
     )
     _git(root, "add", MANIFEST)
-    # A release squash: the pull request body's Mined-At line becomes
+    # A release squash: the pull request body's Changelog-At line becomes
     # the squash's message at the merge.
     point = _git(root, "rev-parse", "HEAD").strip()
     _git(
@@ -52,7 +57,7 @@ def _stamp(root: Path, fake: FakeForge, *members: tuple[str, str]) -> str:
         "-qm",
         "chore(release): released the members",
         "-m",
-        f"Mined-At: {point}",
+        f"{trailer}: {point}",
     )
     _git(root, "push", "-q", "origin", "main")
     sha = _git(root, "rev-parse", "HEAD").strip()
@@ -226,7 +231,7 @@ def test_an_accepted_dispatch_without_a_run_times_out_naming_the_rerun(
 
 
 def _branch_stamp(root: Path, fake: FakeForge, branch: str) -> str:
-    """A release branch's own stamp commit: the manifest, no Mined-At line."""
+    """A release branch's own stamp commit: the manifest, no Changelog-At line."""
     _git(root, "checkout", "-q", "-b", branch)
     (root / MANIFEST).write_text(
         json.dumps({"members": [{"dir": "thing", "version": "1.2.0"}]})
@@ -250,7 +255,7 @@ def test_a_dispatch_reads_the_base_whatever_branch_the_checkout_is_on(
     with pytest.raises((SystemExit, Failed)) as caught:
         dispatch_flow(root, repo, at=stamp)
     message = str(caught.value)
-    assert f"{stamp[:12]} carries no Mined-At line" in message
+    assert f"{stamp[:12]} carries no Changelog-At line" in message
     assert "origin/main holds no release squash" in message
     # Bare, the dispatch reads the base: no release has merged yet.
     (line,) = dispatch_flow(root, repo)
@@ -262,6 +267,22 @@ def test_a_dispatch_reads_the_base_whatever_branch_the_checkout_is_on(
     _git(root, "checkout", "-q", "main")
     squash = _stamp(root, fake, ("thing", "1.2.0"))
     _git(root, "checkout", "-q", "workflow/release/thing")
+    (line,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
+    assert line.startswith(f"  dispatched the wave at {squash[:12]}")
+
+
+def test_dispatch_accepts_historical_mined_at_release_squash(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    """Historical release squashes on main carrying legacy Mined-At still parse."""
+    from livery.extensions.workflow._release_driver import newest_release_squash
+
+    fake, root = rig
+    repo = fake.repository(OWNER, NAME)
+    squash = _stamp(root, fake, ("thing", "1.2.0"), trailer="Mined-At")
+    found, subject = newest_release_squash(root)
+    assert found == squash
+    assert subject == "chore(release): released the members"
     (line,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
     assert line.startswith(f"  dispatched the wave at {squash[:12]}")
 

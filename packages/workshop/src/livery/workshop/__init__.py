@@ -366,6 +366,7 @@ if TYPE_CHECKING:
     from livery.workshop._publish import RELEASE_MANIFEST as RELEASE_MANIFEST
     from livery.workshop._publish import ReleasePlan as ReleasePlan
     from livery.workshop._publish import build_release_dists as build_release_dists
+    from livery.workshop._publish import changelog_at as changelog_at
     from livery.workshop._publish import collected as collected
     from livery.workshop._publish import discover_release as discover_release
     from livery.workshop._publish import index_target as index_target
@@ -635,6 +636,7 @@ __all__ = [
     "catalogue",
     "category_of",
     "chain_needs",
+    "changelog_at",
     "check_legs",
     "check_shards",
     "check_workspace",
@@ -929,6 +931,7 @@ _EXPORTS: dict[str, str] = {
     "catalogue": "livery.workshop._tools",
     "category_of": "livery.workshop._categories",
     "chain_needs": "livery.workshop._seeds",
+    "changelog_at": "livery.workshop._publish",
     "check_legs": "livery.workshop._points",
     "check_shards": "livery.workshop._points",
     "check_workspace": "livery.workshop._quality",

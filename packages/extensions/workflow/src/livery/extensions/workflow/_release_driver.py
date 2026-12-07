@@ -661,7 +661,7 @@ class ReleaseDriver:
 
         The next prepare derives the set again from the base and
         force-pushes the branch, so the open pull request carries the
-        new stamps, entries and ``Mined-At``. The given-up branch's
+        new stamps, entries and ``Changelog-At``. The given-up branch's
         manifest is kept: a member whose directory the base did not
         move since that prepare, at the same versions for the whole
         set, keeps its legs' verdict instead of running them again.
@@ -795,7 +795,7 @@ class ReleaseDriver:
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{plan.package.name}** v{plan.version}" for plan in plans)
-            + f"\n\nMined-At: {mined_at}"
+            + f"\n\nChangelog-At: {mined_at}"
         )
         return Submission(title=title, body=body)
 
@@ -837,7 +837,7 @@ class ReleaseDriver:
         body = (
             "## Release summary\n"
             + "\n".join(f"- **{name}** v{version}" for name, version in pairs)
-            + f"\n\nMined-At: {mined_at}"
+            + f"\n\nChangelog-At: {mined_at}"
         )
         return Submission(title=release_title(pairs), body=body)
 
@@ -1236,15 +1236,16 @@ def _require_release_squash(root: Path, stamping: str, base: str) -> None:
     """Refuse to send the wave to a commit the wave itself would refuse.
 
     The wave publishes only from a release squash, recognised by the
-    ``Mined-At`` line the pull request body becomes at the merge. The
-    last commit touching the manifest on a release branch is the
-    branch's own stamp commit, which carries no such line, so a
-    dispatch from a checkout left on that branch would send a wave
-    that refuses. The refusal names the squash on the base instead.
+    ``Changelog-At`` line (or legacy ``Mined-At`` on historical squashes)
+    the pull request body becomes at the merge. The last commit touching
+    the manifest on a release branch is the branch's own stamp commit,
+    which carries no such line, so a dispatch from a checkout left on
+    that branch would send a wave that refuses. The refusal names the
+    squash on the base instead.
     """
-    from livery.workshop import mined_at
+    from livery.workshop import changelog_at
 
-    if mined_at(git.commit_message(root, stamping)):
+    if changelog_at(git.commit_message(root, stamping)):
         return
     squash, subject = newest_release_squash(root, base)
     prog = footman.prog()
@@ -1257,7 +1258,7 @@ def _require_release_squash(root: Path, stamping: str, base: str) -> None:
     else:
         where = f"origin/{base} holds no release squash in its recent history"
     fail(
-        f"{stamping[:12]} carries no Mined-At line: it is a branch's stamp"
+        f"{stamping[:12]} carries no Changelog-At line: it is a branch's stamp"
         " commit, not a release squash, and the wave would refuse it."
         f" {where}"
     )
@@ -1265,10 +1266,10 @@ def _require_release_squash(root: Path, stamping: str, base: str) -> None:
 
 def newest_release_squash(root: Path, base: str = "main") -> tuple[str, str]:
     """The newest release squash on the base, as (sha, subject); ("", "") when none."""
-    from livery.workshop import mined_at
+    from livery.workshop import changelog_at
 
     for sha, subject in git.recent_commits(root, 50, ref=_base_ref(root, base)):
-        if subject.startswith("chore(release): released") and mined_at(
+        if subject.startswith("chore(release): released") and changelog_at(
             git.commit_message(root, sha)
         ):
             return sha, subject
