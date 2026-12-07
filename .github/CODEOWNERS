@@ -3,6 +3,7 @@
 # `fm sync`; an edit here is drift.
 # approvals: 0
 /packages/extensions/astro/ @willemkokke
+/packages/extensions/cloudflare/ @willemkokke
 /packages/extensions/cmake/ @willemkokke
 /packages/extensions/conan/ @willemkokke
 /packages/extensions/coverage/ @willemkokke
