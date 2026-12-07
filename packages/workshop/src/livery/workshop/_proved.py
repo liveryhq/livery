@@ -1301,6 +1301,116 @@ def flaky_units(
     return tuple(matched), ""
 
 
+def flaky_failing_units(
+    root: Path,
+    head_sha: str,
+    *,
+    branch: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[str, ...]:
+    """Return failing unit ids for *head_sha* iff every one is flagged flaky.
+
+    Inspects proved rows for *branch* (when given) and ``main`` under *root*'s
+    state store. A unit is failing on *head_sha* when a proved entry records
+    ``entry.sha == head_sha`` and ``entry.verdict == "red"``; when item-level
+    red rows exist under a package target for the same ``(leg, step)``, the
+    enclosing package-level row is judged by those failing items. A failing
+    unit is flagged flaky when combined counts across the loaded refs for the
+    same ``(leg, unit, fingerprint)`` carry both ``green > 0`` and ``red > 0``.
+
+    Fails closed (returns ``()``) when *head_sha* is empty, the store cannot
+    be listed or read, no proved unit recorded a ``red`` verdict on
+    *head_sha*, or any failing unit on *head_sha* is not flagged flaky.
+    """
+    if not head_sha:
+        return ()
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    bases: tuple[str, ...]
+    if branch:
+        branch_slug = MAIN if branch == MAIN else git.slug(branch)
+        bases = (branch_slug, MAIN) if branch_slug != MAIN else (MAIN,)
+        prefixes = tuple(f"{FAMILY.name}/{base}/" for base in bases)
+    else:
+        bases = ()
+        prefixes = (f"{FAMILY.name}/",)
+
+    green_counts: dict[tuple[str, str, str], int] = {}
+    red_counts: dict[tuple[str, str, str], int] = {}
+    failing: list[tuple[str, str, str, str, str]] = []
+
+    try:
+        with git.remote_snapshot(target_store, fetch=prefixes):
+            keys: list[tuple[str, ...]] = []
+            if bases:
+                for base in bases:
+                    listed = FAMILY.listed(target_store, base)
+                    if listed is None:
+                        return ()
+                    keys.extend(listed)
+            else:
+                listed = FAMILY.listed(target_store)
+                if listed is None:
+                    return ()
+                keys.extend(listed)
+            if not keys:
+                return ()
+            for base_key, leg_key_name in dict.fromkeys(keys):
+                found = FAMILY.at(base_key, leg_key_name).rows(
+                    target_store,
+                    only=lambda name: not name.startswith(READS_PREFIX),
+                )
+                if found.failed:
+                    return ()
+                for raw in found.rows:
+                    row = UnitRow.from_dict(raw.data)
+                    for entry in row.entries:
+                        counts_key = (leg_key_name, row.unit, entry.fingerprint)
+                        green_counts[counts_key] = green_counts.get(
+                            counts_key, 0
+                        ) + entry.counts.get(GREEN, 0)
+                        red_counts[counts_key] = red_counts.get(
+                            counts_key, 0
+                        ) + entry.counts.get(RED, 0)
+                        if entry.sha == head_sha and entry.verdict == RED:
+                            failing.append(
+                                (
+                                    leg_key_name,
+                                    row.step,
+                                    row.target,
+                                    row.unit,
+                                    entry.fingerprint,
+                                )
+                            )
+    except (git.GitError, OSError):
+        return ()
+
+    if not failing:
+        return ()
+
+    effective = [
+        item
+        for item in failing
+        if not any(
+            other[0] == item[0]
+            and other[1] == item[1]
+            and other[2].startswith(f"{item[2]}/")
+            for other in failing
+        )
+    ]
+    for leg_key_name, _step, _target, unit, fp in effective:
+        counts_key = (leg_key_name, unit, fp)
+        if (
+            not fp
+            or green_counts.get(counts_key, 0) <= 0
+            or red_counts.get(counts_key, 0) <= 0
+        ):
+            return ()
+
+    return tuple(sorted({unit for _leg, _step, _target, unit, _fp in effective}))
+
+
 def rows_for_run(
     root: Path,
     run_id: str,

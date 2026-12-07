@@ -1851,3 +1851,400 @@ def test_urgent_arm_and_verdict_report_urgent_position(
     verdict1 = _queue_verdict(repo, root, refreshed1)
     assert verdict1 is not None
     assert verdict1.state == "queued (#2)"
+
+
+# --- Phase 2: bounded single retry for flagged flaky units -----------------
+
+
+def test_non_flaky_failure_evicts_immediately(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-flaky, mixed, unreadable proved store, and rerun errors evict immediately."""
+    from livery.forge import Unsupported
+
+    fake, repo = _setup_repo()
+    rerun_calls: list[int] = []
+    real_rerun = repo.checks.rerun
+
+    def _spy_rerun(rid: int, *, failed_only: bool = True) -> None:
+        rerun_calls.append(rid)
+        real_rerun(rid, failed_only=failed_only)
+
+    monkeypatch.setattr(repo.checks, "rerun", _spy_rerun)
+
+    # 1. Non-flaky failure (lookup returns empty): evicts immediately, never reruns.
+    pr1 = _open_pr(fake, repo, "feat/real-failure", outcome="failure")
+    res1 = queue_tick(repo, flaky_lookup=lambda _sha, _branch: ())
+    assert [(a.pr_number, a.action) for a in res1.actions] == [
+        (pr1.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+    got1 = repo.pr.get(pr1.number)
+    assert got1 is not None and DEFAULT_LABEL not in got1.labels
+
+    # 2. Unreadable / non-git proved store at root: fails closed and evicts immediately.
+    pr2 = _open_pr(fake, repo, "feat/no-store", outcome="failure")
+    res2 = queue_tick(repo, root=tmp_path)
+    assert [(a.pr_number, a.action) for a in res2.actions] == [
+        (pr2.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+
+    # 3. Mixed failure (1 flaky + 1 non-flaky in proved store): fails closed & evicts.
+    import subprocess
+
+    from livery import git
+    from livery.workshop import _proved
+
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main"], cwd=bare, check=True)
+    clone = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(bare), str(clone)], check=True)
+    for args in (
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@acme.test"),
+        ("config", "commit.gpgsign", "false"),
+    ):
+        subprocess.run(["git", *args], cwd=clone, check=True)
+    (clone / "workshop.toml").write_text(CONTRACT + 'extensions = ["queue"]\n')
+    subprocess.run(["git", "add", "workshop.toml"], cwd=clone, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=clone, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=clone, check=True)
+
+    store = git.StateStore(
+        clone,
+        in_ci=True,
+        identity=("tester", "tester@acme.test"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+    plat = _proved.Platform("ubuntu-latest", "ubuntu24:20261207.1", "3.14.6")
+    pr3 = _open_pr(fake, repo, "feat/mixed-failure", outcome="failure")
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/a",
+                    verdict=_proved.GREEN,
+                    fingerprint="a" * 64,
+                    platform=plat,
+                    run="10",
+                    sha="0" * 40,
+                    branch="feat/mixed-failure",
+                    when="2026-12-07T08:00:00Z",
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/a",
+                    verdict=_proved.RED,
+                    fingerprint="a" * 64,
+                    platform=plat,
+                    run="11",
+                    sha=pr3.head_sha,
+                    branch="feat/mixed-failure",
+                    when="2026-12-07T08:01:00Z",
+                ),
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/a",
+                    verdict=_proved.RED,
+                    fingerprint="b" * 64,
+                    platform=plat,
+                    run="11",
+                    sha=pr3.head_sha,
+                    branch="feat/mixed-failure",
+                    when="2026-12-07T08:01:00Z",
+                ),
+            ],
+            base="feat/mixed-failure",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+    res3 = queue_tick(repo, root=clone)
+    assert [(a.pr_number, a.action) for a in res3.actions] == [
+        (pr3.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+
+    # 4. Rerun raising Unsupported or ForgeError evicts cleanly instead of crashing.
+    pr4 = _open_pr(fake, repo, "feat/rerun-unsupported", outcome="failure")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            repo.checks,
+            "rerun",
+            lambda _rid, **_kw: (_ for _ in ()).throw(Unsupported("rerun unsupported")),
+        )
+        res4 = queue_tick(
+            repo,
+            flaky_lookup=lambda _sha, _branch: ("test.pytest@packages/a",),
+        )
+        assert [(a.pr_number, a.action) for a in res4.actions] == [
+            (pr4.number, "evicted-red")
+        ]
+
+    pr5 = _open_pr(fake, repo, "feat/rerun-forge-error", outcome="failure")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            repo.checks,
+            "rerun",
+            lambda _rid, **_kw: (_ for _ in ()).throw(
+                ForgeError("HTTP 403", status=403)
+            ),
+        )
+        res5 = queue_tick(
+            repo,
+            flaky_lookup=lambda _sha, _branch: ("test.pytest@packages/a",),
+        )
+        assert [(a.pr_number, a.action) for a in res5.actions] == [
+            (pr5.number, "evicted-red")
+        ]
+
+
+def test_flagged_flaky_unit_retries_once_then_evicts_on_second_red(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Flagged flaky failure retries once, merges if green, and evicts on second red."""
+    import subprocess
+
+    from livery import git
+    from livery.extensions.queue import _entry as queue_entry
+    from livery.forge import Job, Run
+    from livery.workshop import _proved
+
+    fake, repo = _setup_repo()
+    rerun_calls: list[int] = []
+    real_rerun = repo.checks.rerun
+
+    def _spy_rerun(rid: int, *, failed_only: bool = True) -> None:
+        rerun_calls.append(rid)
+        real_rerun(rid, failed_only=failed_only)
+
+    monkeypatch.setattr(repo.checks, "rerun", _spy_rerun)
+
+    # Case A: Flagged flaky unit fails -> retries once -> second red evicts.
+    pr_flaky = _open_pr(fake, repo, "feat/flaky-twice", outcome="failure")
+    pr_next = _open_pr(fake, repo, "feat/next-pr", outcome="success")
+    run_id = repo.checks.runs(head_sha=pr_flaky.head_sha)[0].id
+
+    flaky_units_for_sha = (
+        "test.pytest@packages/foo/tests/test_flaky.py",
+        "test.pytest@packages/foo/tests/test_flaky_2.py",
+        "test.pytest@packages/foo/tests/test_flaky_3.py",
+        "test.pytest@packages/foo/tests/test_flaky_4.py",
+    )
+    res1 = queue_tick(
+        repo,
+        flaky_lookup=lambda sha, _b: (
+            flaky_units_for_sha if sha == pr_flaky.head_sha else ()
+        ),
+    )
+    assert [(a.pr_number, a.action) for a in res1.actions] == [
+        (pr_flaky.number, "waiting")
+    ]
+    assert "test.pytest@packages/foo/tests/test_flaky.py" in res1.actions[0].detail
+    assert "+1 more" in res1.actions[0].detail
+    assert res1.remaining == (pr_flaky.number, pr_next.number)
+    assert rerun_calls == [run_id]
+    # Queue label stays intact and no eviction comment was posted.
+    got_waiting = repo.pr.get(pr_flaky.number)
+    assert got_waiting is not None and DEFAULT_LABEL in got_waiting.labels
+    assert fake.comment_bodies("acme", "demo", pr_flaky.number, kind="pr") == ()
+
+    # While rerun is in progress -> waits without triggering another rerun.
+    res_pending = queue_tick(
+        repo,
+        flaky_lookup=lambda _sha, _b: flaky_units_for_sha,
+    )
+    assert [(a.pr_number, a.action) for a in res_pending.actions] == [
+        (pr_flaky.number, "waiting")
+    ]
+    assert rerun_calls == [run_id]
+
+    # Second red on the same head_sha (attempt == 2) -> evicts immediately and advances!
+    fake.settle("acme", "demo", pr_flaky.head_sha)
+    res2 = queue_tick(
+        repo,
+        flaky_lookup=lambda _sha, _b: flaky_units_for_sha,
+    )
+    assert [(a.pr_number, a.action) for a in res2.actions] == [
+        (pr_flaky.number, "evicted-red"),
+        (pr_next.number, "merged"),
+    ]
+    assert rerun_calls == [run_id]
+    got_evicted = repo.pr.get(pr_flaky.number)
+    assert got_evicted is not None and DEFAULT_LABEL not in got_evicted.labels
+
+    # Case B: Multiple runs for the same workflow & head_sha (attempt=1) also evict.
+    pr_two_runs = _open_pr(fake, repo, "feat/two-runs", outcome="failure")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            repo.checks,
+            "runs",
+            lambda **_kw: (
+                Run(
+                    id=101,
+                    workflow="ci.yml",
+                    head_sha=pr_two_runs.head_sha,
+                    event="pull_request",
+                    status="completed",
+                    conclusion="failure",
+                    attempt=1,
+                ),
+                Run(
+                    id=102,
+                    workflow="ci.yml",
+                    head_sha=pr_two_runs.head_sha,
+                    event="pull_request",
+                    status="completed",
+                    conclusion="failure",
+                    attempt=1,
+                ),
+            ),
+        )
+        mp.setattr(
+            repo.checks,
+            "jobs",
+            lambda _rid: (
+                Job(id=1, name="gate", status="completed", conclusion="failure"),
+            ),
+        )
+        res_two = queue_tick(
+            repo,
+            flaky_lookup=lambda _sha, _b: ("test.pytest@packages/foo",),
+        )
+        assert [(a.pr_number, a.action) for a in res_two.actions] == [
+            (pr_two_runs.number, "evicted-red")
+        ]
+
+    # Case C: End-to-end with real proved store via _entry.run_queue_tick & _tasks.tick:
+    # retries once, rerun settles green, next tick merges cleanly!
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main"], cwd=bare, check=True)
+    clone = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(bare), str(clone)], check=True)
+    for args in (
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@acme.test"),
+        ("config", "commit.gpgsign", "false"),
+    ):
+        subprocess.run(["git", *args], cwd=clone, check=True)
+    (clone / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["queue"]\n'
+        + '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "workshop.toml"], cwd=clone, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=clone, check=True)
+    subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=clone, check=True)
+
+    store = git.StateStore(
+        clone,
+        in_ci=True,
+        identity=("tester", "tester@acme.test"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+    plat = _proved.Platform("ubuntu-latest", "ubuntu24:20261207.1", "3.14.6")
+    pr_recover = _open_pr(fake, repo, "feat/flaky-recover", outcome="failure")
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/demo/tests/test_flaky.py",
+                    verdict=_proved.GREEN,
+                    fingerprint="f" * 64,
+                    platform=plat,
+                    run="50",
+                    sha="0" * 40,
+                    branch="main",
+                    when="2026-12-07T07:00:00Z",
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/demo/tests/test_flaky.py",
+                    verdict=_proved.RED,
+                    fingerprint="f" * 64,
+                    platform=plat,
+                    run="51",
+                    sha="0" * 40,
+                    branch="main",
+                    when="2026-12-07T07:05:00Z",
+                ),
+            ],
+            base="main",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/demo/tests/test_flaky.py",
+                    verdict=_proved.RED,
+                    fingerprint="f" * 64,
+                    platform=plat,
+                    run="52",
+                    sha=pr_recover.head_sha,
+                    branch="feat/flaky-recover",
+                    when="2026-12-07T08:00:00Z",
+                ),
+            ],
+            base="feat/flaky-recover",
+            leg="check-ubuntu-latest-3-14",
+            store=store,
+        )
+        == ""
+    )
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "acme/demo")
+    monkeypatch.setenv("FORGE_TOKEN", "pat-123")
+    monkeypatch.setattr(queue_entry, "_connect_forge", lambda _k, _u, _t: fake)
+
+    entry_res = queue_entry.run_queue_tick(clone)
+    assert [(a.pr_number, a.action) for a in entry_res.actions] == [
+        (pr_recover.number, "waiting")
+    ]
+    assert (
+        "test.pytest@packages/demo/tests/test_flaky.py" in entry_res.actions[0].detail
+    )
+
+    # Rerun settles green -> fm queue.tick merges!
+    fake.set_outcome("acme", "demo", pr_recover.head_sha, "success")
+    fake.settle("acme", "demo", pr_recover.head_sha)
+    monkeypatch.setattr(
+        queue_tasks,
+        "_context",
+        lambda: (clone, repo, read_queue_config(clone), "main"),
+    )
+    queue_tasks.tick()
+    merged = repo.pr.get(pr_recover.number)
+    assert merged is not None and merged.merged
+
+    # Case D: _handle_merge_refusal checks-red race retries once on flagged flaky unit.
+    from livery.extensions.queue._engine import _handle_merge_refusal
+
+    pr_race = _open_pr(fake, repo, "feat/flaky-merge-race", outcome="failure")
+    race_entry = _handle_merge_refusal(
+        repo,
+        pr_race,
+        ForgeError("HTTP 405: not all required status checks successful", status=405),
+        label=DEFAULT_LABEL,
+        required_context=DEFAULT_REQUIRED_CONTEXT,
+        forge_kind="",
+        flaky_lookup=lambda _sha, _b: ("test.pytest@packages/demo",),
+    )
+    assert race_entry.action == "waiting"
+    assert "test.pytest@packages/demo" in race_entry.detail

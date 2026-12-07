@@ -68,21 +68,28 @@ Status: done 2026-12-07.
 
 ### Phase 2: Single retry for flagged flaky units in `queue_tick`
 
+Status: done 2026-12-07.
+
 **Deliverables:**
-- `packages/extensions/queue/_engine.py`: when `_check_verdict` finds a
-  `"red"` run, check the proved store's rows for that run's `head_sha`.
-  If every failing unit is already marked flaky (`green` and `red` seen
-  under the same reads) and this `head_sha` has not yet been retried by
-  the queue, trigger one rerun (`repo.checks.rerun`) and return
-  `action="waiting"` with detail naming the flaky unit. If the rerun
-  fails again, or any non-flaky unit failed, evict as `evicted-red` as
-  before.
+- `packages/workshop`: expose `flaky_failing_units(root, head_sha, *, branch="", store=None)`
+  in `livery.workshop` so queue code reads the proved store through public API
+  without violating `layering.private-reaches`, failing closed when the store
+  is empty/unreadable, no proved unit failed on `head_sha`, or any failing
+  unit is not flagged flaky (`green` and `red` seen under the same reads).
+- `packages/extensions/queue/_engine.py` (and `_entry.py` / `_tasks.py`): when
+  `_check_verdict` finds a `"red"` run, check the proved store's rows for that
+  run's `head_sha`. If every failing unit is already marked flaky (`green` and
+  `red` seen under the same reads) and this `head_sha` has not yet been
+  retried by the queue (capped at 1 automatic rerun per `head_sha`), trigger
+  one rerun (`repo.checks.rerun`) and return `action="waiting"` with detail
+  naming the flaky unit(s). If the rerun fails again, `rerun` is refused or
+  unsupported, or any non-flaky unit failed, evict as `evicted-red` as before.
 
 **Acceptance:**
-- `pytest packages/extensions/queue/tests` exits 0, including:
-  - `test_non_flaky_failure_evicts_immediately`
-  - `test_flagged_flaky_unit_retries_once_then_evicts_on_second_red`
-- `fm check` exits 0.
+- [x] `fm -C=.claude/worktrees/queue-ops-p2 test.pytest -- packages/extensions/queue/tests packages/workshop/tests/test_workshop_proved.py` exits 0, including:
+  - [x] `test_non_flaky_failure_evicts_immediately`
+  - [x] `test_flagged_flaky_unit_retries_once_then_evicts_on_second_red`
+- [x] `fm -C=.claude/worktrees/queue-ops-p2 check` exits 0.
 
 ### Phase 3: Local-forge e2e loop (`fm ci.e2e --scenario=queue`)
 
@@ -140,12 +147,15 @@ Status: done 2026-12-07.
 - 2026-12-07, Willem: keep `ci:queued` as default `[queue] label` and use
   `ci:urgent` as default `[queue] urgent-label` (zero migration friction on
   live `liveryhq/livery`), resolving Open #1.
+- 2026-12-07, Willem: cap automatic flaky reruns in `queue_tick` at 1
+  automatic rerun per `head_sha` (matching the 1-rerun cap for
+  unfinished/cancelled runs), resolving Open #2.
 
 ## Open
 
 1. ~~**Label name alignment (`ci:queued` vs `queue:armed`).**~~ **Resolved
    2026-12-07 (Willem):** keep `ci:queued` as default `[queue] label` and use
    `ci:urgent` as default `[queue] urgent-label`.
-2. **Release-time retry cap.** Confirm whether 1 automatic rerun per
-   `head_sha` for a flagged flaky unit is the right ceiling in Phase 2.
-   Owner: Willem.
+2. ~~**Release-time retry cap.**~~ **Resolved 2026-12-07 (Willem):** cap
+   automatic flaky reruns at 1 automatic rerun per `head_sha` (matching the
+   1-rerun cap for unfinished/cancelled runs).
