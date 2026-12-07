@@ -27,6 +27,15 @@ DEFAULT_CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 #: Default ``Cache-Control`` header for mutable files and atomic pointer files.
 DEFAULT_CACHE_MUTABLE = "public, max-age=60"
 
+#: Default Workers compatibility date when omitted from ``[[cloudflare.workers]]``.
+DEFAULT_COMPATIBILITY_DATE = "2025-01-01"
+
+#: Default Workers Static Assets ``not_found_handling`` mode.
+DEFAULT_NOT_FOUND_HANDLING = "404-page"
+
+#: Supported Workers Static Assets ``not_found_handling`` modes.
+NOT_FOUND_MODES = ("none", "404-page", "single-page-application")
+
 
 @dataclass(frozen=True)
 class R2Target:
@@ -61,6 +70,48 @@ class R2Target:
 
 
 @dataclass(frozen=True)
+class WorkersTarget:
+    """One ``[[cloudflare.workers]]`` Static Assets deployment target.
+
+    Attributes:
+        name: Unique logical target name (defaults to *script* when omitted).
+        script: Target Cloudflare Worker script name.
+        path: Local static assets directory path.
+        compatibility_date: Workers compatibility date (``YYYY-MM-DD``).
+        assets_only: Whether to deploy as an assets-only Worker.
+        not_found_handling: Static assets not-found routing mode.
+        environment: Optional deployment environment override.
+    """
+
+    name: str
+    script: str
+    path: str
+    compatibility_date: str = DEFAULT_COMPATIBILITY_DATE
+    assets_only: bool = True
+    not_found_handling: str = DEFAULT_NOT_FOUND_HANDLING
+    environment: str = DEFAULT_ENVIRONMENT
+
+
+@dataclass(frozen=True)
+class PagesTarget:
+    """One ``[[cloudflare.pages]]`` Direct Upload deployment target.
+
+    Attributes:
+        name: Unique logical target name (defaults to *project* when omitted).
+        project: Target Cloudflare Pages project name.
+        path: Local built static site directory path.
+        branch: Optional branch name (empty string for default production branch).
+        environment: Optional deployment environment override.
+    """
+
+    name: str
+    project: str
+    path: str
+    branch: str = ""
+    environment: str = DEFAULT_ENVIRONMENT
+
+
+@dataclass(frozen=True)
 class CloudflareConfig:
     """Resolved ``[cloudflare]`` configuration from ``workshop.toml``.
 
@@ -70,12 +121,16 @@ class CloudflareConfig:
             ``CLOUDFLARE_ACCOUNT_ID``; empty string when unset).
         environment: Default deployment environment name.
         r2: Configured ``[[cloudflare.r2]]`` targets in declaration order.
+        workers: Configured ``[[cloudflare.workers]]`` targets in declaration order.
+        pages: Configured ``[[cloudflare.pages]]`` targets in declaration order.
     """
 
     enabled: bool
     account_id: str = ""
     environment: str = DEFAULT_ENVIRONMENT
     r2: tuple[R2Target, ...] = ()
+    workers: tuple[WorkersTarget, ...] = ()
+    pages: tuple[PagesTarget, ...] = ()
 
 
 def _clean_rel_path(raw: str, *, where: str) -> str:
@@ -161,6 +216,99 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
     return tuple(targets)
 
 
+def _parse_workers_targets(
+    raw: object, *, default_env: str
+) -> tuple[WorkersTarget, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        fail(
+            "[cloudflare] workers: expected an array of tables ([[cloudflare.workers]])"
+        )
+    targets: list[WorkersTarget] = []
+    seen_names: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"[[cloudflare.workers]][{index}]"
+        if not isinstance(entry, Mapping):
+            fail(f"{where}: expected a table")
+        script = str(entry.get("script") or "").strip()
+        if not script:
+            fail(f"{where}: missing required 'script'")
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            fail(f"{where}: missing required 'path'")
+        name = str(entry.get("name") or "").strip() or script
+        if name in seen_names:
+            fail(f"{where}: duplicate Cloudflare Workers target name {name!r}")
+        seen_names.add(name)
+
+        compat = (
+            str(entry.get("compatibility-date") or "").strip()
+            or DEFAULT_COMPATIBILITY_DATE
+        )
+        assets_only_raw = entry.get("assets-only", True)
+        if not isinstance(assets_only_raw, bool):
+            fail(f"{where}.assets-only: expected a boolean")
+        not_found = (
+            str(entry.get("not-found-handling") or "").strip()
+            or DEFAULT_NOT_FOUND_HANDLING
+        )
+        if not_found not in NOT_FOUND_MODES:
+            fail(
+                f"{where}.not-found-handling: {not_found!r} must be one of"
+                f" {', '.join(NOT_FOUND_MODES)}"
+            )
+        environment = str(entry.get("environment") or "").strip() or default_env
+        targets.append(
+            WorkersTarget(
+                name=name,
+                script=script,
+                path=path,
+                compatibility_date=compat,
+                assets_only=assets_only_raw,
+                not_found_handling=not_found,
+                environment=environment,
+            )
+        )
+    return tuple(targets)
+
+
+def _parse_pages_targets(raw: object, *, default_env: str) -> tuple[PagesTarget, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        fail("[cloudflare] pages: expected an array of tables ([[cloudflare.pages]])")
+    targets: list[PagesTarget] = []
+    seen_names: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"[[cloudflare.pages]][{index}]"
+        if not isinstance(entry, Mapping):
+            fail(f"{where}: expected a table")
+        project = str(entry.get("project") or "").strip()
+        if not project:
+            fail(f"{where}: missing required 'project'")
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            fail(f"{where}: missing required 'path'")
+        name = str(entry.get("name") or "").strip() or project
+        if name in seen_names:
+            fail(f"{where}: duplicate Cloudflare Pages target name {name!r}")
+        seen_names.add(name)
+
+        branch = str(entry.get("branch") or "").strip()
+        environment = str(entry.get("environment") or "").strip() or default_env
+        targets.append(
+            PagesTarget(
+                name=name,
+                project=project,
+                path=path,
+                branch=branch,
+                environment=environment,
+            )
+        )
+    return tuple(targets)
+
+
 def parse_cloudflare_config(
     contract: Mapping[str, object],
     *,
@@ -181,6 +329,8 @@ def parse_cloudflare_config(
         or (env.get(ACCOUNT_ENV) or "").strip()
     )
     r2 = _parse_r2_targets(cf_map.get("r2"), default_env=environment)
+    workers = _parse_workers_targets(cf_map.get("workers"), default_env=environment)
+    pages = _parse_pages_targets(cf_map.get("pages"), default_env=environment)
 
     explicit_enabled = cf_map.get("enabled")
     if explicit_enabled is False:
@@ -188,13 +338,15 @@ def parse_cloudflare_config(
     elif explicit_enabled is True:
         enabled = True
     else:
-        enabled = bool(r2)
+        enabled = bool(r2 or workers or pages)
 
     return CloudflareConfig(
         enabled=enabled,
         account_id=account_id,
         environment=environment,
         r2=r2,
+        workers=workers,
+        pages=pages,
     )
 
 
@@ -212,4 +364,4 @@ def read_cloudflare_config(
 def cloudflare_enabled(root: Path) -> bool:
     """Predicate used by ``extension.toml`` to decide whether Cloudflare CI renders."""
     cfg = read_cloudflare_config(root)
-    return cfg.enabled and bool(cfg.r2)
+    return cfg.enabled and bool(cfg.r2 or cfg.workers or cfg.pages)

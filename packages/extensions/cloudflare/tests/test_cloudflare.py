@@ -484,8 +484,8 @@ def test_api_client_refusals_redaction_and_edge_cases() -> None:
     from livery.extensions.cloudflare._api import _format_api_errors, _redact
 
     assert _redact("abc", "") == "abc"
-    assert _format_api_errors("not-a-dict", token=secret) == ""
-    assert _format_api_errors({"errors": []}, token=secret) == ""
+    assert _format_api_errors("not-a-dict", secrets=(secret,)) == ""
+    assert _format_api_errors({"errors": []}, secrets=(secret,)) == ""
     assert (
         CloudflareClient(
             "acct",
@@ -744,7 +744,7 @@ def test_entry_cli_and_tasks_end_to_end(
         tasks_mod.cloudflare_status()
         out = capsys.readouterr().out
         assert "Cloudflare destination: inactive" in out
-        assert "r2 targets:  (none)" in out
+        assert "r2 targets:      (none)" in out
 
         monkeypatch.setattr(tasks_mod, "workspace_root", lambda: root)
         monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "never-echo-this-secret")

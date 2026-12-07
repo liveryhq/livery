@@ -2,20 +2,25 @@
 
 Uses only Python's standard library (``urllib.request`` / ``json`` /
 ``urllib.parse``) so Tier-1 isolated publish jobs require zero third-party
-HTTP or SDK packages. Never includes bearer token bytes in error messages.
+HTTP or SDK packages. Never includes bearer token or upload JWT bytes in error
+messages.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from livery.extensions.cloudflare._contract import API_BASE
+from livery.extensions.cloudflare._contract import (
+    API_BASE,
+    DEFAULT_NOT_FOUND_HANDLING,
+)
 
 #: Type alias for a urllib-compatible HTTP opener callable.
 HttpOpener = Callable[[urllib.request.Request, float], Any]
@@ -40,14 +45,16 @@ class R2Object:
     size: int = 0
 
 
-def _redact(text: str, token: str) -> str:
-    """Replace any occurrence of *token* in *text* with ``<redacted>``."""
-    if not token:
-        return text
-    return text.replace(token, "<redacted>")
+def _redact(text: str, *secrets: str) -> str:
+    """Replace any occurrence of *secrets* in *text* with ``<redacted>``."""
+    out = text
+    for secret in secrets:
+        if secret:
+            out = out.replace(secret, "<redacted>")
+    return out
 
 
-def _format_api_errors(payload: object, *, token: str) -> str:
+def _format_api_errors(payload: object, *, secrets: tuple[str, ...]) -> str:
     """Extract a readable summary from a Cloudflare v4 JSON error payload."""
     if isinstance(payload, dict):
         errors = payload.get("errors")
@@ -65,8 +72,38 @@ def _format_api_errors(payload: object, *, token: str) -> str:
                         parts.append(str(entry))
                 else:
                     parts.append(str(entry))
-            return _redact("; ".join(parts), token)
+            return _redact("; ".join(parts), *secrets)
     return ""
+
+
+def encode_multipart(
+    parts: Sequence[tuple[str, bytes, str, str]],
+    *,
+    boundary: str = "livery-cf-boundary-7f3a9c1e",
+) -> tuple[bytes, str]:
+    """Encode *parts* into a deterministic ``multipart/form-data`` payload.
+
+    Each part is a ``(name, body, content_type, filename)`` tuple. When
+    *filename* is non-empty, ``filename="..."`` is included in
+    ``Content-Disposition``. Returns ``(payload_bytes, content_type_header)``.
+    """
+    chunks: list[bytes] = []
+    boundary_bytes = boundary.encode("ascii")
+    for name, data, content_type, filename in parts:
+        safe_name = name.replace('"', "")
+        disp = f'form-data; name="{safe_name}"'
+        if filename:
+            safe_file = filename.replace('"', "")
+            disp += f'; filename="{safe_file}"'
+        chunks.append(b"--" + boundary_bytes + b"\r\n")
+        chunks.append(f"Content-Disposition: {disp}\r\n".encode())
+        if content_type:
+            chunks.append(f"Content-Type: {content_type}\r\n".encode())
+        chunks.append(b"\r\n")
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(b"--" + boundary_bytes + b"--\r\n")
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
 def _default_opener(request: urllib.request.Request, timeout: float) -> Any:
@@ -115,10 +152,13 @@ class CloudflareClient:
         *,
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
+        bearer: str | None = None,
     ) -> tuple[int, bytes]:
         url = f"{self.base_url}{path}"
+        auth_token = self._token if bearer is None else bearer
+        secrets = (self._token, auth_token)
         req_headers = {
-            "Authorization": f"Bearer {self._token}",
+            "Authorization": f"Bearer {auth_token}",
             "User-Agent": "livery-extensions-cloudflare/0.0.1",
         }
         if headers:
@@ -141,20 +181,20 @@ class CloudflareClient:
                 try:
                     detail = _format_api_errors(
                         json.loads(raw_err.decode("utf-8", errors="replace")),
-                        token=self._token,
+                        secrets=secrets,
                     )
                 except json.JSONDecodeError:
                     detail = _redact(
                         raw_err.decode("utf-8", errors="replace").strip(),
-                        self._token,
+                        *secrets,
                     )
-            reason = _redact(error.reason, self._token)
+            reason = _redact(error.reason, *secrets)
             suffix = f": {detail}" if detail else (f": {reason}" if reason else "")
             raise CloudflareError(
                 f"Cloudflare API {method} {path} failed (HTTP {error.code}){suffix}"
             ) from None
         except (urllib.error.URLError, OSError) as error:
-            reason_text = _redact(str(error), self._token)
+            reason_text = _redact(str(error), *secrets)
             raise CloudflareError(
                 f"Cloudflare API {method} {path} network error: {reason_text}"
             ) from None
@@ -166,8 +206,12 @@ class CloudflareClient:
         *,
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
+        bearer: str | None = None,
     ) -> dict[str, Any]:
-        _status, raw = self._request(method, path, body=body, headers=headers)
+        secrets = (self._token, bearer or "")
+        _status, raw = self._request(
+            method, path, body=body, headers=headers, bearer=bearer
+        )
         if not raw:
             return {"success": True, "result": None}
         try:
@@ -181,11 +225,13 @@ class CloudflareClient:
                 f"Cloudflare API {method} {path} returned unexpected JSON payload"
             )
         if parsed.get("success") is False:
-            detail = _format_api_errors(parsed, token=self._token) or "unknown error"
+            detail = _format_api_errors(parsed, secrets=secrets) or "unknown error"
             raise CloudflareError(
                 f"Cloudflare API {method} {path} reported failure: {detail}"
             )
         return parsed
+
+    # --- R2 Objects API -----------------------------------------------------
 
     def list_r2_objects(
         self, bucket: str, *, prefix: str = "", per_page: int = 1000
@@ -263,3 +309,229 @@ class CloudflareClient:
             f"/r2/buckets/{encoded_bucket}/objects/{encoded_key}"
         )
         self._request_json("DELETE", path)
+
+    # --- Workers Static Assets API ------------------------------------------
+
+    def create_workers_assets_session(
+        self,
+        script: str,
+        manifest: Mapping[str, Mapping[str, object]],
+    ) -> tuple[str, tuple[tuple[str, ...], ...]]:
+        """Start a Workers Static Assets upload session for *script*.
+
+        Returns ``(jwt, buckets)`` where *buckets* contains batches of missing
+        file hashes Cloudflare asks to upload (empty when every file is cached).
+        """
+        encoded_script = urllib.parse.quote(script, safe="")
+        path = (
+            f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
+            f"/workers/scripts/{encoded_script}/assets-upload-session"
+        )
+        body = json.dumps({"manifest": manifest}).encode("utf-8")
+        payload = self._request_json(
+            "POST",
+            path,
+            body=body,
+            headers={"Content-Type": "application/json"},
+        )
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise CloudflareError(
+                f"Workers assets-upload-session for {script!r} returned no result"
+            )
+        jwt = str(result.get("jwt") or "").strip()
+        if not jwt:
+            raise CloudflareError(
+                f"Workers assets-upload-session for {script!r} returned no jwt"
+            )
+        raw_buckets = result.get("buckets") or []
+        buckets: list[tuple[str, ...]] = []
+        if isinstance(raw_buckets, list):
+            for bucket in raw_buckets:
+                if isinstance(bucket, list):
+                    hashes = tuple(h for h in bucket if isinstance(h, str) and h)
+                    if hashes:
+                        buckets.append(hashes)
+        return jwt, tuple(buckets)
+
+    def upload_workers_assets_batch(
+        self,
+        upload_jwt: str,
+        batch: Mapping[str, tuple[bytes, str]],
+    ) -> str:
+        """Upload one batch of base64-encoded static assets using *upload_jwt*.
+
+        *batch* maps each file hash to ``(raw_bytes, content_type)``. Returns
+        the completion JWT when returned by Cloudflare (empty string otherwise).
+        """
+        path = (
+            f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
+            "/workers/assets/upload?base64=true"
+        )
+        parts: list[tuple[str, bytes, str, str]] = [
+            (
+                file_hash,
+                base64.b64encode(raw),
+                content_type,
+                file_hash,
+            )
+            for file_hash, (raw, content_type) in batch.items()
+        ]
+        body, content_type_hdr = encode_multipart(parts)
+        payload = self._request_json(
+            "POST",
+            path,
+            body=body,
+            headers={"Content-Type": content_type_hdr},
+            bearer=upload_jwt,
+        )
+        result = payload.get("result")
+        if isinstance(result, dict):
+            return str(result.get("jwt") or "").strip()
+        return ""
+
+    def deploy_workers_script_assets(
+        self,
+        script: str,
+        *,
+        completion_jwt: str,
+        compatibility_date: str,
+        not_found_handling: str = DEFAULT_NOT_FOUND_HANDLING,
+    ) -> dict[str, Any]:
+        """Finalize an assets-only Worker script deployment using *completion_jwt*."""
+        encoded_script = urllib.parse.quote(script, safe="")
+        path = (
+            f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
+            f"/workers/scripts/{encoded_script}"
+        )
+        metadata = {
+            "compatibility_date": compatibility_date,
+            "assets": {
+                "jwt": completion_jwt,
+                "config": {"not_found_handling": not_found_handling},
+            },
+        }
+        body, content_type_hdr = encode_multipart(
+            [
+                (
+                    "metadata",
+                    json.dumps(metadata).encode("utf-8"),
+                    "application/json",
+                    "",
+                )
+            ]
+        )
+        payload = self._request_json(
+            "PUT",
+            path,
+            body=body,
+            headers={"Content-Type": content_type_hdr},
+        )
+        result = payload.get("result")
+        return result if isinstance(result, dict) else {}
+
+    # --- Pages Direct Upload API --------------------------------------------
+
+    def get_pages_upload_token(self, project: str) -> str:
+        """Fetch a short-lived Pages Direct Upload JWT for *project*."""
+        encoded_project = urllib.parse.quote(project, safe="")
+        path = (
+            f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
+            f"/pages/projects/{encoded_project}/upload-token"
+        )
+        payload = self._request_json("GET", path)
+        result = payload.get("result")
+        if not isinstance(result, dict) or not str(result.get("jwt") or "").strip():
+            raise CloudflareError(f"Pages upload-token for {project!r} returned no jwt")
+        return str(result["jwt"]).strip()
+
+    def check_pages_missing_assets(
+        self, upload_jwt: str, hashes: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Return the subset of *hashes* not yet cached in Cloudflare Pages."""
+        body = json.dumps({"hashes": list(hashes)}).encode("utf-8")
+        payload = self._request_json(
+            "POST",
+            "/pages/assets/check-missing",
+            body=body,
+            headers={"Content-Type": "application/json"},
+            bearer=upload_jwt,
+        )
+        result = payload.get("result")
+        if isinstance(result, list):
+            return tuple(h for h in result if isinstance(h, str) and h)
+        return ()
+
+    def upload_pages_assets(
+        self,
+        upload_jwt: str,
+        items: Sequence[tuple[str, bytes, str]],
+    ) -> None:
+        """Upload missing Pages assets as base64 JSON payloads."""
+        records = [
+            {
+                "key": file_hash,
+                "value": base64.b64encode(raw).decode("ascii"),
+                "metadata": {"contentType": content_type},
+                "base64": True,
+            }
+            for file_hash, raw, content_type in items
+        ]
+        body = json.dumps(records).encode("utf-8")
+        self._request_json(
+            "POST",
+            "/pages/assets/upload",
+            body=body,
+            headers={"Content-Type": "application/json"},
+            bearer=upload_jwt,
+        )
+
+    def upsert_pages_hashes(self, upload_jwt: str, hashes: Sequence[str]) -> None:
+        """Register all deployment *hashes* in the Cloudflare Pages asset store."""
+        body = json.dumps({"hashes": list(hashes)}).encode("utf-8")
+        self._request_json(
+            "POST",
+            "/pages/assets/upsert-hashes",
+            body=body,
+            headers={"Content-Type": "application/json"},
+            bearer=upload_jwt,
+        )
+
+    def create_pages_deployment(
+        self,
+        project: str,
+        manifest: Mapping[str, str],
+        *,
+        branch: str = "",
+        extra_files: Mapping[str, bytes] | None = None,
+    ) -> dict[str, Any]:
+        """Create a Cloudflare Pages deployment from *manifest* and metadata."""
+        encoded_project = urllib.parse.quote(project, safe="")
+        path = (
+            f"/accounts/{urllib.parse.quote(self.account_id, safe='')}"
+            f"/pages/projects/{encoded_project}/deployments"
+        )
+        parts: list[tuple[str, bytes, str, str]] = [
+            (
+                "manifest",
+                json.dumps(manifest).encode("utf-8"),
+                "application/json",
+                "",
+            )
+        ]
+        if branch:
+            parts.append(("branch", branch.encode("utf-8"), "text/plain", ""))
+        if extra_files:
+            for name in sorted(extra_files):
+                parts.append(
+                    (name, extra_files[name], "application/octet-stream", name)
+                )
+        body, content_type_hdr = encode_multipart(parts)
+        payload = self._request_json(
+            "POST",
+            path,
+            body=body,
+            headers={"Content-Type": content_type_hdr},
+        )
+        result = payload.get("result")
+        return result if isinstance(result, dict) else {}
