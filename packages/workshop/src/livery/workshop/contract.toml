@@ -207,14 +207,6 @@ doc = "the user or organisation that owns the repository on the forge"
 types = ["str"]
 doc = "the forge server's web address; github.com on GitHub, and GITEA_URL or GITLAB_URL from the environment otherwise, when absent"
 
-[contract.root.issues]
-types = ["table"]
-doc = "the issue verbs' policy"
-
-[contract.root.issues.assignees]
-types = ["int"]
-doc = "how many people one issue may have assigned at once; 1 when absent"
-
 [contract.root.owners]
 types = ["table"]
 doc = "who owns the workspace's governance: the root contract and the code owners file"

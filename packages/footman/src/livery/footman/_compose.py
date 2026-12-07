@@ -44,6 +44,13 @@ ENTRY_POINT_GROUP = "footman.tasks"
 # order — the `sys.modules` cache can't half-register a provider.
 _module_trees: dict[str, Group] = {}
 
+# Entry-point identities whose module bodies are currently executing inside
+# `_load_entry_point()`. Tasks registered directly onto `captured` while a
+# plugin loads belong to that plugin (not to a workspace `tasks.py`), so a
+# nested `plugin()` call whose task declares `@task(override=True)` may replace
+# them and chain `inherited()` back to the enclosing plugin.
+_loading_plugins: list[str] = []
+
 
 def _declares_tasks(module: ModuleType) -> bool:
     """Whether *module* holds anything whose registration cannot be rebuilt.
@@ -296,6 +303,7 @@ def _load_entry_point(name: str) -> Group:
         raise RegistrationError(
             f"plugin {name!r}: claimed by more than one distribution ({dists})"
         )
+    _loading_plugins.append(name)
     try:
         with registry.capture() as captured:
             loaded = matches[0].load()
@@ -305,6 +313,8 @@ def _load_entry_point(name: str) -> Group:
         raise RegistrationError(
             f"plugin {name!r}: failed to import ({type(exc).__name__}: {exc})"
         ) from exc
+    finally:
+        _loading_plugins.pop()
     if isinstance(loaded, Group):
         return loaded
     if isinstance(loaded, ModuleType):
@@ -576,14 +586,20 @@ def _merge_group(dst: Group, src: Group, *, override: bool, at: str) -> None:
         task_override = override or registry.is_override(fn)
         own_mount = mounted_from(fn) == src.mounted_from
         if existing_t is not None:
-            if mounted_from(existing_t) is None:  # local silently wins
-                _shadow_under_local(
-                    existing_t,
-                    fn,
-                    allow_override=task_override,
-                    own_mount=own_mount,
-                )
-                continue
+            if mounted_from(existing_t) is None:
+                if _loading_plugins and task_override:
+                    # Enclosing plugin's own task, not a workspace tasks.py
+                    # definition: stamp its identity and let the nested
+                    # extension's `@task(override=True)` replace it.
+                    setattr(existing_t, registry._MOUNTED, _loading_plugins[-1])
+                else:  # local silently wins
+                    _shadow_under_local(
+                        existing_t,
+                        fn,
+                        allow_override=task_override,
+                        own_mount=own_mount,
+                    )
+                    continue
             if not task_override:
                 clash(name, existing_t)
             if existing_t is not fn:

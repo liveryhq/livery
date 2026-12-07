@@ -61,6 +61,7 @@ BORN = (
     "changelog",
     "coverage",
     "dummy.brandx",
+    "issues",
     "mkdocstrings",
     "pytest",
     "python",

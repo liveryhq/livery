@@ -349,6 +349,10 @@ if TYPE_CHECKING:
     from livery.workshop._speed import SpeedMark as SpeedMark
     from livery.workshop._speed import package_of as package_of
     from livery.workshop._speed import speed_marks as speed_marks
+    from livery.workshop._start import KINDS as KINDS
+    from livery.workshop._start import SLUG_CAP as SLUG_CAP
+    from livery.workshop._start import start_context as start_context
+    from livery.workshop._start import worktree_home as worktree_home
     from livery.workshop._steps import NONE as NONE
     from livery.workshop._steps import PACKAGE as PACKAGE
     from livery.workshop._steps import PACKAGES as PACKAGES
@@ -364,6 +368,13 @@ if TYPE_CHECKING:
     from livery.workshop._steps import step_extensions as step_extensions
     from livery.workshop._steps import step_option as step_option
     from livery.workshop._steps import tested as tested
+    from livery.workshop._submit import SubmitBodyHook as SubmitBodyHook
+    from livery.workshop._submit import ci_automerge as ci_automerge
+    from livery.workshop._submit import merged_pull_request as merged_pull_request
+    from livery.workshop._submit import only_local_work as only_local_work
+    from livery.workshop._submit import parse_number as parse_number
+    from livery.workshop._submit import submit_body_context as submit_body_context
+    from livery.workshop._submit import worktree_for as worktree_for
     from livery.workshop._tokens import forge_token as forge_token
     from livery.workshop._tools import ToolReceipt as ToolReceipt
     from livery.workshop._tools import store_home as store_home
@@ -384,6 +395,7 @@ __all__ = [
     "EXECUTABLES",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
+    "KINDS",
     "MODULE_ROOTS",
     "NONE",
     "NO_SELECT_VARIABLE",
@@ -396,6 +408,7 @@ __all__ = [
     "REQUIREMENTS",
     "RUNS",
     "RUN_LEGS",
+    "SLUG_CAP",
     "SPEED_FILE_VARIABLE",
     "STATUS_VERDICT",
     "SUBMIT_ARM",
@@ -433,6 +446,7 @@ __all__ = [
     "ShardMarker",
     "SourceReferences",
     "SpeedMark",
+    "SubmitBodyHook",
     "ToolReceipt",
     "Verdict",
     "VerdictContributor",
@@ -446,6 +460,7 @@ __all__ = [
     "check_legs",
     "check_shards",
     "checkout_time",
+    "ci_automerge",
     "ci_changes",
     "ci_run",
     "contributions_for",
@@ -472,11 +487,14 @@ __all__ = [
     "leave_section",
     "leave_shard",
     "leg_scope",
+    "merged_pull_request",
     "nearest_extensions",
     "neighbours",
+    "only_local_work",
     "order_topologically",
     "package_directories",
     "package_of",
+    "parse_number",
     "partition",
     "platform_leg",
     "proved_parts_prefixes",
@@ -515,11 +533,13 @@ __all__ = [
     "shard_of",
     "shipped_content",
     "speed_marks",
+    "start_context",
     "state_store",
     "step_enabled",
     "step_extensions",
     "step_option",
     "store_home",
+    "submit_body_context",
     "tested",
     "testing",
     "this_forge",
@@ -531,6 +551,8 @@ __all__ = [
     "verify_workspace",
     "workspace_root",
     "workspace_suite",
+    "worktree_for",
+    "worktree_home",
 ]
 
 # The module each lazily served name lives in.
@@ -690,6 +712,17 @@ _EXPORTS: dict[str, str] = {
     "verify_workspace": "livery.workshop._packages",
     "workspace_root": "livery.workshop._extensions",
     "workspace_suite": "livery.workshop._packages",
+    "KINDS": "livery.workshop._start",
+    "SLUG_CAP": "livery.workshop._start",
+    "start_context": "livery.workshop._start",
+    "worktree_home": "livery.workshop._start",
+    "SubmitBodyHook": "livery.workshop._submit",
+    "ci_automerge": "livery.workshop._submit",
+    "merged_pull_request": "livery.workshop._submit",
+    "only_local_work": "livery.workshop._submit",
+    "parse_number": "livery.workshop._submit",
+    "submit_body_context": "livery.workshop._submit",
+    "worktree_for": "livery.workshop._submit",
 }
 
 #: The public packages beneath the root, served whole on first use.

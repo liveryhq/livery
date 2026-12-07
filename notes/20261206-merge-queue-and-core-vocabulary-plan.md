@@ -218,6 +218,8 @@ Starts once Tracks 1A, 1B, and 1E merge.
 - [x] `fm check` exits 0.
 
 #### Track 2C (Parallel CV): Core Vocabulary Plan 7a — Optional work-tracking extension
+**Status:** Done (2026-12-07, `feat/wave-2c-issues`).
+
 **Deliverables:**
 - Extract `issue.*` verbs, issue-linked `start`/merge closing, and the
   enable-issues governance flag into `packages/extensions/issues/` using
@@ -227,9 +229,10 @@ Starts once Tracks 1A, 1B, and 1E merge.
   not mount and `govern` leaves the repository's issues setting untouched.
 
 **Acceptance:**
-- `pytest packages/extensions/issues/tests packages/workshop/tests/test_workshop_issue.py` exits 0.
-- Test workspace without `issues` listed exposes no `issue.*` tasks and passes
+- [x] `pytest packages/extensions/issues/tests packages/workshop/tests/test_workshop_issue.py` exits 0.
+- [x] Test workspace without `issues` listed exposes no `issue.*` tasks and passes
   `fm check`.
+- [x] `fm check` exits 0.
 
 ---
 

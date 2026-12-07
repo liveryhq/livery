@@ -39,6 +39,10 @@ extensions = [
     # measured, and the site's coverage pages drawn from it, in a
     # distribution of its own, livery-extensions-coverage.
     "coverage",
+    # Optional work tracking: the `fm issue.*` verbs, issue-linked `start`
+    # and `submit` closing, and static issues governance, in a distribution
+    # of its own, livery-extensions-issues.
+    "issues",
     # The site's python API reference, its handler's tables in the
     # site's config, and the docstring checks, in a distribution of its
     # own, livery-extensions-mkdocstrings. It requires docs, the site's

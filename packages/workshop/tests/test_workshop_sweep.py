@@ -568,12 +568,10 @@ def test_finish_flow_covers_worktree_branch_ref_all_and_refusals(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from livery.footman import Failed
-    from livery.workshop import _issue_tasks
+    from livery.workshop import _start
 
     home = tmp_path / "home" / "worktrees"
-    monkeypatch.setattr(
-        _issue_tasks, "worktree_home", lambda _root: home / checkout.name
-    )
+    monkeypatch.setattr(_start, "worktree_home", lambda _root: home / checkout.name)
 
     with pytest.raises(Failed, match="already on main"):
         _sweep.finish_flow(checkout)

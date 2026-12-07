@@ -2304,6 +2304,7 @@ def test_the_plain_pass_lists_the_stock_but_the_site_and_what_members_need() -> 
         "changelog",
         "cmake",
         "coverage",
+        "issues",
         "pytest",
         "nanobind",
         "ruff",

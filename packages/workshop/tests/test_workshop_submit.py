@@ -21,11 +21,10 @@ from livery.workshop._submit import (
     abandon_flow,
     merge_flow,
     prepare,
-    resolve_closes,
     submit_arm,
+    submit_body_context,
     submit_disarm,
     submit_merge,
-    with_closes,
 )
 from livery.workshop._verdict import (
     EXIT_CI_FAILED,
@@ -738,15 +737,23 @@ def test_abandon_in_a_linked_worktree_removes_the_worktree(
     assert _git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() == "feat/1-first"
 
 
-def test_closes_resolution_guards(rig: tuple[FakeForge, Path]) -> None:
-    fake, _ = rig
+def test_submit_body_context_enriches_pr_body_without_touching_issues_by_default(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    fake, root = rig
     repo = _repo(fake)
-    assert resolve_closes(repo, "feat/9-thing", 0) is None  # absent: dropped
-    issue = repo.issue.create("the work order", body="the order")
-    assert resolve_closes(repo, f"feat/{issue.number}-thing", 0) == issue.number
-    with pytest.raises(_FAILURES):
-        resolve_closes(repo, "feat/1-first", 999)  # explicit and absent: refused
-    assert with_closes(with_closes("body", 5), 5).count("Closes #5") == 1
+    # Without a body hook, base submit opens the PR with its own body alone.
+    seen: list[tuple[str, str]] = []
+
+    def _hook(_r: Repository, branch: str, body: str) -> str:
+        seen.append((branch, body))
+        return f"{body}\n\nTrailer: ok" if body else "Trailer: ok"
+
+    with submit_body_context(_hook):
+        number = _submit(fake, root, armed=False)
+    pr = repo.pr.get(number)
+    assert pr is not None and pr.body == "Trailer: ok"
+    assert seen == [("feat/1-first", "")]
 
 
 def test_prepare_validates_branch_and_title(rig: tuple[FakeForge, Path]) -> None:
