@@ -399,9 +399,7 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         shell_launch_plan("fish", root=tmp_path, tmp_dir=tmp_path)
     assert "bash, zsh, pwsh" in str(caught.value)
 
-    monkeypatch.setattr(
-        "livery.workshop._shell.shutil.which", lambda kind: f"/bin/{kind}"
-    )
+    monkeypatch.setattr(_shell, "_resolve_binary", lambda kind: f"/bin/{kind}")
     plan = shell_launch_plan("bash", root=tmp_path, tmp_dir=tmp_path)
     assert plan.argv[1] == "--rcfile" and plan.argv[-1] == "-i"
     rc = next(iter(plan.files.values()))
@@ -420,7 +418,6 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     hplan = shell_launch_plan("bash", root=hostile, tmp_dir=tmp_path)
     assert "we ird" in next(iter(hplan.files.values()))
 
-    monkeypatch.setattr(_shell, "_resolve_binary", lambda kind: "/bin/bash")
     realised = _shell._realise("bash")
     rc_path = next(iter(realised.files))
     assert rc_path.parent.parent == footman.cache_dir() / "scratch"
@@ -434,9 +431,6 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         monkeypatch.setenv("SHELL", "/opt/fish")
         assert default_kind() == "bash"
 
-    monkeypatch.setattr(
-        "livery.workshop._shell.shutil.which", lambda _k: "/usr/bin/pwsh"
-    )
     pwhostile = tmp_path / "odd'name"
     pwhostile.mkdir()
     pwplan = shell_launch_plan("pwsh", root=pwhostile, tmp_dir=tmp_path)
