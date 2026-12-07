@@ -1022,21 +1022,28 @@ def test_engine_edge_branches_and_fallbacks(
 
 
 def test_queue_extension_declares_static_governance_label(tmp_path: Path) -> None:
+    from livery.extensions.queue import DEFAULT_URGENT_LABEL
     from livery.workshop import extension_governance
 
     root = _workspace(tmp_path / "gov", '["queue"]')
     contrib = extension_governance(root)
-    assert len(contrib.labels) == 1
-    assert contrib.labels[0].name == DEFAULT_LABEL
-    assert contrib.labels[0].color == "0e8a16"
-    assert contrib.labels[0].name_from == "queue.label"
+    assert len(contrib.labels) == 2
+    by_from = {item.name_from: item for item in contrib.labels}
+    assert by_from["queue.label"].name == DEFAULT_LABEL
+    assert by_from["queue.label"].color == "0e8a16"
+    assert by_from["queue.urgent-label"].name == DEFAULT_URGENT_LABEL
+    assert by_from["queue.urgent-label"].color == "d93f0b"
 
-    # Custom [queue] label resolves statically via name-from.
+    # Custom [queue] label and urgent-label resolve statically via name-from.
     custom = _workspace(
-        tmp_path / "gov-custom", '["queue"]', '[queue]\nlabel = "merge:train"\n'
+        tmp_path / "gov-custom",
+        '["queue"]',
+        '[queue]\nlabel = "merge:train"\nurgent-label = "merge:hotfix"\n',
     )
     custom_contrib = extension_governance(custom)
-    assert custom_contrib.labels[0].name == "merge:train"
+    custom_by_from = {item.name_from: item for item in custom_contrib.labels}
+    assert custom_by_from["queue.label"].name == "merge:train"
+    assert custom_by_from["queue.urgent-label"].name == "merge:hotfix"
 
 
 def test_submit_armed_intercepted_by_queue_applies_label_instead_of_pr_arm(
@@ -1642,3 +1649,205 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
                 '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "queue.yml"'
                 in rules_text
             )
+
+
+# --- Phase 1: urgent priority, label-time FIFO, eviction, and hooks --------
+
+
+def test_label_time_orders_earlier_armed_pr_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fallback FIRST: when label_applied_at returns "" or raises ForgeError,
+    # ordering falls back deterministically to created_at then PR number.
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    sha1 = fake.push("acme", "demo", "feat/first-opened")
+    fake.settle("acme", "demo", sha1)
+    pr1 = repo.pr.open("feat/first-opened", "main", "feat: first opened", "")
+
+    sha2 = fake.push("acme", "demo", "feat/second-opened")
+    fake.settle("acme", "demo", sha2)
+    pr2 = repo.pr.open("feat/second-opened", "main", "feat: second opened", "")
+
+    # Arm PR #2 BEFORE PR #1.
+    repo.pr.add_labels(pr2.number, ("ci:queued",))
+    repo.pr.add_labels(pr1.number, ("ci:queued",))
+
+    # Fallback: ForgeError from label_applied_at falls back to created_at / PR number.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            repo.pr,
+            "label_applied_at",
+            lambda _n, _l: (_ for _ in ()).throw(ForgeError("events unavailable")),
+        )
+        fallback_rows = queue_status(repo)
+        assert [row.pr_number for row in fallback_rows] == [pr1.number, pr2.number]
+
+    # Empty label_applied_at also falls back to created_at / PR number.
+    with monkeypatch.context() as mp:
+        mp.setattr(repo.pr, "label_applied_at", lambda _n, _l: "")
+        empty_rows = queue_status(repo)
+        assert [row.pr_number for row in empty_rows] == [pr1.number, pr2.number]
+
+    # Happy path: label-applied timestamp orders PR #2 ahead of PR #1.
+    rows = queue_status(repo)
+    assert [row.pr_number for row in rows] == [pr2.number, pr1.number]
+
+    # queue_tick merges PR #2 first, then updates PR #1 (now behind main).
+    fake.set_protection("acme", "demo", "main", Protection(block_on_outdated=True))
+    res = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res.actions] == [
+        (pr2.number, "merged"),
+        (pr1.number, "updated"),
+    ]
+    assert res.remaining == (pr1.number,)
+
+
+def test_urgent_entry_jumps_ahead_of_normal_fifo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    fake.set_protection("acme", "demo", "main", Protection(block_on_outdated=True))
+
+    sha1 = fake.push("acme", "demo", "feat/normal-one")
+    fake.settle("acme", "demo", sha1)
+    pr1 = repo.pr.open("feat/normal-one", "main", "feat: normal one", "")
+    repo.pr.add_labels(pr1.number, ("ci:queued",))
+
+    sha2 = fake.push("acme", "demo", "feat/normal-two")
+    fake.settle("acme", "demo", sha2)
+    pr2 = repo.pr.open("feat/normal-two", "main", "feat: normal two", "")
+    repo.pr.add_labels(pr2.number, ("ci:queued",))
+
+    # Urgent PR #3 is opened and queued AFTER #1 and #2, yet jumps ahead of both.
+    sha3 = fake.push("acme", "demo", "fix/urgent-hotfix")
+    fake.settle("acme", "demo", sha3)
+    pr3 = repo.pr.open("fix/urgent-hotfix", "main", "fix: urgent hotfix", "")
+    repo.pr.add_labels(pr3.number, ("ci:urgent",))
+
+    # A second urgent PR #4 queued later stays behind #3 but ahead of #1 and #2.
+    sha4 = fake.push("acme", "demo", "fix/urgent-second")
+    fake.settle("acme", "demo", sha4)
+    pr4 = repo.pr.open("fix/urgent-second", "main", "fix: urgent second", "")
+    repo.pr.add_labels(pr4.number, ("ci:queued", "ci:urgent"))
+
+    rows = queue_status(repo)
+    assert [(r.pr_number, r.urgent) for r in rows] == [
+        (pr3.number, True),
+        (pr4.number, True),
+        (pr1.number, False),
+        (pr2.number, False),
+    ]
+
+    # Tick merges urgent #3 first and updates #4 (next urgent); #1/#2 wait behind.
+    res = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res.actions] == [
+        (pr3.number, "merged"),
+        (pr4.number, "updated"),
+    ]
+    assert res.remaining == (pr4.number, pr1.number, pr2.number)
+
+    # Evicting a red/conflicting urgent PR removes BOTH ci:urgent and ci:queued.
+    updated_pr4 = repo.pr.get(pr4.number)
+    assert updated_pr4 is not None
+    fake.set_outcome("acme", "demo", updated_pr4.head_sha, "failure")
+    fake.settle("acme", "demo", updated_pr4.head_sha)
+    res2 = queue_tick(repo)
+    assert res2.actions[0].pr_number == pr4.number
+    assert res2.actions[0].action == "evicted-red"
+    after_evict = repo.pr.get(pr4.number)
+    assert after_evict is not None
+    assert "ci:urgent" not in after_evict.labels
+    assert "ci:queued" not in after_evict.labels
+
+    # Conflict eviction also strips ci:urgent cleanly.
+    sha5 = fake.push("acme", "demo", "fix/urgent-conflict")
+    fake.settle("acme", "demo", sha5)
+    pr5 = repo.pr.open("fix/urgent-conflict", "main", "fix: urgent conflict", "")
+    repo.pr.add_labels(pr5.number, ("ci:urgent",))
+    fake.set_conflict("acme", "demo", pr5.number, True)
+    res3 = queue_tick(repo)
+    assert res3.actions[0].pr_number == pr5.number
+    assert res3.actions[0].action == "evicted-conflict"
+    after_conflict = repo.pr.get(pr5.number)
+    assert after_conflict is not None and "ci:urgent" not in after_conflict.labels
+
+    # fm queue.add --urgent and fm queue.drop handle ci:urgent.
+    root = _workspace(tmp_path / "urgent-cli", '["queue"]')
+    monkeypatch.setattr(
+        queue_tasks, "_context", lambda: (root, repo, read_queue_config(root), "main")
+    )
+    sha6 = fake.push("acme", "demo", "feat/cli-urgent")
+    fake.settle("acme", "demo", sha6)
+    pr6 = repo.pr.open("feat/cli-urgent", "main", "feat: cli urgent", "")
+    capsys.readouterr()
+    queue_tasks.add(str(pr6.number), urgent=True)
+    assert "ci:urgent" in capsys.readouterr().out
+    got6 = repo.pr.get(pr6.number)
+    assert got6 is not None and "ci:urgent" in got6.labels
+    queue_tasks.drop(str(pr6.number))
+    assert "ci:urgent" in capsys.readouterr().out
+    dropped6 = repo.pr.get(pr6.number)
+    assert dropped6 is not None and "ci:urgent" not in dropped6.labels
+
+
+def test_urgent_arm_and_verdict_report_urgent_position(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from livery.extensions.queue._hooks import _queue_arm, _queue_verdict
+
+    root = _workspace(tmp_path / "hooks-urgent", '["queue"]')
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    sha1 = fake.push("acme", "demo", "feat/normal")
+    fake.settle("acme", "demo", sha1)
+    pr1 = repo.pr.open("feat/normal", "main", "feat: normal", "")
+    _queue_arm(repo, root, pr1.number, title=pr1.title, message="")
+
+    sha2 = fake.push("acme", "demo", "fix/urgent")
+    fake.settle("acme", "demo", sha2)
+    pr2 = repo.pr.open("fix/urgent", "main", "fix: urgent", "")
+    capsys.readouterr()
+    _queue_arm(repo, root, pr2.number, title=pr2.title, message="", urgent=True)
+    out = capsys.readouterr().out
+    assert "ci:urgent" in out
+
+    refreshed2 = repo.pr.get(pr2.number)
+    assert refreshed2 is not None and "ci:urgent" in refreshed2.labels
+    verdict2 = _queue_verdict(repo, root, refreshed2)
+    assert verdict2 is not None
+    assert verdict2.state == "queued (#1, urgent)"
+    assert verdict2.exit_code == 0
+
+    refreshed1 = repo.pr.get(pr1.number)
+    assert refreshed1 is not None
+    verdict1 = _queue_verdict(repo, root, refreshed1)
+    assert verdict1 is not None
+    assert verdict1.state == "queued (#2)"

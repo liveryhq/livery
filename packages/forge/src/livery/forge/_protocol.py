@@ -287,6 +287,17 @@ class PullRequests(Protocol):
         """
         ...
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to pull request *number*, ISO 8601.
+
+        Returns the forge's timestamp string for the newest event applying
+        *label* to pull request *number*, or ``""`` when no such event exists
+        or the event stream is unavailable. Callers ordering queued pull
+        requests fall back deterministically (such as to creation time or
+        pull request number) when this answers empty.
+        """
+        ...
+
     def update_branch(self, number: int) -> None:
         """Bring pull request *number*'s head up to date with its base branch.
 

@@ -526,3 +526,264 @@ def test_gitea_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
     # Omitted expected_head omits "head_commit_id".
     pulls.merge_now(5, title="feat: pin")
     opener.verify_exhausted()
+
+
+# --- label_applied_at (fallbacks and refusals tested FIRST) ----------------
+
+
+def test_github_label_applied_at_fallback_and_newest_event() -> None:
+    events_url = f"{_GH}/repos/acme/ws/issues/5/events?page=1&per_page=100"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                # Fallbacks FIRST: 404 and server error both return "".
+                _exchange("GET", events_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", events_url, 500, '{"message": "Server Error"}'),
+                # No matching label event returns "".
+                _exchange(
+                    "GET",
+                    events_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "event": "labeled",
+                                "label": {"name": "other"},
+                                "created_at": "2026-01-01T00:01:00Z",
+                            },
+                            {
+                                "event": "unlabeled",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:02:00Z",
+                            },
+                        ]
+                    ),
+                ),
+                # Multiple labeled events for the label: newest wins.
+                _exchange(
+                    "GET",
+                    events_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "event": "labeled",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:01:00Z",
+                            },
+                            {
+                                "event": "unlabeled",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:02:00Z",
+                            },
+                            {
+                                "event": "labeled",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:05:00Z",
+                            },
+                            {
+                                "event": "labeled",
+                                "label": {"name": "ci:urgent"},
+                                "created_at": "2026-01-01T00:09:00Z",
+                            },
+                        ]
+                    ),
+                ),
+            ]
+        )
+    )
+    pulls = GithubForge(_GH, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == "2026-01-01T00:05:00Z"
+    opener.verify_exhausted()
+
+
+def test_gitlab_label_applied_at_fallback_and_newest_event() -> None:
+    events_url = (
+        f"{_GL}/projects/acme%2Fws/merge_requests/5"
+        "/resource_label_events?page=1&per_page=100"
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                # Fallbacks FIRST: 404 and server error return "".
+                _exchange("GET", events_url, 404, '{"message": "404 Not found"}'),
+                _exchange("GET", events_url, 503, '{"message": "Unavailable"}'),
+                # Deleted label (label: null) and remove actions are ignored.
+                _exchange(
+                    "GET",
+                    events_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "action": "add",
+                                "label": None,
+                                "created_at": "2026-01-01T00:01:00Z",
+                            },
+                            {
+                                "action": "remove",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:02:00Z",
+                            },
+                        ]
+                    ),
+                ),
+                # Multiple add events: newest wins even when out of order.
+                _exchange(
+                    "GET",
+                    events_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "action": "add",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:05:00.000Z",
+                            },
+                            {
+                                "action": "add",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:01:00.000Z",
+                            },
+                            {
+                                "action": "add",
+                                "label": {"name": "ci:urgent"},
+                                "created_at": "2026-01-01T00:09:00.000Z",
+                            },
+                        ]
+                    ),
+                ),
+            ]
+        )
+    )
+    pulls = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == "2026-01-01T00:05:00.000Z"
+    opener.verify_exhausted()
+
+
+def test_gitea_label_applied_at_fallback_and_newest_event() -> None:
+    timeline_url = f"{_GT}/repos/acme/ws/issues/5/timeline?page=1&limit=50"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                # Fallbacks FIRST: 404 and server error return "".
+                _exchange("GET", timeline_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", timeline_url, 500, '{"message": "Internal Error"}'),
+                # Removal event (body == "") and other event types return "".
+                _exchange(
+                    "GET",
+                    timeline_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "type": "comment",
+                                "body": "hi",
+                                "created_at": "2026-01-01T00:01:00Z",
+                            },
+                            {
+                                "type": "label",
+                                "body": "",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:02:00Z",
+                            },
+                        ]
+                    ),
+                ),
+                # Multiple label add events: newest non-epoch timestamp wins.
+                _exchange(
+                    "GET",
+                    timeline_url,
+                    200,
+                    json.dumps(
+                        [
+                            {
+                                "type": "label",
+                                "body": "1",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:01:00Z",
+                            },
+                            {
+                                "type": "label",
+                                "body": "",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:02:00Z",
+                            },
+                            {
+                                "type": "label",
+                                "body": "1",
+                                "label": {"name": "ci:queued"},
+                                "created_at": "2026-01-01T00:06:00Z",
+                            },
+                            {
+                                "type": "label",
+                                "body": "1",
+                                "label": {"name": "ci:urgent"},
+                                "created_at": "2026-01-01T00:08:00Z",
+                            },
+                        ]
+                    ),
+                ),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == ""
+    assert pulls.label_applied_at(5, "ci:queued") == "2026-01-01T00:06:00Z"
+    opener.verify_exhausted()
+
+
+def test_fake_label_applied_at_tracks_add_remove_and_override() -> None:
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws")
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    fake.push("acme", "ws", "feat/a")
+    pr1 = repo.pr.open("feat/a", "main", "feat: a", "")
+    fake.push("acme", "ws", "feat/b")
+    pr2 = repo.pr.open("feat/b", "main", "feat: b", "")
+
+    # Fallback FIRST: missing PR and unlabelled PR both return "".
+    assert repo.pr.label_applied_at(999, "ci:queued") == ""
+    assert repo.pr.label_applied_at(pr1.number, "ci:queued") == ""
+    assert pr1.created_at and pr2.created_at and pr1.created_at < pr2.created_at
+
+    # Labelling PR #2 before PR #1 records an earlier timestamp for PR #2.
+    repo.pr.add_labels(pr2.number, ("ci:queued",))
+    t2 = repo.pr.label_applied_at(pr2.number, "ci:queued")
+    repo.pr.add_labels(pr1.number, ("ci:queued",))
+    t1 = repo.pr.label_applied_at(pr1.number, "ci:queued")
+    assert t2 and t1 and t2 < t1
+
+    # Idempotent re-add keeps the original timestamp.
+    repo.pr.add_labels(pr2.number, ("ci:queued",))
+    assert repo.pr.label_applied_at(pr2.number, "ci:queued") == t2
+
+    # Removing clears timestamp; re-adding records a newer timestamp.
+    repo.pr.remove_label(pr2.number, "ci:queued")
+    assert repo.pr.label_applied_at(pr2.number, "ci:queued") == ""
+    repo.pr.add_labels(pr2.number, ("ci:queued",))
+    t2_readded = repo.pr.label_applied_at(pr2.number, "ci:queued")
+    assert t2_readded > t1
+
+    # Explicit test helper overrides or clears timestamp cleanly.
+    fake.set_label_applied_at("acme", "ws", pr1.number, "ci:queued", "")
+    assert repo.pr.label_applied_at(pr1.number, "ci:queued") == ""
+    fake.set_label_applied_at(
+        "acme", "ws", pr1.number, "ci:queued", "2026-01-01T00:00:05Z"
+    )
+    assert repo.pr.label_applied_at(pr1.number, "ci:queued") == "2026-01-01T00:00:05Z"

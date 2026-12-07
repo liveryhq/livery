@@ -1160,3 +1160,163 @@ def test_ci_runs_lists_recent_and_active_runs_across_branches(
     # --limit bounds the output.
     assert list_runs_flow(repo, limit=1) == 0
     assert len(capsys.readouterr().out.strip().splitlines()) == 1
+
+
+# --- Phase 1: submit.merge --bypass-queue guard & --urgent flag ------------
+
+
+def _write_queue_contract(root: Path, *, with_queue: bool) -> None:
+    ext = '["workflow", "queue"]' if with_queue else '["workflow"]'
+    (root / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "acme"\n'
+        'namespace = "acme"\n'
+        'authors = [{ name = "Acme", email = "dev@acme.test" }]\n'
+        'copyright-year = "2026"\n'
+        f"extensions = {ext}\n"
+        '[forge]\nkind = "github"\nowner = "willemkokke"\n',
+        encoding="utf-8",
+    )
+
+
+def test_submit_merge_without_bypass_refuses_when_queue_is_listed(
+    verbs: tuple[FakeForge, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Refusal FIRST: with `queue` listed, plain `fm submit.merge` refuses,
+    # prints the queue command, explains when `--bypass-queue` applies, and
+    # leaves the PR unmerged.
+    fake, root = verbs
+    _write_queue_contract(root, with_queue=True)
+    number = _submit(fake, root, armed=False, follow_to_verdict=False)
+    with pytest.raises(_FAILURES) as caught:
+        submit_merge(str(number))
+    msg = str(caught.value)
+    assert "queue.add" in msg
+    assert "submit --armed" in msg
+    assert "--bypass-queue" in msg
+    assert not _pr(fake, number).merged
+
+    # Recovery path: `--bypass-queue` warns that the tree was not proved
+    # through the queue and merges the green PR.
+    capsys.readouterr()
+    submit_merge(str(number), bypass_queue=True)
+    out = capsys.readouterr().out
+    assert "warning:" in out.lower()
+    assert "--bypass-queue" in out
+    assert "not proved through the queue" in out
+    assert f"merged PR #{number}" in out
+    assert _pr(fake, number).merged
+
+
+def test_submit_urgent_refusals_and_queue_forwarding(
+    verbs: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.forge import Label, RepoConfig
+
+    fake, root = verbs
+    repo = _repo(fake)
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    monkeypatch.setattr("livery.workshop._sync.stale_locks", lambda _r: [])
+
+    # Refusal 1: --urgent without --armed refuses cleanly before pushing.
+    _write_queue_contract(root, with_queue=True)
+    with pytest.raises(_FAILURES, match="--armed"):
+        _submit(fake, root, armed=False, urgent=True, follow_to_verdict=False)
+
+    # Refusal 2: --urgent without a queue extension refuses cleanly.
+    _write_queue_contract(root, with_queue=False)
+    with pytest.raises(_FAILURES, match="queue"):
+        _submit(fake, root, armed=True, urgent=True, follow_to_verdict=False)
+
+    # Refusal 3: submit.arm --urgent without a queue extension refuses cleanly.
+    number = _submit(fake, root, armed=False, follow_to_verdict=False)
+    with pytest.raises(_FAILURES, match="queue"):
+        submit_arm(str(number), urgent=True)
+
+    # Happy path: with queue listed, submit.arm --urgent applies ci:urgent.
+    _write_queue_contract(root, with_queue=True)
+    submit_arm(str(number), urgent=True)
+    pr = _pr(fake, number)
+    assert "ci:urgent" in pr.labels
+    assert not repo.pr.is_armed(number)
+
+    # Happy path: submit --armed --urgent applies ci:urgent directly.
+    repo.pr.remove_label(number, "ci:urgent")
+    _submit(fake, root, armed=True, urgent=True, follow_to_verdict=False)
+    pr_after = _pr(fake, number)
+    assert "ci:urgent" in pr_after.labels
+
+
+def test_release_train_arms_urgent_when_queue_is_listed(
+    rig: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.extensions.workflow._release_driver import ReleaseDriver
+    from livery.extensions.workflow._workflow_engine import Submission, run_workflow
+    from livery.extensions.workflow._workflow_state import WorkflowKind
+    from livery.forge import Label, RepoConfig
+
+    fake, root = rig
+    repo = _repo(fake)
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name="ci:queued", color="0e8a16"),
+                Label(name="ci:urgent", color="d93f0b"),
+            )
+        )
+    )
+    _write_queue_contract(root, with_queue=True)
+    _git(root, "checkout", "main")
+    _git(root, "add", "workshop.toml")
+    _git(root, "commit", "-m", "chore: list queue")
+    _git(root, "push", "origin", "main")
+    monkeypatch.setattr("livery.workshop._sync.stale_locks", lambda _r: [])
+
+    assert ReleaseDriver.urgent is True
+
+    class _FakeReleaseDriver:
+        kind = WorkflowKind.RELEASE
+        name = "release/demo"
+        armed = True
+        urgent = True
+        members: tuple[str, ...] = ("demo",)
+        watch = 0.0
+
+        @property
+        def branch(self) -> str:
+            return "workflow/release/demo"
+
+        @property
+        def base(self) -> str:
+            return "main"
+
+        def prepare(self) -> Submission:
+            git.create_branch(root, self.branch)
+            (root / "rel.txt").write_text("1.0.0\n")
+            git.commit_all(root, "chore(release): released demo v1.0.0")
+            return Submission(
+                title="chore(release): released demo v1.0.0",
+                body="## Release summary\n- **demo** v1.0.0",
+            )
+
+        def discard(self) -> None:
+            pass
+
+        def on_merged(self) -> None:
+            pass
+
+    run_workflow(_FakeReleaseDriver(), repo, root, current_user="fake-user")
+    pr = repo.pr.find_by_head("workflow/release/demo")
+    assert pr is not None
+    assert "ci:urgent" in pr.labels
+    assert not repo.pr.is_armed(pr.number)

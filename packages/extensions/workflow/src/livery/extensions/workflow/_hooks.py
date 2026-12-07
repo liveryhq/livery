@@ -91,6 +91,7 @@ def _send_pr_change(root: Path, request: ChangeRequest) -> ChangeResult:
                 title=title,
                 armed=request.armed,
                 armed_reason=request.armed_reason,
+                urgent=request.urgent,
                 local_check=request.local_check,
                 follow_to_verdict=False,
             )

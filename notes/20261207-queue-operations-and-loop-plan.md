@@ -30,22 +30,26 @@ and 3C). Carries the post-Wave-3 operational items remaining from
 
 Each phase lands alone, gate-green, in a day or two.
 
-### Phase 1: Priority (`queue:urgent`), label-time order, and recovery merge (`--bypass-queue`)
+### Phase 1: Priority (`ci:urgent`), label-time order, and recovery merge (`--bypass-queue`)
+
+Status: done 2026-12-07.
 
 **Deliverables:**
-- `packages/forge`: expose label-applied timestamp on queued pull
-  requests (or a helper `pr.label_applied_at(number, label)`) across
-  GitHub, GitLab, Gitea, and `FakeDriver`, falling back deterministically
-  to PR creation time / PR number when a forge event is unavailable, with
-  unit tests and cassettes.
+- `packages/forge`: expose label-applied timestamp (`pr.label_applied_at(number, label)`)
+  and `PullRequest.created_at` across GitHub, GitLab, Gitea, and `FakeForge`,
+  falling back deterministically to PR creation time / PR number when a forge
+  event is unavailable, with unit tests and replay cassettes.
 - `packages/extensions/queue`:
-  - Add `[queue] urgent-label` (default `"queue:urgent"`) and static
+  - Add `[queue] urgent-label` (default `"ci:urgent"`) and static
     `[[governance.labels]]` declaration in `extension.toml`.
   - Update `_queued_prs` in `_engine.py` to order urgent PRs ahead of
-    normal queued PRs, ordered by label-applied time within each tier.
-  - Add `--urgent` to `fm submit --armed --urgent` and `fm queue.add --urgent`.
+    normal queued PRs, ordered by label-applied time within each tier
+    (falling back to `created_at` then PR number), and strip both queue labels
+    on eviction.
+  - Add `--urgent` to `fm submit --armed --urgent`, `fm submit.arm --urgent`,
+    and `fm queue.add --urgent` (and strip any queue labels in `fm queue.drop`).
   - Have the release train arm release pull requests as urgent when
-    `queue` is listed, via the core "send a change" seam.
+    `queue` is listed (`ReleaseDriver.urgent = True` + `ChangeRequest.urgent`).
 - `packages/extensions/workflow` (extracted in Track 3C):
   - Refuse `fm submit.merge <pr>` without `--bypass-queue` when `queue`
     is listed, printing the queue command and when `--bypass-queue`
@@ -55,11 +59,12 @@ Each phase lands alone, gate-green, in a day or two.
     queue.
 
 **Acceptance:**
-- `pytest packages/forge/tests packages/extensions/queue/tests packages/extensions/workflow/tests` exits 0, including tests written first for:
-  - `test_submit_merge_without_bypass_refuses_when_queue_is_listed`
-  - `test_urgent_entry_jumps_ahead_of_normal_fifo`
-  - `test_label_time_orders_earlier_armed_pr_first`
-- `fm check` exits 0.
+- [x] `fm -C=.claude/worktrees/queue-ops-p1 test.pytest -- packages/forge/tests packages/extensions/queue/tests packages/extensions/workflow/tests` exits 0 (945 tests: `forge` 91.3%, `queue` 97.5%, `workflow` 86.1%), including tests written first for:
+  - [x] `test_submit_merge_without_bypass_refuses_when_queue_is_listed`
+  - [x] `test_urgent_entry_jumps_ahead_of_normal_fifo`
+  - [x] `test_label_time_orders_earlier_armed_pr_first`
+- [x] `fm -C=.claude/worktrees/queue-ops-p1 drift.check && fm -C=.claude/worktrees/queue-ops-p1 security.check --offline` exits 0.
+- [x] `fm -C=.claude/worktrees/queue-ops-p1 check` exits 0.
 
 ### Phase 2: Single retry for flagged flaky units in `queue_tick`
 
@@ -132,14 +137,15 @@ Status: done 2026-12-07.
 - 2026-12-07, Willem: organise remaining proved-changes items into
   follow-up plans after Wave 3 so `notes/archive/20261122-proved-changes.md`
   can be closed as superseded.
+- 2026-12-07, Willem: keep `ci:queued` as default `[queue] label` and use
+  `ci:urgent` as default `[queue] urgent-label` (zero migration friction on
+  live `liveryhq/livery`), resolving Open #1.
 
 ## Open
 
-1. **Label name alignment (`ci:queued` vs `queue:armed`).** Wave 1B shipped
-   `ci:queued` as the default `[queue] label`, while the 2026-11-23 ruling
-   used `queue:armed` / `queue:urgent`. Decide before Phase 1 whether to
-   keep `ci:queued` + `ci:urgent` or standardize on `queue:armed` +
-   `queue:urgent`. Owner: Willem.
+1. ~~**Label name alignment (`ci:queued` vs `queue:armed`).**~~ **Resolved
+   2026-12-07 (Willem):** keep `ci:queued` as default `[queue] label` and use
+   `ci:urgent` as default `[queue] urgent-label`.
 2. **Release-time retry cap.** Confirm whether 1 automatic rerun per
    `head_sha` for a flagged flaky unit is the right ceiling in Phase 2.
    Owner: Willem.

@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import quote
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Checks,
     Issues,
@@ -748,6 +748,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
         labels=tuple(
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
+        created_at=_when(data.get("created_at")),
     )
 
 
@@ -1051,6 +1052,36 @@ class _GiteaPullRequests:
             method="DELETE",
             none_on=(404,),
         )
+
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/issues/{number}/timeline?page={page}&limit=50",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/issues/{number}/timeline",
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("type") != "label":
+                continue
+            # Gitea marks label removals on the timeline with an empty body.
+            if "body" in event and not event.get("body"):
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = _when(event.get("created_at"))
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
 
     def update_branch(self, number: int) -> None:
         """Merge base into pull request *number*'s head server-side.

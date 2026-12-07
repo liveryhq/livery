@@ -331,6 +331,8 @@ class PullRequest:
         labels: The label names on the pull request, as
             [livery.forge.PullRequests.add_labels][] sets them and a
             person sets them on the forge.
+        created_at: When the pull request was opened, ISO 8601; empty
+            when the forge did not say.
     """
 
     number: int
@@ -345,6 +347,7 @@ class PullRequest:
     author: str = ""
     merged_sha: str = ""
     labels: tuple[str, ...] = ()
+    created_at: str = ""
 
 
 @dataclass(frozen=True)

@@ -620,6 +620,7 @@ class ReleaseDriver:
     """The release kind's driver for the shared engine."""
 
     kind = WorkflowKind.RELEASE
+    urgent = True
 
     def __init__(
         self,

@@ -16,6 +16,10 @@ doc = "the serial merge queue's settings for this workspace"
 types = ["str"]
 doc = "the pull request label that marks membership in the merge queue; \"ci:queued\" when absent"
 
+[contract.root.queue.urgent-label]
+types = ["str"]
+doc = "the pull request label that marks urgent membership ahead of normal FIFO; \"ci:urgent\" when absent"
+
 [contract.root.queue.mode]
 types = ["str"]
 values = ["serial"]
@@ -31,6 +35,12 @@ name = "ci:queued"
 name-from = "queue.label"
 color = "0e8a16"
 description = "pull request is queued for serial merge"
+
+[[governance.labels]]
+name = "ci:urgent"
+name-from = "queue.urgent-label"
+color = "d93f0b"
+description = "pull request is queued for urgent merge ahead of normal FIFO"
 
 # Permanent workflow seams: intercept arming to queue the PR, and report queue
 # position in `fm status` / `follow_pull_request`.
