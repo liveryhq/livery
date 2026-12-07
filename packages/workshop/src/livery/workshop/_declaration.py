@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from livery.workshop._contract_keys import ContractKind, Declared, Type
+    from livery.workshop._governance import GovernanceContribution
     from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
     from livery.workshop._points import JobContribution
@@ -315,6 +316,8 @@ class Declaration:
         templates: The templates it declares, by name, in the file's
             order.
         env: The environment variables it needs, in the file's order.
+        governance: Static repository governance contributions declared
+            under ``[governance]``, parsed without importing extension code.
     """
 
     extension: str
@@ -355,6 +358,7 @@ class Declaration:
         default_factory=dict[str, "DeclaredTemplate"]
     )
     env: tuple[DeclaredVariable, ...] = ()
+    governance: GovernanceContribution | None = None
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -558,6 +562,20 @@ def _read(
             "names the executables fm run starts, and no [phases.run.<step>] starts"
             " them; add a step to the run phase",
         )
+    from livery.workshop._governance import parse_governance
+
+    try:
+        governance = parse_governance(
+            data.get("governance"), where=f"{path}: governance"
+        )
+        for target, table in held.items():
+            if "governance" in table:
+                parse_governance(
+                    table.get("governance"),
+                    where=f"{path}: for.{target}.governance",
+                )
+    except ValueError as error:
+        raise DeclarationError(str(error)) from error
     return Declaration(
         extension,
         package,
@@ -604,6 +622,7 @@ def _read(
         ),
         templates=templates,
         env=reader.variables(data),
+        governance=governance,
     )
 
 

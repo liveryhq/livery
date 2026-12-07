@@ -13,13 +13,132 @@ forge-specific knowledge in their head.
 
 from __future__ import annotations
 
+import json
+import re
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from livery.footman import fail
-from livery.forge import Codeowners, CodeownersEntry, Forge, RepoConfig
+from livery.forge import Codeowners, CodeownersEntry, Forge, Label, RepoConfig
 from livery.workshop._contract import load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
+
+#: Committed, drift-checked static governance snapshot emitted by ``fm sync``
+#: when listed extensions declare ``[governance]`` requirements. Isolated
+#: ``govern`` reads this file directly as pure TOML without installing or
+#: importing extension packages.
+GOVERNANCE_MANIFEST = ".workshop-governance.toml"
+
+_HEX_COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
+
+
+@dataclass(frozen=True)
+class DeclaredLabel:
+    """One static label an extension requests on the repository.
+
+    Attributes:
+        name: Default label name (e.g. ``"ci:queued"``).
+        color: Six-character hex colour without leading ``#``.
+        description: Optional human-readable label description.
+        name_from: Optional dotted key path in root ``workshop.toml`` whose
+            non-empty string value overrides ``name`` (e.g. ``"queue.label"``).
+    """
+
+    name: str
+    color: str
+    description: str = ""
+    name_from: str = ""
+
+
+@dataclass(frozen=True)
+class DeclaredProtection:
+    """Static default-branch protection requirements declared by an extension.
+
+    Attributes:
+        required_contexts: Additional required check context names.
+        min_approvals: Minimum approving reviews required, or None.
+        require_codeowner_review: Whether codeowner review is required, or None.
+        dismiss_stale_reviews: Whether new pushes dismiss approvals, or None.
+        require_pipeline_success: Whether green pipelines are required, or None.
+        strict: Whether branches must be up to date with base before merge,
+            or None.
+    """
+
+    required_contexts: tuple[str, ...] = ()
+    min_approvals: int | None = None
+    require_codeowner_review: bool | None = None
+    dismiss_stale_reviews: bool | None = None
+    require_pipeline_success: bool | None = None
+    strict: bool | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether no protection requirement is declared."""
+        return (
+            not self.required_contexts
+            and self.min_approvals is None
+            and self.require_codeowner_review is None
+            and self.dismiss_stale_reviews is None
+            and self.require_pipeline_success is None
+            and self.strict is None
+        )
+
+
+@dataclass(frozen=True)
+class DeclaredFeatures:
+    """Static repository feature toggles declared by an extension.
+
+    Attributes:
+        issues: Whether the repository enables issues, or None to leave
+            untouched.
+    """
+
+    issues: bool | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether no repository feature flag is declared."""
+        return self.issues is None
+
+
+@dataclass(frozen=True)
+class GovernanceContribution:
+    """Pure static repository governance settings declared by extension data.
+
+    Attributes:
+        labels: Repository labels required by listed extensions.
+        protection: Default-branch protection requirements.
+        features: Repository feature toggles (such as issues).
+        squash_only: Optional squash-only merge requirement.
+        delete_branch_on_merge: Optional auto-delete branch requirement.
+        allow_auto_merge: Optional allow-auto-merge requirement.
+        protected_tag_patterns: Additional protected tag globs.
+    """
+
+    labels: tuple[DeclaredLabel, ...] = ()
+    protection: DeclaredProtection = DeclaredProtection()
+    features: DeclaredFeatures = DeclaredFeatures()
+    squash_only: bool | None = None
+    delete_branch_on_merge: bool | None = None
+    allow_auto_merge: bool | None = None
+    protected_tag_patterns: tuple[str, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether this contribution declares no governance setting at all."""
+        return (
+            not self.labels
+            and self.protection.is_empty
+            and self.features.is_empty
+            and self.squash_only is None
+            and self.delete_branch_on_merge is None
+            and self.allow_auto_merge is None
+            and not self.protected_tag_patterns
+        )
+
 
 #: Default deployment environment names for privileged CI jobs.
 DEFAULT_ENVIRONMENTS: dict[str, str] = {
@@ -238,7 +357,550 @@ def governance_paths(root: Path) -> tuple[str, ...]:
     rendered = codeowners_file(root)
     if rendered is not None:
         paths.append(rendered.path)
+    if (root / GOVERNANCE_MANIFEST).is_file() or governance_manifest_file(
+        root
+    ) is not None:
+        paths.append(GOVERNANCE_MANIFEST)
     return tuple(paths)
+
+
+def _opt_bool(table: Mapping[str, Any], key: str, where: str) -> bool | None:
+    if key not in table:
+        return None
+    value = table[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"{where}: {key} must be a boolean")
+    return value
+
+
+def _opt_nonneg_int(table: Mapping[str, Any], key: str, where: str) -> int | None:
+    if key not in table:
+        return None
+    value = table[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{where}: {key} must be a non-negative integer")
+    return value
+
+
+def _opt_strs(table: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
+    if key not in table:
+        return ()
+    raw = table[key]
+    if not isinstance(raw, list) or not all(
+        isinstance(item, str) and item.strip() for item in cast("list[object]", raw)
+    ):
+        raise ValueError(f"{where}: {key} must be a list of non-empty strings")
+    return tuple(dict.fromkeys(item.strip() for item in cast("list[str]", raw)))
+
+
+def _parse_label(item: Any, *, where: str) -> DeclaredLabel:
+    if not isinstance(item, Mapping):
+        raise ValueError(f"{where}: each label entry must be a table")
+    entry = cast("Mapping[str, Any]", item)
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{where}: label requires a non-empty string 'name'")
+    color = entry.get("color")
+    if not isinstance(color, str) or not _HEX_COLOR_RE.fullmatch(color.strip()):
+        raise ValueError(
+            f"{where}: label {name!r} requires a 6-character hex 'color'"
+            " (without leading '#')"
+        )
+    description = entry.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError(f"{where}: label {name!r} 'description' must be a string")
+    name_from = entry.get("name-from", "")
+    if not isinstance(name_from, str):
+        raise ValueError(f"{where}: label {name!r} 'name-from' must be a string")
+    return DeclaredLabel(
+        name=name.strip(),
+        color=color.strip().lower(),
+        description=description.strip(),
+        name_from=name_from.strip(),
+    )
+
+
+def parse_governance(
+    table: Mapping[str, Any] | None, *, where: str = "governance"
+) -> GovernanceContribution:
+    """Parse a static ``[governance]`` TOML table into a `GovernanceContribution`.
+
+    Pure data validation: imports nothing and evaluates no code.
+
+    Raises:
+        ValueError: when any declared governance field is malformed.
+    """
+    if not table:
+        return GovernanceContribution()
+    raw_labels = table.get("labels", [])
+    if not isinstance(raw_labels, list):
+        raise ValueError(f"{where}: labels must be a list of tables")
+    labels = tuple(
+        _parse_label(item, where=f"{where}.labels[{idx}]")
+        for idx, item in enumerate(cast("list[object]", raw_labels))
+    )
+
+    raw_prot = table.get("protection")
+    if raw_prot is None:
+        protection = DeclaredProtection()
+    else:
+        if not isinstance(raw_prot, Mapping):
+            raise ValueError(f"{where}: protection must be a table")
+        prot_map = cast("Mapping[str, Any]", raw_prot)
+        prot_where = f"{where}.protection"
+        protection = DeclaredProtection(
+            required_contexts=_opt_strs(prot_map, "required-contexts", prot_where),
+            min_approvals=_opt_nonneg_int(prot_map, "min-approvals", prot_where),
+            require_codeowner_review=_opt_bool(
+                prot_map, "require-codeowner-review", prot_where
+            ),
+            dismiss_stale_reviews=_opt_bool(
+                prot_map, "dismiss-stale-reviews", prot_where
+            ),
+            require_pipeline_success=_opt_bool(
+                prot_map, "require-pipeline-success", prot_where
+            ),
+            strict=_opt_bool(prot_map, "strict", prot_where),
+        )
+
+    raw_features = table.get("features")
+    if raw_features is None:
+        features = DeclaredFeatures()
+    else:
+        if not isinstance(raw_features, Mapping):
+            raise ValueError(f"{where}: features must be a table")
+        feat_map = cast("Mapping[str, Any]", raw_features)
+        features = DeclaredFeatures(
+            issues=_opt_bool(feat_map, "issues", f"{where}.features")
+        )
+
+    return GovernanceContribution(
+        labels=labels,
+        protection=protection,
+        features=features,
+        squash_only=_opt_bool(table, "squash-only", where),
+        delete_branch_on_merge=_opt_bool(table, "delete-branch-on-merge", where),
+        allow_auto_merge=_opt_bool(table, "allow-auto-merge", where),
+        protected_tag_patterns=_opt_strs(table, "protected-tag-patterns", where),
+    )
+
+
+def _merge_bool_or(values: Sequence[bool | None]) -> bool | None:
+    non_none = [v for v in values if v is not None]
+    if not non_none:
+        return None
+    return any(non_none)
+
+
+def _merge_bool_agreed(values: Sequence[bool | None], *, field: str) -> bool | None:
+    non_none = {v for v in values if v is not None}
+    if not non_none:
+        return None
+    if len(non_none) > 1:
+        raise ValueError(
+            f"conflicting governance contributions for {field!r}: both true and false"
+        )
+    return next(iter(non_none))
+
+
+def merge_governance_contributions(
+    contributions: Sequence[GovernanceContribution],
+) -> GovernanceContribution:
+    """Merge multiple static `GovernanceContribution` records deterministically."""
+    labels_by_key: dict[tuple[str, str], DeclaredLabel] = {}
+    for contrib in contributions:
+        for label in contrib.labels:
+            key = (label.name, label.name_from)
+            existing = labels_by_key.get(key)
+            if existing is not None and existing != label:
+                raise ValueError(
+                    f"conflicting governance label declarations for {label.name!r}:"
+                    f" {existing} vs {label}"
+                )
+            labels_by_key[key] = label
+
+    required_contexts: list[str] = []
+    min_approvals_vals: list[int] = []
+    tag_patterns: list[str] = []
+    for contrib in contributions:
+        required_contexts.extend(contrib.protection.required_contexts)
+        if contrib.protection.min_approvals is not None:
+            min_approvals_vals.append(contrib.protection.min_approvals)
+        tag_patterns.extend(contrib.protected_tag_patterns)
+
+    protection = DeclaredProtection(
+        required_contexts=tuple(dict.fromkeys(required_contexts)),
+        min_approvals=max(min_approvals_vals) if min_approvals_vals else None,
+        require_codeowner_review=_merge_bool_or(
+            [c.protection.require_codeowner_review for c in contributions]
+        ),
+        dismiss_stale_reviews=_merge_bool_or(
+            [c.protection.dismiss_stale_reviews for c in contributions]
+        ),
+        require_pipeline_success=_merge_bool_or(
+            [c.protection.require_pipeline_success for c in contributions]
+        ),
+        strict=_merge_bool_or([c.protection.strict for c in contributions]),
+    )
+    features = DeclaredFeatures(
+        issues=_merge_bool_agreed(
+            [c.features.issues for c in contributions], field="features.issues"
+        )
+    )
+    return GovernanceContribution(
+        labels=tuple(labels_by_key.values()),
+        protection=protection,
+        features=features,
+        squash_only=_merge_bool_agreed(
+            [c.squash_only for c in contributions], field="squash-only"
+        ),
+        delete_branch_on_merge=_merge_bool_agreed(
+            [c.delete_branch_on_merge for c in contributions],
+            field="delete-branch-on-merge",
+        ),
+        allow_auto_merge=_merge_bool_agreed(
+            [c.allow_auto_merge for c in contributions], field="allow-auto-merge"
+        ),
+        protected_tag_patterns=tuple(dict.fromkeys(tag_patterns)),
+    )
+
+
+def _raw_listed_extensions(root: Path) -> tuple[str, ...]:
+    """Raw extension names listed in root and package ``workshop.toml`` files.
+
+    Parsed strictly with ``tomllib`` so no contract judging or extension
+    importing runs.
+    """
+    names: list[str] = []
+    root_contract = root / "workshop.toml"
+    if root_contract.is_file():
+        data = tomllib.loads(root_contract.read_text("utf-8"))
+        ws = data.get("workspace")
+        if isinstance(ws, Mapping):
+            raw_ext = ws.get("extensions")
+            if isinstance(raw_ext, list):
+                for item in cast("list[object]", raw_ext):
+                    if isinstance(item, str) and item.strip():
+                        names.append(item.strip())
+                    elif isinstance(item, Mapping):
+                        entry_name = cast("Mapping[str, Any]", item).get("name")
+                        if isinstance(entry_name, str) and entry_name.strip():
+                            names.append(entry_name.strip())
+    packages_dir = root / "packages"
+    if packages_dir.is_dir():
+        for contract_path in sorted(packages_dir.glob("*/workshop.toml")) + sorted(
+            packages_dir.glob("*/*/workshop.toml")
+        ):
+            data = tomllib.loads(contract_path.read_text("utf-8"))
+            raw_ext = data.get("extensions")
+            if isinstance(raw_ext, list):
+                for item in cast("list[object]", raw_ext):
+                    if isinstance(item, str) and item.strip():
+                        names.append(item.strip())
+    return tuple(dict.fromkeys(names))
+
+
+def collect_extension_governance(root: Path) -> GovernanceContribution:
+    """Collect static ``[governance]`` tables from listed extensions' declarations.
+
+    Reads ``extension.toml`` files purely as TOML data without importing any
+    extension Python module. Follows ``[extension] requires`` transitively and
+    honours ``[for.<target>.governance]`` when both extensions are listed.
+    """
+    from livery.footman import installed_entry_points
+    from livery.workshop._declaration import declaration_file
+
+    listed = _raw_listed_extensions(root)
+    if not listed:
+        return GovernanceContribution()
+
+    entry_points = {
+        ep.name: ep.value.partition(":")[0]
+        for ep in installed_entry_points("workshop.extensions")
+    }
+    raw_docs: dict[str, dict[str, Any]] = {}
+    queue_walk = list(listed)
+    visited: list[str] = []
+    seen: set[str] = set()
+    while queue_walk:
+        ext = queue_walk.pop(0)
+        if ext in seen:
+            continue
+        seen.add(ext)
+        visited.append(ext)
+        package = entry_points.get(ext)
+        if package is None:
+            continue
+        path = declaration_file(package)
+        if path is None or not path.is_file():
+            continue
+        parsed = tomllib.loads(path.read_text("utf-8"))
+        raw_docs[ext] = parsed
+        ext_table = parsed.get("extension")
+        if isinstance(ext_table, Mapping):
+            requires = ext_table.get("requires")
+            if isinstance(requires, list):
+                for req in cast("list[object]", requires):
+                    if isinstance(req, str) and req not in seen:
+                        queue_walk.append(req)
+
+    active = set(visited)
+    contributions: list[GovernanceContribution] = []
+    for ext in sorted(raw_docs):
+        doc = raw_docs[ext]
+        gov = doc.get("governance")
+        if isinstance(gov, Mapping):
+            contributions.append(
+                parse_governance(
+                    cast("Mapping[str, Any]", gov), where=f"{ext}:governance"
+                )
+            )
+        for_table = doc.get("for")
+        if isinstance(for_table, Mapping):
+            for target, sub in sorted(cast("Mapping[str, Any]", for_table).items()):
+                if target in active and isinstance(sub, Mapping):
+                    sub_gov = cast("Mapping[str, Any]", sub).get("governance")
+                    if isinstance(sub_gov, Mapping):
+                        contributions.append(
+                            parse_governance(
+                                cast("Mapping[str, Any]", sub_gov),
+                                where=f"{ext}:for.{target}.governance",
+                            )
+                        )
+    return merge_governance_contributions(contributions)
+
+
+def _toml_str(value: str) -> str:
+    return json.dumps(value)
+
+
+def _toml_bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _toml_strs(values: Sequence[str]) -> str:
+    return "[" + ", ".join(_toml_str(v) for v in values) + "]"
+
+
+def render_governance_manifest(contribution: GovernanceContribution) -> str | None:
+    """Serialize *contribution* into deterministic TOML, or None when empty."""
+    if contribution.is_empty:
+        return None
+    lines: list[str] = ["[governance]"]
+    if contribution.squash_only is not None:
+        lines.append(f"squash-only = {_toml_bool(contribution.squash_only)}")
+    if contribution.delete_branch_on_merge is not None:
+        val = _toml_bool(contribution.delete_branch_on_merge)
+        lines.append(f"delete-branch-on-merge = {val}")
+    if contribution.allow_auto_merge is not None:
+        lines.append(f"allow-auto-merge = {_toml_bool(contribution.allow_auto_merge)}")
+    if contribution.protected_tag_patterns:
+        tags = _toml_strs(contribution.protected_tag_patterns)
+        lines.append(f"protected-tag-patterns = {tags}")
+
+    for label in contribution.labels:
+        lines.append("")
+        lines.append("[[governance.labels]]")
+        lines.append(f"name = {_toml_str(label.name)}")
+        if label.name_from:
+            lines.append(f"name-from = {_toml_str(label.name_from)}")
+        lines.append(f"color = {_toml_str(label.color)}")
+        if label.description:
+            lines.append(f"description = {_toml_str(label.description)}")
+
+    prot = contribution.protection
+    if not prot.is_empty:
+        lines.append("")
+        lines.append("[governance.protection]")
+        if prot.required_contexts:
+            lines.append(f"required-contexts = {_toml_strs(prot.required_contexts)}")
+        if prot.min_approvals is not None:
+            lines.append(f"min-approvals = {prot.min_approvals}")
+        if prot.require_codeowner_review is not None:
+            val = _toml_bool(prot.require_codeowner_review)
+            lines.append(f"require-codeowner-review = {val}")
+        if prot.dismiss_stale_reviews is not None:
+            lines.append(
+                f"dismiss-stale-reviews = {_toml_bool(prot.dismiss_stale_reviews)}"
+            )
+        if prot.require_pipeline_success is not None:
+            val = _toml_bool(prot.require_pipeline_success)
+            lines.append(f"require-pipeline-success = {val}")
+        if prot.strict is not None:
+            lines.append(f"strict = {_toml_bool(prot.strict)}")
+
+    if not contribution.features.is_empty:
+        lines.append("")
+        lines.append("[governance.features]")
+        if contribution.features.issues is not None:
+            lines.append(f"issues = {_toml_bool(contribution.features.issues)}")
+
+    return "\n".join(lines) + "\n"
+
+
+def governance_manifest_file(root: Path) -> str | None:
+    """The rendered ``.workshop-governance.toml`` body, or None when empty."""
+    return render_governance_manifest(collect_extension_governance(root))
+
+
+def read_governance_manifest(root: Path) -> GovernanceContribution | None:
+    """Read committed ``.workshop-governance.toml`` as pure static data, or None."""
+    path = root / GOVERNANCE_MANIFEST
+    if not path.is_file():
+        return None
+    data = tomllib.loads(path.read_text("utf-8"))
+    gov = data.get("governance")
+    if gov is None:
+        return GovernanceContribution()
+    if not isinstance(gov, Mapping):
+        raise ValueError(f"{path}: [governance] must be a table")
+    return parse_governance(cast("Mapping[str, Any]", gov), where=str(path))
+
+
+def _lookup_dotted(data: Mapping[str, Any], dotted: str) -> object:
+    current: object = data
+    for part in dotted.split("."):
+        if not isinstance(current, Mapping):
+            return None
+        current = cast("Mapping[str, Any]", current).get(part)
+    return current
+
+
+def _resolve_contract_names(
+    root: Path, contribution: GovernanceContribution
+) -> GovernanceContribution:
+    """Resolve ``name_from`` label references against root ``workshop.toml``."""
+    if not any(label.name_from for label in contribution.labels):
+        return contribution
+    contract_path = root / "workshop.toml"
+    raw = (
+        tomllib.loads(contract_path.read_text("utf-8"))
+        if contract_path.is_file()
+        else {}
+    )
+    resolved: list[DeclaredLabel] = []
+    for label in contribution.labels:
+        if label.name_from:
+            override = _lookup_dotted(raw, label.name_from)
+            if isinstance(override, str) and override.strip():
+                resolved.append(replace(label, name=override.strip()))
+                continue
+        resolved.append(label)
+    return replace(contribution, labels=tuple(resolved))
+
+
+def extension_governance(root: Path) -> GovernanceContribution:
+    """Resolved static governance contributions for *root* without importing extensions.
+
+    Prefers committed ``.workshop-governance.toml`` when present (so isolated
+    ``govern`` reconciles extension governance without installing extension
+    packages), falling back to reading installed extensions' ``extension.toml``
+    files strictly as TOML when no manifest exists.
+    """
+    manifest = read_governance_manifest(root)
+    raw = manifest if manifest is not None else collect_extension_governance(root)
+    return _resolve_contract_names(root, raw)
+
+
+def merge_repo_config(
+    base: RepoConfig,
+    contribution: GovernanceContribution,
+    *,
+    forge_kind: str = "",
+) -> RepoConfig:
+    """Merge static *contribution* into *base* ``RepoConfig``."""
+    if contribution.is_empty:
+        return base
+    from livery.workshop._workflow_tasks import required_context_string
+
+    labels_by_name: dict[str, Label] = {
+        label.name: label for label in (base.labels or ())
+    }
+    for declared in contribution.labels:
+        labels_by_name.setdefault(
+            declared.name,
+            Label(
+                name=declared.name,
+                color=declared.color,
+                description=declared.description,
+            ),
+        )
+    merged_labels: tuple[Label, ...] | None = (
+        tuple(labels_by_name.values())
+        if (base.labels is not None or contribution.labels)
+        else None
+    )
+
+    prot = contribution.protection
+    merged_contexts = base.required_contexts
+    if prot.required_contexts:
+        existing_contexts = list(base.required_contexts or ())
+        for ctx in prot.required_contexts:
+            spelled = required_context_string(forge_kind, ctx)
+            if spelled not in existing_contexts:
+                existing_contexts.append(spelled)
+        merged_contexts = tuple(existing_contexts)
+
+    merged_min_approvals = base.min_approvals
+    if prot.min_approvals is not None:
+        merged_min_approvals = (
+            max(base.min_approvals, prot.min_approvals)
+            if base.min_approvals is not None
+            else prot.min_approvals
+        )
+
+    merged_codeowner = base.require_codeowner_review
+    if prot.require_codeowner_review is not None:
+        merged_codeowner = bool(base.require_codeowner_review) or (
+            prot.require_codeowner_review
+        )
+
+    merged_dismiss = base.dismiss_stale_reviews
+    if prot.dismiss_stale_reviews is not None:
+        merged_dismiss = bool(base.dismiss_stale_reviews) or prot.dismiss_stale_reviews
+
+    merged_pipeline = base.require_pipeline_success
+    if prot.require_pipeline_success is not None:
+        merged_pipeline = (
+            bool(base.require_pipeline_success) or prot.require_pipeline_success
+        )
+
+    merged_tags = base.protected_tag_patterns
+    if contribution.protected_tag_patterns:
+        merged_tags = tuple(
+            dict.fromkeys(
+                [
+                    *(base.protected_tag_patterns or ()),
+                    *contribution.protected_tag_patterns,
+                ]
+            )
+        )
+
+    return replace(
+        base,
+        squash_only=(
+            contribution.squash_only
+            if contribution.squash_only is not None
+            else base.squash_only
+        ),
+        delete_branch_on_merge=(
+            contribution.delete_branch_on_merge
+            if contribution.delete_branch_on_merge is not None
+            else base.delete_branch_on_merge
+        ),
+        allow_auto_merge=(
+            contribution.allow_auto_merge
+            if contribution.allow_auto_merge is not None
+            else base.allow_auto_merge
+        ),
+        required_contexts=merged_contexts,
+        protected_tag_patterns=merged_tags,
+        require_pipeline_success=merged_pipeline,
+        min_approvals=merged_min_approvals,
+        require_codeowner_review=merged_codeowner,
+        dismiss_stale_reviews=merged_dismiss,
+        labels=merged_labels,
+    )
 
 
 def governance_config(root: Path) -> RepoConfig:

@@ -195,6 +195,7 @@ from __future__ import annotations
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.workshop import testing as testing
+    from livery.workshop._balance import Proposal as Proposal
     from livery.workshop._categories import Category as Category
     from livery.workshop._categories import category_of as category_of
     from livery.workshop._ci_context import POINT_VARIABLE as POINT_VARIABLE
@@ -215,6 +216,15 @@ if TYPE_CHECKING:
     from livery.workshop._forge_lane import forge_repository as forge_repository
     from livery.workshop._forge_lane import this_forge as this_forge
     from livery.workshop._forge_lane import this_repository as this_repository
+    from livery.workshop._governance import DeclaredFeatures as DeclaredFeatures
+    from livery.workshop._governance import DeclaredLabel as DeclaredLabel
+    from livery.workshop._governance import DeclaredProtection as DeclaredProtection
+    from livery.workshop._governance import (
+        GovernanceContribution as GovernanceContribution,
+    )
+    from livery.workshop._governance import (
+        extension_governance as extension_governance,
+    )
     from livery.workshop._graph import order_topologically as order_topologically
     from livery.workshop._influence import Changes as Changes
     from livery.workshop._invoke import run_batched as run_batched
@@ -295,6 +305,7 @@ if TYPE_CHECKING:
     from livery.workshop._quality import ci_changes as ci_changes
     from livery.workshop._quality import fix_files as fix_files
     from livery.workshop._quality import run_phase_over as run_phase_over
+    from livery.workshop._queries import BALANCE_PROPOSALS as BALANCE_PROPOSALS
     from livery.workshop._queries import COMPILE_COMMANDS as COMPILE_COMMANDS
     from livery.workshop._queries import CURRENT_VERSION as CURRENT_VERSION
     from livery.workshop._queries import DISTRIBUTIONS as DISTRIBUTIONS
@@ -303,10 +314,15 @@ if TYPE_CHECKING:
     from livery.workshop._queries import MODULE_ROOTS as MODULE_ROOTS
     from livery.workshop._queries import PUBLIC_MODULES as PUBLIC_MODULES
     from livery.workshop._queries import REQUIREMENTS as REQUIREMENTS
+    from livery.workshop._queries import STATUS_VERDICT as STATUS_VERDICT
+    from livery.workshop._queries import SUBMIT_ARM as SUBMIT_ARM
     from livery.workshop._queries import TEST_ITEMS as TEST_ITEMS
     from livery.workshop._queries import VERSION_FILES as VERSION_FILES
+    from livery.workshop._queries import ArmHandler as ArmHandler
+    from livery.workshop._queries import BalanceProposer as BalanceProposer
     from livery.workshop._queries import Query as Query
     from livery.workshop._queries import RequirementWriter as RequirementWriter
+    from livery.workshop._queries import VerdictContributor as VerdictContributor
     from livery.workshop._queries import answer as answer
     from livery.workshop._registries import RegistryTarget as RegistryTarget
     from livery.workshop._registries import registry as registry
@@ -353,11 +369,13 @@ if TYPE_CHECKING:
     from livery.workshop._tools import store_home as store_home
     from livery.workshop._tools import tool_receipts as tool_receipts
     from livery.workshop._tools import undeployed as undeployed
+    from livery.workshop._verdict import Verdict as Verdict
 
 __version__ = "0.12.0"
 
 __all__ = [
     "AGENT",
+    "BALANCE_PROPOSALS",
     "COMPILE_COMMANDS",
     "CURRENT_VERSION",
     "DISTRIBUTIONS",
@@ -379,21 +397,30 @@ __all__ = [
     "RUNS",
     "RUN_LEGS",
     "SPEED_FILE_VARIABLE",
+    "STATUS_VERDICT",
+    "SUBMIT_ARM",
     "TEST_ITEMS",
     "TRIGGER_VARIABLE",
     "VERSION_FILES",
     "WHOLE",
     "WORKSPACE_TESTS",
+    "ArmHandler",
+    "BalanceProposer",
     "Category",
     "Changes",
+    "DeclaredFeatures",
+    "DeclaredLabel",
+    "DeclaredProtection",
     "Edge",
     "Escape",
+    "GovernanceContribution",
     "ItemReadSet",
     "ItemSelection",
     "LegScope",
     "Neighbours",
     "Package",
     "PhaseContext",
+    "Proposal",
     "Prose",
     "Query",
     "RanItems",
@@ -407,6 +434,8 @@ __all__ = [
     "SourceReferences",
     "SpeedMark",
     "ToolReceipt",
+    "Verdict",
+    "VerdictContributor",
     "VerifiedBranch",
     "VerifiedPlan",
     "__version__",
@@ -424,6 +453,7 @@ __all__ = [
     "dir_listing_digest",
     "discover_packages",
     "discover_release",
+    "extension_governance",
     "extension_names",
     "extension_set",
     "files_digest",
@@ -505,15 +535,28 @@ __all__ = [
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "ArmHandler": "livery.workshop._queries",
+    "BALANCE_PROPOSALS": "livery.workshop._queries",
+    "BalanceProposer": "livery.workshop._queries",
     "COMPILE_COMMANDS": "livery.workshop._queries",
     "CURRENT_VERSION": "livery.workshop._queries",
     "DISTRIBUTIONS": "livery.workshop._queries",
+    "DeclaredFeatures": "livery.workshop._governance",
+    "DeclaredLabel": "livery.workshop._governance",
+    "DeclaredProtection": "livery.workshop._governance",
     "EXECUTABLES": "livery.workshop._queries",
+    "GovernanceContribution": "livery.workshop._governance",
     "MODULE_ROOTS": "livery.workshop._queries",
     "PUBLIC_MODULES": "livery.workshop._queries",
+    "Proposal": "livery.workshop._balance",
     "REQUIREMENTS": "livery.workshop._queries",
+    "STATUS_VERDICT": "livery.workshop._queries",
+    "SUBMIT_ARM": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
     "VERSION_FILES": "livery.workshop._queries",
+    "Verdict": "livery.workshop._verdict",
+    "VerdictContributor": "livery.workshop._queries",
+    "extension_governance": "livery.workshop._governance",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "ToolReceipt": "livery.workshop._tools",
     "build_release": "livery.workshop._lifecycle",

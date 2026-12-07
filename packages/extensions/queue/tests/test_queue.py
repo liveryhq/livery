@@ -812,3 +812,222 @@ def test_engine_edge_branches_and_fallbacks(
         )
         with pytest.raises(Failed, match="cannot determine current branch"):
             queue_tasks._resolve_pr(repo, root, "")
+
+
+# --- Track 2B seams: governance data, submit --armed, fm status ------------
+
+
+def test_queue_extension_declares_static_governance_label(tmp_path: Path) -> None:
+    from livery.workshop import extension_governance
+
+    root = _workspace(tmp_path / "gov", '["queue"]')
+    contrib = extension_governance(root)
+    assert len(contrib.labels) == 1
+    assert contrib.labels[0].name == DEFAULT_LABEL
+    assert contrib.labels[0].color == "0e8a16"
+    assert contrib.labels[0].name_from == "queue.label"
+
+    # Custom [queue] label resolves statically via name-from.
+    custom = _workspace(
+        tmp_path / "gov-custom", '["queue"]', '[queue]\nlabel = "merge:train"\n'
+    )
+    custom_contrib = extension_governance(custom)
+    assert custom_contrib.labels[0].name == "merge:train"
+
+
+def test_submit_armed_intercepted_by_queue_applies_label_instead_of_pr_arm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import subprocess
+
+    from livery.workshop._submit import arm_flow, submit_flow
+
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "ws"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "clone", str(bare), str(root)], check=True, capture_output=True
+    )
+    for args in (
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@acme.test"),
+        ("checkout", "-b", "main"),
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    _workspace(
+        root,
+        '["queue"]',
+        '[forge]\nkind = "github"\nowner = "acme"\n\n[queue]\nlabel = "merge:queued"\n',
+    )
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "chore: init"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "checkout", "-b", "feat/queued-work"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (root / "work.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: queued work"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    head_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    fake, repo = _setup_repo(label="merge:queued")
+    fake.push("acme", "demo", "feat/queued-work", sha=head_sha)
+    arm_calls: list[int] = []
+    real_arm = repo.pr.arm
+
+    def _spy_arm(number: int, **kw: str) -> None:
+        arm_calls.append(number)
+        real_arm(number, **kw)
+
+    monkeypatch.setattr(repo.pr, "arm", _spy_arm)
+    monkeypatch.setattr("livery.workshop._sync.stale_locks", lambda _r: [])
+
+    number = submit_flow(
+        repo,
+        root,
+        armed=True,
+        armed_reason="--armed (this invocation)",
+        local_check=False,
+        follow_to_verdict=False,
+    )
+    out = capsys.readouterr().out
+    assert number == 1
+    assert arm_calls == []
+    assert not repo.pr.is_armed(number)
+    pr = repo.pr.get(number)
+    assert pr is not None and "merge:queued" in pr.labels
+    assert "queued: PR #1 labelled merge:queued" in out
+
+    # fm submit.arm (arm_flow) also routes through the queue arming seam.
+    repo.pr.remove_label(number, "merge:queued")
+    refreshed = repo.pr.get(number)
+    assert refreshed is not None and "merge:queued" not in refreshed.labels
+    arm_flow(repo, root, refreshed)
+    assert arm_calls == []
+    after = repo.pr.get(number)
+    assert after is not None and "merge:queued" in after.labels
+
+    # When queue is NOT listed in [workspace] extensions, arm_flow calls repo.pr.arm.
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = []\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    arm_flow(repo, root, after)
+    assert arm_calls == [number]
+
+
+def test_status_reports_queued_position_and_preserves_terminal_states(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import subprocess
+
+    from livery.workshop._ci_tasks import status_flow
+    from livery.workshop._verdict import EXIT_CI_FAILED, EXIT_DISARMED, classify
+
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "ws"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "clone", str(bare), str(root)], check=True, capture_output=True
+    )
+    for args in (
+        ("config", "user.name", "Test"),
+        ("config", "user.email", "test@acme.test"),
+        ("checkout", "-b", "main"),
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    _workspace(
+        root,
+        '["queue"]',
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+    )
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "chore: init"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "push", "-u", "origin", "main"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+    fake, repo = _setup_repo()
+    pr1 = _open_pr(fake, repo, "feat/first", settle=False, queued=True)
+    pr2 = _open_pr(fake, repo, "feat/second", settle=True, queued=True)
+    pr_unlabelled = _open_pr(fake, repo, "feat/plain", settle=True, queued=False)
+    pr_red = _open_pr(
+        fake, repo, "feat/red", outcome="failure", settle=True, queued=True
+    )
+
+    # Pending queued PR #1 reports queued (#1) with exit 0.
+    v1 = classify(repo, pr1.head_branch, root, pr=pr1)
+    assert v1.state == "queued (#1)"
+    assert v1.exit_code == 0
+    assert v1.pr_number == pr1.number
+
+    # Green queued PR #2 (unarmed by repo.pr.arm!) reports queued (#2), NOT disarmed.
+    v2 = classify(repo, pr2.head_branch, root, pr=pr2, grace_spent=True)
+    assert v2.state == "queued (#2)"
+    assert v2.exit_code == 0
+    assert "ready" in v2.detail
+
+    # status_flow prints the queued state and exits 0.
+    code = status_flow(repo, root, pr=pr2)
+    assert code == 0
+    assert "queued (#2):" in capsys.readouterr().out
+
+    # Once #1 merges, #2 advances to queued (#1) and #1 reports merged.
+    fake.settle("acme", "demo", pr1.head_sha)
+    repo.pr.merge_now(pr1.number, title=pr1.title)
+    pr1_merged = repo.pr.get(pr1.number)
+    assert pr1_merged is not None
+    assert classify(repo, pr1_merged.head_branch, root, pr=pr1_merged).state == "merged"
+    v2_next = classify(repo, pr2.head_branch, root, pr=pr2)
+    assert v2_next.state == "queued (#1)"
+    assert v2_next.exit_code == 0
+
+    # Unlabelled green PR still classifies as disarmed (exit 11).
+    v_plain = classify(repo, pr_unlabelled.head_branch, root, pr=pr_unlabelled)
+    assert v_plain.state == "disarmed"
+    assert v_plain.exit_code == EXIT_DISARMED
+
+    # Red queued PR still classifies as ci-failed (exit 13).
+    v_red = classify(repo, pr_red.head_branch, root, pr=pr_red)
+    assert v_red.state == "ci-failed"
+    assert v_red.exit_code == EXIT_CI_FAILED

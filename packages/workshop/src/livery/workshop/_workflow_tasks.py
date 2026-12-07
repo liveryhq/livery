@@ -212,7 +212,12 @@ def contract_config(root: Path) -> RepoConfig:
     codeowners file alone, which is what the forge can honour.
     """
     from livery.forge import EnvironmentConfig
-    from livery.workshop._governance import ci_environments, governance_config
+    from livery.workshop._governance import (
+        ci_environments,
+        extension_governance,
+        governance_config,
+        merge_repo_config,
+    )
     from livery.workshop._points import EVERY_RUNNER_LABEL
 
     contract = load_contract(root / "workshop.toml")
@@ -221,7 +226,7 @@ def contract_config(root: Path) -> RepoConfig:
     forge_kind = str((contract.get("forge") or {}).get("kind", ""))
     approvals = governance_config(root)
     env_names = tuple(dict.fromkeys(ci_environments(contract).values()))
-    return RepoConfig(
+    base = RepoConfig(
         squash_only=True,
         delete_branch_on_merge=True,
         allow_auto_merge=True,
@@ -251,12 +256,15 @@ def contract_config(root: Path) -> RepoConfig:
             ),
         ),
     )
+    return merge_repo_config(base, extension_governance(root), forge_kind=forge_kind)
 
 
 #: The paths whose change means the repository's settings may have
-#: moved: the contracts and the owners file, on every forge's spelling.
+#: moved: the contracts, the static governance snapshot, and the owners
+#: file, on every forge's spelling.
 GOVERNED_PATHS = (
     "workshop.toml",
+    ".workshop-governance.toml",
     "CODEOWNERS",
     ".gitea/CODEOWNERS",
     ".github/CODEOWNERS",

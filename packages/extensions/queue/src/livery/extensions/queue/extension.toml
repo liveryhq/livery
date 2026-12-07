@@ -24,3 +24,16 @@ doc = "the queue execution mode: \"serial\"; \"serial\" when absent"
 [contract.root.queue.poll-seconds]
 types = ["int"]
 doc = "seconds between polls in `fm queue.watch`; 15 when absent"
+
+# Static repository governance data: read by govern without importing extension Python.
+[[governance.labels]]
+name = "ci:queued"
+name-from = "queue.label"
+color = "0e8a16"
+description = "pull request is queued for serial merge"
+
+# Permanent workflow seams: intercept arming to queue the PR, and report queue
+# position in `fm status` / `follow_pull_request`.
+[queries]
+"submit.arm" = "livery.extensions.queue._hooks:arm_handler"
+"status.verdict" = "livery.extensions.queue._hooks:verdict_contributors"

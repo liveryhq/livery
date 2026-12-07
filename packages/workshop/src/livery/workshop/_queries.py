@@ -34,12 +34,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
 if TYPE_CHECKING:
-    from livery.forge import Registry
+    from livery.forge import PullRequest, Registry, Repository
     from livery.git import Keyed, Series
+    from livery.workshop._balance import Proposal
     from livery.workshop._composition import Lookup
     from livery.workshop._declaration import Declaration, DeclaredValue, Reference
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
+    from livery.workshop._verdict import Verdict
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -264,6 +266,74 @@ class Folder(Protocol):
         ...
 
 
+class ArmHandler(Protocol):
+    """Handle arming a pull request for merge in place of ``repo.pr.arm``.
+
+    An extension (such as ``queue``) answers ``submit.arm`` with a handler
+    callable. When present, ``fm submit --armed`` and ``fm submit.arm``
+    invoke it instead of calling ``repo.pr.arm``.
+    """
+
+    def __call__(
+        self,
+        repo: Repository,
+        root: Path,
+        number: int,
+        *,
+        title: str,
+        message: str,
+    ) -> None:
+        """Arm pull request *number* for merge.
+
+        Args:
+            repo: Forge repository handle.
+            root: Workspace root directory.
+            number: Pull request number to arm.
+            title: Squash merge title.
+            message: Squash merge message body.
+        """
+        ...
+
+
+class VerdictContributor(Protocol):
+    """Classify a pull request into an extension-defined ``Verdict``, or None.
+
+    Extensions answer ``status.verdict`` with classifiers invoked by
+    ``fm status`` and ``follow_pull_request`` (for example ``queue`` reporting
+    ``queued (#2)``). Return None to defer to the next classifier or core.
+    """
+
+    def __call__(self, repo: Repository, root: Path, pr: PullRequest) -> Verdict | None:
+        """Return a `Verdict` for *pr*, or None when this extension does not claim it.
+
+        Args:
+            repo: Forge repository handle.
+            root: Workspace root directory.
+            pr: Open pull request being classified.
+        """
+        ...
+
+
+class BalanceProposer(Protocol):
+    """Propose CI tuning changes for ``fm ci.balance``.
+
+    Extensions answer ``ci.balance.proposals`` with callables returning zero
+    or more [livery.workshop.Proposal][] records from *root* and the newest-first
+    metrics *rows*.
+    """
+
+    def __call__(
+        self, root: Path, rows: Sequence[Mapping[str, Any]]
+    ) -> Sequence[Proposal]:
+        """Return tuning proposals for *root* given metrics *rows*.
+
+        Args:
+            root: Workspace root directory.
+            rows: Metrics series rows, newest first.
+        """
+        ...
+
+
 #: The modules that declare the package's public API, by import path:
 #: what a type-completeness step verifies.
 PUBLIC_MODULES: Query[tuple[str, ...]] = Query("public-modules")
@@ -380,6 +450,18 @@ TOOLROOM_CHECK: Query[tuple[Callable[[Path], tuple[list[str], list[str]]], ...]]
 #: Fast local currency hooks run during checkout reconciliation for
 #: extension-owned tool artifacts.
 TOOLROOM_CURRENT: Query[tuple[Callable[[Path], str], ...]] = Query("toolroom.current")
+
+#: Arming handler replacing ``repo.pr.arm`` when ``fm submit --armed`` or
+#: ``fm submit.arm`` arms a pull request for merge.
+SUBMIT_ARM: Query[ArmHandler | None] = Query("submit.arm")
+
+#: Pull request state classifiers extensions contribute to ``fm status`` and
+#: ``follow_pull_request``.
+STATUS_VERDICT: Query[tuple[VerdictContributor, ...]] = Query("status.verdict")
+
+#: Tuning proposals extensions contribute to ``fm ci.balance`` beside the
+#: builtin shard balancer.
+BALANCE_PROPOSALS: Query[tuple[BalanceProposer, ...]] = Query("ci.balance.proposals")
 
 
 @functools.cache
