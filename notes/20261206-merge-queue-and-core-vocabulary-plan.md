@@ -194,6 +194,8 @@ Starts once Tracks 1A, 1B, and 1E merge.
 - [x] Full `fm check` exits 0.
 
 #### Track 2B (Queue seams): Permanent extension hooks for queue and workflow
+**Status:** Done (2026-12-06, `feat/wave-2b-queue-seams`).
+
 **Deliverables:**
 - **Static data-only `RepoConfig` contributions:** extensions declare labels
   and branch-protection requirements statically in `extension.toml` / contract
@@ -210,10 +212,10 @@ Starts once Tracks 1A, 1B, and 1E merge.
   proposals.
 
 **Acceptance:**
-- `pytest packages/workshop/tests/test_workshop_balance.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_isolated.py packages/extensions/queue/tests` exits 0.
-- Isolated `govern` reconciles `queue`'s declared `ci:queued` label without
+- [x] `pytest packages/workshop/tests/test_workshop_balance.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_isolated.py packages/extensions/queue/tests` exits 0.
+- [x] Isolated `govern` reconciles `queue`'s declared `ci:queued` label without
   installing or importing `livery-extensions-queue`.
-- `fm check` exits 0.
+- [x] `fm check` exits 0.
 
 #### Track 2C (Parallel CV): Core Vocabulary Plan 7a — Optional work-tracking extension
 **Deliverables:**

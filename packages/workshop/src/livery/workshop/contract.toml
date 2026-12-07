@@ -951,6 +951,86 @@ doc = "whether the fragment is written once (delivered when absent and recorded 
 types = ["str"]
 doc = "guard expression over render data and birth answers (such as an answer name); when false, the fragment is not delivered or recorded"
 
+[contract.extension.governance]
+types = ["table"]
+doc = "static repository governance settings the extension requires (labels, branch protection, and repository features); read strictly as data without importing extension code"
+
+[contract.extension.governance.allow-auto-merge]
+types = ["bool"]
+doc = "whether the repository must allow auto-merge; omitted leaves the base setting alone"
+
+[contract.extension.governance.delete-branch-on-merge]
+types = ["bool"]
+doc = "whether merged pull request branches must be deleted automatically; omitted leaves the base setting alone"
+
+[contract.extension.governance.features]
+types = ["table"]
+doc = "static repository feature flags the extension requests"
+
+[contract.extension.governance.features.issues]
+types = ["bool"]
+doc = "whether the repository enables issues; omitted leaves the repository's issues setting untouched"
+
+[contract.extension.governance.labels]
+types = ["list"]
+doc = "the forge labels the repository must carry while this extension is listed"
+
+[contract.extension.governance."labels[]"]
+types = ["table"]
+doc = "one static label the extension requires on the repository"
+
+[contract.extension.governance."labels[]".color]
+types = ["str"]
+doc = "six-character hexadecimal colour for the label, without a leading '#'"
+
+[contract.extension.governance."labels[]".description]
+types = ["str"]
+doc = "human-readable description of the label; empty when absent"
+
+[contract.extension.governance."labels[]".name]
+types = ["str"]
+doc = "default name of the label (for example 'ci:queued')"
+
+[contract.extension.governance."labels[]".name-from]
+types = ["str"]
+doc = "optional dotted key path in root workshop.toml whose string value overrides name when set (for example 'queue.label')"
+
+[contract.extension.governance.protected-tag-patterns]
+types = ["strs"]
+doc = "additional glob patterns for protected tags the extension requires"
+
+[contract.extension.governance.protection]
+types = ["table"]
+doc = "static default-branch protection requirements the extension requests"
+
+[contract.extension.governance.protection.dismiss-stale-reviews]
+types = ["bool"]
+doc = "whether new commits must dismiss stale approving reviews"
+
+[contract.extension.governance.protection.min-approvals]
+types = ["int"]
+doc = "minimum approving reviews required on the default branch (merged by taking the maximum)"
+
+[contract.extension.governance.protection.require-codeowner-review]
+types = ["bool"]
+doc = "whether codeowner review is required on protected paths"
+
+[contract.extension.governance.protection.require-pipeline-success]
+types = ["bool"]
+doc = "whether the forge must require a green pipeline before merge"
+
+[contract.extension.governance.protection.required-contexts]
+types = ["strs"]
+doc = "additional required CI check contexts for the default branch"
+
+[contract.extension.governance.protection.strict]
+types = ["bool"]
+doc = "whether branch protection requires branches to be up to date with base before merging"
+
+[contract.extension.governance.squash-only]
+types = ["bool"]
+doc = "whether the repository must enforce squash-only merges; omitted leaves the base setting alone"
+
 [contract.extension.phases]
 types = ["table"]
 doc = "the phases the extension declares and the steps it adds, by phase: the base's, or one an installed extension declares"
@@ -1702,6 +1782,28 @@ combine = "union"
 # Each callable takes ``(root: Path)`` and returns why the artifact is missing
 # or stale, or empty when current.
 [queries."toolroom.current"]
+level = "workspace"
+combine = "union"
+
+# Arming handler replacing ``repo.pr.arm`` when ``fm submit --armed`` or
+# ``fm submit.arm`` arms a pull request for merge (for example, labelling a PR
+# for a merge queue). Nearest answering extension wins; None uses ``pr.arm``.
+[queries."submit.arm"]
+level = "workspace"
+combine = "nearest"
+
+# Pull request state classifiers extensions contribute to ``fm status`` and
+# ``follow_pull_request``. Each callable takes ``(repo, root, pr)`` and
+# returns a ``Verdict`` (for example ``queued (#2)``) or ``None``.
+[queries."status.verdict"]
+level = "workspace"
+combine = "union"
+
+# Tuning proposals extensions contribute to ``fm ci.balance`` beside the
+# builtin shard balancer. Each callable takes ``(root, rows)`` and returns a
+# sequence of ``Proposal`` records; policy proposals must keep
+# ``auto_merge = False``.
+[queries."ci.balance.proposals"]
 level = "workspace"
 combine = "union"
 

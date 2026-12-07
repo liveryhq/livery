@@ -1335,3 +1335,149 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         assert gl_lines.index("/packages/queue/ @alice") > gov_idx
     finally:
         _points.restore(state)
+
+
+def test_parse_governance_refuses_malformed_and_conflicting_contributions() -> None:
+    from livery.workshop._governance import (
+        DeclaredFeatures,
+        DeclaredLabel,
+        GovernanceContribution,
+        merge_governance_contributions,
+        parse_governance,
+    )
+
+    with pytest.raises(ValueError, match="non-empty string 'name'"):
+        parse_governance({"labels": [{"name": "", "color": "0e8a16"}]})
+    with pytest.raises(ValueError, match="6-character hex 'color'"):
+        parse_governance({"labels": [{"name": "ci:queued", "color": "#0e8a16"}]})
+    with pytest.raises(ValueError, match="non-negative integer"):
+        parse_governance({"protection": {"min-approvals": True}})
+    with pytest.raises(ValueError, match="non-negative integer"):
+        parse_governance({"protection": {"min-approvals": -1}})
+    with pytest.raises(ValueError, match="must be a boolean"):
+        parse_governance({"features": {"issues": "yes"}})
+
+    a = GovernanceContribution(
+        labels=(DeclaredLabel(name="ci:queued", color="0e8a16"),),
+        features=DeclaredFeatures(issues=True),
+    )
+    b = GovernanceContribution(
+        labels=(DeclaredLabel(name="ci:queued", color="ff0000"),),
+    )
+    with pytest.raises(ValueError, match="conflicting governance label"):
+        merge_governance_contributions([a, b])
+
+    c = GovernanceContribution(features=DeclaredFeatures(issues=False))
+    with pytest.raises(ValueError, match="conflicting governance contributions"):
+        merge_governance_contributions([a, c])
+
+
+def test_static_extension_governance_manifest_drift_retirement_and_contract_config(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        DeclaredFeatures,
+        DeclaredLabel,
+        DeclaredProtection,
+        GovernanceContribution,
+        extension_governance,
+        governance_manifest_file,
+        merge_repo_config,
+        read_governance_manifest,
+        render_governance_manifest,
+    )
+    from livery.workshop._templates import apply_generated, project_drift
+    from livery.workshop._workflow_tasks import contract_config
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+        encoding="utf-8",
+    )
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+
+    manifest = governance_manifest_file(root)
+    assert manifest is not None
+    assert 'name = "ci:queued"' in manifest
+    assert 'name-from = "queue.label"' in manifest
+
+    # apply_generated writes .workshop-governance.toml and drift clears.
+    changed = apply_generated(root)
+    assert GOVERNANCE_MANIFEST in changed
+    assert (root / GOVERNANCE_MANIFEST).is_file()
+    assert project_drift(root) == []
+
+    # contract_config merges queue's ci:queued label alongside ci:every-runner.
+    cfg = contract_config(root)
+    label_names = [label.name for label in (cfg.labels or ())]
+    assert "ci:every-runner" in label_names
+    assert "ci:queued" in label_names
+
+    # Overriding [queue] label resolves statically via name-from.
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text(encoding="utf-8")
+        + '\n[queue]\nlabel = "merge:ready"\n',
+        encoding="utf-8",
+    )
+    custom_cfg = contract_config(root)
+    custom_names = [label.name for label in (custom_cfg.labels or ())]
+    assert "merge:ready" in custom_names
+    assert "ci:queued" not in custom_names
+
+    # Editing .workshop-governance.toml surfaces as drift.
+    (root / GOVERNANCE_MANIFEST).write_text("[governance]\n", encoding="utf-8")
+    assert any(GOVERNANCE_MANIFEST in line for line in project_drift(root))
+
+    # Removing queue retires .workshop-governance.toml cleanly.
+    (root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    assert any("retired" in line for line in project_drift(root))
+    retired = apply_generated(root)
+    assert f"{GOVERNANCE_MANIFEST} (retired)" in retired
+    assert not (root / GOVERNANCE_MANIFEST).is_file()
+
+    # Round-trip protection (including strict) and features (issues) through TOML.
+    rich = GovernanceContribution(
+        labels=(DeclaredLabel(name="triage", color="abcdef", description="triage"),),
+        protection=DeclaredProtection(
+            required_contexts=("extra-check",),
+            min_approvals=2,
+            require_codeowner_review=True,
+            dismiss_stale_reviews=True,
+            require_pipeline_success=True,
+            strict=True,
+        ),
+        features=DeclaredFeatures(issues=True),
+        protected_tag_patterns=("v*",),
+    )
+    rendered = render_governance_manifest(rich)
+    assert rendered is not None
+    (root / GOVERNANCE_MANIFEST).write_text(rendered, encoding="utf-8")
+    loaded = read_governance_manifest(root)
+    assert loaded == rich
+    assert extension_governance(root).protection.strict is True
+    assert extension_governance(root).features.issues is True
+
+    merged = merge_repo_config(
+        RepoConfig(required_contexts=("gate",), min_approvals=1),
+        rich,
+        forge_kind="github",
+    )
+    assert merged.required_contexts == ("gate", "extra-check")
+    assert merged.min_approvals == 2
+    assert merged.require_codeowner_review is True
+    assert merged.dismiss_stale_reviews is True
+    assert merged.require_pipeline_success is True
+    assert merged.protected_tag_patterns == ("v*",)
+    assert merged.labels is not None and merged.labels[0].name == "triage"

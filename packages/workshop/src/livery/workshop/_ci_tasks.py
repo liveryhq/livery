@@ -1836,7 +1836,7 @@ def ci_timings(
 
 
 def balance_flow(root: Path, *, cap: int, write: bool) -> None:
-    """Print the balancer's window line, its tables and its proposal; *write* writes."""
+    """Print the balancer's window, tables, and proposals; *write* applies them."""
     from livery.git import remote_snapshot
     from livery.workshop import _balance
 
@@ -1844,8 +1844,19 @@ def balance_flow(root: Path, *, cap: int, write: bool) -> None:
         balance = _balance.read(root, cap=cap)
     for line in balance.lines:
         print(line)
-    if write and _balance.write(root, balance) is not None:
-        print(f"  run `{footman.prog()} sync` to render the workflows with the counts")
+    proposals = _balance.collect_proposals(root, balance)
+    for line in _balance.proposal_lines(proposals):
+        print(line)
+    if write:
+        if not proposals:
+            print(f"  {_balance.judge(balance).why}")
+            return
+        for item in proposals:
+            item.apply(root)
+        if any(item.needs_sync for item in proposals):
+            print(
+                f"  run `{footman.prog()} sync` to render the workflows with the counts"
+            )
 
 
 @ci.task(name="balance")

@@ -66,12 +66,12 @@ import re
 import statistics
 import tomllib
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from operator import itemgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from livery import git
 from livery.footman import fail
@@ -164,7 +164,7 @@ class Reading:
 
 
 @dataclass(frozen=True)
-class Proposal:
+class ShardProposal:
     """The counts a set of readings proposes.
 
     Attributes:
@@ -186,6 +186,45 @@ class Proposal:
     capped: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class Proposal:
+    """One proposed CI tuning change from ``ci.balance`` or an extension.
+
+    Separates performance proposals (such as shard counts, eligible to
+    auto-merge under ``[ci] auto-balance = true``) from policy/safety
+    proposals (such as ``[ci] main-check = "never"``), which must keep
+    ``auto_merge = False`` so policy tuning never silently auto-merges.
+
+    Attributes:
+        name: Short machine identifier for the proposal (e.g. ``"shards"``).
+        summary: One-line human summary used in commit/PR subjects and reports.
+        apply: Callable ``(root: Path) -> None`` that writes the change into
+            the workspace.
+        needs_sync: Whether ``fm sync`` must run after ``apply`` before
+            committing.
+        auto_merge: Whether this proposal may arm auto-merge when
+            ``[ci] auto-balance = true``. Defaults to False.
+        detail: Optional longer explanation (for commit body or reports).
+        kind: Proposal classification: ``"performance"`` or ``"policy"``.
+            Policy proposals refuse ``auto_merge = True``.
+    """
+
+    name: str
+    summary: str
+    apply: Callable[[Path], None]
+    needs_sync: bool = True
+    auto_merge: bool = False
+    detail: str = ""
+    kind: Literal["performance", "policy"] = "performance"
+
+    def __post_init__(self) -> None:
+        if self.kind == "policy" and self.auto_merge:
+            raise ValueError(
+                f"policy proposal {self.name!r} must set auto_merge=False:"
+                " policy tuning never silently auto-merges"
+            )
+
+
 def wall(reading: Reading, shards: int) -> float:
     """The leg's predicted wall at *shards*, in seconds: F + max(O, (S / p + O) / n)."""
     spread = (reading.tests / reading.speed + reading.other) / shards
@@ -201,7 +240,7 @@ def _unsharded(reading: Reading) -> float:
     return wall(reading, 1)
 
 
-def propose(readings: Sequence[Reading], *, cap: int) -> Proposal:
+def propose(readings: Sequence[Reading], *, cap: int) -> ShardProposal:
     """The counts for *readings* within *cap*; a platform short of rows takes no part.
 
     The slowest platform's count stops at the first added shard that
@@ -212,7 +251,7 @@ def propose(readings: Sequence[Reading], *, cap: int) -> Proposal:
     cap = max(1, cap)
     able = [reading for reading in readings if reading.enough]
     if not able:
-        return Proposal({})
+        return ShardProposal({})
     slowest = max(able, key=_unsharded)
     count = 1
     while (
@@ -232,7 +271,7 @@ def propose(readings: Sequence[Reading], *, cap: int) -> Proposal:
             if wall(reading, chosen) > target:
                 capped.append(reading.platform)
         counts[reading.os] = max(counts.get(reading.os, 0), chosen)
-    return Proposal(
+    return ShardProposal(
         counts, slowest.platform, wall(slowest, count), wall(slowest, 1), tuple(capped)
     )
 
@@ -445,7 +484,7 @@ def _platform_lines(reading: Reading, cap: int) -> list[str]:
 
 def _toml_line(
     key: str,
-    proposal: Proposal,
+    proposal: ShardProposal,
     runners: Sequence[str],
     current: Mapping[str, int] | None = None,
 ) -> str:
@@ -481,7 +520,7 @@ def spell(table: Mapping[str, int]) -> str:
     return "{ " + ", ".join(f'"{runner}" = {n}' for runner, n in table.items()) + " }"
 
 
-def _wall_line(what: str, proposal: Proposal) -> list[str]:
+def _wall_line(what: str, proposal: ShardProposal) -> list[str]:
     if not proposal.counts:
         return []
     return [
@@ -549,7 +588,7 @@ def report(
 
 
 def _named_capped(
-    readings: Sequence[Reading], proposal: Proposal, cap: int
+    readings: Sequence[Reading], proposal: ShardProposal, cap: int
 ) -> list[str]:
     """One line per platform that took the cap without reaching the tolerance."""
     by_platform = {reading.platform: reading for reading in readings}
@@ -626,12 +665,15 @@ class Balance:
             ``[ci] runners``; None otherwise, and a write leaves the key
             as it is.
         reason: Why the record proposed nothing; empty when it did.
+        rows: The newest-first raw metrics rows read from the store, forwarded
+            to ``ci.balance.proposals`` contributors.
     """
 
     lines: list[str]
     shards: Counts | None = None
     pull_request: Counts | None = None
     reason: str = ""
+    rows: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -746,6 +788,7 @@ def read(root: Path, *, cap: int = 0) -> Balance:
                 f"no platform has {ROWS_NEEDED} full green rows with the test"
                 " steps' wall"
             ),
+            rows=tuple(entries),
         )
     current = shard_counts(ci, key="shards", runners=runners, listed="[ci] runners")
     shards = counts(measured, key="shards", runners=runners, current=current, cap=cap)
@@ -774,7 +817,7 @@ def read(root: Path, *, cap: int = 0) -> Balance:
             pull_request_current=held,
         )
     )
-    return Balance(lines, shards, pull_request)
+    return Balance(lines, shards, pull_request, rows=tuple(entries))
 
 
 def render(root: Path, *, cap: int = 0) -> list[str]:
@@ -1047,31 +1090,112 @@ def auto_balance(root: Path) -> bool:
     return bool(ci.get("auto-balance", False))
 
 
-def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
-    """Land a due change on the day's branch and open its pull request.
+def _apply_shards(root: Path, balance: Balance) -> None:
+    """Apply the builtin shard proposal to *root*."""
+    write(root, balance)
 
-    Armed when ``[ci] auto-balance = true`` in the root contract, unarmed
-    otherwise.
+
+def shard_proposal(balance: Balance) -> Proposal | None:
+    """Wrap the builtin shard balancer's due change as a `Proposal`, or None."""
+    verdict = judge(balance)
+    if verdict.tables is None:
+        return None
+    return Proposal(
+        name="shards",
+        summary=_subject(balance, verdict.tables),
+        apply=lambda target_root: _apply_shards(target_root, balance),
+        needs_sync=True,
+        auto_merge=True,
+        detail=(
+            f"the predicted {verdict.what} wall moves from {verdict.before:.0f} s"
+            f" to {verdict.after:.0f} s"
+        ),
+        kind="performance",
+    )
+
+
+def collect_proposals(
+    root: Path,
+    balance: Balance,
+    rows: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[Proposal, ...]:
+    """Collect the builtin shard proposal and ``ci.balance.proposals`` contributions.
+
+    Enforces Contract 7: policy proposals must keep ``auto_merge = False``.
+    """
+    proposals: list[Proposal] = []
+    builtin = shard_proposal(balance)
+    if builtin is not None:
+        proposals.append(builtin)
+    effective_rows = balance.rows if rows is None else rows
+    if (root / "workshop.toml").is_file():
+        from livery.workshop._queries import BALANCE_PROPOSALS, answer
+
+        for proposer in answer(root, BALANCE_PROPOSALS):
+            for item in proposer(root, effective_rows):
+                if item.kind == "policy" and item.auto_merge:
+                    fail(
+                        f"policy proposal {item.name!r} set auto_merge=True:"
+                        " policy tuning never silently auto-merges"
+                    )
+                proposals.append(item)
+    return tuple(proposals)
+
+
+def allows_auto_merge(proposals: Sequence[Proposal]) -> bool:
+    """Whether every proposal permits auto-merge under ``[ci] auto-balance``."""
+    return bool(proposals) and all(
+        proposal.auto_merge and proposal.kind != "policy" for proposal in proposals
+    )
+
+
+def proposal_lines(proposals: Sequence[Proposal]) -> list[str]:
+    """Summary lines for non-builtin proposals (the shard table already printed)."""
+    lines: list[str] = []
+    for item in proposals:
+        if item.name == "shards":
+            continue
+        tag = " [unarmed]" if not item.auto_merge or item.kind == "policy" else ""
+        detail = f" — {item.detail}" if item.detail else ""
+        lines.append(f"  proposal ({item.name}): {item.summary}{tag}{detail}")
+    return lines
+
+
+def _commit_words(proposals: Sequence[Proposal]) -> tuple[str, str]:
+    """The commit subject and body for one or more proposals."""
+    if len(proposals) == 1:
+        return proposals[0].summary, proposals[0].detail
+    subject = "; ".join(p.summary for p in proposals)
+    body = "\n".join(
+        f"- {p.name}: {p.summary}" + (f" ({p.detail})" if p.detail else "")
+        for p in proposals
+    )
+    return subject, body
+
+
+def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
+    """Land due balance proposals on the day's branch and open a pull request.
+
+    Armed when ``[ci] auto-balance = true`` in the root contract AND every
+    due proposal allows auto-merge (``auto_merge = True`` and not a policy
+    proposal); unarmed otherwise. Policy tuning proposals (``auto_merge = False``)
+    never silently auto-merge even when ``[ci] auto-balance = true``.
 
     The act, each step printed: off origin's default branch nothing is
     read or written, the line names the branch, and the verb exits
-    green, so a nightly dispatched on another branch skips it. On it,
-    the record is read and judged as `write` judges it; nothing due
+    green, so a scheduled run dispatched on another branch skips it. On it,
+    the record is read and proposals are collected (the builtin shard
+    balancer plus ``ci.balance.proposals`` contributors); nothing due
     means no branch and no pull request. Otherwise origin is asked for
     the day's branch, ``chore/balance-<date>``, before anything in the
-    checkout changes: one holding these counts, from an earlier run of
-    the day, means the day's balance is already submitted, and one
-    holding other counts refuses by name, for a person to merge or
-    close its pull request first. Then, from a clean tree, the branch
-    is started in this checkout from a fetched ``origin/main``
-    ([livery.workshop._issue_tasks.start_here][]), the contract is
-    rewritten, the sync renders the workflows at the counts
-    ([livery.workshop._sync.sync_checkout][]), the change is committed
-    as ``chore(ci): the check legs run as <counts>``
-    ([livery.workshop._commit.commit_flow][]) and submitted unarmed
-    ([livery.workshop._submit.submit_flow][]), its gate run there and
-    not twice, and the checkout returns to where it was. *on* is the
-    day, today when None; *cap* is ``--max``.
+    checkout changes. Then, from a clean tree, the branch is started in
+    this checkout from a fetched ``origin/main``
+    ([livery.workshop._issue_tasks.start_here][]), every due proposal is
+    applied, ``sync_checkout`` runs if any proposal sets ``needs_sync``,
+    the change is committed ([livery.workshop._commit.commit_flow][]) and
+    submitted ([livery.workshop._submit.submit_flow][]), and the checkout
+    returns to where it was. *on* is the day, today when None; *cap* is
+    ``--max``.
 
     Raises:
         Failed: naming what stopped it, with nothing written when it
@@ -1090,27 +1214,38 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
         balance = read(root, cap=cap)
     for line in balance.lines:
         print(line)
+    proposals = collect_proposals(root, balance)
+    for line in proposal_lines(proposals):
+        print(line)
     verdict = judge(balance)
-    if verdict.tables is None:
+    if not proposals:
         print(f"  {verdict.why}")
         print("  no branch, no pull request")
         return
     day = on or date.today()
     branch = f"chore/balance-{day:%Y%m%d}"
     if _origin_holds(root, branch):
-        held = _held(root, branch, verdict.tables)
-        if held == verdict.tables:
+        if verdict.tables is not None:
+            held = _held(root, branch, verdict.tables)
+            if held == verdict.tables and len(proposals) == 1:
+                print(
+                    f"  the day's balance is already submitted: {branch} on origin"
+                    " holds these counts; nothing is written"
+                )
+                return
+            if held != verdict.tables:
+                fail(
+                    f"{branch} on origin holds other counts ({_spell_tables(held)})"
+                    f" than this reading proposes ({_spell_tables(verdict.tables)}):"
+                    " merge or close its pull request, then run the balancer again;"
+                    " nothing is written"
+                )
+        else:
             print(
-                f"  the day's balance is already submitted: {branch} on origin holds"
-                " these counts; nothing is written"
+                f"  the day's balance is already submitted: {branch} on origin already"
+                " exists; nothing is written"
             )
             return
-        fail(
-            f"{branch} on origin holds other counts ({_spell_tables(held)}) than"
-            f" this reading proposes ({_spell_tables(verdict.tables)}): merge or"
-            " close its pull request, then run the balancer again; nothing is"
-            " written"
-        )
     if not git.is_clean(root):
         fail(
             "the working tree has uncommitted changes: commit or stash them, then"
@@ -1127,9 +1262,11 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
     fetch_base(root)
     start_here(root, repo, branch)
     try:
-        write(root, balance)
-        sync_checkout(root)
-        subject = _subject(balance, verdict.tables)
+        for item in proposals:
+            item.apply(root)
+        if any(item.needs_sync for item in proposals):
+            sync_checkout(root)
+        subject, body = _commit_words(proposals)
         # The submit's gate judges this tree next; a gate at the commit
         # would judge the same tree twice.
         commit_flow(
@@ -1137,22 +1274,28 @@ def submit(root: Path, *, cap: int = 0, on: date | None = None) -> None:
             "chore",
             subject,
             scope="ci",
-            body=(
-                f"the predicted {verdict.what} wall moves from {verdict.before:.0f} s"
-                f" to {verdict.after:.0f} s"
-            ),
+            body=body,
             check=False,
         )
-        arm = auto_balance(root)
+        wants_auto = auto_balance(root)
+        can_auto = allows_auto_merge(proposals)
+        arm = wants_auto and can_auto
+        if arm:
+            reason = "[ci] auto-balance"
+        elif wants_auto and not can_auto:
+            blocked = ", ".join(
+                p.name for p in proposals if not p.auto_merge or p.kind == "policy"
+            )
+            reason = f"policy proposal ({blocked}), which never auto-merges"
+        else:
+            reason = "the balancer, which never arms"
         with forge_failures_named():
             number = submit_flow(
                 repo,
                 root,
                 title=f"chore(ci): {subject}",
                 armed=arm,
-                armed_reason=(
-                    "[ci] auto-balance" if arm else "the balancer, which never arms"
-                ),
+                armed_reason=reason,
                 follow_to_verdict=False,
             )
         if arm:

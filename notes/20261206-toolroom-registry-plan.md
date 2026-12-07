@@ -1,6 +1,6 @@
 # Toolroom central registry and supply-chain verification
 
-Status: approved 2026-12-06. Replaces Phases 5-7 of
+Status: **complete** (2026-12-06; Phases 1-3 merged). Replaces Phases 5-7 of
 `notes/20261006-toolenv-plan.md`, split out from the client/toolenv plan
 (`notes/20261206-toolenv-client-plan.md`). Starts after Client Plan Phase 5
 freezes `packages/toolroom-env/spec/`.
@@ -194,9 +194,9 @@ verification on the registry side before versions are admitted to the index.
 
 ### Phase 3: Bulk conversion from mise and aqua
 
-Convert download-only tool records from mise and aqua into
-`packages/toolroom-registry/records/` so the registry ships broad tool
-coverage out of the box (keeping everything in the `livery` monorepo; only
+Status: **complete** (2026-12-06). Convert download-only tool records from mise
+and aqua into `packages/toolroom-registry/records/` so the registry ships broad
+tool coverage out of the box (keeping everything in the `livery` monorepo; only
 split out to a separate repository if repo size later warrants it).
 
 **Deliverables:**
