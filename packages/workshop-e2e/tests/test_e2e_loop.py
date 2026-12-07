@@ -1515,8 +1515,8 @@ def test_a_choice_resolves_its_needs_once_in_the_registry_s_order() -> None:
         "release",
         "scheduled",
     ]
-    # `all` is the registry, and a set beside a name adds nothing twice.
-    everything = [s.name for s in _e2e.SCENARIOS]
+    # `all` is the plain registry (queue runs in its own mode), and no need runs twice.
+    everything = [s.name for s in _e2e.SCENARIOS if s.name != _e2e.QUEUE_EXTENSION]
     assert [s.name for s in _e2e.scenarios_for("all")] == everything
     assert [s.name for s in _e2e.scenarios_for("points, release")] == [
         name for name in everything if name not in ("prose-leg", "tests-leg")

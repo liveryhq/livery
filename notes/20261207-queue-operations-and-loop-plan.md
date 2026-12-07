@@ -93,6 +93,8 @@ Status: done 2026-12-07.
 
 ### Phase 3: Local-forge e2e loop (`fm ci.e2e --scenario=queue`)
 
+Status: implemented 2026-12-07 (offline `FakeForge` + real-git + real `queue_tick` rehearsals green for Gitea and GitLab; live container pass pending running local forge containers).
+
 **Deliverables:**
 - `packages/workshop` (or the extracted e2e loop package from Track 3C):
   - Add `--scenario=queue` to `fm ci.e2e`: opens three queued PRs on the
@@ -105,9 +107,10 @@ Status: done 2026-12-07.
     lands as an urgent queued entry.
 
 **Acceptance:**
-- `fm ci.e2e --scenario=queue` exits 0 on Gitea and GitLab.
-- `fm ci.e2e --scenario=release` exits 0 with `queue` enabled.
-- `fm check` exits 0.
+- [ ] `fm ci.e2e --scenario=queue` exits 0 on live Gitea and GitLab containers (not run: `docker ps` showed 0 running forge containers and `fm devenv.ls` showed stopped host devenvs; offline `FakeForge` + real-git + real `queue_tick` rehearsal passes on both `gitea` and `gitlab`).
+- [ ] `fm ci.e2e --scenario=release --with-queue` exits 0 on live containers with `queue` enabled (not run: local forge containers stopped; offline `FakeForge` + real-git + real `queue_tick` urgent release rehearsal passes on both `gitea` and `gitlab`).
+- [x] `fm -C=.claude/worktrees/queue-ops-p3 test.pytest -- packages/workshop-e2e/tests` exits 0 (155 tests, `packages/workshop-e2e` 76.0% >= 70.0% floor).
+- [x] `fm -C=.claude/worktrees/queue-ops-p3 check` exits 0.
 
 ### Phase 4: Release trailer rename (`Mined-At` to `Changelog-At`)
 

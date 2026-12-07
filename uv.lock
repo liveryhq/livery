@@ -1734,6 +1734,7 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-conan" },
+    { name = "livery-extensions-queue" },
     { name = "livery-strongroom" },
     { name = "pyyaml" },
     { name = "types-pyyaml" },
@@ -1742,6 +1743,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-queue", marker = "extra == 'test'", editable = "packages/extensions/queue" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },

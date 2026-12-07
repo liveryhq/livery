@@ -33,6 +33,7 @@ test = [
     "pyyaml>=6.0.3",
     "types-pyyaml",
     "livery-extensions-conan>=0.0.1",
+    "livery-extensions-queue>=0.0.1",
 ]
 
 [project.urls]
