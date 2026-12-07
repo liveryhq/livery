@@ -203,6 +203,7 @@ def run_queue_tick(
             required_context=cfg.required_context,
             base_branch=base,
             forge_kind=cfg.forge_kind,
+            root=root,
         )
         last_result = tick
         if tick.actions and is_computing_wait(tick.actions[-1]):
