@@ -251,7 +251,7 @@ def start_branch(
     start_here(root, repo, branch, base=base, parent=from_, started=started)
 
 
-@footman.task(interactive=True)
+@footman.task(interactive=True, serial=True)
 def start(
     ref: Annotated[Arg[str], ask()] = "",
     from_: Annotated[
@@ -482,7 +482,7 @@ def _open_work(path: Path, how: str) -> None:
         from livery.workshop import launch_shell
 
         os.chdir(path)
-        launch_shell("")
+        launch_shell("", root=path)
     elif mode == "none":
         print(f"  the worktree is at {path}")
     else:
