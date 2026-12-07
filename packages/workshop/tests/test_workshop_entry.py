@@ -723,6 +723,55 @@ def test_the_rerun_hands_the_guard_on_and_writes_none_of_it_here(
     assert "WORKSHOP_RECONCILE_REEXEC" not in os.environ
 
 
+def test_the_rerun_drops_leading_directory_flags_already_applied_by_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Post-chdir re-exec drops leading `-C`/`--directory` flags.
+
+    Forwarding a relative directory flag after footman already chdir'd
+    into it re-applies the relative path from inside the target directory.
+    """
+    from livery.workshop import _reconcile
+
+    assert _reconcile._without_directory(
+        ["-C=.claude/worktrees/wt", "sync", "--offline"]
+    ) == ["sync", "--offline"]
+    assert _reconcile._without_directory(
+        ["--quiet", "--directory=.claude/worktrees/wt", "check", "--affected"]
+    ) == ["--quiet", "check", "--affected"]
+    assert _reconcile._without_directory(
+        ["-C", ".claude/worktrees/wt", "--directory", "other", "sync"]
+    ) == ["sync"]
+    # Task-level flags after the task name or `--` stay intact.
+    assert _reconcile._without_directory(
+        ["-C=wt", "sync", "-C=keep", "--directory=also-keep"]
+    ) == ["sync", "-C=keep", "--directory=also-keep"]
+    assert _reconcile._without_directory(["--", "-C=keep"]) == ["--", "-C=keep"]
+    assert _reconcile._without_directory(["--quiet", "-C=wt"]) == ["--quiet"]
+
+    if sys.platform == "win32":
+        pytest.skip("posix exec shape; _without_directory itself is verified above")
+    monkeypatch.delenv("WORKSHOP_RECONCILE_REEXEC", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "/stub/uv")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "/somewhere/.venv/bin/fm",
+            "--quiet",
+            "-C=.claude/worktrees/wt",
+            "sync",
+            "--offline",
+        ],
+    )
+    seen: list[list[str]] = []
+    monkeypatch.setattr(os, "execve", lambda path, argv, env: seen.append(list(argv)))
+    _reconcile._reexec(tmp_path, _reconcile.INSTALLED)
+    (argv,) = seen
+    assert argv[:5] == ["/stub/uv", "run", "--project", str(tmp_path), "--no-sync"]
+    assert argv[6:] == ["--quiet", "sync", "--offline"]
+
+
 def test_a_profiled_rerun_hands_its_trace_on_with_the_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -31,7 +31,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import MutableMapping
+from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 _GUARD = "WORKSHOP_RECONCILE_REEXEC"
@@ -300,6 +300,35 @@ def apply(root: Path, task: str, env: MutableMapping[str, str]) -> bool:
     return synced.ran
 
 
+def _without_directory(argv: Sequence[str]) -> list[str]:
+    """Drop leading global ``-C`` / ``--directory`` options from *argv*.
+
+    By the time ``_reexec`` runs, footman has already ``chdir``'d into the
+    target of ``-C`` / ``--directory``, and ``os.execve`` (or
+    ``subprocess.run`` on Windows) inherits that working directory.
+    Forwarding a relative ``-C=...`` a second time re-applies it from
+    inside the target directory and exits 64. Only leading globals (before
+    the first non-option token or ``--``) are stripped, so a task's own
+    ``-C`` / ``--directory`` argument passes through untouched.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if not token.startswith("-") or token == "--":
+            out.extend(argv[i:])
+            break
+        if token.startswith(("-C=", "--directory=")):
+            i += 1
+            continue
+        if token in ("-C", "--directory"):
+            i += 2
+            continue
+        out.append(token)
+        i += 1
+    return out
+
+
 def _reexec(root: Path, cause: str) -> None:
     """Re-run this command through uv on the code the sync installed, for *cause*.
 
@@ -342,7 +371,15 @@ def _reexec(root: Path, cause: str) -> None:
     if uv is None:
         _say(f"{prog}: uv is not on PATH; continuing on the loaded code")
         return
-    cmd = [uv, "run", "--project", str(root), "--no-sync", prog, *sys.argv[1:]]
+    cmd = [
+        uv,
+        "run",
+        "--project",
+        str(root),
+        "--no-sync",
+        prog,
+        *_without_directory(sys.argv[1:]),
+    ]
     try:
         # Whatever a plugin wants to survive the replacement rides in the
         # environment beside the guard: a profiled run's trace, and
