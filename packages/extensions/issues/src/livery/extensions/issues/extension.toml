@@ -1,0 +1,22 @@
+# The issues extension: optional work tracking, issue-linked start/submit,
+# and static repository governance enabling issues.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "Optional work-tracking extension: mounts `fm issue.*`, links `fm start` and `fm submit` to issues via task overrides, and enables repository issues via static governance."
+api-version = 1
+# The footman plugin that carries `fm issue.*` and the `start`/`submit` overrides.
+plugin = "livery.extensions.issues"
+
+# The root contract's [issues] table: how this workspace runs its work pool.
+[contract.root.issues]
+types = ["table"]
+doc = "the issue verbs' policy"
+
+[contract.root.issues.assignees]
+types = ["int"]
+doc = "how many people one issue may have assigned at once; 1 when absent"
+
+# Static repository governance data: read by govern without importing extension Python.
+[governance.features]
+issues = true

@@ -199,6 +199,7 @@ STOCK = (
     "basedpyright",
     "changelog",
     "coverage",
+    "issues",
     "mkdocstrings",
     "pytest",
     "python",

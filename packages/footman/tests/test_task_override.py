@@ -651,3 +651,92 @@ def test_direct_group_task_and_default_override() -> None:
     d_result = Runner().invoke("sub", tasks=reg)
     assert d_result.ok, d_result.stderr
     assert d_result.results[0].returned == "d1+d2"
+
+
+def test_nested_plugin_override_replaces_outer_plugin_tasks_while_workspace_still_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extension mounted by an outer plugin can override the outer plugin's tasks."""
+    _install_plugins(
+        tmp_path,
+        monkeypatch,
+        {
+            "inner_ext": """
+                from livery.footman import group, inherited, task
+
+                @task(override=True)
+                def start(ref: str = "", extra: str = "") -> str:
+                    \"\"\"Inner start.\"\"\"
+                    base = inherited()(ref=ref)
+                    return f"{base}+inner({extra})"
+
+                submit = group("submit", help="Submit")
+
+                @submit.default(override=True)
+                def submit_default(closes: int = 0) -> str:
+                    \"\"\"Inner submit.\"\"\"
+                    base = inherited()()
+                    return f"{base}+closes({closes})"
+            """,
+            "outer_kit": """
+                from livery.footman import group, plugin, task
+
+                @task
+                def start(ref: str = "") -> str:
+                    \"\"\"Outer start.\"\"\"
+                    return f"outer-start:{ref}"
+
+                submit = group("submit", help="Submit")
+
+                @submit.default
+                def submit_default() -> str:
+                    \"\"\"Outer submit.\"\"\"
+                    return "outer-submit"
+
+                @submit.task
+                def arm() -> str:
+                    \"\"\"Outer submit.arm.\"\"\"
+                    return "outer-arm"
+
+                plugin("inner_ext")
+            """,
+        },
+    )
+    project = _make_project(
+        tmp_path,
+        tasks="""
+            from livery.footman import plugin
+
+            plugin("outer_kit")
+        """,
+    )
+    started = Runner().invoke("start --ref=feat/a --extra=issue", cwd=project)
+    assert started.ok, started.stderr
+    assert started.results[0].returned == "outer-start:feat/a+inner(issue)"
+
+    submitted = Runner().invoke("submit --closes=42", cwd=project)
+    assert submitted.ok, submitted.stderr
+    assert submitted.results[0].returned == "outer-submit+closes(42)"
+
+    armed = Runner().invoke("submit.arm", cwd=project)
+    assert armed.ok, armed.stderr
+    assert armed.results[0].returned == "outer-arm"
+
+    # Workspace tasks.py still wins over both outer_kit and inner_ext.
+    custom = _make_project(
+        tmp_path,
+        name="custom",
+        tasks="""
+            from livery.footman import inherited, plugin, task
+
+            plugin("outer_kit")
+
+            @task
+            def start(ref: str = "") -> str:
+                \"\"\"Workspace start.\"\"\"
+                return f"{inherited()(ref=ref, extra='ws')}+ws"
+        """,
+    )
+    ws_started = Runner().invoke("start --ref=feat/b", cwd=custom)
+    assert ws_started.ok, ws_started.stderr
+    assert ws_started.results[0].returned == "outer-start:feat/b+inner(ws)+ws"
