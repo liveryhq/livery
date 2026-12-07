@@ -62,6 +62,23 @@ def enabled_agents(root: Path) -> tuple[str, ...]:
     return tuple(str(name) for name in raw)
 
 
+def require_global_fm(root: Path) -> bool:
+    """Whether *root*'s ``workshop.toml`` enforces global runner invocation.
+
+    Reads ``[agents] require-global-fm`` through the contract reader so a
+    non-boolean value refuses on read. Returns ``True`` when ``[agents]``
+    or ``require-global-fm`` is absent.
+    """
+    contract = read_contract(root)
+    table = contract.get("agents")
+    if not isinstance(table, dict):
+        return True
+    raw = table.get("require-global-fm")
+    if not isinstance(raw, bool):
+        return True
+    return raw
+
+
 def _rendered_header(prose: Prose) -> str:
     """The header a rendered fragment's copy opens with."""
     return (

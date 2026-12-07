@@ -14,11 +14,12 @@ extensions = ["agents"]
 
 [agents]
 enabled = ["claude", "antigravity"]
+require-global-fm = true
 ```
 
 When `[agents]` or `[agents] enabled` is absent, both `claude` and
 `antigravity` are enabled. An unknown agent name in `[agents] enabled` fails
-sync.
+sync. When `[agents] require-global-fm` is absent, it defaults to `true`.
 
 `fm sync` writes each enabled agent's local directory, untracked in the
 checkout:
@@ -41,7 +42,10 @@ The settings wire each agent's hooks to the extension's verbs through one
 shim, `fm-hook.sh`:
 
 - `fm hooks.pre-bash` refuses a footman command piped into `tail` or `head`,
-  and a push of a branch that conflicts with `origin/main`.
+  a non-global runner invocation (`.venv/bin/fm` or another path-qualified
+  binary, `uv run fm`, or `cd <dir> && fm`) when
+  `[agents] require-global-fm` is on (default `true`), and a push of a
+  branch that conflicts with `origin/main`.
 - `fm hooks.post-edit` runs the gate's fixers over the edited file.
 - `fm hooks.stop` refuses to end a Claude Code turn whose last command was a
   failed `fm` verdict, once.

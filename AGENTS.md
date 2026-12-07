@@ -30,3 +30,10 @@ note.
   everywhere, and a local loop environment rewrites its Gitea keys;
   the record keeps the containers' own. The e2e accounts and their runbook
   are `notes/20260831-e2e-accounts-runbook.md`.
+- Always invoke bare global `fm` inside a checkout or worktree, and
+  `fm -C=<worktree>` when targeting another worktree or directory
+  (never `cd <worktree> && fm`, `uv run fm`, or `.venv/bin/fm`).
+  `.venv/bin/fm` is an escape hatch only: if bare `fm -C=<worktree>`
+  fails to hand off into the target worktree's environment, report
+  the exact command and failure details rather than silently working
+  around it.

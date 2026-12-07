@@ -20,8 +20,10 @@ everything. Nothing on the merge path may wait on a person; a
 service reached with a configured token (an index, a registry, a
 remote) is allowed. The gate's verdict is its exit
 code, and a `PreToolUse` hook (`fm hooks.pre-bash`) refuses a footman
-command piped into head/tail and a push of a branch that conflicts
-with `origin/main`.
+command piped into head/tail, a non-global runner invocation
+(`.venv/bin/fm`, `uv run fm`, or `cd <dir> && fm`) when
+`[agents] require-global-fm` is on (default `true`), and a push of a
+branch that conflicts with `origin/main`.
 
 ## Working conventions
 
@@ -47,6 +49,19 @@ with `origin/main`.
   (`worktrees/<repo>/`), outside every repository, and a merge takes
   its worktree with it. Ad-hoc agent sessions may still use
   `.claude/worktrees/`.
+- Global `fm` and handoff (`footman | handoff`): inside a worktree
+  directory itself, bare `fm <verb>` resolves that worktree's
+  `pyproject.toml` and `uv.lock` from the current directory and hands
+  off into its environment automatically. When targeting a worktree from
+  outside it (such as from the main checkout or an agent session working
+  across worktrees), always invoke global `fm -C=<worktree>` (never
+  `cd <worktree> && fm`, `uv run fm`, or `.venv/bin/fm`). For humans
+  wanting an interactive shell directly inside a worktree,
+  `fm start <ref>` (default `--open=shell`) enters the worktree directly
+  (switching the current shell when the shell hook is installed, or
+  opening an entered child shell in that worktree), and `fm shell` (or
+  `fm -C=<worktree> shell`) opens a fully entered interactive shell
+  (`bash`, `zsh`, or `pwsh`) wired via `fm env.emit`.
 - Person-wide configuration and tokens live in `.repo.shared.env`
   in the runner's config directory, so every checkout and worktree
   starts warm; `fm env.set KEY --scope=shared` writes it.

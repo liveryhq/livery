@@ -21,6 +21,10 @@ types = ["strs"]
 values = ["claude", "antigravity"]
 doc = "the coding agents this workspace writes files for: claude, antigravity; both when absent"
 
+[contract.root.agents.require-global-fm]
+types = ["bool"]
+doc = "whether fm hooks.pre-bash refuses non-global runner invocations (.venv/bin/fm, uv run fm, cd <dir> && fm); true when absent"
+
 # Claude Code's local directory: numbered guidance rules, linked skills
 # and hooks, and settings.json. Empty when claude is not enabled.
 [fragments.".claude/"]
