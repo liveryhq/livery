@@ -316,3 +316,198 @@ def test_workflow_run_and_queue_trigger_render_cleanly(tmp_path: Path) -> None:
         assert "uv run --isolated --no-project" in wf_text
     finally:
         _points.restore(state)
+
+
+def test_trigger_and_access_registration_refusals_and_accessors() -> None:
+    from livery.workshop._points import (
+        contributed_triggers,
+        declared_credentials,
+        declared_oidc,
+        point_has_job,
+    )
+
+    state = _points.snapshot()
+    try:
+        with pytest.raises(Failed, match="builtin trigger"):
+            contribute_trigger(
+                Point("merge", "merge.yml", ("push",)), extension="ext-a"
+            )
+        with pytest.raises(Failed, match="not a valid trigger name"):
+            contribute_trigger(
+                Point("Bad_Name", "bad.yml", ("push",)), extension="ext-a"
+            )
+        contribute_trigger(Point("custom", "custom.yml", ("push",)), extension="ext-a")
+        with pytest.raises(Failed, match="contributed already"):
+            contribute_trigger(
+                Point("custom", "custom.yml", ("push",)), extension="ext-b"
+            )
+        assert any(item.point.name == "custom" for item in contributed_triggers())
+        assert point_has_job("nonexistent-point", "check") is False
+
+        register_credentials(
+            "ext-a",
+            (
+                CredentialSpec(
+                    name="admin-key",
+                    access="admin",
+                    reads_as="ADMIN_KEY",
+                    extension="ext-a",
+                ),
+            ),
+        )
+        register_oidc(
+            "ext-a",
+            (
+                OidcAudience(
+                    audience="pypi", reads_as="PYPI_ID_TOKEN", extension="ext-a"
+                ),
+            ),
+        )
+        assert any(c.name == "admin-key" for c in declared_credentials())
+        assert any(o.audience == "pypi" for o in declared_oidc())
+
+        contribute_job("merge", Job("admin-job", access="admin"), extension="ext-a")
+        merge_point = next(p for p in _points.points(None) if p.name == "merge")
+        admin_job = next(j for j in merge_point.jobs if j.name == "admin-job")
+        assert admin_job.token == "admin"
+        assert admin_job.environment == "govern"
+        assert any(c.name == "admin-key" for c in admin_job.credentials)
+    finally:
+        _points.restore(state)
+
+
+def test_derived_tasks_edge_cases_and_refusals(tmp_path: Path) -> None:
+    # Isolated task with args, package, duplicate slug disambiguation,
+    # admin task on merge, and multi-matrix scheduled jobs.
+    root = _workspace(
+        tmp_path / "derived",
+        """
+[[ci.tasks]]
+trigger = "merge"
+isolated = "demo.pkg._entry"
+isolated-args = ["--once"]
+isolated-package = "demo-pkg"
+access = "write"
+
+[[ci.tasks]]
+trigger = "merge"
+isolated = "demo.other._entry"
+access = "write"
+
+[[ci.tasks]]
+trigger = "merge"
+task = "workflow.configure"
+access = "admin"
+
+[[ci.tasks]]
+trigger = "scheduled"
+task = "doctor"
+pythons = ["3.12"]
+
+[[ci.tasks]]
+trigger = "scheduled"
+task = "check"
+pythons = ["3.13"]
+""",
+    )
+    pts = {p.name: p for p in emitted_points(root)}
+    merge_jobs = {j.name: j for j in pts["merge"].jobs}
+    assert "merge-entry" in merge_jobs
+    assert "merge-entry-2" in merge_jobs
+    assert merge_jobs["merge-entry"].isolated_args == ("--once",)
+    assert merge_jobs["merge-entry"].isolated_package == "demo-pkg"
+    assert "merge-admin" in merge_jobs
+    assert merge_jobs["merge-admin"].token == "admin"
+    assert merge_jobs["merge-admin"].environment == "govern"
+
+    sched_jobs = {j.name: j for j in pts["scheduled"].jobs}
+    assert "scheduled-minimal-1" in sched_jobs
+    assert "scheduled-minimal-2" in sched_jobs
+    assert sched_jobs["scheduled-minimal-1"].pythons == ("3.12",)
+    assert sched_jobs["scheduled-minimal-2"].pythons == ("3.13",)
+
+    # Refusals on malformed [[ci.tasks]].
+    for name, snippet, pattern in (
+        (
+            "empty-runners",
+            '[[ci.tasks]]\ntrigger = "merge"\ntask = "doctor"\nrunners = []\n',
+            "runners must be a non-empty",
+        ),
+        (
+            "empty-pythons",
+            '[[ci.tasks]]\ntrigger = "merge"\ntask = "doctor"\npythons = []\n',
+            "pythons must be a non-empty",
+        ),
+        (
+            "env-minimal",
+            '[[ci.tasks]]\ntrigger = "merge"\ntask = "doctor"\n'
+            'environment = "automation"\n',
+            "requires access = 'write' or 'admin'",
+        ),
+        ("no-task", '[[ci.tasks]]\ntrigger = "merge"\n', "names no task"),
+    ):
+        bad = _workspace(tmp_path / name, "\n" + snippet)
+        with pytest.raises(Failed, match=pattern):
+            declared(bad)
+
+
+def test_ci_generate_helpers_pull_request_shards_and_checkout_refusals(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._ci_generate import (
+        _actions_workflow,
+        _facts,
+        _gitlab_document,
+        checkout_inputs,
+        matrix_for_leg_counts,
+        retired_files,
+    )
+    from livery.workshop._queries import QueryError
+
+    # pull-request-shards configures PR shard counts independently.
+    root = _workspace(
+        tmp_path / "shards",
+        '[ci.shards]\n"ubuntu-latest" = 2\n'
+        '[ci.pull-request-shards]\n"ubuntu-latest" = 1\n',
+    )
+    facts = _facts(root)
+    assert facts["shards"] == {"ubuntu-latest": 2}
+    assert facts["pull_request_shards"] == {"ubuntu-latest": 1}
+
+    # matrix_for_leg_counts covers sharded (single + multi) and unsharded modes.
+    unsharded = matrix_for_leg_counts(["ubuntu-latest"], ["3.13"], {}, sharded=False)
+    assert unsharded == {"os": ["ubuntu-latest"], "python": ["3.13"]}
+    sharded = matrix_for_leg_counts(
+        ["ubuntu-latest", "macos-latest"],
+        ["3.13"],
+        {("ubuntu-latest", "3.13"): 2, "macos-latest": 1},
+        sharded=True,
+    )
+    assert sharded["include"] == [
+        {"os": "ubuntu-latest", "python": "3.13", "shard": "1of2"},
+        {"os": "ubuntu-latest", "python": "3.13", "shard": "2of2"},
+        {"os": "macos-latest", "python": "3.13"},
+    ]
+
+    # Compatibility rendering helpers produce valid GitHub, Gitea, and GitLab YAML.
+    gh_ci = _actions_workflow(facts, "fm", "ci.yml", forge="github")
+    assert "jobs:" in gh_ci
+    gt_ci = _actions_workflow(facts, "fm", "ci.yml", forge="gitea")
+    assert "jobs:" in gt_ci
+    gl_ci = _gitlab_document(facts, "fm")
+    assert "stages:" in gl_ci
+
+    # checkout_inputs refuses reserved checkout keys and non-string values.
+    with pytest.raises(QueryError, match="answers ref"):
+        checkout_inputs({"ext": {"ref": "main"}}, lambda _name: None)
+    with pytest.raises(QueryError, match="value is a string"):
+        checkout_inputs({"ext": {"lfs": True}}, lambda _name: None)
+
+    # retired_files discovers stale generated workflow files only.
+    wf_dir = root / ".github" / "workflows"
+    wf_dir.mkdir(parents=True)
+    stale = wf_dir / "old-retired.yml"
+    stale.write_text("# Generated by the workshop from workshop.toml\nname: old\n")
+    hand = wf_dir / "custom.yml"
+    hand.write_text("# Hand-written workflow\nname: custom\n")
+    assert retired_files(root) == (stale,)

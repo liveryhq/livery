@@ -473,3 +473,92 @@ def test_isolated_govern_reconciles_queue_label_without_installing_or_importing_
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._isolated import (
+        DRIVER_DIST,
+        isolated_editable_paths,
+        resolve_isolated_package,
+        static_isolated_command,
+    )
+
+    # Malformed uv.lock and uv.lock without [[package]] list refuse.
+    (tmp_path / "uv.lock").write_text("not = [valid toml\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="cannot read"):
+        isolated_command(tmp_path, "livery.workshop._govern_entry")
+    # isolated_editable_paths degrades gracefully on unreadable lock.
+    assert isolated_editable_paths(tmp_path, DRIVER_DIST) == ()
+
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"carries no \[\[package\]\]"):
+        isolated_command(tmp_path, "livery.workshop._govern_entry")
+
+    # Entry with empty version refuses.
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "livery-workshop"\nversion = ""\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="carries no version"):
+        isolated_command(tmp_path, "livery.workshop._govern_entry")
+
+    # Editable closure ignores dependencies not present in lock.
+    (tmp_path / "uv.lock").write_text(
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "livery-workshop"\n'
+        'version = "0.1.0"\n'
+        'source = { editable = "packages/workshop" }\n'
+        'dependencies = [{ name = "missing-dep" }]\n',
+        encoding="utf-8",
+    )
+    cmd = isolated_command(tmp_path, "livery.workshop._govern_entry")
+    assert "./packages/workshop" in cmd
+
+    # resolve_isolated_package handles explicit package, extension convention,
+    # and unknown module fallback.
+    assert (
+        resolve_isolated_package(tmp_path, "any.mod", explicit_package="custom-pkg")
+        == "custom-pkg"
+    )
+    assert (
+        resolve_isolated_package(tmp_path, "livery.extensions.queue._entry")
+        == "livery-extensions-queue"
+    )
+    assert resolve_isolated_package(tmp_path, "unknown.mod") == DRIVER_DIST
+
+    # static_isolated_command with allow_unlocked=False raises when lock is
+    # missing or incomplete; allow_unlocked=True falls back to editable paths.
+    unlocked = tmp_path / "unlocked"
+    (unlocked / "packages" / "demo").mkdir(parents=True)
+    (unlocked / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    (unlocked / "packages" / "demo" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo-pkg"\n', encoding="utf-8"
+    )
+    (unlocked / "packages" / "demo" / "pyproject.toml").write_text(
+        '[project]\nname = "demo-pkg"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match=r"uv\.lock"):
+        static_isolated_command(
+            unlocked, "demo._entry", package="demo-pkg", allow_unlocked=False
+        )
+    fallback_editable = static_isolated_command(
+        unlocked, "demo._entry", package="demo-pkg", allow_unlocked=True
+    )
+    assert "./packages/demo" in fallback_editable
+
+    # With a lock missing demo-pkg: allow_unlocked=False raises, True falls back.
+    (unlocked / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "other"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="demo-pkg"):
+        static_isolated_command(
+            unlocked, "demo._entry", package="demo-pkg", allow_unlocked=False
+        )
+    fallback_again = static_isolated_command(
+        unlocked, "demo._entry", package="demo-pkg", allow_unlocked=True
+    )
+    assert "./packages/demo" in fallback_again

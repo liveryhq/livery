@@ -816,8 +816,22 @@ name = { types = ["str"], doc = "optional step display name" }
 uses = { types = ["str"], doc = "pinned action reference" }
 run = { types = ["str"], doc = "shell command" }
 if = { types = ["str"], doc = "optional condition expression" }
-with = { types = ["table"], doc = "action inputs" }
-env = { types = ["table"], doc = "step environment variables" }
+
+[contract.extension.ci.hosts."*"."*"."steps[]".with]
+types = ["table"]
+doc = "action inputs"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".with."*"]
+types = ["str"]
+doc = "one action input value"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".env]
+types = ["table"]
+doc = "step environment variables"
+
+[contract.extension.ci.hosts."*"."*"."steps[]".env."*"]
+types = ["str"]
+doc = "one step environment variable value"
 
 [contract.extension.credentials]
 types = ["table"]
