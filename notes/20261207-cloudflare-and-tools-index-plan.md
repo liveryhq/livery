@@ -2,6 +2,7 @@
 
 Status: Phases 1, 2, and 3a implemented and audited (2026-12-07); Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
 Status: Phases 1 and 2 implemented and audited (2026-12-07); Phase 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
+Status: Phases 1, 2, 3a, and 3b implemented and audited locally (2026-12-08); post-merge live HTTP and consumer checks run immediately after the first `tools-publish` workflow run on `main`. Follows Core Vocabulary Track 3B
 (`#2062`: `livery-extensions-pages`, `fm credential.status`/`credential.setup`,
 unified registries) and closes Open items 1 and 3 of
 `notes/20261206-toolroom-registry-plan.md` plus the temporary Workers Builds
@@ -260,23 +261,28 @@ physical hardware key.
   extension imports in `livery-toolroom-registry`, and unprovenanced
   `DEFAULT_INDEX_KEY` preserved until Willem's Phase 3b hardware-key ceremony.
 
-### Phase 3b: Interactive hardware-key ceremony, `tools.livery.sh` R2 provisioning, and live Tier-1 cutover
+### Phase 3b: Offline root key ceremony, `tools.livery.sh` R2 provisioning, and live Tier-1 cutover — DONE (2026-12-08; live HTTP verification post-merge)
 
-Requires Willem's physical hardware key(s) and interactive confirmation.
+Requires Willem's interactive confirmation for the offline root key ceremony,
+Cloudflare R2 provisioning, and protected GitHub Environment setup.
 
 **Deliverables:**
-- Run the offline hardware-key ceremony with Willem (primary + backup hardware
-  key): replace the unprovenanced placeholder `DEFAULT_INDEX_KEY` in
+- Run the offline root key ceremony with Willem: replace the unprovenanced
+  placeholder `DEFAULT_INDEX_KEY` in
   `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` with Willem's
-  real hardware root public key(s), commit root-signed
-  `packages/toolroom-registry/keys.json`, and store `TOOLROOM_SIGNING_SEED` +
-  scoped `CLOUDFLARE_API_TOKEN` in protected GitHub Environment `tools-publish`.
+  offline Ed25519 root public key
+  (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`), commit root-signed
+  `packages/toolroom-registry/keys.json` delegating the 365-day rotating online
+  CI key (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`), and store
+  `TOOLROOM_SIGNING_SEED` + scoped `CLOUDFLARE_API_TOKEN` in protected GitHub
+  Environment `tools-publish`.
 - Provision Cloudflare R2 bucket `tools-livery-sh` + custom domain
   `https://tools.livery.sh` on the `livery.sh` zone.
-- Wire the Tier-1 isolated `tools.livery.sh` publish workflow on `main`
-  (retiring the temporary unsigned `docs/tools/` generator scaffold in
-  `packages/toolroom-registry/workshop.toml`) and close Open items 1 and 3 in
-  `notes/20261206-toolroom-registry-plan.md`.
+- Wire `.github/workflows/tools-publish.yml` (Tier-1 isolated `build ->
+  artifact -> isolated sign & publish` on `main`), retire the temporary
+  unsigned `docs/tools/` generator scaffold in
+  `packages/toolroom-registry/workshop.toml`, and close Open items 1, 3, and 4
+  in `notes/20261206-toolroom-registry-plan.md`.
 
 **Acceptance:**
 - `fm check`, `fm drift.check`, `fm security.check --offline`, and
@@ -292,12 +298,45 @@ Requires Willem's physical hardware key(s) and interactive confirmation.
   `toolroom create` + `toolroom run -- jq --version` succeeds, verifying the
   two-level signature and SHA-256 artifact digest.
 
+**Phase 3b audit (2026-12-08):**
+- `fm -C=.claude/worktrees/tools-live-cutover sync --offline`: exit 0 (`7.5s`).
+- `fm -C=.claude/worktrees/tools-live-cutover check`: exit 0 (`1m58s`; all
+  linters, mypy, basedpyright, typecomplete 100%, pyrefly, ty, layering,
+  doclinks, docrefs, docstrings, drift, provenance, and pytest green;
+  `test_the_checked_in_records_build_and_keys_verify_against_the_default_root`
+  proves checked-in `packages/toolroom-registry/keys.json` chains cleanly to
+  `DEFAULT_INDEX_KEYS`).
+- `fm -C=.claude/worktrees/tools-live-cutover drift.check`: exit 0 (`1.3s`).
+- `fm -C=.claude/worktrees/tools-live-cutover security.check --offline`: exit 0
+  (`0.2s`; all 21 privileged paths guarded in `.github/CODEOWNERS`, Tier-1
+  workflows isolated).
+- `fm -C=.claude/worktrees/tools-live-cutover layering.graph`: exit 0 (`0.7s`).
+- `fm -C=.claude/worktrees/tools-live-cutover docs.build`: exit 0 (`3m15s`,
+  1,020 pages, zero issues; `generators: footman.pages, toolroom.docs` confirms
+  retirement of temporary unsigned `docs/tools/` generator).
+- Tier-1 isolated publish invocation verified locally (`uv run --isolated
+  --no-project --offline --with ... -- python3 -I -m
+  livery.toolroom.registry._publish_entry --help`, exit 0).
+- Infrastructure verified live: R2 bucket `tools-livery-sh` + custom domain
+  `https://tools.livery.sh` (SSL active, ownership active, TLS 1.2) on account
+  `f358c854f4f7b3fb4c55b9ef3a399560`; GitHub protected Environment
+  `tools-publish` (`Protected branches only`) provisioned with
+  `CLOUDFLARE_API_TOKEN` and `TOOLROOM_SIGNING_SEED`.
+- Contracts 1–7 intact; Contract 5 uses an offline Ed25519 root key stored in
+  Willem's password manager per Willem's 2026-12-08 decision (YubiKey 5 NFC
+  firmware 5.1.2 predates `ed25519-sk`), with 1-of-N `DEFAULT_INDEX_KEYS`
+  ready to add a hardware root key later without stranding clients.
+- Post-merge verification remaining: run `curl -fsSI` checks on
+  `https://tools.livery.sh/{pointer.json,keys.json,THIRD-PARTY-LICENSES}` and
+  end-to-end `toolroom lock` + `toolroom create` + `toolroom run` after the
+  first `tools-publish.yml` workflow run completes on `main`.
+
 ## Temporary, replaced by
 
 | Scaffold | Replaced by | Trigger |
 | --- | --- | --- |
-| Unprovenanced placeholder `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` | Willem's real offline Ed25519 root public key | Phase 3 |
-| Unsigned `docs/tools/` generator in `packages/toolroom-registry/workshop.toml` | Tier-1 isolated sign & R2 publish to `https://tools.livery.sh` | Phase 3 |
+| Unprovenanced placeholder `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` | Willem's real offline Ed25519 root public key (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`) | Done (Phase 3b, 2026-12-08) |
+| Unsigned `docs/tools/` generator in `packages/toolroom-registry/workshop.toml` | Tier-1 isolated `.github/workflows/tools-publish.yml` sign & R2 publish to `https://tools.livery.sh` | Done (Phase 3b, 2026-12-08) |
 | Git-connected Workers Builds deploy for `packages/website` (`livery.sh`) | `[[cloudflare.workers]]` in `livery-extensions-cloudflare` | Phase 2 (optional cutover) |
 
 ## Decision record
@@ -310,15 +349,20 @@ Requires Willem's physical hardware key(s) and interactive confirmation.
 - 2026-12-07, Willem: store the offline root key on a hardware security key;
   proceed autonomously with Phases 1, 2, and 3a (everything that does not
   require the physical hardware-key touch) while the hardware key is located.
+- 2026-12-08, Willem: YubiKey 5 NFC firmware 5.1.2 lacks `ed25519-sk` (added in
+  5.2.3), so anchor `DEFAULT_INDEX_KEYS` with an offline Ed25519 root key
+  stored in Willem's password manager (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`),
+  delegating a 365-day rotating online CI key (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`)
+  in checked-in `packages/toolroom-registry/keys.json`.
+- 2026-12-08, Willem: use R2 bucket `tools-livery-sh` with custom domain
+  `https://tools.livery.sh`, protected GitHub Environment `tools-publish`
+  (`Protected branches only`, legacy `bot` environment deleted), and per-service
+  Cloudflare token fallback (`CLOUDFLARE_{R2,WORKERS,PAGES}_TOKEN` →
+  `CLOUDFLARE_API_TOKEN`) so one scoped token works across all three targets.
 
 ## Open
 
-1. **Bucket and environment names** (Willem, before Phase 3): confirm R2 bucket
-   name (`tools-livery-sh`), GitHub protected environment name (`cloudflare` or
-   separate `tools-publish` so `TOOLROOM_SIGNING_SEED` is isolated from general
-   site deploys — recommended: separate `tools-publish` for the signing seed),
-   and rotating CI key validity window (proposed: 1 year).
-2. **`livery.sh` cutover timing** (Willem, Phase 2): whether to switch
+1. **`livery.sh` cutover timing** (Willem, optional): whether to switch
    `packages/website` (`livery.sh`) from Git-connected Workers Builds onto
-   `[[cloudflare.workers]]` in Phase 2 or keep Workers Builds until Phase 3 is
-   live.
+   `[[cloudflare.workers]]` now that `livery-extensions-cloudflare` is merged
+   or keep Workers Builds until after `tools.livery.sh` is live.

@@ -1,0 +1,18 @@
+{
+  "keys": [
+    {
+      "expires": "2027-12-08T03:00:40Z",
+      "key": "ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=",
+      "keyid": "sha256:e3478bebc29613950964b018377d9976cfe8d31d7a1018d300fc4d51063432a3",
+      "role": "pointer"
+    }
+  ],
+  "schema": 1,
+  "signatures": [
+    {
+      "alg": "ed25519",
+      "keyid": "sha256:f34c9a013839d71d8e57661610cd380c4560e980892eaa2a77dd54d6c12ee8b2",
+      "sig": "lr7n54pLp7PtQwRjAM1LOUdXPs/hujUDdTc+xj9H+Ev6fwhP4p3lpK/tH9aQeD450KgCqkEkvEMtrU+ZZFQ1CQ=="
+    }
+  ]
+}

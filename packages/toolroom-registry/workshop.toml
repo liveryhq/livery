@@ -24,11 +24,6 @@ path = "packages/toolroom-env"
 kind = "runtime"
 floor = "0.5.1"
 
-[docs]
-# The index of the tool records, built into the workspace's docs/tools
-# and served by the site's deploy as static files.
-generators = [{ verb = "toolroom.index.build", outputs = ["docs/tools/"] }]
-
 [release]
 # The checked-in tool records live here beside the publisher that
 # authors them, excluded from the wheel and from release bumps so a

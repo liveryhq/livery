@@ -1,0 +1,96 @@
+# Tier-1 isolated publish workflow for https://tools.livery.sh (Cloudflare R2).
+#
+# Separation of privilege:
+# 1. `build` runs unprivileged (read-only contents, zero secrets) to build the
+#    unsigned strongroom index and verify digest immutability against the live
+#    https://tools.livery.sh pointer (when present).
+# 2. `publish` runs in Tier-1 isolation (`uv run --isolated --no-project` +
+#    `python3 -I`) inside the protected `tools-publish` environment, signing
+#    `pointer.json` with the rotating online key, verifying against the pinned
+#    root key(s) + `keys.json`, and syncing incrementally to R2 (`objects/*`
+#    first, `keys.json` and `pointer.json` strictly last).
+name: tools-publish
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/toolroom-registry/**"
+      - "packages/toolroom-env/**"
+      - ".github/workflows/tools-publish.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: tools-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/footman/toolroom
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
+          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Enter the workspace
+        run: bash setup.sh github
+      - name: Build unsigned toolroom index
+        run: |
+          if curl -fsSI https://tools.livery.sh/pointer.json >/dev/null 2>&1; then
+            fm toolroom.index.build --into=dist/tools-index --previous=https://tools.livery.sh
+          else
+            echo "Bootstrap publish: https://tools.livery.sh/pointer.json not yet live"
+            fm toolroom.index.build --into=dist/tools-index
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tools-index
+          path: dist/tools-index
+          include-hidden-files: true
+          retention-days: 1
+
+  publish:
+    needs: [build]
+    permissions:
+      contents: read
+    environment: tools-publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.12"
+          enable-cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tools-index
+          path: dist/tools-index
+      - name: Sign and publish to Cloudflare R2
+        env:
+          TOOLROOM_SIGNING_SEED: ${{ secrets.TOOLROOM_SIGNING_SEED }}
+          CLOUDFLARE_R2_TOKEN: ${{ secrets.CLOUDFLARE_R2_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: >-
+          uv run --isolated --no-project
+          --with ./packages/footman
+          --with ./packages/strongroom
+          --with ./packages/toolroom-env
+          --with ./packages/toolroom
+          --with ./packages/toolroom-registry
+          --with ./packages/forge
+          --with ./packages/git
+          --with ./packages/workshop
+          --with ./packages/extensions/cloudflare
+          -- python3 -I -m livery.toolroom.registry._publish_entry
+          --index dist/tools-index
+          --bucket tools-livery-sh
+          --account-id f358c854f4f7b3fb4c55b9ef3a399560
+          --keys packages/toolroom-registry/keys.json
