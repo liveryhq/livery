@@ -23,7 +23,10 @@ def tree_fingerprint(paths: Iterable[Path | str]) -> str:
         root = Path(given)
         digest.update(f"{root}\0".encode())
         if root.is_dir():
-            files = sorted(p for p in root.rglob("*") if p.is_file())
+            files = sorted(
+                (p for p in root.rglob("*") if p.is_file()),
+                key=lambda p: p.as_posix(),
+            )
         elif root.is_file():
             files = [root]
         else:

@@ -404,6 +404,21 @@ def _sibling_scope(root: Path, run: RunContext) -> Any:
     return None
 
 
+def _planned_scope(root: Path, run: RunContext) -> Any:
+    """Read the narrowing scope `ci.legs` pinned on ``plan/<run_id>`` for this leg."""
+    from livery.git import remote_snapshot
+    from livery.workshop._shard import read_planned_scope
+
+    if not run.run_id or not run.leg or run.shard.count <= 1 or run.is_fork_pr:
+        return None
+    with remote_snapshot(state_store(root), fetch=(f"plan/{run.run_id}",)):
+        planned, why = read_planned_scope(root, run.run_id, run.leg)
+    if why:
+        print(f"  proved: plan/{run.run_id} scope unreadable ({why}); deciding locally")
+        return None
+    return planned
+
+
 def _align_with_sibling(
     ctx_all: PhaseContext,
     proved_units: frozenset[str],
@@ -854,8 +869,14 @@ def _run_check(
         print("  dispatched: the whole gate, the proved record set aside")
     if not (scheduled or dispatched) and root_for_ci is not None and run is not None:
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
+        planned = (
+            _planned_scope(root_for_ci, run)
+            if sibling is None and shard != ONE
+            else None
+        )
+        anchor = sibling if sibling is not None else planned
         decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
-        if decided is not None or sibling is not None:
+        if decided is not None or anchor is not None:
             proving_branch = ""
             if decided is not None:
                 ctx_all, decision, plat = decided
@@ -890,17 +911,23 @@ def _run_check(
                 running_units = tuple(
                     (rec, tgt, "no row") for rec, tgt in _candidate_units(ctx_all)
                 )
-            if sibling is not None:
-                print(
-                    f"  proved: rerun attempt {run.attempt} aligns test suites"
-                    f" with passing sibling ({sibling.scope})"
-                )
+            if anchor is not None:
+                if sibling is not None:
+                    print(
+                        f"  proved: rerun attempt {run.attempt} aligns test suites"
+                        f" with passing sibling ({sibling.scope})"
+                    )
+                else:
+                    print(
+                        f"  proved: shard {shard} aligns test suites with"
+                        f" plan/{run.run_id} ({anchor.scope})"
+                    )
                 skip_units, skip_gate, marker_scope, marker_pkgs, marker_branch = (
                     _align_with_sibling(
                         ctx_all,
                         proved_units,
                         running_units,
-                        sibling,
+                        anchor,
                         proving_branch=proving_branch,
                     )
                 )

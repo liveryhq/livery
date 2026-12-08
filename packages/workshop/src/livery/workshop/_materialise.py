@@ -156,7 +156,7 @@ def _digest(target: Path) -> str:
     if target.is_file():
         digest.update(target.read_bytes())
         return digest.hexdigest()
-    for child in sorted(target.rglob("*")):
+    for child in sorted(target.rglob("*"), key=lambda p: p.as_posix()):
         if child.is_file():
             digest.update(str(child.relative_to(target)).encode())
             digest.update(child.read_bytes())

@@ -123,7 +123,9 @@ def plan_clean(root: Path, *, everything: bool) -> CleanPlan:
         protected.extend(nested)
         removable.extend(
             posix
-            for found in sorted((root / candidate).rglob("*"))
+            for found in sorted(
+                (root / candidate).rglob("*"), key=lambda p: p.as_posix()
+            )
             if found.is_file()
             and (posix := found.relative_to(root).as_posix()) not in nested
         )

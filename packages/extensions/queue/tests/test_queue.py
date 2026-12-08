@@ -837,10 +837,10 @@ def test_cli_verbs_add_drop_status_tick_watch(
     queue_tasks.tick()
     assert "queue empty" in capsys.readouterr().out
 
-    # queue.add with default current branch PR, and explicit #number.
+    # queue.add with default current branch PR, and explicit --pr=#number.
     queue_tasks.add()
     assert f"queued PR #{pr1.number}" in capsys.readouterr().out
-    queue_tasks.add(f"#{pr2.number}")
+    queue_tasks.add(pr=f"#{pr2.number}")
     assert f"queued PR #{pr2.number}" in capsys.readouterr().out
 
     # queue.status lists both FIFO.
@@ -849,11 +849,20 @@ def test_cli_verbs_add_drop_status_tick_watch(
     assert f"1. PR #{pr1.number} [ready]" in status_out
     assert f"2. PR #{pr2.number} [ready]" in status_out
 
-    # queue.drop removes label from PR #2.
-    queue_tasks.drop(str(pr2.number))
+    # queue.drop removes label from PR #2 via --pr=<N>.
+    queue_tasks.drop(pr=str(pr2.number))
     assert f"dropped PR #{pr2.number}" in capsys.readouterr().out
     got2 = repo.pr.get(pr2.number)
     assert got2 is not None and DEFAULT_LABEL not in got2.labels
+
+    # Verify CLI option shape matches status/submit.arm/ci.* (--pr=VALUE).
+    from typing import get_args, get_type_hints
+
+    for fn in (queue_tasks.add, queue_tasks.drop):
+        target = getattr(fn, "__wrapped__", fn)
+        pr_hint = get_type_hints(target, include_extras=True)["pr"]
+        assert get_args(pr_hint)[0] is str
+        assert "optional-arg" not in repr(pr_hint)
 
     # queue.tick merges PR #1.
     queue_tasks.tick()
