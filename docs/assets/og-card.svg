@@ -1,0 +1,67 @@
+<!--
+  Social preview card for livery.sh and docs.livery.sh.
+  Source of truth for docs/assets/og-card.png and
+  packages/website/public/og-card.png.
+
+  Re-render after edits:
+
+      rsvg-convert -w 1200 -h 630 docs/assets/og-card.svg -o docs/assets/og-card.png
+      cp docs/assets/og-card.png packages/website/public/og-card.png
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630"
+     role="img" aria-label="livery: typed Python tasks, typed CLI handles, and reproducible developer workflows">
+  <rect width="1200" height="630" fill="#141413"/>
+
+  <!-- Subtle top accent hairline -->
+  <rect x="0" y="0" width="1200" height="4" fill="#60a5fa"/>
+
+  <!-- Three-bar brand mark (matching avatar-dark.svg and favicon.svg) -->
+  <g transform="translate(76, 71)">
+    <rect x="2" y="2" width="60" height="12" rx="2.5" fill="none" stroke="#faf9f6" stroke-width="3.6"/>
+    <rect x="2" y="23" width="44" height="12" rx="2.5" fill="none" stroke="#faf9f6" stroke-width="3.6" opacity="0.72"/>
+    <rect x="0" y="44" width="32" height="14" rx="3.2" fill="#60a5fa"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="166" y="120" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace"
+        font-size="68" font-weight="700" fill="#faf9f6" letter-spacing="-1.5">livery<tspan fill="#8a93a6" font-weight="400">.sh</tspan></text>
+
+  <!-- Tagline -->
+  <text x="76" y="198" font-family="Helvetica Neue, Arial, sans-serif"
+        font-size="34" font-weight="500" fill="#d4d7df">Typed Python tasks, typed CLI handles,</text>
+  <text x="76" y="242" font-family="Helvetica Neue, Arial, sans-serif"
+        font-size="34" font-weight="500" fill="#9aa3b5">and <tspan fill="#faf9f6" font-weight="600">reproducible</tspan> developer workflows.</text>
+
+  <!-- Terminal preview card -->
+  <g transform="translate(76, 286)">
+    <rect width="1048" height="248" rx="12" fill="#1b1f27" stroke="#2c3240" stroke-width="1.5"/>
+    <line x1="0" y1="46" x2="1048" y2="46" stroke="#272c38" stroke-width="1"/>
+    <circle cx="28" cy="23" r="6.5" fill="#ff5f57"/>
+    <circle cx="50" cy="23" r="6.5" fill="#febc2e"/>
+    <circle cx="72" cy="23" r="6.5" fill="#28c840"/>
+    <text x="524" y="29" text-anchor="middle" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace"
+          font-size="16" fill="#8a93a6">livery · fm check</text>
+
+    <text x="32" y="98" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace" font-size="26">
+      <tspan fill="#60a5fa">$</tspan><tspan fill="#faf9f6" xml:space="preserve">  fm check</tspan>
+    </text>
+
+    <text x="32" y="146" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace" font-size="24">
+      <tspan fill="#4ade80" font-weight="700">ok</tspan><tspan fill="#e6e9ef" xml:space="preserve">  format · lint · typecheck (4 checkers)</tspan>
+    </text>
+
+    <text x="32" y="188" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace" font-size="24">
+      <tspan fill="#4ade80" font-weight="700">ok</tspan><tspan fill="#e6e9ef" xml:space="preserve">  test.pytest · layering · docs</tspan>
+    </text>
+
+    <text x="32" y="224" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace" font-size="19" fill="#8a93a6">
+      Zero runtime dependencies in footman and toolroom · Python 3.11+
+    </text>
+  </g>
+
+  <!-- Footer strip -->
+  <text x="76" y="586" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace"
+        font-size="22" fill="#8a93a6">footman  ·  toolroom  ·  toolroom-env  ·  workshop</text>
+  <text x="1124" y="586" text-anchor="end" font-family="Menlo, SF Mono, DejaVu Sans Mono, monospace"
+        font-size="22" font-weight="600" fill="#60a5fa">docs.livery.sh</text>
+</svg>
