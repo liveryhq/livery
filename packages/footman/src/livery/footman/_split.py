@@ -883,7 +883,9 @@ def _expects_value(
 
 
 @contextlib.contextmanager
-def _hint_attachment(bare: str | None, token: str) -> Generator[None]:
+def _hint_attachment(
+    bare: str | None, token: str, *, head: bool = False
+) -> Generator[None]:
     """Add the `=`-attachment hint to a failure caused by the token that rode
     behind a bare mention.
 
@@ -893,6 +895,11 @@ def _hint_attachment(bare: str | None, token: str) -> Generator[None]:
     next token goes on to fail, the failure also says what was probably meant.
     Never on a line that parses: a working invocation has nothing to
     second-guess, and guessing at one would be footman overruling the tokens.
+
+    When the stranded token failed as an unknown or malformed task head (the
+    common `fm submit --title "some title"` slip), lead cleanly with the
+    attachment fix instead of burying it behind the full `(know: ...)` task
+    listing.
 
     Never twice, either. When a task option's name shadows a value-taking
     global (`deploy --jobs 4` against the global `--jobs`), the failure the
@@ -905,9 +912,20 @@ def _hint_attachment(bare: str | None, token: str) -> Generator[None]:
     try:
         yield
     except ChainError as exc:
+        msg = str(exc)
         suggestion = f"did you mean {bare}={token}?"
-        if suggestion in str(exc):
+        if suggestion in msg:
             raise
+        if exc.unknown is not None or (
+            head
+            and ("is not a task address" in msg or "is an incomplete address" in msg)
+        ):
+            err = ChainError(
+                f"{bare} takes its value attached — {suggestion} "
+                f"(or {token!r} is not a known task)"
+            )
+            err.unknown = exc.unknown
+            raise err from None
         raise ChainError(f"{exc} — {suggestion}") from None
 
 
@@ -1255,7 +1273,7 @@ def split_chain(
     bare_before: str | None = None
 
     while i < len(argv):
-        with _hint_attachment(bare_before, argv[i]):
+        with _hint_attachment(bare_before, argv[i], head=True):
             task, path, group_node, i = _resolve_head(tree, argv, i, prev_group, spent)
         spent = None
         bare_before = None
