@@ -687,3 +687,176 @@ def test_fido2_sk_sshsig_verification_multi_root_and_refusals(tmp_path: Path) ->
     assert list(cat_csv.tools) == []
     cat_unsigned = Catalogue.of_index(str(index), home=home, index_key=())
     assert list(cat_unsigned.tools) == []
+
+
+def test_ssh_ed25519_sshsig_verification_and_refusals() -> None:
+    """Pure-stdlib ssh-ed25519 SSHSIG (1Password / ssh-agent) verification and refusals."""
+    import base64
+    from datetime import UTC, datetime
+
+    from livery.strongroom import canonical
+    from livery.toolroom.env import (
+        SSH_SIGNATURE_ALG,
+        SSHSIG_KEYS_NAMESPACE,
+        SSHSIG_POINTER_NAMESPACE,
+        attach_sshsig,
+        build_ssh_sshsig_blob,
+        verify_ssh_sshsig,
+    )
+    from livery.toolroom.env._signing import (
+        SSH_ED25519_KEY_TYPE,
+        _ssh_pack_string,
+    )
+
+    root_seed = bytes.fromhex(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    )
+    other_seed = bytes.fromhex(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    )
+    ci_seed = bytes.fromhex(
+        "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+    )
+    root_pub_raw = ed25519_public_key(root_seed)
+    root_pub = encode_public_key(root_pub_raw)
+    other_pub = encode_public_key(ed25519_public_key(other_seed))
+    ci_pub = encode_public_key(ed25519_public_key(ci_seed))
+
+    with pytest.raises(SignatureError, match="unsupported SSHSIG hash algorithm"):
+        build_ssh_sshsig_blob(
+            root_seed, b"msg", namespace=SSHSIG_KEYS_NAMESPACE, hash_alg="md5"
+        )
+
+    blob512 = build_ssh_sshsig_blob(
+        root_seed, b"hello", namespace=SSHSIG_KEYS_NAMESPACE, hash_alg="sha512"
+    )
+    blob256 = build_ssh_sshsig_blob(
+        root_seed, b"hello", namespace=SSHSIG_KEYS_NAMESPACE, hash_alg="sha256"
+    )
+    assert verify_ssh_sshsig(
+        root_pub_raw, b"hello", blob512, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    assert verify_ssh_sshsig(
+        root_pub_raw, b"hello", blob256, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+
+    # Refusals: bad pubkey length, bad outer SSHSIG, truncated pubkey/sig blobs,
+    # wrong key type, wrong namespace, tampered message.
+    assert not verify_ssh_sshsig(
+        b"short", b"hello", blob512, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"hello", b"NOPE", expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"hello", blob512, expected_namespace="wrong-ns"
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"tampered", blob512, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+
+    ssh_wire = _ssh_pack_string(SSH_ED25519_KEY_TYPE.encode()) + _ssh_pack_string(
+        root_pub_raw
+    )
+    bad_pk_blob = (
+        b"SSHSIG"
+        + (1).to_bytes(4, "big")
+        + _ssh_pack_string(b"\x00\x00")
+        + _ssh_pack_string(SSHSIG_KEYS_NAMESPACE.encode())
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(b"sha512")
+        + _ssh_pack_string(b"x")
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"hello", bad_pk_blob, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    wrong_pk_blob = (
+        b"SSHSIG"
+        + (1).to_bytes(4, "big")
+        + _ssh_pack_string(
+            _ssh_pack_string(b"ssh-rsa") + _ssh_pack_string(root_pub_raw)
+        )
+        + _ssh_pack_string(SSHSIG_KEYS_NAMESPACE.encode())
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(b"sha512")
+        + _ssh_pack_string(b"x")
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"hello", wrong_pk_blob, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    bad_sig_blob = (
+        b"SSHSIG"
+        + (1).to_bytes(4, "big")
+        + _ssh_pack_string(ssh_wire)
+        + _ssh_pack_string(SSHSIG_KEYS_NAMESPACE.encode())
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(b"sha512")
+        + _ssh_pack_string(b"\x00\x00")
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw, b"hello", bad_sig_blob, expected_namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    wrong_sig_type_blob = (
+        b"SSHSIG"
+        + (1).to_bytes(4, "big")
+        + _ssh_pack_string(ssh_wire)
+        + _ssh_pack_string(SSHSIG_KEYS_NAMESPACE.encode())
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(b"sha512")
+        + _ssh_pack_string(
+            _ssh_pack_string(b"ssh-rsa") + _ssh_pack_string(b"\x00" * 64)
+        )
+    )
+    assert not verify_ssh_sshsig(
+        root_pub_raw,
+        b"hello",
+        wrong_sig_type_blob,
+        expected_namespace=SSHSIG_KEYS_NAMESPACE,
+    )
+
+    # Two-level delegation: ssh-ed25519 SSHSIG root signs keys.json, CI key signs pointer.
+    unsigned_keys = {
+        "schema": 1,
+        "keys": [DelegatedKey(ci_pub, expires="2099-01-01T00:00:00Z").to_json()],
+    }
+    keys_sig = build_ssh_sshsig_blob(
+        root_seed, canonical(unsigned_keys), namespace=SSHSIG_KEYS_NAMESPACE
+    )
+    with pytest.raises(SignatureError, match="invalid ssh-ed25519 signature"):
+        attach_sshsig(unsigned_keys, other_pub, keys_sig)
+    keys_doc = attach_sshsig(unsigned_keys, root_pub, keys_sig)
+    assert keys_doc["signatures"][0]["alg"] == SSH_SIGNATURE_ALG
+
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    assert verify_keys_document(keys_doc, root_pub, now=now) == {key_id(ci_pub): ci_pub}
+    pointer = sign_document({"schema": 1, "tools": {}}, ci_seed)
+    assert verify_pointer(pointer, root_pub, keys_doc=keys_doc, now=now) == key_id(
+        ci_pub
+    )
+
+    # Direct ssh-ed25519 SSHSIG on pointer.json + invalid signature refusal in _verify_envelope.
+    direct_sig = build_ssh_sshsig_blob(
+        root_seed,
+        canonical({"schema": 1, "tools": {}}),
+        namespace=SSHSIG_POINTER_NAMESPACE,
+    )
+    direct_ptr = attach_sshsig(
+        {"schema": 1, "tools": {}},
+        root_pub,
+        direct_sig,
+        expected_namespace=SSHSIG_POINTER_NAMESPACE,
+    )
+    assert verify_pointer(direct_ptr, root_pub, now=now) == key_id(root_pub)
+    bad_direct = {
+        "schema": 1,
+        "tools": {"x": "tampered"},
+        "signatures": [
+            {
+                "alg": SSH_SIGNATURE_ALG,
+                "keyid": key_id(root_pub),
+                "sig": base64.b64encode(direct_sig).decode("ascii"),
+            }
+        ],
+    }
+    with pytest.raises(SignatureError, match="invalid ssh-ed25519 signature"):
+        verify_pointer(bad_direct, root_pub, now=now)

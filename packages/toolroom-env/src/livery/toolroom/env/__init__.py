@@ -133,6 +133,7 @@ if TYPE_CHECKING:
     )
     from livery.toolroom.env._signing import SK_KEY_PREFIX as SK_KEY_PREFIX
     from livery.toolroom.env._signing import SK_SIGNATURE_ALG as SK_SIGNATURE_ALG
+    from livery.toolroom.env._signing import SSH_SIGNATURE_ALG as SSH_SIGNATURE_ALG
     from livery.toolroom.env._signing import (
         SSHSIG_KEYS_NAMESPACE as SSHSIG_KEYS_NAMESPACE,
     )
@@ -142,8 +143,12 @@ if TYPE_CHECKING:
     from livery.toolroom.env._signing import DelegatedKey as DelegatedKey
     from livery.toolroom.env._signing import SignatureError as SignatureError
     from livery.toolroom.env._signing import attach_sk_sshsig as attach_sk_sshsig
+    from livery.toolroom.env._signing import attach_sshsig as attach_sshsig
     from livery.toolroom.env._signing import (
         build_sk_sshsig_blob as build_sk_sshsig_blob,
+    )
+    from livery.toolroom.env._signing import (
+        build_ssh_sshsig_blob as build_ssh_sshsig_blob,
     )
     from livery.toolroom.env._signing import decode_public_key as decode_public_key
     from livery.toolroom.env._signing import (
@@ -175,6 +180,7 @@ if TYPE_CHECKING:
     )
     from livery.toolroom.env._signing import verify_pointer as verify_pointer
     from livery.toolroom.env._signing import verify_sk_sshsig as verify_sk_sshsig
+    from livery.toolroom.env._signing import verify_ssh_sshsig as verify_ssh_sshsig
     from livery.toolroom.env._table import CONFIG_FILES as CONFIG_FILES
     from livery.toolroom.env._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
     from livery.toolroom.env._table import TABLE as TABLE
@@ -234,6 +240,7 @@ __all__ = [
     "SK_SIGNATURE_ALG",
     "SSHSIG_KEYS_NAMESPACE",
     "SSHSIG_POINTER_NAMESPACE",
+    "SSH_SIGNATURE_ALG",
     "SURFACE_PLATFORMS",
     "TABLE",
     "TOOLENV_META",
@@ -285,8 +292,10 @@ __all__ = [
     "api_headers",
     "artifact_format",
     "attach_sk_sshsig",
+    "attach_sshsig",
     "build_current",
     "build_sk_sshsig_blob",
+    "build_ssh_sshsig_blob",
     "bun_global_project",
     "decode_public_key",
     "decode_sk_public_key",
@@ -342,6 +351,7 @@ __all__ = [
     "verify_keys_document",
     "verify_pointer",
     "verify_sk_sshsig",
+    "verify_ssh_sshsig",
     "version_key",
     "with_graphs",
     "write_trampoline",
@@ -481,19 +491,23 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "verify_keys_document": ("livery.toolroom.env._signing", "verify_keys_document"),
     "verify_pointer": ("livery.toolroom.env._signing", "verify_pointer"),
     "verify_sk_sshsig": ("livery.toolroom.env._signing", "verify_sk_sshsig"),
+    "verify_ssh_sshsig": ("livery.toolroom.env._signing", "verify_ssh_sshsig"),
     "SK_DEFAULT_APPLICATION": (
         "livery.toolroom.env._signing",
         "SK_DEFAULT_APPLICATION",
     ),
     "SK_KEY_PREFIX": ("livery.toolroom.env._signing", "SK_KEY_PREFIX"),
     "SK_SIGNATURE_ALG": ("livery.toolroom.env._signing", "SK_SIGNATURE_ALG"),
+    "SSH_SIGNATURE_ALG": ("livery.toolroom.env._signing", "SSH_SIGNATURE_ALG"),
     "SSHSIG_KEYS_NAMESPACE": ("livery.toolroom.env._signing", "SSHSIG_KEYS_NAMESPACE"),
     "SSHSIG_POINTER_NAMESPACE": (
         "livery.toolroom.env._signing",
         "SSHSIG_POINTER_NAMESPACE",
     ),
     "attach_sk_sshsig": ("livery.toolroom.env._signing", "attach_sk_sshsig"),
+    "attach_sshsig": ("livery.toolroom.env._signing", "attach_sshsig"),
     "build_sk_sshsig_blob": ("livery.toolroom.env._signing", "build_sk_sshsig_blob"),
+    "build_ssh_sshsig_blob": ("livery.toolroom.env._signing", "build_ssh_sshsig_blob"),
     "decode_sk_public_key": ("livery.toolroom.env._signing", "decode_sk_public_key"),
     "encode_sk_public_key": ("livery.toolroom.env._signing", "encode_sk_public_key"),
     "extract_sshsig_blob": ("livery.toolroom.env._signing", "extract_sshsig_blob"),

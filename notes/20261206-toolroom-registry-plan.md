@@ -318,19 +318,12 @@ separate repository if repo size later warrants it).
 
 ## Open
 
-1. **Tier-1 isolated `tools.livery.sh` publish workflow (Contract 7 / Phase 2)**
-   (blocked on Core Vocabulary Track 3B — Identities and Destinations): wire
-   the `build -> artifact -> isolated publish` workflow signing `pointer.json`
-   via `fm toolroom.index.sign` and deploying to `tools.livery.sh`, replacing
-   the unsigned `docs/tools/` generator scaffold.
-2. **Manual host-matrix refresh run ID (Phase 2 Acceptance)** (Willem / agent):
+1. **Manual host-matrix refresh run ID (Phase 2 Acceptance)** (Willem / agent):
    dispatch one live refresh run on the host matrix and record its run ID here.
-3. **Offline root key ceremony for `tools.livery.sh`** (Willem, before live
-   publish): confirm or replace `DEFAULT_INDEX_KEY` in
-   `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` with Willem's
-   offline root key and publish the root-signed `keys.json` delegating the
-   rotating CI signing key.
-4. **Live bulk conversion from mise and aqua (Phase 3)** (agent): populate
-   download-only records in `packages/toolroom-registry/records/` starting with
-   the top 10 most popular download-only tools (skipping existing curated
-   records).
+
+*(Closed 2026-12-07/08: former Open #1 & #3 closed by Phase 3b of
+`notes/20261207-cloudflare-and-tools-index-plan.md` — real offline root key
+pinned in `DEFAULT_INDEX_KEYS`, `packages/toolroom-registry/keys.json` signed,
+unsigned `docs/tools/` generator retired, and `.github/workflows/tools-publish.yml`
+publishing `https://tools.livery.sh` on Cloudflare R2; former Open #4 closed by
+PR #2067 importing top 10 mise download-only tools.)*
