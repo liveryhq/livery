@@ -26,6 +26,7 @@ jobs:
     outputs:
       matrix: ${{ steps.legs.outputs.matrix }}
       skip_check: ${{ steps.legs.outputs.skip_check }}
+      skip_docs: ${{ steps.legs.outputs.skip_docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,6 +94,8 @@ jobs:
   # push the built site is kept for the gate job, which adds this run's
   # coverage trees and publishes it.
   docs:
+    if: always() && !cancelled() && (github.event_name == 'push' || (needs.legs.result == 'success' && needs.legs.outputs.skip_docs != 'true'))
+    needs: [legs]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

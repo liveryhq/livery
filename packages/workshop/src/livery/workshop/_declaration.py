@@ -333,6 +333,9 @@ class Declaration:
         env: The environment variables it needs, in the file's order.
         governance: Static repository governance contributions declared
             under ``[governance]``, parsed without importing extension code.
+        platform_neutral: Whether ``[ci] platform-neutral = true`` is declared
+            so packages holding this extension default to single-runner CI on
+            pull requests.
     """
 
     extension: str
@@ -374,6 +377,7 @@ class Declaration:
     )
     env: tuple[DeclaredVariable, ...] = ()
     governance: GovernanceContribution | None = None
+    platform_neutral: bool = False
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -638,6 +642,7 @@ def _read(
         templates=templates,
         env=reader.variables(data),
         governance=governance,
+        platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
     )
 
 
