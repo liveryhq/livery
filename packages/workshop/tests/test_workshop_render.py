@@ -1140,3 +1140,52 @@ def test_gitlab_check_uploads_run_legs_always_with_one_day_expiry(
         "when": "always",
         "expire_in": "1 day",
     }
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_pull_request_types_omits_labeled_when_all_runners_run_on_pr(
+    tmp_path: Path, kind: str
+) -> None:
+    # When pull-request-runners equals runners, ci:every-runner is a no-op, so
+    # "labeled" is omitted to avoid firing a duplicate run when labels apply.
+    same_dir = tmp_path / "same"
+    same_dir.mkdir()
+    same = _root_sharded(
+        same_dir,
+        kind,
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+    )
+    same_triggers = _triggers(_doc(generate(same)[f".{kind}/workflows/ci.yml"]))
+    assert same_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened"]
+    }
+
+    # Single-runner workspace also has pull-request-runners == runners by default.
+    single = tmp_path / "single" / kind
+    single.mkdir(parents=True)
+    (single / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n[forge]\n"
+        f'kind = "{kind}"\nowner = "owner"\n\n[ci]\n'
+        'runners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n'
+    )
+    (single / "pyproject.toml").write_text(
+        '[project]\nname = "scratch"\nrequires-python = ">=3.11"\n'
+    )
+    single_triggers = _triggers(_doc(generate(single)[f".{kind}/workflows/ci.yml"]))
+    assert single_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened"]
+    }
+
+    # When pull-request-runners is a strict subset of runners, "labeled" stays
+    # so applying ci:every-runner still triggers the full matrix.
+    subset_dir = tmp_path / "subset"
+    subset_dir.mkdir()
+    subset = _root_sharded(
+        subset_dir,
+        kind,
+        'pull-request-runners = ["ubuntu-latest"]\n',
+    )
+    subset_triggers = _triggers(_doc(generate(subset)[f".{kind}/workflows/ci.yml"]))
+    assert subset_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "labeled"]
+    }
