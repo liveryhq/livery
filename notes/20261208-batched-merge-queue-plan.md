@@ -426,9 +426,13 @@ are written before happy-path tests in every phase.
       `parent_batch = batch.branch` in `BatchProvenance`.
     - **`ci:urgent` preemption:** cancel `"running"` normal batch, run urgent
       PR(s) isolated from normal PRs, never interrupt `"landing"`.
-    - **Observability:** extend `QueueStatusEntry`, `fm queue.status`, and
-      `status.verdict` (`_hooks.py`) to display active batch id, batch role
-      (`batch #1 [3 PRs, running]`, `bisecting`, `landing`), and position.
+    - **Observability & live follow:** extend `QueueStatusEntry`, `fm queue.status`,
+      and `status.verdict` (`_hooks.py`) to display active batch id, batch role
+      (`batch #1 [3 PRs, running]`, `bisecting`, `landing`), and position; add an
+      optional `watch_sha: str = ""` field to `livery.workshop.Verdict` (defaulting
+      to `pr.head_sha` in `follow_pull_request`) so `fm status --follow` and
+      `fm submit --armed` seamlessly stream live batch/bisect CI job progress from
+      the active `livery-queue/*` tip while a PR is inside a batch.
 
 **What this phase does not cover:**
 - Speculative parallel trains (Phase 5) or live-container e2e rehearsal (Phase 4).
@@ -468,9 +472,9 @@ are written before happy-path tests in every phase.
     `gitea` and `gitlab`, plus live container verification against
     `fm forge.dev.up --with-docker`.
 - `workshop.toml` (dogfooding on `livery`, gated on Open #4):
-  - Enable `[queue] mode = "batched"` while keeping explicit
-    `[ci] main-check = "if-unproved"` during initial rollout so any
-    `proved/trees` narrowing regression on `main` fails loudly.
+  - Enable `[queue] mode = "batched"` (inheriting `queue`'s default
+    `[ci] main-check = "never"`, where `gate` still runs `<0.1s` loud
+    `verify_queue_main_narrowing` on every push to `main`).
   - Run `fm sync` to regenerate `.github/workflows/ci.yml`,
     `.workshop-governance.toml`, and `CODEOWNERS`.
 - Docs:
