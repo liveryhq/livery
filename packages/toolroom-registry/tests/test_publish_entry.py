@@ -1,0 +1,474 @@
+"""End-to-end and refusal tests for keygen, delegate, and Tier-1 `_publish_entry`."""
+
+from __future__ import annotations
+
+import base64
+import http.server
+import json
+import os
+import subprocess
+import threading
+import urllib.parse
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from livery.footman import Failed
+from livery.strongroom import canonical
+from livery.toolroom.env import (
+    KEYS_FILE,
+    POINTER,
+    SSHSIG_KEYS_NAMESPACE,
+    Catalogue,
+    Home,
+    Layout,
+    Record,
+    RecordDelta,
+    Surface,
+    build_sk_sshsig_blob,
+    ed25519_public_key,
+    encode_sk_public_key,
+    generate_keypair,
+    key_id,
+    verify_keys_document,
+)
+from livery.toolroom.registry import _index, _publish_entry, _tasks
+
+
+@dataclass
+class _FakeR2Bucket:
+    """In-memory Cloudflare R2 REST v4 API + public static GET server."""
+
+    account_id: str = "acct-tools"
+    token: str = "cf-tools-token"
+    objects: dict[str, tuple[bytes, str, str]] = field(default_factory=dict)
+    put_order: list[str] = field(default_factory=list)
+
+
+@contextmanager
+def _fake_r2_and_public_server(state: _FakeR2Bucket) -> Iterator[tuple[str, str]]:
+    """Serve both Cloudflare R2 REST v4 API and public GET `/<key>` on localhost."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            api_prefix = f"/accounts/{state.account_id}/r2/buckets/"
+            if parsed.path.startswith(api_prefix):
+                if self.headers.get("Authorization") != f"Bearer {state.token}":
+                    self._send_json(
+                        401,
+                        {"success": False, "errors": [{"message": "unauthorized"}]},
+                    )
+                    return
+                params = urllib.parse.parse_qs(parsed.query)
+                prefix = params.get("prefix", [""])[0]
+                keys = sorted(k for k in state.objects if k.startswith(prefix))
+                self._send_json(
+                    200,
+                    {
+                        "success": True,
+                        "result": [
+                            {
+                                "key": k,
+                                "etag": f"e-{k}",
+                                "size": len(state.objects[k][0]),
+                            }
+                            for k in keys
+                        ],
+                        "result_info": {"is_truncated": False, "cursor": ""},
+                    },
+                )
+                return
+
+            # Public read path: /public/<key>
+            key = parsed.path.removeprefix("/public/").lstrip("/")
+            stored = state.objects.get(key)
+            if stored is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body, ctype, _cc = stored
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self) -> None:
+            if self.headers.get("Authorization") != f"Bearer {state.token}":
+                self._send_json(
+                    401, {"success": False, "errors": [{"message": "unauthorized"}]}
+                )
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            rest = parsed.path.removeprefix(f"/accounts/{state.account_id}/r2/buckets/")
+            _bucket, _, key_part = rest.partition("/objects/")
+            key = urllib.parse.unquote(key_part)
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            ctype = self.headers.get("Content-Type", "application/octet-stream")
+            cc = self.headers.get("Cache-Control", "")
+            state.objects[key] = (body, ctype, cc)
+            state.put_order.append(key)
+            self._send_json(200, {"success": True, "result": {"key": key}})
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        yield base, f"{base}/public"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_index_keygen_and_delegate_refusals_and_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. keygen writes 0600 seed file, never prints private seed, refuses overwrite.
+    seed_file = tmp_path / "secrets" / "ci.seed"
+    ci_pub = _tasks.index_keygen(out=str(seed_file))
+    seed_hex = seed_file.read_text(encoding="ascii").strip()
+    assert len(seed_hex) == 64
+    out = capsys.readouterr().out
+    assert ci_pub in out
+    assert key_id(ci_pub) in out
+    assert seed_hex not in out
+    if os.name == "posix":
+        assert (seed_file.stat().st_mode & 0o777) == 0o600
+    with pytest.raises(Failed, match="already exists"):
+        _tasks.index_keygen(out=str(seed_file))
+    ci_pub2 = _tasks.index_keygen(out=str(seed_file), overwrite=True)
+    assert ci_pub2 != ci_pub
+
+    # 2. delegate refusals.
+    with pytest.raises(Failed, match="invalid --public-key"):
+        _tasks.index_delegate(public_key="bad", root_seed_env="X")
+    with pytest.raises(Failed, match="--expires is required"):
+        _tasks.index_delegate(public_key=ci_pub, expires=" ", root_seed_env="X")
+    with pytest.raises(Failed, match="at least 1d"):
+        _tasks.index_delegate(public_key=ci_pub, expires="0d", root_seed_env="X")
+    with pytest.raises(Failed, match="specify exactly one root signing method"):
+        _tasks.index_delegate(public_key=ci_pub)
+    with pytest.raises(Failed, match="unset or empty"):
+        monkeypatch.delenv("MISSING_ROOT_SEED", raising=False)
+        _tasks.index_delegate(public_key=ci_pub, root_seed_env="MISSING_ROOT_SEED")
+    monkeypatch.setenv("BAD_ROOT_SEED", "not-base64!!!")
+    with pytest.raises(Failed, match="malformed Ed25519 seed"):
+        _tasks.index_delegate(public_key=ci_pub, root_seed_env="BAD_ROOT_SEED")
+    with pytest.raises(Failed, match="--root-sig requires --root-pub"):
+        _tasks.index_delegate(public_key=ci_pub, root_sig=str(tmp_path / "x.sig"))
+    with pytest.raises(Failed, match="signature file not found"):
+        _tasks.index_delegate(
+            public_key=ci_pub,
+            root_sig=str(tmp_path / "missing.sig"),
+            root_pub=ci_pub,
+        )
+    with pytest.raises(Failed, match="SSH key file not found"):
+        _tasks.index_delegate(
+            public_key=ci_pub, root_ssh_key=str(tmp_path / "missing_sk")
+        )
+    with pytest.raises(Failed, match="root public key is empty"):
+        _tasks._resolve_root_pub("   ")
+
+    # 3. delegate via --root-seed-env + --append rotation + expired refusal.
+    root_seed, root_pub = generate_keypair()
+    monkeypatch.setenv("ROOT_SEED_HEX", root_seed.hex())
+    keys_out = tmp_path / "keys.json"
+    with pytest.raises(Failed, match="no active non-expired pointer key"):
+        _tasks.index_delegate(
+            public_key=ci_pub,
+            expires="2020-01-01T00:00:00Z",
+            out=str(keys_out),
+            root_seed_env="ROOT_SEED_HEX",
+        )
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="365d",
+        out=str(keys_out),
+        root_seed_env="ROOT_SEED_HEX",
+    )
+    doc1 = json.loads(keys_out.read_text(encoding="utf-8"))
+    assert list(verify_keys_document(doc1, root_pub)) == [key_id(ci_pub)]
+
+    # Append a second delegated key keeping the first active key.
+    _tasks.index_delegate(
+        public_key=ci_pub2,
+        expires="2099-01-01T00:00:00Z",
+        out=str(keys_out),
+        root_seed_env="ROOT_SEED_HEX",
+        append=True,
+    )
+    doc2 = json.loads(keys_out.read_text(encoding="utf-8"))
+    assert set(verify_keys_document(doc2, root_pub)) == {
+        key_id(ci_pub),
+        key_id(ci_pub2),
+    }
+
+    # 4. delegate via --root-ssh-key invoking ssh-keygen (stubbed subprocess).
+    sk_seed, _ = generate_keypair()
+    sk_pub_raw = ed25519_public_key(sk_seed)
+    sk_pub_str = encode_sk_public_key(sk_pub_raw)
+    fake_key = tmp_path / "id_ed25519_sk"
+    fake_key.write_text("stub-handle", encoding="utf-8")
+    fake_pub = tmp_path / "id_ed25519_sk.pub"
+    fake_pub.write_text(sk_pub_str + "\n", encoding="utf-8")
+
+    def _fake_ssh_keygen(
+        cmd: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        payload_file = Path(cmd[-1])
+        blob = build_sk_sshsig_blob(
+            sk_seed, payload_file.read_bytes(), namespace=SSHSIG_KEYS_NAMESPACE
+        )
+        armored = (
+            "-----BEGIN SSH SIGNATURE-----\n"
+            + base64.b64encode(blob).decode("ascii")
+            + "\n-----END SSH SIGNATURE-----\n"
+        )
+        Path(f"{payload_file}.sig").write_text(armored, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_ssh_keygen)
+    sk_keys_out = tmp_path / "sk-keys.json"
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(sk_keys_out),
+        root_ssh_key=str(fake_key),
+    )
+    sk_doc = json.loads(sk_keys_out.read_text(encoding="utf-8"))
+    assert list(verify_keys_document(sk_doc, sk_pub_str)) == [key_id(ci_pub)]
+
+
+def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """End-to-end: keygen -> FIDO2 delegate -> build -> _publish_entry -> verify."""
+    # 1. Generate rotating CI key via keygen.
+    ci_seed_file = tmp_path / "ci.seed"
+    ci_pub = _tasks.index_keygen(out=str(ci_seed_file))
+    ci_seed_hex = ci_seed_file.read_text(encoding="ascii").strip()
+
+    # 2. Primary + backup FIDO2 root keys; backup signs keys.json via --root-sig.
+    primary_seed, _ = generate_keypair()
+    backup_seed, _ = generate_keypair()
+    primary_root = encode_sk_public_key(
+        ed25519_public_key(primary_seed), application="ssh:primary"
+    )
+    backup_root = encode_sk_public_key(
+        ed25519_public_key(backup_seed), application="ssh:backup"
+    )
+
+    unsigned_keys = {
+        "schema": 1,
+        "keys": [
+            {
+                "key": ci_pub,
+                "keyid": key_id(ci_pub),
+                "expires": "2099-01-01T00:00:00Z",
+                "role": "pointer",
+            }
+        ],
+    }
+    sig_blob = build_sk_sshsig_blob(
+        backup_seed,
+        canonical(unsigned_keys),
+        namespace=SSHSIG_KEYS_NAMESPACE,
+        application="ssh:backup",
+    )
+    sig_file = tmp_path / "keys.sig"
+    sig_file.write_text(
+        "-----BEGIN SSH SIGNATURE-----\n"
+        + base64.b64encode(sig_blob).decode("ascii")
+        + "\n-----END SSH SIGNATURE-----\n",
+        encoding="utf-8",
+    )
+    keys_file = tmp_path / "keys.json"
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(keys_file),
+        root_sig=str(sig_file),
+        root_pub=backup_root,
+    )
+
+    # 3. Build an unsigned index from a sample record.
+    records_dir = tmp_path / "records"
+    Record(
+        "demo",
+        kind="pypi",
+        layout=Layout(entry_points=("demo",)),
+        deltas=(
+            RecordDelta(
+                1,
+                "1.2.3",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Demo tool."),
+                published_at="2026-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
+    index_dir = tmp_path / "built-index"
+    _index.build(records_dir, index_dir)
+    (index_dir / "THIRD-PARTY-LICENSES").write_text("MIT\n", encoding="utf-8")
+
+    # 4. Refusals in _publish_entry before touching R2.
+    with pytest.raises(Failed, match="not found"):
+        _publish_entry.sign_and_publish_index(tmp_path / "no-index", environ={})
+    bad_json = tmp_path / "bad-json"
+    bad_json.mkdir()
+    (bad_json / POINTER).write_text("{bad", encoding="utf-8")
+    with pytest.raises(Failed, match="cannot read"):
+        _publish_entry.sign_and_publish_index(bad_json, environ={})
+    (bad_json / POINTER).write_text("[]", encoding="utf-8")
+    with pytest.raises(Failed, match="must be a JSON object"):
+        _publish_entry.sign_and_publish_index(bad_json, environ={})
+    with pytest.raises(Failed, match="unset or empty"):
+        _publish_entry.sign_and_publish_index(index_dir, environ={})
+    with pytest.raises(Failed, match="malformed Ed25519 seed"):
+        _publish_entry.sign_and_publish_index(
+            index_dir, environ={"TOOLROOM_SIGNING_SEED": "!!!"}
+        )
+    with pytest.raises(Failed, match="must decode to 32 bytes"):
+        _publish_entry.sign_and_publish_index(
+            index_dir,
+            environ={
+                "TOOLROOM_SIGNING_SEED": base64.b64encode(b"short").decode("ascii")
+            },
+        )
+    # Wrong root key refuses before any network call.
+    _, wrong_root = generate_keypair()
+    with pytest.raises(Failed, match="no signature matches a trusted active key"):
+        _publish_entry.sign_and_publish_index(
+            index_dir,
+            keys_path=keys_file,
+            root_keys=wrong_root,
+            environ={"TOOLROOM_SIGNING_SEED": ci_seed_hex},
+        )
+
+    # 5. Run _publish_entry against fake R2 HTTP server (dry-run then real publish).
+    state = _FakeR2Bucket()
+    with _fake_r2_and_public_server(state) as (api_base, public_url):
+        monkeypatch.setenv("TOOLROOM_SIGNING_SEED", ci_seed_hex)
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", state.account_id)
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", state.token)
+
+        # Missing Cloudflare token refusal via CLI returns 1.
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
+        assert (
+            _publish_entry.main(
+                [
+                    "--index",
+                    str(index_dir),
+                    "--keys",
+                    str(keys_file),
+                    "--root-key",
+                    f"{primary_root},{backup_root}",
+                    "--api-base",
+                    api_base,
+                ]
+            )
+            == 1
+        )
+        assert "API token is required" in capsys.readouterr().err
+
+        # Dry run verifies signature and plans R2 uploads without mutating disk or R2.
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", state.token)
+        assert (
+            _publish_entry.main(
+                [
+                    "--index",
+                    str(index_dir),
+                    "--keys",
+                    str(keys_file),
+                    "--root-key",
+                    f"{primary_root},{backup_root}",
+                    "--dry-run",
+                    "--api-base",
+                    api_base,
+                ]
+            )
+            == 0
+        )
+        assert "publish dry-run" in capsys.readouterr().out
+        assert not state.objects
+
+        # Real publish: objects/* uploaded BEFORE keys.json BEFORE pointer.json!
+        assert (
+            _publish_entry.main(
+                [
+                    "--index",
+                    str(index_dir),
+                    "--bucket",
+                    "tools-livery-sh",
+                    "--keys",
+                    str(keys_file),
+                    "--root-key",
+                    f"{primary_root},{backup_root}",
+                    "--api-base",
+                    api_base,
+                ]
+            )
+            == 0
+        )
+        assert "published (tools-livery-sh)" in capsys.readouterr().out
+        assert state.put_order[-2:] == [KEYS_FILE, POINTER]
+        assert any(k.startswith("objects/") for k in state.put_order[:-2])
+        assert state.objects[POINTER][2] == "public, max-age=60"
+        obj_key = next(k for k in state.objects if k.startswith("objects/"))
+        assert state.objects[obj_key][2] == "public, max-age=31536000, immutable"
+
+        # 6. Consumer opens Catalogue.of_index over HTTP against 1-of-2 hardware roots!
+        home = Home(tmp_path / "consumer-home")
+        cat = Catalogue.of_index(
+            public_url,
+            home=home,
+            index_key=(primary_root, backup_root),
+        )
+        assert list(cat.tools) == ["demo"]
+        assert cat.tools["demo"].versions == ("1.2.3",)
+
+        # Second publish with keys.json in index_dir skips immutable objects.
+        state.put_order.clear()
+        outcome = _publish_entry.sign_and_publish_index(
+            index_dir,
+            bucket="tools-livery-sh",
+            prefix="v1",
+            root_keys=(primary_root, backup_root),
+            api_base=api_base,
+        )
+        assert outcome.prefix == "v1"
+        assert outcome.keyid == key_id(ci_pub)
+        # Re-run same prefix to confirm immutable objects skipped.
+        outcome2 = _publish_entry.sign_and_publish_index(
+            index_dir,
+            bucket="tools-livery-sh",
+            prefix="v1",
+            root_keys=(primary_root, backup_root),
+            api_base=api_base,
+        )
+        assert "skipped 0" not in outcome2.output
+        assert "skipped " in outcome2.output
