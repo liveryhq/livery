@@ -1891,6 +1891,31 @@ one that is. On another forge, or on a private GitHub repository,
 nothing is priced. An empty window fails naming what fills it: the
 gate job of a run on the forge writes one row per run.
 
+## Flaky tests and narrowing diagnostics
+
+`fm ci.flaky` reads the `proved` family across branches and `main`,
+aggregating `green` and `red` verdict counts per `(leg, unit,
+fingerprint)` so a test that passed on `main` and failed on a branch at
+the same fingerprint surfaces as flaky. By default it filters strictly
+to active flakes whose recorded read-set or unit fingerprint still
+matches the current checkout on disk (preferring item-level rows over
+enclosing package rows), so fixing a flaky test clears it automatically.
+`--all` includes historical resolved flakes still in the proved window,
+`--leg=<leg>` filters to one platform leg, and `--json` prints
+structured output.
+
+`fm ci.narrowing` inspects the per-item read-sets recorded on
+`proved/main/<leg>` alongside item durations from `durations/<leg>`
+(falling back cleanly to the offline mirror when origin is unreachable).
+It prints a summary, the top blast-radius files and directories ranked
+by invalidated items and seconds (tagging directory listings `[dir]` and
+reads outside declared `[[depends]]` closures `[undeclared: N pkgs]`),
+and the widest tests by out-of-closure coupling. `--undeclared` shows
+only reads outside declared package closures, `--diff` (with `--base`)
+explains which recorded test items the current branch's changes would
+select and which changed files or directories trigger each, `--top=N`
+caps each section, and `--json` prints structured output.
+
 ## The state store
 
 Every row the workshop keeps across runs is a row of the state

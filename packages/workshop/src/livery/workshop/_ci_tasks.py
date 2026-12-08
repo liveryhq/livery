@@ -21,7 +21,12 @@ same rows to predict each platform's wall at one to several shards
 and propose the counts (livery.workshop._balance), and
 ``ci.footprint`` sums the same rows into runner-minutes per runner
 label, priced where GitHub would bill them
-(livery.workshop._footprint); the hidden
+(livery.workshop._footprint), ``ci.flaky`` lists flaky tests still
+active on the current checkout from the proved record
+(livery.workshop._proved), and ``ci.narrowing`` reports per-item
+blast-radius, undeclared cross-package coupling, and branch diff
+selection from the proved record (livery.workshop._narrowing_report);
+the hidden
 ``ci.metrics.collect`` is the gate job's writer ``ci.run`` schedules,
 the hidden ``ci.fold`` folds each platform's shards into one leg
 before the judges read, and the hidden ``ci.leg`` is each check leg's
@@ -1973,3 +1978,135 @@ def ci_footprint(
     """
     repo, root = _resolved()
     footprint_flow(root, repo, since=since)
+
+
+def flaky_flow(
+    root: Path,
+    *,
+    include_all: bool = False,
+    leg: str = "",
+    as_json: bool = False,
+    store: git.StateStore | None = None,
+) -> list[str]:
+    """Return formatted lines for ``fm ci.flaky``."""
+    import json as _json
+
+    from livery.workshop._proved import collect_flaky_records
+
+    all_records, why = collect_flaky_records(root, leg=leg, store=store)
+    if why:
+        fail(why)
+    active_records = [rec for rec in all_records if rec.active]
+    resolved_count = len(all_records) - len(active_records)
+    selected = list(all_records) if include_all else active_records
+
+    if as_json:
+        return [
+            _json.dumps([rec.to_dict() for rec in selected], indent=1, sort_keys=True)
+        ]
+
+    qualifier = f" ({leg})" if leg else ""
+    if not selected:
+        if include_all:
+            return [f"  no flaky tests recorded{qualifier}"]
+        suffix = (
+            f" ({resolved_count} resolved; pass --all to list)"
+            if resolved_count
+            else ""
+        )
+        return [f"  no active flaky tests{qualifier}{suffix}"]
+
+    if include_all:
+        header = (
+            f"  flaky{qualifier}: {len(selected)} record(s)"
+            f" ({len(active_records)} active, {resolved_count} resolved)"
+        )
+    else:
+        resolved_note = (
+            f" ({resolved_count} resolved; pass --all to list)"
+            if resolved_count
+            else ""
+        )
+        header = (
+            f"  flaky{qualifier}: {len(selected)} active flaky test(s){resolved_note}"
+        )
+
+    lines = [header]
+    for rec in selected:
+        detail = f" ({rec.reason})" if rec.status == "resolved" and rec.reason else ""
+        lines.append(
+            f"  {rec.unit}  [{rec.leg}]  green={rec.green} red={rec.red}"
+            f"  {rec.status}{detail}  {rec.last_seen or '(unstamped)'}"
+        )
+    return lines
+
+
+@ci.task(name="flaky")
+def ci_flaky(
+    all_: Annotated[
+        bool, doc("include historical resolved flakes whose fingerprint moved")
+    ] = False,
+    leg: Annotated[str, doc("filter to one platform leg")] = "",
+    json: Annotated[bool, doc("emit structured JSON output")] = False,
+) -> None:
+    """List flaky tests recorded in the proved store.
+
+    Aggregates ``green`` and ``red`` verdict counts across loaded ``proved``
+    refs per ``(leg, unit, fingerprint)`` so a test green on ``main`` and red
+    on a branch at the same fingerprint surfaces as flaky. By default lists
+    only active flakes whose recorded read-set or unit fingerprint still
+    matches the current checkout on disk; fixing a flaky test moves its
+    fingerprint and clears it automatically. Pass ``--all`` to include
+    historical resolved flakes still inside the proved window.
+    """
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    for line in flaky_flow(root, include_all=all_, leg=leg, as_json=json):
+        print(line)
+
+
+@ci.task(name="narrowing")
+def ci_narrowing(
+    leg: Annotated[
+        str, doc("main leg to inspect; defaults to the Linux check leg")
+    ] = "",
+    top: Annotated[int, doc("maximum entries per section (0 for all)")] = 20,
+    undeclared: Annotated[
+        bool, doc("only show reads outside declared package dependency closures")
+    ] = False,
+    diff: Annotated[
+        bool, doc("explain which tests the current branch diff would select")
+    ] = False,
+    base: Annotated[str, doc("base branch for --diff")] = "main",
+    json: Annotated[bool, doc("emit structured JSON output")] = False,
+) -> None:
+    """Inspect test-narrowing blast radius, undeclared coupling, and diff selection.
+
+    Reads per-item read-sets from ``proved/main/<leg>`` and item durations
+    from ``durations/<leg>`` (falling back cleanly to the offline mirror when
+    origin is unreachable). Prints a summary, the top blast-radius files and
+    directories ranked by invalidated items and seconds, and the widest tests
+    by out-of-closure reads. ``--undeclared`` focuses purely on accidental
+    reads outside declared ``[[depends]]`` closures; ``--diff`` explains
+    which recorded test items the current branch's changes against ``--base``
+    would trigger.
+    """
+    from livery.workshop._narrowing_report import narrowing_flow
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    lines, why = narrowing_flow(
+        root,
+        leg=leg,
+        top=top,
+        undeclared=undeclared,
+        diff=diff,
+        base=base,
+        as_json=json,
+    )
+    if why:
+        fail(why)
+    for line in lines:
+        print(line)
