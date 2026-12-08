@@ -176,11 +176,6 @@ auto-balance = true
 # reused from the coverage store; a push run and a change outside
 # the packages pay the full gate.
 affected-legs = true
-# Explicitly set during merge-queue dogfooding (when queue is enabled,
-# main-check defaults to "never"): verifying proved/trees narrowing on
-# every push to main raises a loud error if a merge commit lands whose
-# tree was not already proved across all legs.
-main-check = "if-unproved"
 # The one status name branch protection requires, spelled by contract
 # so each forge's CI renders it rather than anyone retyping it.
 required-context = "gate"

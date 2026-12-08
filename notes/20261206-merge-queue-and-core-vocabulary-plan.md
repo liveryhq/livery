@@ -325,7 +325,7 @@ Starts once Tracks 2A and 2B merge.
 | Temporary artifact | Introduced in | Replaced / removed by |
 | --- | --- | --- |
 | One-off store migration task (`nightly` -> `scheduled`) | Track 1A | Removed in Track 3A hardening PR after origin's `nightly` refs migrated |
-| `bot` -> `automation` environment fallback warning in `fm security.check` | Track 1A | Removed once `livery` and active consumer repos rename `bot` to `automation` |
+| `bot` -> `automation` environment fallback warning in `fm security.check` | Track 1A | Removed (no active consumer repos remaining on `bot`) |
 | Local-only `fm queue watch` as primary queue driver | Track 1B | Remains useful for local/offline/private-free runs; Track 3A adds unattended CI execution on top of the same `queue_tick` |
 
 ## Decision record

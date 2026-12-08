@@ -1501,9 +1501,12 @@ def fold_flow(root: Path) -> None:
     if run is None:
         print("  not a CI run: a platform's shards are folded by CI only")
         return
-    with remote_snapshot(
-        state_store(root), fetch=(f"run/{run.run_id}/", f"plan/{run.run_id}")
-    ):
+    fetch = (
+        (f"run/{run.run_id}/", f"plan/{run.run_id}", "proved/trees")
+        if run.event == "push" and run.ref == "refs/heads/main"
+        else (f"run/{run.run_id}/", f"plan/{run.run_id}")
+    )
+    with remote_snapshot(state_store(root), fetch=fetch):
         fold_run(root, run)
 
 

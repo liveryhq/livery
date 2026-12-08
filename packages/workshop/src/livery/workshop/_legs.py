@@ -281,7 +281,7 @@ def _queue_narrowing_error(
     return (
         f"queue mode narrowing invariant failed on main: commit {short_sha}"
         f" (tree {short_tree}) is not proved in proved/trees ({reason})."
-        f" With queue enabled and explicit [ci] main-check = {policy!r},"
+        f" With queue enabled ([ci] main-check = {policy!r}),"
         " every merge commit on main must match a tree already proved green"
         " across all legs so check narrows away to zero."
     )
@@ -297,10 +297,11 @@ def verify_queue_main_narrowing(
 ) -> ProvedTree:
     """Verify HEAD's tree is proved across *expected_legs*, or fail loudly.
 
-    Called on ``push`` to ``main`` when the ``queue`` extension is enabled and
-    ``[ci] main-check`` is explicitly set to ``"if-unproved"`` or ``"always"``.
-    Raises [livery.footman.Failed][] with a clear diagnostic naming the
-    unproved commit/tree when narrowing did not hold.
+    Called on ``push`` to ``main`` whenever the ``queue`` extension is enabled
+    (including the default ``[ci] main-check = "never"`` as well as explicit
+    ``"if-unproved"`` and ``"always"``). Raises [livery.footman.Failed][] with
+    a clear diagnostic naming the unproved commit/tree when narrowing did not
+    hold.
     """
     sha = active_run.head_sha or git.head_sha(root)
     tree_id = head_tree_id(root)
@@ -314,7 +315,10 @@ def verify_queue_main_narrowing(
             )
         )
     target_store = state_store(root) if store is None else store
-    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+    fetch = (
+        ("proved/trees", "escapes") if policy == "if-unproved" else ("proved/trees",)
+    )
+    with git.remote_snapshot(target_store, fetch=fetch):
         proved_tree, why = read_proved_tree(root, tree_id, store=store)
         if why:
             fail(
@@ -374,13 +378,16 @@ def promote_main_from_proved_tree(
     run: RunContext,
     store: StateStore | None = None,
     record: bool = True,
+    proved_tree: ProvedTree | None = None,
 ) -> bool:
     """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``.
 
     Used on ``push`` to ``main`` when effective ``[ci] main-check == "never"``
-    (so ``legs`` and ``check`` were skipped by the workflow). Returns True
-    when promotion succeeded, False when no proved tree existed or promotion
-    failed (logging a clear status line either way).
+    (so ``legs`` and ``check`` were skipped by the workflow). When *proved_tree*
+    is already verified by `verify_queue_main_narrowing`, skips re-reading
+    ``proved/trees``. Returns True when promotion succeeded, False when no
+    proved tree existed or promotion failed (logging a clear status line either
+    way).
     """
     expected_legs = main_expected_legs(root)
     tree_id = head_tree_id(root)
@@ -388,14 +395,18 @@ def promote_main_from_proved_tree(
         print("  fold: main-check=never; no tree or legs to promote")
         return False
     target_store = state_store(root) if store is None else store
-    with git.remote_snapshot(target_store, fetch=("proved/trees",)):
-        proved_tree, why = read_proved_tree(root, tree_id, store=store)
-        if why or proved_tree is None:
-            detail = why or "no proved/trees record"
-            print(
-                f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
-            )
-            return False
+    fetch = () if proved_tree is not None else ("proved/trees",)
+    with git.remote_snapshot(target_store, fetch=fetch):
+        if proved_tree is None:
+            found, why = read_proved_tree(root, tree_id, store=store)
+            if why or found is None:
+                detail = why or "no proved/trees record"
+                print(
+                    f"  fold: main-check=never; tree {tree_id[:12]}"
+                    f" not promoted ({detail})"
+                )
+                return False
+            proved_tree = found
         promoted, promo_why = promote_proved_tree_to_main(
             root,
             proved_tree,
@@ -463,7 +474,24 @@ def _try_verified_main_early_out(
     in_queue = queue_enabled(root)
 
     if policy == "never":
-        promote_main_from_proved_tree(root, run=active_run, store=store, record=record)
+        proved_tree = (
+            verify_queue_main_narrowing(
+                root,
+                active_run=active_run,
+                expected_legs=expected_legs,
+                policy=policy,
+                store=store,
+            )
+            if in_queue
+            else None
+        )
+        promote_main_from_proved_tree(
+            root,
+            run=active_run,
+            store=store,
+            record=record,
+            proved_tree=proved_tree,
+        )
         _write_legs_output(output, placeholder_matrix, skip_check=True)
         return placeholder_matrix, {}
 

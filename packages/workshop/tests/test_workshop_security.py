@@ -224,31 +224,6 @@ def test_live_github_clean_config_passes(tmp_path: Path) -> None:
     )
 
 
-def test_live_github_warns_when_legacy_bot_environment_still_present(
-    tmp_path: Path,
-) -> None:
-    root = _make_workspace(tmp_path, kind="github", approvals=1)
-    fake, repo = _fake_github_repo(
-        envs=(
-            EnvironmentConfig("govern", True),
-            EnvironmentConfig("automation", True),
-            EnvironmentConfig("pypi", True),
-            EnvironmentConfig("bot", True),
-        ),
-        env_secrets={
-            "govern": {"FORGE_ADMIN_TOKEN": "admin"},
-            "automation": {"FORGE_TOKEN": "automation"},
-            "pypi": {"PYPI_TOKEN": "pypi"},
-        },
-    )
-    findings = live_security_findings(root, fake, repo)
-    assert [f for f in findings if f.found] == []
-    assert any(
-        "legacy 'bot' environment" in f.what and "'automation'" in f.what
-        for f in findings
-    )
-
-
 def test_live_github_repo_scoped_admin_token_and_missing_dismiss_fail(
     tmp_path: Path,
 ) -> None:
