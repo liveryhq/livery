@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import http.server
 import io
 import json
@@ -23,6 +24,7 @@ from livery.extensions.cloudflare import (
     DEFAULT_CACHE_IMMUTABLE,
     DEFAULT_CACHE_MUTABLE,
     DEFAULT_ENVIRONMENT,
+    DEFAULT_R2_WORKERS,
     CloudflareClient,
     CloudflareConfig,
     CloudflareError,
@@ -86,13 +88,16 @@ class _FakeR2State:
     ops: list[tuple[str, str, dict[str, str]]] = field(default_factory=list)
     fail_on_put_key: str = ""
     page_size: int = 1000
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 @contextmanager
-def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
+def _fake_r2_server(state: _FakeR2State, *, keep_alive: bool = False) -> Iterator[str]:
     """Start a local HTTP server emulating Cloudflare's R2 v4 REST endpoints."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1" if keep_alive else "HTTP/1.0"
+
         def log_message(self, format: str, *args: object) -> None:
             del format, args
 
@@ -124,24 +129,26 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
             params = urllib.parse.parse_qs(parsed.query)
             prefix = params.get("prefix", [""])[0]
             cursor = int(params.get("cursor", ["0"])[0] or "0")
-            keys = sorted(k for k in state.objects if k.startswith(prefix))
-            batch = keys[cursor : cursor + state.page_size]
-            next_idx = cursor + len(batch)
-            truncated = next_idx < len(keys)
-            state.ops.append(("GET", parsed.path, {"prefix": prefix}))
+            with state.lock:
+                keys = sorted(k for k in state.objects if k.startswith(prefix))
+                batch = keys[cursor : cursor + state.page_size]
+                next_idx = cursor + len(batch)
+                truncated = next_idx < len(keys)
+                state.ops.append(("GET", parsed.path, {"prefix": prefix}))
+                result_items = [
+                    {
+                        "key": k,
+                        "etag": f"etag-{k}",
+                        "size": len(state.objects[k][0]),
+                    }
+                    for k in batch
+                ]
             self._send_json(
                 200,
                 {
                     "success": True,
                     "errors": [],
-                    "result": [
-                        {
-                            "key": k,
-                            "etag": f"etag-{k}",
-                            "size": len(state.objects[k][0]),
-                        }
-                        for k in batch
-                    ],
+                    "result": result_items,
                     "result_info": {
                         "is_truncated": truncated,
                         "cursor": str(next_idx) if truncated else "",
@@ -161,8 +168,16 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
             body = self.rfile.read(length)
             ctype = self.headers.get("Content-Type", "")
             cc = self.headers.get("Cache-Control", "")
-            state.ops.append(("PUT", key, {"content-type": ctype, "cache-control": cc}))
-            if state.fail_on_put_key and key == state.fail_on_put_key:
+            with state.lock:
+                state.ops.append(
+                    ("PUT", key, {"content-type": ctype, "cache-control": cc})
+                )
+                should_fail = bool(
+                    state.fail_on_put_key and key == state.fail_on_put_key
+                )
+                if not should_fail:
+                    state.objects[key] = (body, ctype, cc)
+            if should_fail:
                 self._send_json(
                     500,
                     {
@@ -171,7 +186,6 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
                     },
                 )
                 return
-            state.objects[key] = (body, ctype, cc)
             self._send_json(
                 200, {"success": True, "errors": [], "result": {"key": key}}
             )
@@ -184,8 +198,9 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
             rest = parsed.path.removeprefix(prefix)
             _bucket, _, key_part = rest.partition("/objects/")
             key = urllib.parse.unquote(key_part)
-            state.ops.append(("DELETE", key, {}))
-            state.objects.pop(key, None)
+            with state.lock:
+                state.ops.append(("DELETE", key, {}))
+                state.objects.pop(key, None)
             self._send_json(200, {"success": True, "errors": [], "result": None})
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -580,7 +595,7 @@ def test_r2_sync_ordering_incremental_skip_and_atomic_abort(tmp_path: Path) -> N
         state.ops.clear()
         state.fail_on_put_key = "v1/objects/aa/new.json"
         with pytest.raises(CloudflareError, match="simulated write error"):
-            sync_r2_directory(client, src, target)
+            sync_r2_directory(client, src, target, max_workers=1)
         assert "v1/pointer.json" not in state.objects
         assert "v1/keys.json" not in state.objects
         assert "v1/stale.json" in state.objects
@@ -590,6 +605,8 @@ def test_r2_sync_ordering_incremental_skip_and_atomic_abort(tmp_path: Path) -> N
             "content-type": "application/wasm",
             "cache-control": DEFAULT_CACHE_IMMUTABLE,
         }
+        client.close()
+        bad_client.close()
 
         # Retry after partial failure: both pre-existing and already-uploaded
         # immutable objects are skipped; remaining files upload before keys -> pointer,
@@ -766,3 +783,239 @@ def test_entry_cli_and_tasks_end_to_end(
         monkeypatch.setattr(tasks_mod, "deploy_r2_targets", _fake_deploy)
         tasks_mod.cloudflare_r2_deploy(target="idx", dry_run=True)
         assert called == [(root, "idx", True)]
+
+
+def test_r2_concurrency_keep_alive_and_transient_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent R2 uploads reuse keep-alive, enforce pointer-last, and retry."""
+    # Contract & argument refusals first.
+    for bad_workers in (0, -2, True, "fast"):
+        with pytest.raises(Failed, match="expected a positive integer"):
+            parse_cloudflare_config(
+                {
+                    "cloudflare": {
+                        "r2": [{"bucket": "b", "path": "d", "workers": bad_workers}]
+                    }
+                }
+            )
+    parsed_cfg = parse_cloudflare_config(
+        {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "workers": 8}]}}
+    )
+    assert parsed_cfg.r2[0].workers == 8
+    assert R2Target(name="t", bucket="b", path="d").workers == DEFAULT_R2_WORKERS
+
+    with pytest.raises(CloudflareError, match="max_retries must be >= 0"):
+        CloudflareClient("acct", "tok", max_retries=-1)
+
+    bad_url_client = CloudflareClient("acct", "tok", base_url="ftp://example.com")
+    with pytest.raises(CloudflareError, match="must be http:// or https://"):
+        bad_url_client.list_r2_objects("b")
+
+    # Verify HTTPSConnection creation path without hitting the network.
+    created_https: list[tuple[str, int | None]] = []
+
+    class _FakeHTTPS:
+        def __init__(
+            self,
+            host: str,
+            port: int | None = None,
+            timeout: float = 0.0,
+            context: object = None,
+        ) -> None:
+            del timeout, context
+            created_https.append((host, port))
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", _FakeHTTPS)
+    with CloudflareClient(
+        "acct", "tok", base_url="https://api.cloudflare.com/client/v4"
+    ) as https_client:
+        conn = https_client._acquire_connection()
+        https_client._pool.put(conn)
+        assert https_client._acquire_connection() is conn
+        https_client._pool.put(conn)
+    assert created_https == [("api.cloudflare.com", None)]
+    assert getattr(conn, "closed", False) is True
+    monkeypatch.undo()
+
+    # Transient retry logic: 429 with numeric Retry-After (capped), invalid Retry-After,
+    # 503 exponential backoff, RemoteDisconnected instant reconnect, and exhaustion.
+    sleeps: list[float] = []
+    responses: list[object] = [
+        urllib.error.HTTPError(
+            "https://api.test/x",
+            429,
+            "Too Many Requests",
+            {"Retry-After": "999"},  # type: ignore[arg-type]
+            io.BytesIO(b'{"success": false}'),
+        ),
+        urllib.error.HTTPError(
+            "https://api.test/x",
+            429,
+            "Too Many Requests",
+            {"Retry-After": "not-a-number"},  # type: ignore[arg-type]
+            io.BytesIO(b'{"success": false}'),
+        ),
+        http.client.RemoteDisconnected("closed idle socket"),
+        urllib.error.HTTPError(
+            "https://api.test/x",
+            503,
+            "Service Unavailable",
+            None,  # type: ignore[arg-type]
+            io.BytesIO(b""),
+        ),
+    ]
+
+    class _OkResp:
+        status = 200
+
+        def __enter__(self) -> _OkResp:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"success": true, "result": []}'
+
+    def _retry_opener(_req: urllib.request.Request, _timeout: float) -> Any:
+        if responses:
+            nxt = responses.pop(0)
+            if isinstance(nxt, BaseException):
+                raise nxt
+        return _OkResp()
+
+    retry_client = CloudflareClient(
+        "acct",
+        "tok",
+        opener=_retry_opener,
+        max_retries=4,
+        backoff=0.25,
+        sleep=sleeps.append,
+    )
+    assert retry_client.list_r2_objects("b") == ()
+    assert sleeps == [30.0, 0.5, 1.0, 2.0]
+
+    # RemoteDisconnected on attempt 0 reconnects with 0.0s delay; exhaustion raises.
+    sleeps.clear()
+    rd_calls = 0
+
+    def _rd_opener(_req: urllib.request.Request, _timeout: float) -> Any:
+        nonlocal rd_calls
+        rd_calls += 1
+        if rd_calls == 1:
+            raise http.client.RemoteDisconnected("stale keep-alive")
+        return _OkResp()
+
+    rd_client = CloudflareClient(
+        "acct", "tok", opener=_rd_opener, max_retries=2, sleep=sleeps.append
+    )
+    assert rd_client.list_r2_objects("b") == ()
+    assert sleeps == [0.0]
+
+    # Exhausting 503 retries raises CloudflareError.
+    def _always_503(_req: urllib.request.Request, _timeout: float) -> Any:
+        raise urllib.error.HTTPError(
+            "https://api.test/x",
+            503,
+            "Unavailable",
+            None,  # type: ignore[arg-type]
+            io.BytesIO(b""),
+        )
+
+    exhaust_client = CloudflareClient(
+        "acct", "tok", opener=_always_503, max_retries=1, sleep=lambda _s: None
+    )
+    with pytest.raises(CloudflareError, match="HTTP 503"):
+        exhaust_client.list_r2_objects("b")
+
+    # Concurrent R2 sync over keep-alive: 20 immutable objects + 3 stale deletes
+    # + pointer-last ordering + abort before pointer.json on concurrent error.
+    src = tmp_path / "bulk"
+    (src / "objects").mkdir(parents=True)
+    for i in range(20):
+        (src / "objects" / f"blob-{i:02d}.json").write_text(f'{{"i": {i}}}', "utf-8")
+    (src / "keys.json").write_text('{"keys": []}', "utf-8")
+    (src / "pointer.json").write_text('{"schema": 1}', "utf-8")
+
+    target = R2Target(
+        name="bulk",
+        bucket="tools-livery-sh",
+        path="bulk",
+        immutable=("objects/*",),
+        last=("keys.json", "pointer.json"),
+        delete_stale=True,
+        workers=6,
+    )
+    state = _FakeR2State(
+        objects={
+            "stale-1.json": (b"1", "application/json", DEFAULT_CACHE_MUTABLE),
+            "stale-2.json": (b"2", "application/json", DEFAULT_CACHE_MUTABLE),
+            "stale-3.json": (b"3", "application/json", DEFAULT_CACHE_MUTABLE),
+        }
+    )
+
+    with (
+        _fake_r2_server(state, keep_alive=True) as base_url,
+        CloudflareClient(
+            state.account_id, state.token, base_url=base_url, max_retries=1
+        ) as client,
+    ):
+        with pytest.raises(CloudflareError, match="max_workers must be >= 1"):
+            sync_r2_directory(client, src, target, max_workers=0)
+
+        # Failure in concurrent batch leaves keys.json, pointer.json, stale untouched.
+        state.fail_on_put_key = "objects/blob-07.json"
+        with pytest.raises(CloudflareError, match="simulated write error"):
+            sync_r2_directory(client, src, target, max_workers=6)
+        assert "keys.json" not in state.objects
+        assert "pointer.json" not in state.objects
+        assert "stale-1.json" in state.objects
+
+        # Clear failure and run full concurrent sync over keep-alive connections.
+        state.fail_on_put_key = ""
+        state.objects = {
+            "stale-1.json": (b"1", "application/json", DEFAULT_CACHE_MUTABLE),
+            "stale-2.json": (b"2", "application/json", DEFAULT_CACHE_MUTABLE),
+            "stale-3.json": (b"3", "application/json", DEFAULT_CACHE_MUTABLE),
+        }
+        state.ops.clear()
+        result = sync_r2_directory(client, src, target, max_workers=6)
+        assert len(result.uploaded) == 22
+        assert result.uploaded[-2:] == ("keys.json", "pointer.json")
+        assert result.deleted == (
+            "stale-1.json",
+            "stale-2.json",
+            "stale-3.json",
+        )
+        # Every regular PUT completed before keys.json -> pointer.json -> DELETEs.
+        op_seq = [(m, k) for m, k, _ in state.ops if m in ("PUT", "DELETE")]
+        keys_idx = op_seq.index(("PUT", "keys.json"))
+        ptr_idx = op_seq.index(("PUT", "pointer.json"))
+        del_indices = [i for i, (m, _k) in enumerate(op_seq) if m == "DELETE"]
+        assert keys_idx == 20
+        assert ptr_idx == 21
+        assert del_indices == [22, 23, 24]
+        # Keep-alive pooled at most max_workers (6) connections across 26+ requests.
+        assert 1 <= client._pool.qsize() <= 6
+
+        # Network exception in pooled http.client path closes socket and retries.
+        broken = _FakeHTTPS("127.0.0.1", 1)
+        broken_req_calls = 0
+
+        def _broken_request(*_a: object, **_kw: object) -> None:
+            nonlocal broken_req_calls
+            broken_req_calls += 1
+            raise http.client.RemoteDisconnected("peer reset")
+
+        broken.request = _broken_request  # type: ignore[attr-defined]
+        while not client._pool.empty():
+            client._pool.get_nowait().close()
+        client._pool.put(broken)  # type: ignore[arg-type]
+        assert len(client.list_r2_objects(target.bucket)) == 22
+        assert broken_req_calls == 1
+        assert broken.closed is True

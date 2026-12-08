@@ -43,6 +43,9 @@ DEFAULT_CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 #: Default ``Cache-Control`` header for mutable files and atomic pointer files.
 DEFAULT_CACHE_MUTABLE = "public, max-age=60"
 
+#: Default maximum concurrent worker threads for R2 object uploads and deletes.
+DEFAULT_R2_WORKERS = 16
+
 #: Default Workers compatibility date when omitted from ``[[cloudflare.workers]]``.
 DEFAULT_COMPATIBILITY_DATE = "2025-01-01"
 
@@ -70,6 +73,7 @@ class R2Target:
         cache_mutable: ``Cache-Control`` header applied to regular and ``last`` files.
         delete_stale: Whether remote keys under *prefix* absent locally are
             deleted after new uploads succeed.
+        workers: Maximum concurrent upload/delete worker threads (``>= 1``).
         token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
     """
@@ -83,6 +87,7 @@ class R2Target:
     cache_immutable: str = DEFAULT_CACHE_IMMUTABLE
     cache_mutable: str = DEFAULT_CACHE_MUTABLE
     delete_stale: bool = False
+    workers: int = DEFAULT_R2_WORKERS
     token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
 
@@ -220,6 +225,13 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
         delete_stale_raw = entry.get("delete-stale", False)
         if not isinstance(delete_stale_raw, bool):
             fail(f"{where}.delete-stale: expected a boolean")
+        workers_raw = entry.get("workers", DEFAULT_R2_WORKERS)
+        if (
+            isinstance(workers_raw, bool)
+            or not isinstance(workers_raw, int)
+            or workers_raw < 1
+        ):
+            fail(f"{where}.workers: expected a positive integer")
         token_env = str(entry.get("token-env") or "").strip()
         environment = str(entry.get("environment") or "").strip() or default_env
         targets.append(
@@ -233,6 +245,7 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
                 cache_immutable=cache_immutable,
                 cache_mutable=cache_mutable,
                 delete_stale=delete_stale_raw,
+                workers=workers_raw,
                 token_env=token_env,
                 environment=environment,
             )

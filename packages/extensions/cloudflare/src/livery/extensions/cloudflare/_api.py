@@ -1,21 +1,26 @@
 """Pure-stdlib Cloudflare REST API v4 client for ``livery-extensions-cloudflare``.
 
-Uses only Python's standard library (``urllib.request`` / ``json`` /
-``urllib.parse``) so Tier-1 isolated publish jobs require zero third-party
-HTTP or SDK packages. Never includes bearer token or upload JWT bytes in error
-messages.
+Uses only Python's standard library (``http.client`` / ``urllib.request`` /
+``json`` / ``urllib.parse``) so Tier-1 isolated publish jobs require zero
+third-party HTTP or SDK packages. Pools HTTP/1.1 keep-alive connections per
+thread for concurrent uploads, retries transient ``429``/``5xx`` and keep-alive
+reset errors, and never includes bearer token or upload JWT bytes in errors.
 """
 
 from __future__ import annotations
 
 import base64
+import http.client
 import json
+import queue
+import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 from livery.extensions.cloudflare._contract import (
     API_BASE,
@@ -24,6 +29,12 @@ from livery.extensions.cloudflare._contract import (
 
 #: Type alias for a urllib-compatible HTTP opener callable.
 HttpOpener = Callable[[urllib.request.Request, float], Any]
+
+#: HTTP status codes treated as transient and retried with backoff.
+_RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+
+#: Upper bound in seconds for honoring a server ``Retry-After`` header.
+_MAX_RETRY_AFTER = 30.0
 
 
 class CloudflareError(RuntimeError):
@@ -106,17 +117,58 @@ def encode_multipart(
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
-def _default_opener(request: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.urlopen(request, timeout=timeout)
+def _retry_delay(retry_after: str | None, *, attempt: int, backoff: float) -> float:
+    if retry_after:
+        try:
+            parsed = float(retry_after.strip())
+        except ValueError:
+            parsed = 0.0
+        if parsed > 0:
+            return min(parsed, _MAX_RETRY_AFTER)
+    return backoff * float(1 << attempt)
+
+
+def _format_http_error(
+    method: str,
+    path: str,
+    status: int,
+    reason: str,
+    raw_err: bytes,
+    *,
+    secrets: tuple[str, ...],
+) -> CloudflareError:
+    detail = ""
+    if raw_err:
+        try:
+            detail = _format_api_errors(
+                json.loads(raw_err.decode("utf-8", errors="replace")),
+                secrets=secrets,
+            )
+        except json.JSONDecodeError:
+            detail = _redact(
+                raw_err.decode("utf-8", errors="replace").strip(),
+                *secrets,
+            )
+    clean_reason = _redact(reason, *secrets)
+    suffix = f": {detail}" if detail else (f": {clean_reason}" if clean_reason else "")
+    return CloudflareError(
+        f"Cloudflare API {method} {path} failed (HTTP {status}){suffix}"
+    )
 
 
 class CloudflareClient:
     """Minimal pure-stdlib client for Cloudflare's REST API v4.
 
+    Maintains per-thread HTTP/1.1 keep-alive connections when *opener* is not
+    overridden so concurrent R2 uploads reuse TCP/TLS connections cleanly.
+
     Attributes:
         account_id: Cloudflare account identifier.
         base_url: API base URL (defaults to ``API_BASE``).
         timeout: Per-request socket timeout in seconds.
+        max_retries: Maximum retry attempts on transient ``429``/``5xx`` or
+            network reset errors.
+        backoff: Base exponential backoff delay in seconds.
     """
 
     def __init__(
@@ -127,6 +179,9 @@ class CloudflareClient:
         base_url: str = API_BASE,
         timeout: float = 60.0,
         opener: HttpOpener | None = None,
+        max_retries: int = 3,
+        backoff: float = 0.5,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         cleaned_account = account_id.strip()
         cleaned_token = token.strip()
@@ -139,11 +194,112 @@ class CloudflareClient:
             raise CloudflareError(
                 "Cloudflare API token is required (set CLOUDFLARE_API_TOKEN)"
             )
+        if max_retries < 0:
+            raise CloudflareError("max_retries must be >= 0")
         self.account_id: str = cleaned_account
         self._token: str = cleaned_token
         self.base_url: str = base_url.rstrip("/")
         self.timeout: float = timeout
-        self._opener: HttpOpener = _default_opener if opener is None else opener
+        self._opener: HttpOpener | None = opener
+        self.max_retries: int = max_retries
+        self.backoff: float = backoff
+        self._sleep: Callable[[float], None] = sleep
+        parsed = urllib.parse.urlparse(self.base_url)
+        self._scheme: str = parsed.scheme
+        self._host: str = parsed.hostname or ""
+        self._port: int | None = parsed.port
+        self._base_path: str = parsed.path.rstrip("/")
+        self._pool: queue.LifoQueue[http.client.HTTPConnection] = queue.LifoQueue()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close all idle pooled HTTP/1.1 connections held by this client."""
+        while True:
+            try:
+                conn = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            conn.close()
+
+    def _acquire_connection(self) -> http.client.HTTPConnection:
+        try:
+            return self._pool.get_nowait()
+        except queue.Empty:
+            pass
+        if self._scheme == "https" and self._host:
+            return http.client.HTTPSConnection(
+                self._host,
+                port=self._port,
+                timeout=self.timeout,
+                context=ssl.create_default_context(),
+            )
+        if self._scheme == "http" and self._host:
+            return http.client.HTTPConnection(
+                self._host,
+                port=self._port,
+                timeout=self.timeout,
+            )
+        raise CloudflareError(
+            f"Cloudflare API base_url must be http:// or https://: {self.base_url!r}"
+        )
+
+    def _send_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None,
+        req_headers: dict[str, str],
+    ) -> tuple[int, str, bytes, str | None]:
+        if self._opener is not None:
+            url = f"{self.base_url}{path}"
+            request = urllib.request.Request(
+                url,
+                data=body,
+                headers=req_headers,
+                method=method,
+            )
+            try:
+                with self._opener(request, self.timeout) as response:
+                    status = int(getattr(response, "status", 200))
+                    raw = bytes(response.read())
+                    return status, "", raw, None
+            except urllib.error.HTTPError as error:
+                raw_err = error.read() if hasattr(error, "read") else b""
+                retry_after = (
+                    error.headers.get("Retry-After")
+                    if error.headers is not None
+                    else None
+                )
+                return error.code, error.reason, raw_err, retry_after
+
+        conn = self._acquire_connection()
+        try:
+            conn.request(
+                method,
+                f"{self._base_path}{path}",
+                body=body,
+                headers=req_headers,
+            )
+            response = conn.getresponse()
+            raw = response.read()
+            status = response.status
+            reason = response.reason
+            retry_after = response.getheader("Retry-After")
+            will_close = response.will_close
+        except BaseException:
+            conn.close()
+            raise
+        if will_close:
+            conn.close()
+        else:
+            self._pool.put(conn)
+        return status, reason, raw, retry_after
 
     def _request(
         self,
@@ -154,50 +310,47 @@ class CloudflareClient:
         headers: dict[str, str] | None = None,
         bearer: str | None = None,
     ) -> tuple[int, bytes]:
-        url = f"{self.base_url}{path}"
         auth_token = self._token if bearer is None else bearer
         secrets = (self._token, auth_token)
         req_headers = {
             "Authorization": f"Bearer {auth_token}",
             "User-Agent": "livery-extensions-cloudflare/0.0.1",
+            "Connection": "keep-alive",
         }
         if headers:
             req_headers.update(headers)
-        request = urllib.request.Request(
-            url,
-            data=body,
-            headers=req_headers,
-            method=method,
-        )
-        try:
-            with self._opener(request, self.timeout) as response:
-                status = int(getattr(response, "status", 200))
-                raw = bytes(response.read())
+        for attempt in range(self.max_retries + 1):
+            try:
+                status, reason, raw, retry_after = self._send_once(
+                    method, path, body=body, req_headers=req_headers
+                )
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,
+                OSError,
+            ) as error:
+                if attempt < self.max_retries:
+                    delay = (
+                        0.0
+                        if isinstance(error, http.client.RemoteDisconnected)
+                        and attempt == 0
+                        else self.backoff * (2**attempt)
+                    )
+                    self._sleep(delay)
+                    continue
+                reason_text = _redact(str(error), *secrets)
+                raise CloudflareError(
+                    f"Cloudflare API {method} {path} network error: {reason_text}"
+                ) from None
+            if status < 400:
                 return status, raw
-        except urllib.error.HTTPError as error:
-            raw_err = error.read() if hasattr(error, "read") else b""
-            detail = ""
-            if raw_err:
-                try:
-                    detail = _format_api_errors(
-                        json.loads(raw_err.decode("utf-8", errors="replace")),
-                        secrets=secrets,
-                    )
-                except json.JSONDecodeError:
-                    detail = _redact(
-                        raw_err.decode("utf-8", errors="replace").strip(),
-                        *secrets,
-                    )
-            reason = _redact(error.reason, *secrets)
-            suffix = f": {detail}" if detail else (f": {reason}" if reason else "")
-            raise CloudflareError(
-                f"Cloudflare API {method} {path} failed (HTTP {error.code}){suffix}"
-            ) from None
-        except (urllib.error.URLError, OSError) as error:
-            reason_text = _redact(str(error), *secrets)
-            raise CloudflareError(
-                f"Cloudflare API {method} {path} network error: {reason_text}"
-            ) from None
+            if status in _RETRYABLE_STATUSES and attempt < self.max_retries:
+                self._sleep(
+                    _retry_delay(retry_after, attempt=attempt, backoff=self.backoff)
+                )
+                continue
+            raise _format_http_error(method, path, status, reason, raw, secrets=secrets)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     def _request_json(
         self,

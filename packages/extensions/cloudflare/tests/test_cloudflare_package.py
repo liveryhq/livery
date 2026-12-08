@@ -23,6 +23,7 @@ def test_the_public_surface_is_pinned() -> None:
         "DEFAULT_COMPATIBILITY_DATE",
         "DEFAULT_ENVIRONMENT",
         "DEFAULT_NOT_FOUND_HANDLING",
+        "DEFAULT_R2_WORKERS",
         "NOT_FOUND_MODES",
         "PAGES_SPECIAL_FILES",
         "PAGES_TOKEN_ENV",

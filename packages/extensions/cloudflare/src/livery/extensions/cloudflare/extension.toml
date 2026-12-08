@@ -39,6 +39,7 @@ last = { types = ["list"], doc = "relative paths uploaded strictly last in decla
 cache-immutable = { types = ["str"], doc = "Cache-Control header for immutable objects; \"public, max-age=31536000, immutable\" when absent" }
 cache-mutable = { types = ["str"], doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-age=60\" when absent" }
 delete-stale = { types = ["bool"], doc = "whether remote keys under prefix absent from the local directory are deleted after new uploads succeed; false when absent" }
+workers = { types = ["int"], doc = "maximum concurrent R2 object upload/delete workers (integer >= 1); 16 when absent" }
 token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_R2_TOKEN then CLOUDFLARE_API_TOKEN" }
 environment = { types = ["str"], doc = "optional deployment environment override for this target" }
 

@@ -55,10 +55,14 @@ Workers, and Pages, or set `CLOUDFLARE_API_TOKEN` alone as a shared fallback.
 ## Targets
 
 - **`[[cloudflare.r2]]`** — incremental R2 object sync. Existing remote keys
-  matching `immutable` are skipped; new immutable objects receive
+  matching `immutable` are skipped; new immutable and regular objects upload
+  concurrently over pooled per-thread HTTP/1.1 keep-alive connections (bounded
+  by `workers`, default `16`, with automatic retry/backoff on transient `429`,
+  `502`/`503`/`504`, and socket reset errors); new immutable objects receive
   `Cache-Control: public, max-age=31536000, immutable`; files listed in `last`
-  upload strictly last in declared order (`Cache-Control: public, max-age=60`)
-  and are never overwritten if any prior upload fails.
+  upload strictly sequentially last in declared order
+  (`Cache-Control: public, max-age=60`) and are never overwritten if any prior
+  upload fails.
 - **`[[cloudflare.workers]]`** — Cloudflare Workers Static Assets via the
   Assets Upload Session API. Files are hashed locally, already-uploaded hashes
   are skipped, only missing batches upload, and the script activates atomically

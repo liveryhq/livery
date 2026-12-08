@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import fnmatch
 import mimetypes
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from livery.extensions.cloudflare._api import CloudflareClient, CloudflareError
 from livery.extensions.cloudflare._contract import R2Target
+
+_ItemT = TypeVar("_ItemT")
 
 #: Explicit MIME types for common strongroom and static-site artifacts.
 _CONTENT_TYPES: dict[str, str] = {
@@ -220,20 +224,57 @@ def plan_r2_sync(
     )
 
 
+def _run_batch(
+    items: Sequence[_ItemT],
+    action: Callable[[_ItemT], str],
+    *,
+    workers: int,
+) -> list[str]:
+    """Run *action* over *items* concurrently when *workers* > 1, preserving order."""
+    if workers <= 1 or len(items) <= 1:
+        return [action(item) for item in items]
+    pool_size = min(workers, len(items))
+    with ThreadPoolExecutor(max_workers=pool_size) as executor:
+        futures = [executor.submit(action, item) for item in items]
+        try:
+            return [future.result() for future in futures]
+        except Exception:
+            for future in futures:
+                future.cancel()
+            raise
+
+
+def _put_item(client: CloudflareClient, bucket: str, item: R2UploadItem) -> str:
+    client.put_r2_object(
+        bucket,
+        item.key,
+        item.path.read_bytes(),
+        content_type=item.content_type,
+        cache_control=item.cache_control,
+    )
+    return item.key
+
+
 def sync_r2_directory(
     client: CloudflareClient,
     directory: Path,
     target: R2Target,
     *,
     dry_run: bool = False,
+    max_workers: int | None = None,
 ) -> R2SyncResult:
     """Sync *directory* to Cloudflare R2 according to *target*.
 
     Lists remote keys under ``target.prefix``, skips already-present immutable
-    objects, uploads all regular and new immutable files first, and only uploads
-    ``target.last`` files after every prior upload succeeds. Any upload error
-    aborts immediately without touching ``target.last`` or deleting stale keys.
+    objects, uploads all regular and new immutable files concurrently (bounded
+    by *max_workers* or ``target.workers``), and only uploads ``target.last``
+    files sequentially in declared order after every prior upload succeeds. Any
+    upload error aborts immediately without touching ``target.last`` or
+    deleting stale keys.
     """
+    workers = target.workers if max_workers is None else max_workers
+    if workers < 1:
+        raise CloudflareError("R2 sync max_workers must be >= 1")
     list_prefix = f"{target.prefix}/" if target.prefix else ""
     remote = client.list_r2_objects(target.bucket, prefix=list_prefix)
     plan = plan_r2_sync(directory, target, remote_keys=(obj.key for obj in remote))
@@ -251,31 +292,20 @@ def sync_r2_directory(
             planned_deletes=planned_deletes,
         )
 
-    uploaded: list[str] = []
-    for item in plan.upload_regular:
-        client.put_r2_object(
-            target.bucket,
-            item.key,
-            item.path.read_bytes(),
-            content_type=item.content_type,
-            cache_control=item.cache_control,
-        )
-        uploaded.append(item.key)
+    uploaded = _run_batch(
+        plan.upload_regular,
+        lambda item: _put_item(client, target.bucket, item),
+        workers=workers,
+    )
 
     for item in plan.upload_last:
-        client.put_r2_object(
-            target.bucket,
-            item.key,
-            item.path.read_bytes(),
-            content_type=item.content_type,
-            cache_control=item.cache_control,
-        )
-        uploaded.append(item.key)
+        uploaded.append(_put_item(client, target.bucket, item))
 
-    deleted: list[str] = []
-    for key in plan.delete_stale:
+    def _delete_key(key: str) -> str:
         client.delete_r2_object(target.bucket, key)
-        deleted.append(key)
+        return key
+
+    deleted = _run_batch(plan.delete_stale, _delete_key, workers=workers)
 
     return R2SyncResult(
         bucket=target.bucket,
