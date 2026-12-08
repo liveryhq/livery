@@ -570,6 +570,7 @@ class _GithubRepository:
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -715,15 +716,21 @@ class _GithubRepository:
             }
             if config.dismiss_stale_reviews is not None or dismiss:
                 reviews["dismiss_stale_reviews"] = dismiss
+        strict = (
+            config.block_on_outdated
+            if config.block_on_outdated is not None
+            else (current.block_on_outdated if current else False)
+        )
         # restrictions and the review settings this protocol does not
-        # model are cleared by the whole-rule PUT; strict is modelled
-        # (block_on_outdated) and preserved like the rest.
+        # model are cleared by the whole-rule PUT; strict
+        # (block_on_outdated) is applied when stated and preserved
+        # otherwise, like the rest.
         self._client.request(
             f"{self._base}/branches/{quote(info.default_branch, safe='')}/protection",
             method="PUT",
             data={
                 "required_status_checks": {
-                    "strict": current.block_on_outdated if current else False,
+                    "strict": strict,
                     "contexts": list(contexts),
                 },
                 "enforce_admins": True,
@@ -1362,6 +1369,25 @@ class _GithubPullRequests:
                     detail=exc.detail,
                 ) from exc
             raise
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Compares ``base...head`` on GitHub and reads ``behind_by``:
+        positive means the base branch has commits absent from the pull
+        request's head. Closed, missing, or uncomparable refs answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/compare/{quote(pr.base_branch, safe='')}"
+            f"...{quote(pr.head_sha, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return int(data.get("behind_by") or 0) > 0
 
 
 class _GithubChecks:

@@ -123,6 +123,7 @@ and on a licensed instance `configure` turns enforcement on through
 | `add_labels` | `GET /projects/:path/labels`, then `PUT /projects/:path/merge_requests/:iid` | `add_labels` as a comma-joined string; the project's labels are read first and a name the project lacks is refused by name, because the update creates a label it does not know |
 | `remove_label` | `PUT /projects/:path/merge_requests/:iid` | `remove_labels` with the label name; idempotent when the label is absent |
 | `update_branch` | `PUT /projects/:path/merge_requests/:iid/rebase` | queues a server-side rebase; a conflict refusal (409, conflict 422, or `merge_error`) normalises to status 409 |
+| `is_behind` | `GET /projects/:path/repository/compare?from=:head_sha&to=:target_branch` | True when `commits` is non-empty (commits on target absent from head); False when closed, missing, or 404/422 |
 
 ## Checks
 

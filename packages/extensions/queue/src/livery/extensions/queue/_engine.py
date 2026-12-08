@@ -700,16 +700,6 @@ def queue_tick(
             )
             continue
 
-        if hold_state == "behind":
-            entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
-            actions.append(entry)
-            if entry.action == "evicted-conflict":
-                continue
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
         if hold_state in _COMPUTING_STATES:
             actions.append(
                 QueueEntry(
@@ -719,6 +709,16 @@ def queue_tick(
                     head_sha=pr.head_sha,
                 )
             )
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
+
+        if hold_state == "behind" or repo.pr.is_behind(pr.number):
+            entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
+            actions.append(entry)
+            if entry.action == "evicted-conflict":
+                continue
             return QueueTickResult(
                 actions=tuple(actions),
                 remaining=tuple(item.number for item in queued[index:]),
@@ -980,12 +980,12 @@ def queue_status(
         if hold_state == "conflict":
             state = "conflict"
             detail = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
-        elif hold_state == "behind":
-            state = "behind"
-            detail = f"behind {pr.base_branch}"
         elif hold_state in _COMPUTING_STATES:
             state = "waiting"
             detail = f"forge computing mergeability ({hold_raw})"
+        elif hold_state == "behind" or repo.pr.is_behind(pr.number):
+            state = "behind"
+            detail = f"behind {pr.base_branch}"
         else:
             verdict = _check_verdict(
                 repo, pr.head_sha, required_context=required_context

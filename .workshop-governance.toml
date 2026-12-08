@@ -27,6 +27,7 @@ description = "the gate runs every runner for this pull request"
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true
+strict = true
 
 [governance.features]
 issues = true

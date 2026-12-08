@@ -250,6 +250,11 @@ class RepoConfig:
             reviews whenever a new commit is pushed to the pull
             request branch. Needs the ``dismiss_stale_reviews``
             capability.
+        block_on_outdated: True requires a pull request's head branch
+            to be up to date with its base before merging (GitHub's
+            ``required_status_checks.strict`` and Gitea's
+            ``block_on_outdated_branch``; ignored on GitLab, whose
+            free tier offers no branch-protection strict toggle).
         protected_tag_patterns: Tag name patterns (glob) whose
             tags, once created, cannot be deleted or re-pointed by
             an ordinary push. Who may create them follows each
@@ -293,6 +298,7 @@ class RepoConfig:
     min_approvals: int | None = None
     require_codeowner_review: bool | None = None
     dismiss_stale_reviews: bool | None = None
+    block_on_outdated: bool | None = None
     secrets: Mapping[str, str] | None = None
     environments: tuple[EnvironmentConfig, ...] | None = None
     environment_secrets: Mapping[str, Mapping[str, str]] | None = None
