@@ -12,8 +12,24 @@ from livery.footman import fail
 #: Default Cloudflare REST API v4 base URL.
 API_BASE = "https://api.cloudflare.com/client/v4"
 
-#: Environment variable carrying the scoped Cloudflare API bearer token.
+#: Environment variable carrying the umbrella Cloudflare API bearer token.
 TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.r2]]`` targets.
+R2_TOKEN_ENV = "CLOUDFLARE_R2_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.workers]]`` targets.
+WORKERS_TOKEN_ENV = "CLOUDFLARE_WORKERS_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.pages]]`` targets.
+PAGES_TOKEN_ENV = "CLOUDFLARE_PAGES_TOKEN"
+
+#: Mapping of Cloudflare destination service kind to its scoped token env var.
+SERVICE_TOKEN_ENVS: dict[str, str] = {
+    "r2": R2_TOKEN_ENV,
+    "workers": WORKERS_TOKEN_ENV,
+    "pages": PAGES_TOKEN_ENV,
+}
 
 #: Environment variable optionally supplying the Cloudflare account ID.
 ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
@@ -54,6 +70,7 @@ class R2Target:
         cache_mutable: ``Cache-Control`` header applied to regular and ``last`` files.
         delete_stale: Whether remote keys under *prefix* absent locally are
             deleted after new uploads succeed.
+        token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
     """
 
@@ -66,6 +83,7 @@ class R2Target:
     cache_immutable: str = DEFAULT_CACHE_IMMUTABLE
     cache_mutable: str = DEFAULT_CACHE_MUTABLE
     delete_stale: bool = False
+    token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
 
 
@@ -80,6 +98,7 @@ class WorkersTarget:
         compatibility_date: Workers compatibility date (``YYYY-MM-DD``).
         assets_only: Whether to deploy as an assets-only Worker.
         not_found_handling: Static assets not-found routing mode.
+        token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
     """
 
@@ -89,6 +108,7 @@ class WorkersTarget:
     compatibility_date: str = DEFAULT_COMPATIBILITY_DATE
     assets_only: bool = True
     not_found_handling: str = DEFAULT_NOT_FOUND_HANDLING
+    token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
 
 
@@ -101,6 +121,7 @@ class PagesTarget:
         project: Target Cloudflare Pages project name.
         path: Local built static site directory path.
         branch: Optional branch name (empty string for default production branch).
+        token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
     """
 
@@ -108,6 +129,7 @@ class PagesTarget:
     project: str
     path: str
     branch: str = ""
+    token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
 
 
@@ -198,6 +220,7 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
         delete_stale_raw = entry.get("delete-stale", False)
         if not isinstance(delete_stale_raw, bool):
             fail(f"{where}.delete-stale: expected a boolean")
+        token_env = str(entry.get("token-env") or "").strip()
         environment = str(entry.get("environment") or "").strip() or default_env
         targets.append(
             R2Target(
@@ -210,6 +233,7 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
                 cache_immutable=cache_immutable,
                 cache_mutable=cache_mutable,
                 delete_stale=delete_stale_raw,
+                token_env=token_env,
                 environment=environment,
             )
         )
@@ -258,6 +282,7 @@ def _parse_workers_targets(
                 f"{where}.not-found-handling: {not_found!r} must be one of"
                 f" {', '.join(NOT_FOUND_MODES)}"
             )
+        token_env = str(entry.get("token-env") or "").strip()
         environment = str(entry.get("environment") or "").strip() or default_env
         targets.append(
             WorkersTarget(
@@ -267,6 +292,7 @@ def _parse_workers_targets(
                 compatibility_date=compat,
                 assets_only=assets_only_raw,
                 not_found_handling=not_found,
+                token_env=token_env,
                 environment=environment,
             )
         )
@@ -296,6 +322,7 @@ def _parse_pages_targets(raw: object, *, default_env: str) -> tuple[PagesTarget,
         seen_names.add(name)
 
         branch = str(entry.get("branch") or "").strip()
+        token_env = str(entry.get("token-env") or "").strip()
         environment = str(entry.get("environment") or "").strip() or default_env
         targets.append(
             PagesTarget(
@@ -303,6 +330,7 @@ def _parse_pages_targets(raw: object, *, default_env: str) -> tuple[PagesTarget,
                 project=project,
                 path=path,
                 branch=branch,
+                token_env=token_env,
                 environment=environment,
             )
         )
@@ -359,6 +387,42 @@ def read_cloudflare_config(
     from livery.workshop import read_contract
 
     return parse_cloudflare_config(read_contract(root), environ=environ)
+
+
+def token_env_candidates(service: str, *, token_env: str = "") -> tuple[str, ...]:
+    """Ordered Cloudflare API token env var names checked for *service*.
+
+    Order: explicit *token_env* (when set) -> service-scoped env var
+    (``CLOUDFLARE_R2_TOKEN`` / ``CLOUDFLARE_WORKERS_TOKEN`` /
+    ``CLOUDFLARE_PAGES_TOKEN``) -> umbrella ``CLOUDFLARE_API_TOKEN``.
+    """
+    ordered: list[str] = []
+    for candidate in (
+        token_env.strip(),
+        SERVICE_TOKEN_ENVS.get(service, ""),
+        TOKEN_ENV,
+    ):
+        if candidate and candidate not in ordered:
+            ordered.append(candidate)
+    return tuple(ordered)
+
+
+def resolve_token(
+    service: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    token_env: str = "",
+) -> tuple[str, str]:
+    """Resolve ``(token, env_var_name)`` for *service* using the fallback ladder.
+
+    Returns ``("", "")`` when none of the candidate environment variables are set.
+    """
+    env = os.environ if environ is None else environ
+    for var in token_env_candidates(service, token_env=token_env):
+        value = (env.get(var) or "").strip()
+        if value:
+            return value, var
+    return "", ""
 
 
 def cloudflare_enabled(root: Path) -> bool:

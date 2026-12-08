@@ -24,12 +24,13 @@ from livery.extensions.cloudflare._api import (
 )
 from livery.extensions.cloudflare._contract import (
     API_BASE,
-    TOKEN_ENV,
     CloudflareConfig,
     PagesTarget,
     R2Target,
     WorkersTarget,
     parse_cloudflare_config,
+    resolve_token,
+    token_env_candidates,
 )
 from livery.extensions.cloudflare._pages import (
     PagesDeployResult,
@@ -76,11 +77,16 @@ def _select_targets(
 def _build_client(
     cfg: CloudflareConfig,
     *,
+    service: str,
+    token_env: str,
     environ: Mapping[str, str],
     api_base: str,
     opener: HttpOpener | None,
 ) -> CloudflareClient:
-    token = (environ.get(TOKEN_ENV) or "").strip()
+    token, _var = resolve_token(service, environ=environ, token_env=token_env)
+    if not token:
+        checked = " or ".join(token_env_candidates(service, token_env=token_env))
+        fail(f"Cloudflare API token is required (set {checked})")
     try:
         return CloudflareClient(
             cfg.account_id,
@@ -109,9 +115,16 @@ def deploy_r2_targets(
         print("  cloudflare: no [[cloudflare.r2]] targets configured")
         return ()
 
-    client = _build_client(cfg, environ=env, api_base=api_base, opener=opener)
     results: list[R2SyncResult] = []
     for target in targets:
+        client = _build_client(
+            cfg,
+            service="r2",
+            token_env=target.token_env,
+            environ=env,
+            api_base=api_base,
+            opener=opener,
+        )
         source_dir = _resolve_dir(root, target.path)
         try:
             result = sync_r2_directory(client, source_dir, target, dry_run=dry_run)
@@ -153,9 +166,16 @@ def deploy_workers_targets(
         print("  cloudflare: no [[cloudflare.workers]] targets configured")
         return ()
 
-    client = _build_client(cfg, environ=env, api_base=api_base, opener=opener)
     results: list[WorkersDeployResult] = []
     for target in targets:
+        client = _build_client(
+            cfg,
+            service="workers",
+            token_env=target.token_env,
+            environ=env,
+            api_base=api_base,
+            opener=opener,
+        )
         source_dir = _resolve_dir(root, target.path)
         try:
             result = deploy_workers_assets(client, source_dir, target, dry_run=dry_run)
@@ -195,9 +215,16 @@ def deploy_pages_targets(
         print("  cloudflare: no [[cloudflare.pages]] targets configured")
         return ()
 
-    client = _build_client(cfg, environ=env, api_base=api_base, opener=opener)
     results: list[PagesDeployResult] = []
     for target in targets:
+        client = _build_client(
+            cfg,
+            service="pages",
+            token_env=target.token_env,
+            environ=env,
+            api_base=api_base,
+            opener=opener,
+        )
         source_dir = _resolve_dir(root, target.path)
         try:
             result = deploy_pages_directory(client, source_dir, target, dry_run=dry_run)

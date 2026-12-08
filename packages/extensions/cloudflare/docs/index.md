@@ -32,10 +32,25 @@ path = "site"
 branch = "main"
 ```
 
-The extension declares one scoped credential (`CLOUDFLARE_API_TOKEN`, managed
-through `fm credential.status` and `fm credential.setup cloudflare`) and
-publishes in a dedicated Tier-1 isolated merge job (`python3 -I -m
-livery.extensions.cloudflare._entry`) using only Python's standard library.
+The extension declares scoped credentials managed through
+`fm credential.status` and `fm credential.setup` and publishes in a dedicated
+Tier-1 isolated merge job (`python3 -I -m livery.extensions.cloudflare._entry`)
+using only Python's standard library.
+
+## Credentials and token fallback
+
+Each destination resolves its bearer token through a least-privilege fallback
+ladder:
+
+- **`[[cloudflare.r2]]`**: `target.token-env` (if set) → `CLOUDFLARE_R2_TOKEN` →
+  `CLOUDFLARE_API_TOKEN`
+- **`[[cloudflare.workers]]`**: `target.token-env` (if set) →
+  `CLOUDFLARE_WORKERS_TOKEN` → `CLOUDFLARE_API_TOKEN`
+- **`[[cloudflare.pages]]`**: `target.token-env` (if set) →
+  `CLOUDFLARE_PAGES_TOKEN` → `CLOUDFLARE_API_TOKEN`
+
+Set narrowly scoped per-service tokens when isolating permissions across R2,
+Workers, and Pages, or set `CLOUDFLARE_API_TOKEN` alone as a shared fallback.
 
 ## Targets
 

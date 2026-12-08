@@ -39,6 +39,7 @@ last = { types = ["list"], doc = "relative paths uploaded strictly last in decla
 cache-immutable = { types = ["str"], doc = "Cache-Control header for immutable objects; \"public, max-age=31536000, immutable\" when absent" }
 cache-mutable = { types = ["str"], doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-age=60\" when absent" }
 delete-stale = { types = ["bool"], doc = "whether remote keys under prefix absent from the local directory are deleted after new uploads succeed; false when absent" }
+token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_R2_TOKEN then CLOUDFLARE_API_TOKEN" }
 environment = { types = ["str"], doc = "optional deployment environment override for this target" }
 
 [contract.root.cloudflare.workers]
@@ -54,6 +55,7 @@ path = { types = ["str"], doc = "local static assets directory to deploy" }
 compatibility-date = { types = ["str"], doc = "Workers compatibility date (YYYY-MM-DD); \"2025-01-01\" when absent" }
 assets-only = { types = ["bool"], doc = "whether to deploy an assets-only Worker; true when absent" }
 not-found-handling = { types = ["str"], values = ["none", "404-page", "single-page-application"], doc = "static assets not-found routing mode; \"404-page\" when absent" }
+token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_WORKERS_TOKEN then CLOUDFLARE_API_TOKEN" }
 environment = { types = ["str"], doc = "optional deployment environment override for this target" }
 
 [contract.root.cloudflare.pages]
@@ -67,15 +69,42 @@ name = { types = ["str"], doc = "unique logical target name; defaults to the pro
 project = { types = ["str"], doc = "target Cloudflare Pages project name" }
 path = { types = ["str"], doc = "local built static site directory to deploy" }
 branch = { types = ["str"], doc = "optional deployment branch name (omitted to deploy to the project's default production branch)" }
+token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_PAGES_TOKEN then CLOUDFLARE_API_TOKEN" }
 environment = { types = ["str"], doc = "optional deployment environment override for this target" }
 
-# Scoped Cloudflare API token credential (managed via `fm credential.status`
-# and `fm credential.setup cloudflare`).
+# Scoped Cloudflare API token credentials (managed via `fm credential.status`
+# and `fm credential.setup`). Each service prefers its narrowly scoped token
+# (`CLOUDFLARE_R2_TOKEN`, `CLOUDFLARE_WORKERS_TOKEN`, `CLOUDFLARE_PAGES_TOKEN`)
+# and falls back to the umbrella `CLOUDFLARE_API_TOKEN` when unset.
 [credentials.cloudflare]
-doc = "publishes R2 objects, Workers Static Assets, and Pages deployments to Cloudflare"
+doc = "umbrella Cloudflare API token fallback for R2, Workers Static Assets, and Pages"
 access = "write"
 reads-as = "CLOUDFLARE_API_TOKEN"
 secret = "CLOUDFLARE_API_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+[credentials.cloudflare-r2]
+doc = "narrowly scoped Cloudflare API token for [[cloudflare.r2]] (falls back to CLOUDFLARE_API_TOKEN)"
+access = "write"
+optional = true
+reads-as = "CLOUDFLARE_R2_TOKEN"
+secret = "CLOUDFLARE_R2_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+[credentials.cloudflare-workers]
+doc = "narrowly scoped Cloudflare API token for [[cloudflare.workers]] (falls back to CLOUDFLARE_API_TOKEN)"
+access = "write"
+optional = true
+reads-as = "CLOUDFLARE_WORKERS_TOKEN"
+secret = "CLOUDFLARE_WORKERS_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+[credentials.cloudflare-pages]
+doc = "narrowly scoped Cloudflare API token for [[cloudflare.pages]] (falls back to CLOUDFLARE_API_TOKEN)"
+access = "write"
+optional = true
+reads-as = "CLOUDFLARE_PAGES_TOKEN"
+secret = "CLOUDFLARE_PAGES_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
 
 # Dedicated Tier-1 isolated merge deploy job: runs `python3 -I -m

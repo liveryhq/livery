@@ -6,8 +6,11 @@ import os
 from typing import Annotated
 
 from livery.extensions.cloudflare._contract import (
+    SERVICE_TOKEN_ENVS,
     TOKEN_ENV,
     read_cloudflare_config,
+    resolve_token,
+    token_env_candidates,
 )
 from livery.extensions.cloudflare._entry import (
     deploy_pages_targets,
@@ -38,6 +41,16 @@ cloudflare_pages = cloudflare.group(
 )
 
 
+def _token_summary(service: str) -> str:
+    token, var = resolve_token(service)
+    if not token:
+        checked = " or ".join(token_env_candidates(service))
+        return f"unset (set {checked})"
+    if var == SERVICE_TOKEN_ENVS.get(service):
+        return f"{var} (set)"
+    return f"{var} (fallback)"
+
+
 @cloudflare.task(name="status")
 def cloudflare_status() -> None:
     """Report the workspace's Cloudflare destination configuration and credentials."""
@@ -53,6 +66,9 @@ def cloudflare_status() -> None:
     print(f"  account-id:  {account_label}")
     print(f"  environment: {cfg.environment}")
     print(f"  token ({TOKEN_ENV}): {token_state}")
+    print(f"  r2 token:      {_token_summary('r2')}")
+    print(f"  workers token: {_token_summary('workers')}")
+    print(f"  pages token:   {_token_summary('pages')}")
     if not cfg.r2:
         print("  r2 targets:      (none)")
     else:

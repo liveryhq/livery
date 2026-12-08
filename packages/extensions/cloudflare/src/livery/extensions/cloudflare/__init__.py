@@ -46,7 +46,19 @@ if TYPE_CHECKING:
     from livery.extensions.cloudflare._contract import (
         NOT_FOUND_MODES as NOT_FOUND_MODES,
     )
+    from livery.extensions.cloudflare._contract import (
+        PAGES_TOKEN_ENV as PAGES_TOKEN_ENV,
+    )
+    from livery.extensions.cloudflare._contract import (
+        R2_TOKEN_ENV as R2_TOKEN_ENV,
+    )
+    from livery.extensions.cloudflare._contract import (
+        SERVICE_TOKEN_ENVS as SERVICE_TOKEN_ENVS,
+    )
     from livery.extensions.cloudflare._contract import TOKEN_ENV as TOKEN_ENV
+    from livery.extensions.cloudflare._contract import (
+        WORKERS_TOKEN_ENV as WORKERS_TOKEN_ENV,
+    )
     from livery.extensions.cloudflare._contract import (
         CloudflareConfig as CloudflareConfig,
     )
@@ -65,6 +77,12 @@ if TYPE_CHECKING:
     )
     from livery.extensions.cloudflare._contract import (
         read_cloudflare_config as read_cloudflare_config,
+    )
+    from livery.extensions.cloudflare._contract import (
+        resolve_token as resolve_token,
+    )
+    from livery.extensions.cloudflare._contract import (
+        token_env_candidates as token_env_candidates,
     )
     from livery.extensions.cloudflare._pages import (
         PAGES_SPECIAL_FILES as PAGES_SPECIAL_FILES,
@@ -111,7 +129,11 @@ __all__ = [
     "DEFAULT_NOT_FOUND_HANDLING",
     "NOT_FOUND_MODES",
     "PAGES_SPECIAL_FILES",
+    "PAGES_TOKEN_ENV",
+    "R2_TOKEN_ENV",
+    "SERVICE_TOKEN_ENVS",
     "TOKEN_ENV",
+    "WORKERS_TOKEN_ENV",
     "CloudflareClient",
     "CloudflareConfig",
     "CloudflareError",
@@ -136,7 +158,9 @@ __all__ = [
     "parse_cloudflare_config",
     "plan_r2_sync",
     "read_cloudflare_config",
+    "resolve_token",
     "sync_r2_directory",
+    "token_env_candidates",
 ]
 
 _EXPORTS: dict[str, str] = {
@@ -152,6 +176,7 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_NOT_FOUND_HANDLING": "livery.extensions.cloudflare._contract",
     "NOT_FOUND_MODES": "livery.extensions.cloudflare._contract",
     "PAGES_SPECIAL_FILES": "livery.extensions.cloudflare._pages",
+    "PAGES_TOKEN_ENV": "livery.extensions.cloudflare._contract",
     "PagesDeployResult": "livery.extensions.cloudflare._pages",
     "PagesTarget": "livery.extensions.cloudflare._contract",
     "R2Object": "livery.extensions.cloudflare._api",
@@ -159,7 +184,10 @@ _EXPORTS: dict[str, str] = {
     "R2SyncResult": "livery.extensions.cloudflare._r2",
     "R2Target": "livery.extensions.cloudflare._contract",
     "R2UploadItem": "livery.extensions.cloudflare._r2",
+    "R2_TOKEN_ENV": "livery.extensions.cloudflare._contract",
+    "SERVICE_TOKEN_ENVS": "livery.extensions.cloudflare._contract",
     "TOKEN_ENV": "livery.extensions.cloudflare._contract",
+    "WORKERS_TOKEN_ENV": "livery.extensions.cloudflare._contract",
     "WorkersAssetEntry": "livery.extensions.cloudflare._workers",
     "WorkersDeployResult": "livery.extensions.cloudflare._workers",
     "WorkersTarget": "livery.extensions.cloudflare._contract",
@@ -173,7 +201,9 @@ _EXPORTS: dict[str, str] = {
     "parse_cloudflare_config": "livery.extensions.cloudflare._contract",
     "plan_r2_sync": "livery.extensions.cloudflare._r2",
     "read_cloudflare_config": "livery.extensions.cloudflare._contract",
+    "resolve_token": "livery.extensions.cloudflare._contract",
     "sync_r2_directory": "livery.extensions.cloudflare._r2",
+    "token_env_candidates": "livery.extensions.cloudflare._contract",
 }
 
 

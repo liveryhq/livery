@@ -693,3 +693,162 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
         tasks_mod.cloudflare_pages_deploy(target="docs", dry_run=False)
         assert w_calls == [(root, "web", True)]
         assert p_calls == [(root, "docs", False)]
+
+
+def test_per_service_token_fallback_ladder_and_ci_wiring(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Service-scoped tokens take precedence over CLOUDFLARE_API_TOKEN fallback."""
+    import yaml
+
+    from livery.extensions.cloudflare import (
+        PAGES_TOKEN_ENV,
+        R2_TOKEN_ENV,
+        TOKEN_ENV,
+        WORKERS_TOKEN_ENV,
+        resolve_token,
+        token_env_candidates,
+    )
+    from livery.footman import _registry as registry
+    from livery.workshop._ci_generate import generate
+    from livery.workshop._credentials import all_credentials
+    from livery.workshop._extensions import mount_extensions
+
+    # Candidate ordering and deduplication.
+    assert token_env_candidates("r2") == (R2_TOKEN_ENV, TOKEN_ENV)
+    assert token_env_candidates("workers") == (WORKERS_TOKEN_ENV, TOKEN_ENV)
+    assert token_env_candidates("pages") == (PAGES_TOKEN_ENV, TOKEN_ENV)
+    assert token_env_candidates("r2", token_env="TOOLS_R2_TOKEN") == (
+        "TOOLS_R2_TOKEN",
+        R2_TOKEN_ENV,
+        TOKEN_ENV,
+    )
+    assert token_env_candidates("r2", token_env=R2_TOKEN_ENV) == (
+        R2_TOKEN_ENV,
+        TOKEN_ENV,
+    )
+
+    # Precedence: custom token-env > service token > umbrella fallback > empty.
+    env_all = {
+        "TOOLS_R2_TOKEN": "tok-custom",
+        R2_TOKEN_ENV: "tok-r2",
+        TOKEN_ENV: "tok-umbrella",
+    }
+    assert resolve_token("r2", environ=env_all, token_env="TOOLS_R2_TOKEN") == (
+        "tok-custom",
+        "TOOLS_R2_TOKEN",
+    )
+    assert resolve_token("r2", environ=env_all) == ("tok-r2", R2_TOKEN_ENV)
+    assert resolve_token("pages", environ=env_all) == ("tok-umbrella", TOKEN_ENV)
+    assert resolve_token("pages", environ={}) == ("", "")
+
+    # Missing account_id still fails cleanly when a scoped token IS set.
+    no_acct_root = _write_ws(
+        tmp_path / "no-acct",
+        extra_toml='\n[[cloudflare.workers]]\nscript = "s"\npath = "dist"\n',
+    )
+    (no_acct_root / "dist").mkdir()
+    (no_acct_root / "dist" / "index.html").write_text("hi", "utf-8")
+    with pytest.raises(Failed, match="account_id is required"):
+        entry_mod.deploy_workers_targets(
+            no_acct_root, environ={WORKERS_TOKEN_ENV: "tok-w"}
+        )
+
+    # Scoped token works in live fake deploy WITHOUT CLOUDFLARE_API_TOKEN set!
+    root = _write_ws(
+        tmp_path / "scoped",
+        extra_toml=(
+            '\n[cloudflare]\naccount-id = "acct-123"\n\n'
+            '[[cloudflare.workers]]\nname = "web"\nscript = "livery-sh"\n'
+            'path = "web"\n\n'
+            '[[cloudflare.pages]]\nname = "docs"\nproject = "livery-docs"\n'
+            'path = "docs"\ntoken-env = "CUSTOM_PAGES_TOKEN"\n'
+        ),
+    )
+    (root / "web").mkdir()
+    (root / "web" / "index.html").write_text("<h1>W</h1>", "utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "index.html").write_text("<h1>D</h1>", "utf-8")
+
+    state = _FakeSitesState(token="tok-scoped-only")
+    with _fake_sites_server(state) as base_url:
+        monkeypatch.delenv(TOKEN_ENV, raising=False)
+        monkeypatch.delenv(R2_TOKEN_ENV, raising=False)
+        monkeypatch.delenv(WORKERS_TOKEN_ENV, raising=False)
+        monkeypatch.delenv(PAGES_TOKEN_ENV, raising=False)
+
+        # Missing scoped & umbrella token names full ladder in refusal.
+        with pytest.raises(
+            Failed,
+            match=(
+                r"set CUSTOM_PAGES_TOKEN or CLOUDFLARE_PAGES_TOKEN"
+                r" or CLOUDFLARE_API_TOKEN"
+            ),
+        ):
+            entry_mod.deploy_pages_targets(root, api_base=base_url)
+
+        # Workers uses CLOUDFLARE_WORKERS_TOKEN; Pages uses CUSTOM_PAGES_TOKEN.
+        res_w = entry_mod.deploy_workers_targets(
+            root,
+            environ={WORKERS_TOKEN_ENV: state.token},
+            api_base=base_url,
+        )
+        assert len(res_w) == 1 and res_w[0].uploaded_files == 1
+        res_p = entry_mod.deploy_pages_targets(
+            root,
+            environ={"CUSTOM_PAGES_TOKEN": state.token},
+            api_base=base_url,
+        )
+        assert len(res_p) == 1 and res_p[0].uploaded_files == 1
+
+    # CI generation wires all 4 scoped + umbrella credentials into the isolated job.
+    with registry.capture():
+        mount_extensions(root)
+    creds = {c.name: c for c in all_credentials(root)}
+    assert {
+        "cloudflare",
+        "cloudflare-r2",
+        "cloudflare-workers",
+        "cloudflare-pages",
+    } <= set(creds)
+    assert creds["cloudflare-r2"].optional is True
+    assert creds["cloudflare-workers"].optional is True
+    assert creds["cloudflare-pages"].optional is True
+    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    run_step = next(
+        step
+        for step in ci["jobs"]["cloudflare"]["steps"]
+        if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
+    )
+    assert (
+        run_step["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"
+    )
+    assert (
+        run_step["env"]["CLOUDFLARE_WORKERS_TOKEN"]
+        == "${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}"
+    )
+    assert (
+        run_step["env"]["CLOUDFLARE_PAGES_TOKEN"]
+        == "${{ secrets.CLOUDFLARE_PAGES_TOKEN }}"
+    )
+    assert (
+        run_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+    )
+
+    # fm cloudflare.status distinguishes direct token vs fallback vs unset.
+    with registry.capture():
+        from livery.extensions.cloudflare import _tasks as tasks_mod
+
+        monkeypatch.setattr(tasks_mod, "workspace_root", lambda: root)
+        monkeypatch.setenv(R2_TOKEN_ENV, "secret-r2")
+        monkeypatch.setenv(TOKEN_ENV, "secret-api")
+        monkeypatch.delenv(WORKERS_TOKEN_ENV, raising=False)
+        monkeypatch.delenv(PAGES_TOKEN_ENV, raising=False)
+        tasks_mod.cloudflare_status()
+        out = capsys.readouterr().out
+        assert "r2 token:      CLOUDFLARE_R2_TOKEN (set)" in out
+        assert "workers token: CLOUDFLARE_API_TOKEN (fallback)" in out
+        assert "pages token:   CLOUDFLARE_API_TOKEN (fallback)" in out
+        assert "secret-r2" not in out and "secret-api" not in out
