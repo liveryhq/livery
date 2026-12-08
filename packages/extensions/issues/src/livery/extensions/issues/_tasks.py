@@ -580,7 +580,7 @@ def issue_reopen(
     _assign(root, repo, work)
 
 
-@footman.task(interactive=True, override=True)
+@footman.task(interactive=True, serial=True, override=True)
 def start(
     ref: Annotated[Arg[str], ask(), suggest(_open_numbers, strict=False)] = "",
     type: Annotated[str, doc("kind override: feat, fix, chore, docs, refactor")] = "",
