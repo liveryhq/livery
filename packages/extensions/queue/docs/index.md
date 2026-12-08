@@ -64,12 +64,45 @@ GitHub fine-grained PATs have no separate **Checks** toggle — commit status an
 Actions run/job queries are covered by **Actions** and **Commit statuses**
 above.
 
-### Private GitHub App
+### Private GitHub App (2-click Manifest flow)
 
 For organization repositories or short-lived minted tokens without a personal
-PAT, declare the app under `[forge.identity.automation]` in `workshop.toml` and
-provision its credentials through `fm credential.setup` and
-`fm credential.status`.
+PAT, create and provision a private GitHub App in two clicks using GitHub's App
+Manifest flow:
+
+```bash
+# Org-owned private App (defaults to [forge] owner; install on "All repositories"
+# so every new `fm new.project` repo in the org inherits it automatically):
+fm credential.setup automation --manifest --org=<org>
+
+# Or a personal-account private App:
+fm credential.setup automation --manifest --personal
+
+# Or save the PEM (0600) and metadata locally to upload as an org-level secret:
+fm credential.setup automation --manifest --org=<org> --output-dir=./app-keys
+```
+
+`fm credential.setup <role> --manifest` (supported for `automation`, `admin`,
+and `org`) starts a temporary localhost-only callback server, opens GitHub's
+pre-filled App creation form with the exact repository permissions required by
+the role (for `automation`: `actions: write`, `checks: read`, `contents: write`,
+`issues: write`, `metadata: read`, `pull_requests: write`, `statuses: read`,
+`workflows: write`), validates the CSRF `state` token on callback, exchanges
+the one-time code for the App ID and RSA private key, stores the private key
+into the protected `automation` (or `govern`) environment without printing it,
+and prints the direct installation URL plus the `[forge.identity.<role>]`
+stanza for `workshop.toml`:
+
+```toml
+[forge.identity.automation]
+source = "app"
+app-id = 123456
+```
+
+After adding that stanza and installing the App on your repository (or on
+**All repositories** in the organization), run `fm sync` and verify with
+`fm credential.status --live`. Pass `--no-browser` in headless terminals or
+`--dry-run` to preview the manifest settings without creating an App.
 
 ## Branch protection and freshness
 

@@ -447,3 +447,223 @@ def test_credential_status_and_setup_across_core_and_extensions(
     )
     monkeypatch.setenv("CUSTOM_AUTO_SECRET", "auto-tok")
     assert this_forge(plain_root).token == "auto-tok"
+
+
+def test_github_app_manifest_loopback_flow_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import html as html_lib
+    import re
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
+    pem = _sample_rsa_pem()
+    root = _workspace(
+        tmp_path / "manifest-ws",
+        '[workspace]\nname = "acme-demo"\nextensions = []\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+    )
+    fake = FakeForge()
+    fake.create_repo("acme", "acme-demo", private=True, description="demo")
+    repo = fake.repository("acme", "acme-demo")
+
+    opener = _StubOpener(
+        {
+            ("POST", "/app-manifests/gh-code-123/conversions"): (
+                201,
+                {
+                    "id": 98765,
+                    "slug": "acme-demo-automation",
+                    "name": "acme-demo-automation",
+                    "pem": pem,
+                    "html_url": "https://github.com/apps/acme-demo-automation",
+                    "owner": {"login": "acme"},
+                    "client_id": "Iv1.test",
+                },
+            ),
+        }
+    )
+
+    observed: dict[str, Any] = {}
+
+    def _drive_browser(start_url: str) -> None:
+        def _worker() -> None:
+            # 1. GET /start returns self-submitting form with org URL & CSRF state.
+            with urllib.request.urlopen(start_url, timeout=10) as resp:
+                observed["start_status"] = resp.status
+                body = resp.read().decode("utf-8")
+            action_match = re.search(r'action="([^"]+)"', body)
+            assert action_match is not None
+            action_url = html_lib.unescape(action_match.group(1))
+            observed["action_url"] = action_url
+            state = parse_qs(urlsplit(action_url).query)["state"][0]
+            manifest_match = re.search(r'name="manifest" value="([^"]+)"', body)
+            assert manifest_match is not None
+            observed["manifest"] = json.loads(
+                html_lib.unescape(manifest_match.group(1))
+            )
+
+            base = start_url.rsplit("/start", 1)[0]
+
+            # 2. Bad state on /callback is rejected with HTTP 400 (CSRF protection).
+            try:
+                urllib.request.urlopen(
+                    f"{base}/callback?code=gh-code-123&state=forged-state", timeout=10
+                )
+            except urllib.error.HTTPError as exc:
+                observed["bad_state_status"] = exc.code
+            else:
+                observed["bad_state_status"] = 200
+
+            # 3. Missing code on /callback is rejected with HTTP 400.
+            try:
+                urllib.request.urlopen(f"{base}/callback?state={state}", timeout=10)
+            except urllib.error.HTTPError as exc:
+                observed["missing_code_status"] = exc.code
+            else:
+                observed["missing_code_status"] = 200
+
+            # 4. Valid code + state completes exchange and shuts server down.
+            with urllib.request.urlopen(
+                f"{base}/callback?code=gh-code-123&state={state}", timeout=10
+            ) as cb_resp:
+                observed["callback_status"] = cb_resp.status
+                observed["callback_body"] = cb_resp.read().decode("utf-8")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    opened_urls: list[str] = []
+    summary = setup_credential(
+        root,
+        "automation",
+        manifest=True,
+        forge=fake,
+        repo=repo,
+        opener=opener,
+        open_browser=opened_urls.append,
+        on_server_ready=_drive_browser,
+    )
+    out = capsys.readouterr().out
+
+    assert observed["start_status"] == 200
+    assert observed["action_url"].startswith(
+        "https://github.com/organizations/acme/settings/apps/new?state="
+    )
+    assert observed["manifest"]["default_permissions"]["actions"] == "write"
+    assert observed["manifest"]["default_permissions"]["checks"] == "read"
+    assert observed["manifest"]["default_permissions"]["statuses"] == "read"
+    assert observed["bad_state_status"] == 400
+    assert observed["missing_code_status"] == 400
+    assert observed["callback_status"] == 200
+    assert "98765" in observed["callback_body"]
+    assert pem not in observed["callback_body"]
+    assert len(opened_urls) == 1
+    assert "98765" in summary
+    assert pem not in summary
+    assert pem not in out
+    assert "https://github.com/apps/acme-demo-automation/installations/new" in out
+    assert "[forge.identity.automation]" in out
+    assert "app-id = 98765" in out
+    assert any(
+        s.name == "FORGE_APP_KEY" for s in repo.secret_names(environment="automation")
+    )
+
+
+def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import html as html_lib
+    import os
+    import re
+    import stat
+    import threading
+    from urllib.parse import parse_qs, urlsplit
+
+    pem = _sample_rsa_pem()
+    root = _workspace(
+        tmp_path / "manifest-opts",
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[[registries.cargo]]\nurl = "https://crates.example"\n'
+        'token-env = "CARGO_TOK"\n',
+    )
+
+    # Dry-run prints preview and changes nothing.
+    dry = setup_credential(root, "admin", manifest=True, personal=True, dry_run=True)
+    dry_out = capsys.readouterr().out
+    assert "dry-run complete" in dry
+    assert "https://github.com/settings/apps/new" in dry_out
+    assert "FORGE_ADMIN_APP_KEY" in dry_out
+    assert "administration:write" in dry_out
+
+    # Refusals: --org + --personal together, non-role credential, non-GitHub forge.
+    with pytest.raises(Failed, match="either --org or --personal"):
+        setup_credential(
+            root, "automation", manifest=True, org="acme", personal=True, dry_run=True
+        )
+    with pytest.raises(Failed, match="only supported for forge identity roles"):
+        setup_credential(root, "registry-cargo", manifest=True, dry_run=True)
+    gl_root = _workspace(
+        tmp_path / "manifest-gl",
+        '[workspace]\nextensions = []\n\n[forge]\nkind = "gitlab"\nowner = "acme"\n',
+    )
+    with pytest.raises(Failed, match="only supported on GitHub"):
+        setup_credential(gl_root, "automation", manifest=True, dry_run=True)
+
+    # --output-dir writes 0600 PEM + JSON metadata without touching forge secrets.
+    out_dir = tmp_path / "exported-app"
+    opener = _StubOpener(
+        {
+            ("POST", "/app-manifests/admin-code/conversions"): (
+                201,
+                {
+                    "id": 555,
+                    "slug": "demo-admin",
+                    "name": "demo-admin",
+                    "pem": pem,
+                    "html_url": "https://github.com/apps/demo-admin",
+                    "owner": {"login": "alice"},
+                    "client_id": "Iv1.adm",
+                },
+            ),
+        }
+    )
+
+    def _drive_personal(start_url: str) -> None:
+        def _worker() -> None:
+            with urllib.request.urlopen(start_url, timeout=10) as resp:
+                body = resp.read().decode("utf-8")
+            action_match = re.search(r'action="([^"]+)"', body)
+            assert action_match is not None
+            action_url = html_lib.unescape(action_match.group(1))
+            assert action_url.startswith("https://github.com/settings/apps/new?state=")
+            state = parse_qs(urlsplit(action_url).query)["state"][0]
+            base = start_url.rsplit("/start", 1)[0]
+            with urllib.request.urlopen(
+                f"{base}/callback?code=admin-code&state={state}", timeout=10
+            ) as cb_resp:
+                assert cb_resp.status == 200
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    summary = setup_credential(
+        root,
+        "admin",
+        manifest=True,
+        personal=True,
+        no_browser=True,
+        output_dir=str(out_dir),
+        opener=opener,
+        on_server_ready=_drive_personal,
+    )
+    out = capsys.readouterr().out
+    assert pem not in out and pem not in summary
+    pem_file = out_dir / "demo-admin.private-key.pem"
+    meta_file = out_dir / "demo-admin.app.json"
+    assert pem_file.read_text("utf-8") == pem
+    if os.name != "nt":
+        assert stat.S_IMODE(pem_file.stat().st_mode) == 0o600
+    meta = json.loads(meta_file.read_text("utf-8"))
+    assert meta["app_id"] == 555
+    assert meta["secret"] == "FORGE_ADMIN_APP_KEY"
+    assert "pem" not in meta
