@@ -19,7 +19,7 @@ from livery.extensions.queue._engine import (
     queue_tick,
     read_queue_config,
 )
-from livery.footman import Arg, doc, fail, group
+from livery.footman import doc, fail, group
 from livery.forge import ForgeError, PullRequest, Repository
 from livery.workshop import this_forge, this_repository, workspace_root
 
@@ -186,8 +186,10 @@ def status() -> None:
 @queue.task(name="add")
 def add(
     pr: Annotated[
-        Arg[str],
-        doc("pull request number; this branch's open PR when absent"),
+        str,
+        doc(
+            "pull request number (optional leading #); this branch's open PR when empty"
+        ),
     ] = "",
     urgent: Annotated[
         bool,
@@ -208,8 +210,10 @@ def add(
 @queue.task(name="drop")
 def drop(
     pr: Annotated[
-        Arg[str],
-        doc("pull request number; this branch's open PR when absent"),
+        str,
+        doc(
+            "pull request number (optional leading #); this branch's open PR when empty"
+        ),
     ] = "",
 ) -> None:
     """Remove queue labels from a pull request (this branch's PR when omitted)."""

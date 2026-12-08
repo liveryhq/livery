@@ -148,16 +148,16 @@ def _selected_items_for_leg(
     point: str,
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
-) -> tuple[tuple[str, ...], str]:
-    """Compute which test items *leg* will execute; fails open to *all_items*."""
+) -> tuple[tuple[str, ...], str, str, tuple[str, ...]]:
+    """Compute selected test items and pinned scope for *leg*; fails open."""
     from livery.footman import Failed
-    from livery.workshop import _steps
+    from livery.workshop import _scope, _steps
     from livery.workshop._phases import PhaseContext
 
     if not all_items:
-        return (), ""
+        return (), "", _scope.NOTHING, ()
     if run is not None and run.event == "workflow_dispatch":
-        return all_items, "workflow_dispatch runs full gate"
+        return all_items, "workflow_dispatch runs full gate", _scope.FULL, ()
 
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
     target_platform = Platform(os=os_label, image="", python=version)
@@ -176,6 +176,7 @@ def _selected_items_for_leg(
         for suite_path in by_suite:
             candidates.append((record, suite_path))
 
+    has_proved_rows = False
     if candidates:
         primary, branch_rows, _why = lookup_proved_rows_for_decision(
             root,
@@ -184,6 +185,7 @@ def _selected_items_for_leg(
             store=store,
         )
         if primary or branch_rows:
+            has_proved_rows = True
             packages = tuple(s for s in suites if s.path != "tests")
             ctx = PhaseContext(
                 root=root,
@@ -200,6 +202,20 @@ def _selected_items_for_leg(
                 exact_image=False,
             )
             skipped_units.update(decision.proved)
+
+    all_test_pkgs = {tgt for _, tgt in candidates if tgt != "."}
+    running_test_pkgs = {
+        tgt
+        for rec, tgt in candidates
+        if tgt != "." and unit_id(rec.name, tgt) not in skipped_units
+    }
+    pinned_pkgs: tuple[str, ...] = ()
+    if not has_proved_rows or (all_test_pkgs and running_test_pkgs >= all_test_pkgs):
+        pinned_scope = _scope.FULL
+    elif not running_test_pkgs:
+        pinned_scope = _scope.NOTHING
+    else:
+        pinned_scope, pinned_pkgs = _scope.AFFECTED, tuple(sorted(running_test_pkgs))
 
     selected: set[str] = set()
     file_cache: dict[str, str] = {}
@@ -238,7 +254,7 @@ def _selected_items_for_leg(
                 selected.update(selectable)
             else:
                 selected.update(sel.selected)
-    return tuple(sorted(selected)), ""
+    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs
 
 
 def _write_legs_output(
@@ -689,6 +705,7 @@ def plan_legs(
     )
 
     planned: dict[str, int] = {}
+    planned_scopes: dict[str, dict[str, Any]] = {}
     leg_counts: dict[tuple[str, str], int] = {}
     with snapshot_ctx:
         escaped: frozenset[str] = frozenset()
@@ -716,9 +733,9 @@ def plan_legs(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int]:
+        ) -> tuple[str, str, int, str, int, str, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
-            selected, note = _selected_items_for_leg(
+            selected, note, scope_name, scope_pkgs = _selected_items_for_leg(
                 root,
                 leg=leg,
                 os_label=runner,
@@ -745,7 +762,17 @@ def plan_legs(
                 other=reading.other if reading is not None and reading.enough else 0.0,
                 speed=reading.speed if reading is not None and reading.enough else 0.0,
             )
-            return (runner, version, max_shards, leg, count, note, len(selected))
+            return (
+                runner,
+                version,
+                max_shards,
+                leg,
+                count,
+                note,
+                len(selected),
+                scope_name,
+                scope_pkgs,
+            )
 
         if len(split_specs) > 1:
             with ThreadPoolExecutor(max_workers=len(split_specs)) as pool:
@@ -757,9 +784,24 @@ def plan_legs(
         else:
             results = [_evaluate(spec) for spec in split_specs]
 
-        for runner, version, max_shards, leg, count, note, sel_count in results:
+        for (
+            runner,
+            version,
+            max_shards,
+            leg,
+            count,
+            note,
+            sel_count,
+            scope_name,
+            scope_pkgs,
+        ) in results:
             planned[leg] = count
             leg_counts[(runner, version)] = count
+            if count > 1:
+                planned_scopes[leg] = {
+                    "scope": scope_name,
+                    "packages": list(scope_pkgs),
+                }
             suffix = f" ({note})" if note else ""
             print(
                 f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
@@ -770,7 +812,13 @@ def plan_legs(
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
     elif record and active_run is not None and active_run.run_id:
-        why = write_shard_plan(root, active_run.run_id, planned, store=store)
+        why = write_shard_plan(
+            root,
+            active_run.run_id,
+            planned,
+            store=store,
+            scopes=planned_scopes or None,
+        )
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
     _write_legs_output(output, matrix, skip_check=False)
