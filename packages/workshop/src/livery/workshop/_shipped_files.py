@@ -137,7 +137,7 @@ def _shipped_from_tree(
         base = tree / kind
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*")):
+        for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
             if not source.is_file() or "__pycache__" in source.parts:
                 continue
             relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
@@ -171,7 +171,7 @@ def _shipped_from_tree(
     for base, prefix, tag in once_dirs:
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*")):
+        for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
             if not source.is_file() or "__pycache__" in source.parts:
                 continue
             relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)

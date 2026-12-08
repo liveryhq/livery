@@ -1112,7 +1112,7 @@ def _stamp_mounted_pages(
     active_digesters: Sequence[PageDigester],
 ) -> None:
     """Append content-addressed dependency stamps to mounted pages with directives."""
-    for page in sorted(target.rglob("*.md")):
+    for page in sorted(target.rglob("*.md"), key=lambda p: p.as_posix()):
         text = page.read_text(encoding="utf-8")
         stamp = _page_dependency_digest(root, package, text, active_digesters)
         if stamp is not None:
@@ -1131,7 +1131,7 @@ def _package_mount_digest(
     """Section digest augmented with external source and snippet digests."""
     base = section_digest(docs)
     page_stamps: list[tuple[str, str]] = []
-    for page in sorted(docs.rglob("*.md")):
+    for page in sorted(docs.rglob("*.md"), key=lambda p: p.as_posix()):
         text = page.read_text(encoding="utf-8")
         stamp = _page_dependency_digest(root, package, text, active_digesters)
         if stamp is not None:
@@ -1162,7 +1162,10 @@ def section_digest(docs: Path) -> str:
     import hashlib
 
     digest = hashlib.sha256()
-    for path in sorted(p for p in docs.rglob("*") if p.is_file()):
+    for path in sorted(
+        (p for p in docs.rglob("*") if p.is_file()),
+        key=lambda p: p.as_posix(),
+    ):
         relative = path.relative_to(docs).as_posix()
         if relative.startswith(COVERAGE_TREE):
             continue
@@ -1306,7 +1309,7 @@ def _merge_generated(generated: Path, target: Path, package_path: str) -> None:
         ).as_posix()
         for page in target.rglob("*.md")
     }
-    for source in sorted(generated.rglob("*")):
+    for source in sorted(generated.rglob("*"), key=lambda p: p.as_posix()):
         if source.is_dir() or source.suffix == ".toml":
             continue  # the nav files configure the section; not site content
         relative = source.relative_to(generated).as_posix()
