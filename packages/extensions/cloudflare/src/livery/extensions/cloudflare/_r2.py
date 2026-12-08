@@ -1,0 +1,289 @@
+"""Incremental Cloudflare R2 directory sync with atomic pointer-last ordering."""
+
+from __future__ import annotations
+
+import fnmatch
+import mimetypes
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from livery.extensions.cloudflare._api import CloudflareClient, CloudflareError
+from livery.extensions.cloudflare._contract import R2Target
+
+#: Explicit MIME types for common strongroom and static-site artifacts.
+_CONTENT_TYPES: dict[str, str] = {
+    ".css": "text/css; charset=utf-8",
+    ".gif": "image/gif",
+    ".html": "text/html; charset=utf-8",
+    ".ico": "image/x-icon",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".md": "text/markdown; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".toml": "application/toml",
+    ".txt": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".webp": "image/webp",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".xml": "application/xml",
+}
+
+#: Well-known extensionless text filenames.
+_TEXT_NAMES = frozenset({"LICENSE", "README", "THIRD-PARTY-LICENSES"})
+
+
+@dataclass(frozen=True)
+class R2UploadItem:
+    """One planned R2 object upload.
+
+    Attributes:
+        key: Remote key inside the bucket (including any configured prefix).
+        path: Local source file path.
+        content_type: ``Content-Type`` header value.
+        cache_control: ``Cache-Control`` header value.
+    """
+
+    key: str
+    path: Path
+    content_type: str
+    cache_control: str
+
+
+@dataclass(frozen=True)
+class R2SyncPlan:
+    """Deterministic upload, skip, and stale-delete plan for one R2 target.
+
+    Attributes:
+        bucket: Target R2 bucket name.
+        prefix: Target remote key prefix (empty string for bucket root).
+        skipped_immutable: Remote keys already present that match ``immutable``.
+        upload_regular: Regular and new immutable uploads executed first.
+        upload_last: Pointer/manifest uploads executed strictly last in declared order.
+        delete_stale: Remote keys under *prefix* absent locally (when ``delete_stale``).
+    """
+
+    bucket: str
+    prefix: str
+    skipped_immutable: tuple[str, ...]
+    upload_regular: tuple[R2UploadItem, ...]
+    upload_last: tuple[R2UploadItem, ...]
+    delete_stale: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class R2SyncResult:
+    """Outcome of syncing a local directory to a Cloudflare R2 bucket.
+
+    Attributes:
+        bucket: Target R2 bucket name.
+        prefix: Target remote key prefix.
+        uploaded: Remote keys uploaded in exact execution order (empty on dry run).
+        skipped: Immutable remote keys skipped because they already existed.
+        deleted: Stale remote keys deleted (empty on dry run).
+        dry_run: Whether no write calls were performed.
+        planned_uploads: Total number of files planned for upload.
+        planned_deletes: Total number of stale keys planned for deletion.
+    """
+
+    bucket: str
+    prefix: str
+    uploaded: tuple[str, ...]
+    skipped: tuple[str, ...]
+    deleted: tuple[str, ...]
+    dry_run: bool = False
+    planned_uploads: int = 0
+    planned_deletes: int = 0
+
+
+def guess_content_type(path: Path) -> str:
+    """Determine a deterministic ``Content-Type`` header for *path*."""
+    suffix = path.suffix.lower()
+    if suffix in _CONTENT_TYPES:
+        return _CONTENT_TYPES[suffix]
+    if path.name in _TEXT_NAMES:
+        return "text/plain; charset=utf-8"
+    guessed, _encoding = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+def _remote_key(prefix: str, rel_posix: str) -> str:
+    return f"{prefix}/{rel_posix}" if prefix else rel_posix
+
+
+def _is_immutable(rel_posix: str, patterns: tuple[str, ...]) -> bool:
+    for pattern in patterns:
+        cleaned = pattern.replace("\\", "/")
+        if cleaned.endswith("/") and rel_posix.startswith(cleaned):
+            return True
+        if fnmatch.fnmatch(rel_posix, cleaned):
+            return True
+    return False
+
+
+def plan_r2_sync(
+    directory: Path,
+    target: R2Target,
+    *,
+    remote_keys: Iterable[str],
+) -> R2SyncPlan:
+    """Compute a deterministic `R2SyncPlan` for *directory* against *remote_keys*.
+
+    Immutable objects already present in *remote_keys* are skipped. Files named
+    in ``target.last`` are scheduled strictly last in their declared order so
+    pointer updates only happen after every content object is in place.
+    """
+    if not directory.is_dir():
+        raise CloudflareError(
+            f"R2 target {target.name!r}: source directory does not exist: {directory}"
+        )
+
+    existing = set(remote_keys)
+    local_files: dict[str, Path] = {}
+    for entry in sorted(
+        directory.rglob("*"),
+        key=lambda p: p.relative_to(directory).as_posix(),
+    ):
+        if entry.is_file():
+            rel = entry.relative_to(directory).as_posix()
+            local_files[rel] = entry
+
+    last_set = set(target.last)
+    skipped: list[str] = []
+    regular: list[R2UploadItem] = []
+    local_remote_keys: set[str] = set()
+
+    for rel, path in local_files.items():
+        key = _remote_key(target.prefix, rel)
+        local_remote_keys.add(key)
+        if rel in last_set:
+            continue
+        if _is_immutable(rel, target.immutable):
+            if key in existing:
+                skipped.append(key)
+                continue
+            regular.append(
+                R2UploadItem(
+                    key=key,
+                    path=path,
+                    content_type=guess_content_type(path),
+                    cache_control=target.cache_immutable,
+                )
+            )
+        else:
+            regular.append(
+                R2UploadItem(
+                    key=key,
+                    path=path,
+                    content_type=guess_content_type(path),
+                    cache_control=target.cache_mutable,
+                )
+            )
+
+    last_items: list[R2UploadItem] = []
+    for rel in target.last:
+        local_path = local_files.get(rel)
+        if local_path is None:
+            continue
+        key = _remote_key(target.prefix, rel)
+        last_items.append(
+            R2UploadItem(
+                key=key,
+                path=local_path,
+                content_type=guess_content_type(local_path),
+                cache_control=target.cache_mutable,
+            )
+        )
+
+    stale: list[str] = []
+    if target.delete_stale:
+        prefix_filter = f"{target.prefix}/" if target.prefix else ""
+        for key in sorted(existing):
+            if prefix_filter and not key.startswith(prefix_filter):
+                continue
+            if key not in local_remote_keys:
+                stale.append(key)
+
+    return R2SyncPlan(
+        bucket=target.bucket,
+        prefix=target.prefix,
+        skipped_immutable=tuple(skipped),
+        upload_regular=tuple(regular),
+        upload_last=tuple(last_items),
+        delete_stale=tuple(stale),
+    )
+
+
+def sync_r2_directory(
+    client: CloudflareClient,
+    directory: Path,
+    target: R2Target,
+    *,
+    dry_run: bool = False,
+) -> R2SyncResult:
+    """Sync *directory* to Cloudflare R2 according to *target*.
+
+    Lists remote keys under ``target.prefix``, skips already-present immutable
+    objects, uploads all regular and new immutable files first, and only uploads
+    ``target.last`` files after every prior upload succeeds. Any upload error
+    aborts immediately without touching ``target.last`` or deleting stale keys.
+    """
+    list_prefix = f"{target.prefix}/" if target.prefix else ""
+    remote = client.list_r2_objects(target.bucket, prefix=list_prefix)
+    plan = plan_r2_sync(directory, target, remote_keys=(obj.key for obj in remote))
+    planned_uploads = len(plan.upload_regular) + len(plan.upload_last)
+    planned_deletes = len(plan.delete_stale)
+    if dry_run:
+        return R2SyncResult(
+            bucket=target.bucket,
+            prefix=target.prefix,
+            uploaded=(),
+            skipped=plan.skipped_immutable,
+            deleted=(),
+            dry_run=True,
+            planned_uploads=planned_uploads,
+            planned_deletes=planned_deletes,
+        )
+
+    uploaded: list[str] = []
+    for item in plan.upload_regular:
+        client.put_r2_object(
+            target.bucket,
+            item.key,
+            item.path.read_bytes(),
+            content_type=item.content_type,
+            cache_control=item.cache_control,
+        )
+        uploaded.append(item.key)
+
+    for item in plan.upload_last:
+        client.put_r2_object(
+            target.bucket,
+            item.key,
+            item.path.read_bytes(),
+            content_type=item.content_type,
+            cache_control=item.cache_control,
+        )
+        uploaded.append(item.key)
+
+    deleted: list[str] = []
+    for key in plan.delete_stale:
+        client.delete_r2_object(target.bucket, key)
+        deleted.append(key)
+
+    return R2SyncResult(
+        bucket=target.bucket,
+        prefix=target.prefix,
+        uploaded=tuple(uploaded),
+        skipped=plan.skipped_immutable,
+        deleted=tuple(deleted),
+        dry_run=False,
+        planned_uploads=planned_uploads,
+        planned_deletes=planned_deletes,
+    )

@@ -1,0 +1,66 @@
+# The Cloudflare destination extension: pure-stdlib incremental R2 bucket
+# publishing and static site hosting over one scoped CLOUDFLARE_API_TOKEN.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "Cloudflare destination extension: pure-stdlib incremental R2 publishing and static site hosting over one scoped CLOUDFLARE_API_TOKEN."
+api-version = 1
+plugin = "livery.extensions.cloudflare"
+
+[contract.root.cloudflare]
+types = ["table"]
+doc = "Cloudflare publishing destination settings (account ID, environment, and targets)"
+
+[contract.root.cloudflare.enabled]
+types = ["bool"]
+doc = "whether Cloudflare CI deployment renders when targets are configured; true when absent and at least one target is declared"
+
+[contract.root.cloudflare.account-id]
+types = ["str"]
+doc = "Cloudflare account ID; falls back to CLOUDFLARE_ACCOUNT_ID at runtime when absent"
+
+[contract.root.cloudflare.environment]
+types = ["str"]
+doc = "default deployment environment name for Cloudflare CI jobs; \"cloudflare\" when absent"
+
+[contract.root.cloudflare.r2]
+types = ["list"]
+doc = "Cloudflare R2 bucket sync targets ([[cloudflare.r2]])"
+
+[contract.root.cloudflare."r2[]"]
+types = ["table"]
+doc = "one Cloudflare R2 incremental sync target"
+name = { types = ["str"], doc = "unique logical target name; defaults to the bucket name when absent" }
+bucket = { types = ["str"], doc = "target Cloudflare R2 bucket name" }
+path = { types = ["str"], doc = "local directory to upload to the R2 bucket" }
+prefix = { types = ["str"], doc = "optional key prefix inside the R2 bucket (no leading slash)" }
+immutable = { types = ["list"], doc = "relative path globs or prefixes treated as immutable content-addressed objects (skipped when already present)" }
+last = { types = ["list"], doc = "relative paths uploaded strictly last in declared order after all other uploads succeed (e.g. [\"keys.json\", \"pointer.json\"])" }
+cache-immutable = { types = ["str"], doc = "Cache-Control header for immutable objects; \"public, max-age=31536000, immutable\" when absent" }
+cache-mutable = { types = ["str"], doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-age=60\" when absent" }
+delete-stale = { types = ["bool"], doc = "whether remote keys under prefix absent from the local directory are deleted after new uploads succeed; false when absent" }
+environment = { types = ["str"], doc = "optional deployment environment override for this target" }
+
+# Scoped Cloudflare API token credential (managed via `fm credential.status`
+# and `fm credential.setup cloudflare`).
+[credentials.cloudflare]
+doc = "publishes R2 objects and static sites to Cloudflare"
+access = "write"
+reads-as = "CLOUDFLARE_API_TOKEN"
+secret = "CLOUDFLARE_API_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+# Dedicated Tier-1 isolated merge deploy job: runs `python3 -I -m
+# livery.extensions.cloudflare._entry` holding only CLOUDFLARE_API_TOKEN in the
+# protected `cloudflare` environment.
+[ci.jobs.merge.cloudflare]
+needs = ["gate"]
+access = "write"
+always = true
+if = "needs.gate.result == 'success'"
+environment = "cloudflare"
+concurrency = { group = "cloudflare", cancel-in-progress = false }
+when = "livery.extensions.cloudflare._contract:cloudflare_enabled"
+isolated = "livery.extensions.cloudflare._entry"
+isolated-package = "livery-extensions-cloudflare"
+note = "Deploy configured Cloudflare destinations in Tier 1 isolation after the merge gate passes."
