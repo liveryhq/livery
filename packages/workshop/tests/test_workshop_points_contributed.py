@@ -1,6 +1,6 @@
 """A package contributes a point: refusals first, then the rendering and the removal.
 
-A ``[[ci.point]]`` table in a package's ``workshop.toml`` declares a
+A ``[[ci.trigger]]`` table in a package's ``workshop.toml`` declares a
 scheduled point with a dispatch entry, one job on the runners and
 Pythons it names, running the task it names with the job token and
 nothing more. It renders for every forge, and it goes with the package.
@@ -52,7 +52,7 @@ def _workspace(tmp_path: Path, kind: str = "github", *members: tuple[str, str]) 
 
 AUDIT = (
     "audit",
-    '\n[[ci.point]]\nname = "host-audit"\ntask = "extensions"\nevery = "2w"\n'
+    '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\nevery = "2w"\n'
     'runners = ["ubuntu-latest", "windows-latest"]\npythons = ["3.12", "3.14"]\n',
 )
 
@@ -74,40 +74,40 @@ def _refusal(tmp_path: Path, tail: str) -> str:
 
 def test_a_builtin_name_is_refused(tmp_path: Path) -> None:
     text = _refusal(
-        tmp_path, '\n[[ci.point]]\nname = "pull-request"\ntask = "extensions"\n'
+        tmp_path, '\n[[ci.trigger]]\nname = "pull-request"\ntask = "extensions"\n'
     )
-    assert "packages/audit [[ci.point]] entry 1" in text
+    assert "packages/audit [[ci.trigger]] entry 1" in text
     assert "'pull-request' is a builtin point" in text and "adds no job to the" in text
 
 
 def test_a_name_that_is_not_a_filename_is_refused(tmp_path: Path) -> None:
     text = _refusal(
-        tmp_path, '\n[[ci.point]]\nname = "Host Audit"\ntask = "extensions"\n'
+        tmp_path, '\n[[ci.trigger]]\nname = "Host Audit"\ntask = "extensions"\n'
     )
     assert "'Host Audit' is not a point name" in text
 
 
 def test_a_name_two_packages_claim_is_refused(tmp_path: Path) -> None:
-    tail = '\n[[ci.point]]\nname = "host-audit"\ntask = "extensions"\n'
+    tail = '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\n'
     root = _workspace(tmp_path, "github", ("audit", tail), ("bench", tail))
     with pytest.raises(_FAILURES) as caught:
         _points.contributed(root, mounted=_mounted)
     text = str(caught.value)
-    assert "packages/bench [[ci.point]] entry 1" in text
+    assert "packages/bench [[ci.trigger]] entry 1" in text
     assert "'host-audit' is already the point packages/audit declares" in text
 
 
 def test_a_cadence_that_is_not_one_is_refused(tmp_path: Path) -> None:
     text = _refusal(
         tmp_path,
-        '\n[[ci.point]]\nname = "host-audit"\ntask = "extensions"\nevery = "3d"\n',
+        '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\nevery = "3d"\n',
     )
-    assert "ci.point[].every is '3d'; it takes one of 1w, 2w" in text
+    assert "ci.trigger[].every is '3d'; it takes one of 1w, 2w" in text
 
 
 def test_a_task_the_runner_does_not_mount_is_refused(tmp_path: Path) -> None:
     text = _refusal(
-        tmp_path, '\n[[ci.point]]\nname = "host-audit"\ntask = "audit.hosts"\n'
+        tmp_path, '\n[[ci.trigger]]\nname = "host-audit"\ntask = "audit.hosts"\n'
     )
     assert "the runner mounts no task 'audit.hosts'" in text
 
@@ -116,22 +116,24 @@ def test_a_grant_a_secret_or_an_environment_is_refused(tmp_path: Path) -> None:
     for key in ("permissions", "secrets", "environment"):
         text = _refusal(
             tmp_path / key,
-            f'\n[[ci.point]]\nname = "host-audit"\ntask = "extensions"\n{key} = "x"\n',
+            f'\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\n'
+            f'{key} = "x"\n',
         )
-        assert f"[ci.point] has no key {key!r}" in text
+        assert f"[ci.trigger] has no key {key!r}" in text
 
 
 def test_a_point_without_a_task_and_junk_lists_are_refused(tmp_path: Path) -> None:
-    assert "names no task" in _refusal(tmp_path / "a", '\n[[ci.point]]\nname = "x"\n')
+    assert "names no task" in _refusal(tmp_path / "a", '\n[[ci.trigger]]\nname = "x"\n')
     assert "names no point" in _refusal(
-        tmp_path / "b", '\n[[ci.point]]\ntask = "extensions"\n'
+        tmp_path / "b", '\n[[ci.trigger]]\ntask = "extensions"\n'
     )
     assert "runners must be a non-empty list of strings" in _refusal(
         tmp_path / "c",
-        '\n[[ci.point]]\nname = "x"\ntask = "extensions"\nrunners = []\n',
+        '\n[[ci.trigger]]\nname = "x"\ntask = "extensions"\nrunners = []\n',
     )
-    assert "ci.point[].args is a list ([1]); it takes a list of strings" in _refusal(
-        tmp_path / "d", '\n[[ci.point]]\nname = "x"\ntask = "extensions"\nargs = [1]\n'
+    assert "ci.trigger[].args is a list ([1]); it takes a list of strings" in _refusal(
+        tmp_path / "d",
+        '\n[[ci.trigger]]\nname = "x"\ntask = "extensions"\nargs = [1]\n',
     )
 
 
@@ -144,7 +146,7 @@ def test_a_contributed_point_joins_the_workspace_with_its_defaults(
     root = _workspace(
         tmp_path,
         "github",
-        ("audit", '\n[[ci.point]]\nname = "host-audit"\ntask = "extensions"\n'),
+        ("audit", '\n[[ci.trigger]]\nname = "host-audit"\ntask = "extensions"\n'),
     )
     everything = _points.points(root)
     assert [point.name for point in everything] == [*_points.POINTS, "host-audit"]

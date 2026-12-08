@@ -24,6 +24,11 @@ name = "ci:every-runner"
 color = "1d76db"
 description = "the gate runs every runner for this pull request"
 
+[[governance.environments]]
+name = "github-pages"
+name-from = "pages.environment"
+managed = false
+
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true

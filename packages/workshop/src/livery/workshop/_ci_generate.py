@@ -582,6 +582,7 @@ def build_workspace_spec(
                 cron=point.cron,
                 workflow_run=point.workflow_run,
                 pull_request_types=point.pull_request_types,
+                push_paths=point.push_paths,
                 concurrency=point.concurrency,
                 note=point.note,
             )

@@ -831,6 +831,14 @@ class _GithubRepository:
             )
         return tuple(result)
 
+    def delete_environment(self, name: str) -> None:
+        """Delete deployment environment *name*; idempotent when absent."""
+        self._client.request(
+            f"{self._base}/environments/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names at repository scope or within *environment*."""
         if not environment:

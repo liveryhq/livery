@@ -190,6 +190,11 @@ profile = true
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
 
+[ci.environments]
+# Protected deployment environment holding TOOLROOM_SIGNING_SEED and
+# CLOUDFLARE_API_TOKEN for .github/workflows/tools-publish.yml.
+tools-publish = "tools-publish"
+
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,
 # writes the counts into `[ci] shards` and `[ci] pull-request-shards`

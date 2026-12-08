@@ -195,8 +195,8 @@ def test_the_real_run_helper_reports_the_exit_and_the_last_line():
 
 def test_the_bench_declares_the_six_host_point_fortnightly():
     contract = Path(__file__).resolve().parents[1] / "workshop.toml"
-    points = tomllib.loads(contract.read_text(encoding="utf-8"))["ci"]["point"]
-    (point,) = points
+    triggers = tomllib.loads(contract.read_text(encoding="utf-8"))["ci"]["trigger"]
+    (point,) = triggers
     assert point["name"] == "tool-hosts" and point["task"] == "toolroom.verify-host"
     assert point["every"] == "2w"
     assert point["runners"] == [

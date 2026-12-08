@@ -1190,6 +1190,17 @@ def _scoped_secrets(driver: ForgeDriver) -> None:
         by_name = {env.name: env for env in envs}
         assert "govern" in by_name
         assert by_name["govern"].protected_branches_only is True
+        repo.configure(
+            RepoConfig(
+                environments=(
+                    EnvironmentConfig(name="stale-test", protected_branches_only=True),
+                )
+            )
+        )
+        assert any(env.name == "stale-test" for env in repo.environments())
+        repo.delete_environment("stale-test")
+        repo.delete_environment("stale-test")  # idempotent when absent
+        assert not any(env.name == "stale-test" for env in repo.environments())
 
 
 def _scoped_secrets_declined(driver: ForgeDriver) -> None:

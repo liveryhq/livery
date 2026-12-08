@@ -757,6 +757,14 @@ class Repository(Protocol):
         """
         ...
 
+    def delete_environment(self, name: str) -> None:
+        """Delete deployment environment *name*; idempotent when absent.
+
+        No-op on forges that do not model deployment environments
+        (GitLab, Gitea).
+        """
+        ...
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names and protection metadata, never values.
 

@@ -110,6 +110,10 @@ create = "https://dash.cloudflare.com/profile/api-tokens"
 # Dedicated Tier-1 isolated merge deploy job: runs `python3 -I -m
 # livery.extensions.cloudflare._entry` holding only CLOUDFLARE_API_TOKEN in the
 # protected `cloudflare` environment.
+[[governance.environments]]
+name = "cloudflare"
+name-from = "cloudflare.environment"
+
 [ci.jobs.merge.cloudflare]
 needs = ["gate"]
 access = "write"

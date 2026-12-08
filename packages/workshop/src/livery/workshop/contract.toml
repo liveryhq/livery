@@ -38,7 +38,11 @@ doc = "whether fm submit arms auto-merge when neither --armed nor WORKSHOP_AUTOM
 
 [contract.root.ci.environments]
 types = ["table"]
-doc = "optional overrides for the protected deployment environment names used by privileged CI jobs (defaults: govern, automation, pypi)"
+doc = "optional overrides or additional protected deployment environment names for privileged CI jobs (defaults: govern, automation, pypi)"
+
+[contract.root.ci.environments."*"]
+types = ["str"]
+doc = "additional protected deployment environment name keyed by logical role"
 
 [contract.root.ci.environments.automation]
 types = ["str"]
@@ -465,36 +469,36 @@ doc = "the package's own CI: the points it adds"
 # environment: a scheduled workflow with one on a public repository is
 # a foothold, so such a key is unknown and refuses, and a grant stays
 # the root contract's decision.
-[contract.package.ci.point]
+[contract.package.ci.trigger]
 types = ["list"]
-doc = "the scheduled points the package adds, each a workflow of its own"
+doc = "the scheduled triggers the package adds, each a workflow of its own"
 
-[contract.package.ci."point[]"]
+[contract.package.ci."trigger[]"]
 types = ["table"]
-doc = "one point: a workflow that runs one task on the clock and by dispatch"
+doc = "one trigger: a workflow that runs one task on the clock and by dispatch"
 
-[contract.package.ci."point[]".args]
+[contract.package.ci."trigger[]".args]
 types = ["strs"]
 doc = "the task's arguments, formatted with the run's facts: {display}, {label}, {os} and {python}; none when absent"
 
-[contract.package.ci."point[]".every]
+[contract.package.ci."trigger[]".every]
 types = ["str"]
 doc = "how often the task runs: 1w on Mondays, 2w on the Mondays of even ISO weeks; every run when absent"
 values = ["1w", "2w"]
 
-[contract.package.ci."point[]".name]
+[contract.package.ci."trigger[]".name]
 types = ["str"]
-doc = "the point's name, which its workflow file and its job take: lower-case letters, digits and dashes"
+doc = "the trigger's name, which its workflow file and its job take: lower-case letters, digits and dashes"
 
-[contract.package.ci."point[]".pythons]
+[contract.package.ci."trigger[]".pythons]
 types = ["strs"]
 doc = "the Pythons the job runs on, one leg each; the newest Python the gate runs when absent"
 
-[contract.package.ci."point[]".runners]
+[contract.package.ci."trigger[]".runners]
 types = ["strs"]
 doc = "the runner labels the job runs on, one leg each; the root's [ci] runners when absent"
 
-[contract.package.ci."point[]".task]
+[contract.package.ci."trigger[]".task]
 types = ["str"]
 doc = "the task the job runs, by its dotted name"
 
@@ -848,6 +852,10 @@ doc = "the paths the artifact the job publishes carries, as the forge globs them
 types = ["str"]
 doc = "the artifact the job uploads after its entries, by name, so a job of the point can collect it; none when absent"
 
+[contract.extension.ci.jobs."*"."*".retention-days]
+types = ["int"]
+doc = "days the forge retains the uploaded artifact before automatic expiry; 0 uses the forge default"
+
 [contract.extension.ci.jobs."*"."*".note]
 types = ["str"]
 doc = "the comment the rendered CI file carries above the job"
@@ -872,6 +880,10 @@ doc = "workflow filename for Actions hosts; <trigger>.yml when absent"
 [contract.extension.ci.triggers."*".events]
 types = ["strs"]
 doc = "events that start this trigger: pull_request, pull_request_target, push, schedule, workflow_dispatch, workflow_run"
+
+[contract.extension.ci.triggers."*".push-paths]
+types = ["strs"]
+doc = "optional path globs restricting push events on the default branch to matching file changes"
 
 [contract.extension.ci.triggers."*".pull-request-types]
 types = ["strs"]
@@ -1121,6 +1133,30 @@ doc = "whether the repository must allow auto-merge; omitted leaves the base set
 [contract.extension.governance.delete-branch-on-merge]
 types = ["bool"]
 doc = "whether merged pull request branches must be deleted automatically; omitted leaves the base setting alone"
+
+[contract.extension.governance.environments]
+types = ["list"]
+doc = "deployment environments the repository must maintain or recognise while this extension is listed"
+
+[contract.extension.governance."environments[]"]
+types = ["table"]
+doc = "one static deployment environment the extension declares"
+
+[contract.extension.governance."environments[]".managed]
+types = ["bool"]
+doc = "whether governance creates and locks this environment (true, default) or only preserves it from stale-environment cleanup (false, e.g. github-pages)"
+
+[contract.extension.governance."environments[]".name]
+types = ["str"]
+doc = "default deployment environment name (for example 'cloudflare')"
+
+[contract.extension.governance."environments[]".name-from]
+types = ["str"]
+doc = "optional dotted key path in root workshop.toml whose string value overrides name when set (for example 'cloudflare.environment')"
+
+[contract.extension.governance."environments[]".protected-branches-only]
+types = ["bool"]
+doc = "whether the environment restricts deployments to protected branches; true when absent"
 
 [contract.extension.governance.features]
 types = ["table"]

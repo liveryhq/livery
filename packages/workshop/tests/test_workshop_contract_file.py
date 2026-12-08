@@ -82,7 +82,7 @@ def test_the_values_the_file_writes_are_the_ones_the_code_reads() -> None:
 
     keys = {(item.contract, item.path): item for item in base_keys()}
     assert keys[("root", "ci.tasks[].every")].values == tuple(CADENCES)
-    assert keys[("package", "ci.point[].every")].values == tuple(CADENCES)
+    assert keys[("package", "ci.trigger[].every")].values == tuple(CADENCES)
     registries = {
         path.split(".")[1]
         for contract, path in keys

@@ -39,6 +39,7 @@ def _gitlab_rules_for_events(
     workflow: str,
     *,
     always: bool = False,
+    push_paths: tuple[str, ...] = (),
 ) -> str:
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
     added = 0
@@ -63,6 +64,10 @@ def _gitlab_rules_for_events(
             lines.append(f"    - when: always\n      if: '{condition}'\n")
         else:
             lines.append(f"    - if: '{condition}'\n")
+        if event == "push" and push_paths:
+            lines.append("      changes:\n")
+            for pattern in push_paths:
+                lines.append(f'        - "{pattern}"\n')
         added += 1
     if added == 0:
         lines.append(f"    - if: '$FORGE_WORKFLOW == \"{workflow}\"'\n")
@@ -256,7 +261,10 @@ class GitlabCIHost:
             events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
-                events, trigger.workflow, always=job.always and not job.host_only
+                events,
+                trigger.workflow,
+                always=job.always and not job.host_only,
+                push_paths=trigger.push_paths,
             )
         )
         lines.append("  script:\n")

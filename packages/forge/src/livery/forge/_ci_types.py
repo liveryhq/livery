@@ -277,6 +277,7 @@ class CITriggerSpec:
         "reopened",
         "labeled",
     )
+    push_paths: tuple[str, ...] = ()
     concurrency: ConcurrencySpec | None = None
     note: str = ""
 

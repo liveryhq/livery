@@ -800,6 +800,14 @@ class _Reader:
                     "events includes 'workflow_run' but no [workflow-run]"
                     " filter is declared",
                 )
+            push_paths = tuple(
+                str(p).strip() for p in table.get("push-paths", ()) if str(p).strip()
+            )
+            if push_paths and "push" not in events:
+                raise self.refuse(
+                    (*where, "push-paths"),
+                    "push-paths requires 'push' in events",
+                )
             concurrency: ConcurrencySpec | None = None
             raw_conc = table.get("concurrency")
             if isinstance(raw_conc, dict):
@@ -828,6 +836,7 @@ class _Reader:
                 trust=trust,
                 workflow_run=wf_run,
                 pull_request_types=pr_types,
+                push_paths=push_paths,
                 concurrency=concurrency,
                 note=str(table.get("note", "")),
             )
@@ -1152,6 +1161,7 @@ class _Reader:
             cache_dir=str(entry.get("cache-dir", "")),
             publishes=str(entry.get("publishes", "")),
             paths=tuple(str(path) for path in entry.get("paths", ())),
+            retention_days=int(entry.get("retention-days", 0)),
             collects=str(entry.get("collects", "")),
             environment=str(entry.get("environment", "")),
             environment_url=str(entry.get("environment-url", "")),
