@@ -28,6 +28,12 @@ from livery.footman import fail
 from livery.workshop._balance import Reading, readings
 from livery.workshop._ci_context import RunContext, run_context, state_store
 from livery.workshop._contract import load_contract
+from livery.workshop._degrade import (
+    SKIP_RUNNERS_VAR,
+    DegradedRunner,
+    active_degraded_runners,
+    apply_degraded_runners,
+)
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import Package, discover_packages, workspace_suite
 from livery.workshop._points import (
@@ -432,6 +438,11 @@ def verify_queue_main_narrowing(
                         reason=f"active escaped package(s): {listed}",
                     )
                 )
+    if proved_tree.degraded:
+        print(
+            f"  note: tree proved in degraded mode"
+            f" (skipped: {', '.join(proved_tree.degraded)})"
+        )
     return proved_tree
 
 
@@ -497,10 +508,26 @@ def promote_main_from_proved_tree(
                     f"  fold: main-check=never; plan/{run.run_id} not written"
                     f" ({plan_why})"
                 )
+    promoted_count = (
+        sum(
+            1
+            for leg in expected_legs
+            if not any(
+                leg.startswith(f"check-{runner}-") for runner in proved_tree.degraded
+            )
+        )
+        if proved_tree.degraded
+        else len(expected_legs)
+    )
+    degraded_note = (
+        f" (degraded, skipped: {', '.join(proved_tree.degraded)})"
+        if proved_tree.degraded
+        else ""
+    )
     print(
         f"  fold: main-check=never; promoted tree {tree_id[:12]} from run"
         f" {proved_tree.run} ({proved_tree.branch}) across"
-        f" {len(expected_legs)} leg(s)"
+        f" {promoted_count} leg(s){degraded_note}"
     )
     return True
 
@@ -723,6 +750,29 @@ def plan_legs(
     if early_out is not None:
         return early_out
 
+    degraded_skipped: tuple[DegradedRunner, ...] = ()
+    if active_run is not None and active_run.event == "pull_request":
+        degraded = active_degraded_runners(root)
+        if degraded:
+            runners, degraded_skipped = apply_degraded_runners(runners, degraded)
+            for entry in degraded_skipped:
+                print(
+                    f"WARNING: degraded mode — skipping {entry.runner}"
+                    f" until {entry.format_expiry()} ({SKIP_RUNNERS_VAR})"
+                )
+            has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+    elif active_run is not None and active_run.event in (
+        "schedule",
+        "workflow_dispatch",
+    ):
+        degraded = active_degraded_runners(root)
+        if degraded:
+            names = ", ".join(entry.runner for entry in degraded)
+            print(
+                f"  legs: ignoring degraded mode on {active_run.event} run"
+                f" ({SKIP_RUNNERS_VAR}: {names})"
+            )
+
     packages = discover_packages(root)
     narrowing = _pr_narrowing(root, packages, active_run)
     narrowed_tier = ""
@@ -909,6 +959,7 @@ def plan_legs(
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
     elif record and active_run is not None and active_run.run_id:
+        skipped_names = tuple(entry.runner for entry in degraded_skipped)
         why = write_shard_plan(
             root,
             active_run.run_id,
@@ -917,6 +968,8 @@ def plan_legs(
             scopes=planned_scopes or None,
             narrowed_tier=narrowed_tier,
             narrowed_tree=narrowed_tree,
+            degraded_runners=skipped_names or None,
+            degraded_tree=head_tree_id(root) if skipped_names else "",
         )
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")

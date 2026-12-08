@@ -244,6 +244,7 @@ class CIJobSpec:
     isolated_override_command: str = ""
     dispatches: bool = False
     credentials: tuple[CredentialSpec, ...] = ()
+    vars: tuple[str, ...] = ()
     oidc_audiences: tuple[OidcAudience, ...] = ()
     concurrency: ConcurrencySpec | None = None
     hosts: tuple[CIHostKind, ...] = ()

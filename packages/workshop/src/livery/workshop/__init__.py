@@ -222,6 +222,20 @@ if TYPE_CHECKING:
         CONVENTIONAL_TITLE_RE as CONVENTIONAL_TITLE_RE,
     )
     from livery.workshop._conventional import CONVENTIONAL_TYPES as CONVENTIONAL_TYPES
+    from livery.workshop._degrade import MAX_DEGRADE_HOURS as MAX_DEGRADE_HOURS
+    from livery.workshop._degrade import SKIP_RUNNERS_VAR as SKIP_RUNNERS_VAR
+    from livery.workshop._degrade import DegradedRunner as DegradedRunner
+    from livery.workshop._degrade import (
+        active_degraded_runners as active_degraded_runners,
+    )
+    from livery.workshop._degrade import (
+        format_degraded_runners as format_degraded_runners,
+    )
+    from livery.workshop._degrade import format_duration as format_duration
+    from livery.workshop._degrade import (
+        parse_degraded_runners as parse_degraded_runners,
+    )
+    from livery.workshop._degrade import parse_duration as parse_duration
     from livery.workshop._diagnostics import DIAGNOSTICS_SERIES as DIAGNOSTICS_SERIES
     from livery.workshop._diagnostics import record_diagnostic as record_diagnostic
     from livery.workshop._env_tasks import START_PATH_VARIABLE as START_PATH_VARIABLE
@@ -440,6 +454,9 @@ if TYPE_CHECKING:
     from livery.workshop._shard import leave_shard as leave_shard
     from livery.workshop._shard import partition as partition
     from livery.workshop._shard import platform_leg as platform_leg
+    from livery.workshop._shard import (
+        read_degraded_runners as read_degraded_runners,
+    )
     from livery.workshop._shard import read_durations as read_durations
     from livery.workshop._shard import read_narrowed_plan as read_narrowed_plan
     from livery.workshop._shard import read_shard as read_shard
@@ -544,6 +561,7 @@ __all__ = [
     "HUMAN",
     "JOB_BUILT_MEMBERS",
     "LOOP",
+    "MAX_DEGRADE_HOURS",
     "METRICS_SERIES",
     "MODULE_ROOTS",
     "NONE",
@@ -566,6 +584,7 @@ __all__ = [
     "SCHEDULE_PREFIX",
     "SELF",
     "SETUP_BRANCH",
+    "SKIP_RUNNERS_VAR",
     "SPEED_FILE_VARIABLE",
     "START_PATH_VARIABLE",
     "STATUS_VERDICT",
@@ -586,6 +605,7 @@ __all__ = [
     "DeclaredFeatures",
     "DeclaredLabel",
     "DeclaredProtection",
+    "DegradedRunner",
     "Edge",
     "Escape",
     "FollowTimedOut",
@@ -625,6 +645,7 @@ __all__ = [
     "VerifiedBranch",
     "VerifiedPlan",
     "__version__",
+    "active_degraded_runners",
     "active_escaped_packages",
     "admin_repository",
     "answer",
@@ -683,6 +704,8 @@ __all__ = [
     "forge_shard_row",
     "forge_token",
     "fork_context",
+    "format_degraded_runners",
+    "format_duration",
     "generated_header",
     "governance_entries",
     "governance_paths",
@@ -718,6 +741,8 @@ __all__ = [
     "package_directories",
     "package_of",
     "package_registry",
+    "parse_degraded_runners",
+    "parse_duration",
     "partition",
     "place_secret",
     "placed",
@@ -736,6 +761,7 @@ __all__ = [
     "put_proved_part",
     "python_matrix",
     "read_contract",
+    "read_degraded_runners",
     "read_durations",
     "read_leg_json",
     "read_manifest",
@@ -839,6 +865,7 @@ _EXPORTS: dict[str, str] = {
     "DeclaredFeatures": "livery.workshop._governance",
     "DeclaredLabel": "livery.workshop._governance",
     "DeclaredProtection": "livery.workshop._governance",
+    "DegradedRunner": "livery.workshop._degrade",
     "EVERY_RUNNER_LABEL": "livery.workshop._points",
     "EXECUTABLES": "livery.workshop._queries",
     "EXIT_BEHIND": "livery.workshop._verdict",
@@ -862,6 +889,7 @@ _EXPORTS: dict[str, str] = {
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "JobWatch": "livery.workshop._verdict",
     "LOOP": "livery.workshop._series",
+    "MAX_DEGRADE_HOURS": "livery.workshop._degrade",
     "LegScope": "livery.workshop._scope",
     "METRICS_SERIES": "livery.workshop._metrics",
     "MODULE_ROOTS": "livery.workshop._queries",
@@ -902,6 +930,7 @@ _EXPORTS: dict[str, str] = {
     "SCHEDULE_PREFIX": "livery.workshop._governance",
     "SELF": "livery.workshop._extensions",
     "SETUP_BRANCH": "livery.workshop._new_project",
+    "SKIP_RUNNERS_VAR": "livery.workshop._degrade",
     "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
     "START_PATH_VARIABLE": "livery.workshop._env_tasks",
     "STATUS_VERDICT": "livery.workshop._queries",
@@ -924,6 +953,7 @@ _EXPORTS: dict[str, str] = {
     "VerifiedPlan": "livery.workshop._shard",
     "WHOLE": "livery.workshop._steps",
     "WORKSPACE_TESTS": "livery.workshop._packages",
+    "active_degraded_runners": "livery.workshop._degrade",
     "active_escaped_packages": "livery.workshop._proved",
     "admin_repository": "livery.workshop._forge_lane",
     "answer": "livery.workshop._queries",
@@ -982,6 +1012,8 @@ _EXPORTS: dict[str, str] = {
     "forge_shard_row": "livery.workshop._speed",
     "forge_token": "livery.workshop._tokens",
     "fork_context": "livery.workshop._forge_lane",
+    "format_degraded_runners": "livery.workshop._degrade",
+    "format_duration": "livery.workshop._degrade",
     "generated_header": "livery.workshop._provenance",
     "governance_entries": "livery.workshop._governance",
     "governance_paths": "livery.workshop._governance",
@@ -1017,6 +1049,8 @@ _EXPORTS: dict[str, str] = {
     "package_directories": "livery.workshop._pytest_common",
     "package_of": "livery.workshop._pytest_common",
     "package_registry": "livery.workshop._lifecycle",
+    "parse_degraded_runners": "livery.workshop._degrade",
+    "parse_duration": "livery.workshop._degrade",
     "partition": "livery.workshop._shard",
     "place_secret": "livery.workshop._governance",
     "placed": "livery.workshop._variables",
@@ -1035,6 +1069,7 @@ _EXPORTS: dict[str, str] = {
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
     "read_contract": "livery.workshop._contract",
+    "read_degraded_runners": "livery.workshop._shard",
     "read_durations": "livery.workshop._shard",
     "read_leg_json": "livery.workshop._metrics",
     "read_manifest": "livery.workshop._publish",

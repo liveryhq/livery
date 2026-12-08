@@ -42,6 +42,7 @@ from livery.forge._protocol import (
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._types import (
     Annotation,
@@ -585,6 +586,7 @@ class _GitlabRepository:
         self.issue: Issues = _GitlabIssues(forge, client, self._base)
         self.release: Releases = _GitlabReleases(client, self._base, forge._web_root)
         self.schedule: Schedules = _GitlabSchedules(client, self._base)
+        self.variables: Variables = _GitlabVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -2197,3 +2199,51 @@ class _GitlabIssues:
             subject=f"{self._base}/issues/{number}/notes",
         )
         return tuple(_as_comment(row) for row in rows if not row.get("system"))
+
+
+class _GitlabVariables:
+    """The plaintext CI variable operations of one GitLab project.
+
+    Variables written here are non-masked and non-protected so merge
+    request pipelines can read them directly.
+    """
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read project CI variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/variables/{quote(name, safe='')}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        return str(data.get("value", ""))
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update a plain non-masked, non-protected project variable."""
+        encoded = quote(name, safe="")
+        exists = self._client.request(
+            f"{self._base}/variables/{encoded}", none_on=(404,)
+        )
+        body: dict[str, object] = {
+            "key": name,
+            "value": value,
+            "masked": False,
+            "protected": False,
+        }
+        if exists is None:
+            self._client.request(f"{self._base}/variables", method="POST", data=body)
+        else:
+            self._client.request(
+                f"{self._base}/variables/{encoded}", method="PUT", data=body
+            )
+
+    def delete(self, name: str) -> None:
+        """Delete project CI variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/variables/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )

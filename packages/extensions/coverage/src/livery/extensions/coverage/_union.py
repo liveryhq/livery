@@ -60,20 +60,49 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     the first runner's alone while that key is absent, unless it
     carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan/<run_id>``
     narrowed the pull request to platform-neutral packages, only the
-    planned single-runner legs are due. Every other event runs them all.
-    Both empty without a root contract, as a test workspace may be.
+    planned single-runner legs are due. On pull requests, runners
+    bypassed via degraded mode (``LIVERY_SKIP_RUNNERS`` or recorded on
+    ``plan/<run_id>``) are excluded from *due* while remaining in *every*
+    so coverage carries their suites from the records. Every other event
+    runs them all. Both empty without a root contract, as a test
+    workspace may be.
     """
-    from livery.workshop import EVERY_RUNNER_LABEL, check_legs, pull_request_legs
+    from livery.workshop import (
+        EVERY_RUNNER_LABEL,
+        active_degraded_runners,
+        check_legs,
+        head_tree_id,
+        pull_request_legs,
+        read_degraded_runners,
+    )
 
     if not (root / "workshop.toml").is_file():
         return [], []
     every = check_legs(root)
     narrowed = run.event == "pull_request" and EVERY_RUNNER_LABEL not in run.labels
-    due = pull_request_legs(root) if narrowed else every
+    due = list(pull_request_legs(root) if narrowed else every)
     if narrowed:
         planned = _platform_neutral_planned_legs(root, run)
         if planned is not None:
             due = [label for label in due if label in planned]
+    if run.event == "pull_request":
+        degraded_names: set[str] = set()
+        if run.run_id:
+            planned_degraded, _plan_why = read_degraded_runners(
+                root, run.run_id, expected_tree=head_tree_id(root)
+            )
+            degraded_names.update(planned_degraded)
+        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
+        if degraded_names:
+            kept = [
+                leg
+                for leg in due
+                if not any(
+                    leg.startswith(f"check-{runner}-") for runner in degraded_names
+                )
+            ]
+            if kept:
+                due = kept
     return every, due
 
 
@@ -206,12 +235,30 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
     every, due = expected_legs(root, run)
     present = {leg.label for leg in legs}
+    degraded_names: set[str] = set()
+    if run.event == "pull_request":
+        from livery.workshop import active_degraded_runners, read_degraded_runners
+
+        if run.run_id:
+            planned_degraded, _plan_why = read_degraded_runners(
+                root, run.run_id, expected_tree=head_tree_id(root)
+            )
+            degraded_names.update(planned_degraded)
+        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
     for label in every:
         if label in present or label in due:
             continue
+        is_degraded = any(
+            label.startswith(f"check-{runner}-") for runner in degraded_names
+        )
+        cause = (
+            "degraded mode / LIVERY_SKIP_RUNNERS"
+            if is_degraded
+            else "[ci] pull-request-runners"
+        )
         print(
             f"  coverage: leg {label} did not run on this pull request"
-            " ([ci] pull-request-runners); every suite carried from the records"
+            f" ({cause}); every suite carried from the records"
         )
         legs.append(Leg(label, label, ABSENT, (), {}))
     units = expand_units(root, units_of(root, packages))

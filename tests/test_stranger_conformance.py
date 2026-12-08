@@ -36,6 +36,8 @@ ALLOWED = (
     "livery-footman",
     "livery.toolroom.tools",
     "livery-toolroom",
+    # The workshop's forge CI outage-valve variable forwarded into Actions workflows.
+    "LIVERY_SKIP_RUNNERS",
 )
 
 _CONTRACT = (

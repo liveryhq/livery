@@ -1271,6 +1271,19 @@ def _issue_comment(driver: ForgeDriver) -> None:
         raise AssertionError("reading a missing issue's thread must raise")
 
 
+def _variables(driver: ForgeDriver) -> None:
+    """Plaintext CI variables support get, create, update, and idempotent delete."""
+    repo = driver.fresh_repo()
+    assert repo.variables.get("CONF_VAR") is None
+    repo.variables.set("CONF_VAR", "first")
+    assert repo.variables.get("CONF_VAR") == "first"
+    repo.variables.set("CONF_VAR", "second")
+    assert repo.variables.get("CONF_VAR") == "second"
+    repo.variables.delete("CONF_VAR")
+    assert repo.variables.get("CONF_VAR") is None
+    repo.variables.delete("CONF_VAR")  # idempotent
+
+
 def _default_branch(driver: ForgeDriver, repo: Repository) -> str:
     """The repository's default branch, read through the protocol."""
     info = driver.forge.get_repo(repo.owner, repo.name)
@@ -1297,6 +1310,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         forbids=("required_contexts",),
     ),
     Scenario("configure-secrets", _configure_secrets, requires=("ci_secrets",)),
+    Scenario("variables", _variables),
     Scenario(
         "configure-secrets-declined",
         _configure_secrets_declined,

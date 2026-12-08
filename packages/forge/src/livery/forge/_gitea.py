@@ -34,6 +34,7 @@ from livery.forge._protocol import (
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
@@ -453,6 +454,7 @@ class _GiteaRepository:
         self.issue: Issues = _GiteaIssues(forge, client, self._base)
         self.release: Releases = _GiteaReleases(client, self._base)
         self.schedule: Schedules = DeclinedSchedules("gitea")
+        self.variables: Variables = _GiteaVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -1605,4 +1607,46 @@ class _GiteaIssues:
             f"{self._base}/issues/{number}",
             method="PATCH",
             data={"state": "open"},
+        )
+
+
+class _GiteaVariables:
+    """The plaintext Actions variable operations of one Gitea repository."""
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read repository Actions variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        # Gitea serves ActionVariable under ``data`` (falling back to ``value``).
+        raw = data.get("data")
+        if raw is None:
+            raw = data.get("value", "")
+        return str(raw)
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update repository Actions variable *name*."""
+        encoded = quote(name)
+        exists = self._client.request(
+            f"{self._base}/actions/variables/{encoded}", none_on=(404,)
+        )
+        method = "PUT" if exists is not None else "POST"
+        self._client.request(
+            f"{self._base}/actions/variables/{encoded}",
+            method=method,
+            data={"value": value},
+        )
+
+    def delete(self, name: str) -> None:
+        """Delete repository Actions variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}",
+            method="DELETE",
+            none_on=(404,),
         )

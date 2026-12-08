@@ -531,6 +531,9 @@ class _ActionsHostBase:
         for cred in job.credentials:
             add_env(cred.env_var, f"${{{{ secrets.{cred.secret_name} }}}}")
 
+        for var_name in job.vars:
+            add_env(var_name, f"${{{{ vars.{var_name} }}}}")
+
         if isolated:
             if trigger.ref_input:
                 add_env("TARGET_REF", f"${{{{ inputs.{trigger.ref_input} }}}}")
@@ -651,6 +654,8 @@ class _ActionsHostBase:
             [
                 "      - id: legs\n",
                 "        name: Plan check legs\n",
+                "        env:\n",
+                "          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}\n",
                 f"        run: {spec.prog} ci.legs --trigger={trigger.name}"
                 ' --output="$GITHUB_OUTPUT"\n',
             ]

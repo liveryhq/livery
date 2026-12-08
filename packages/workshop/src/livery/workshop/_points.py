@@ -277,6 +277,7 @@ class Job:
     dispatches: bool = False
     inputs: Inputs | None = None
     credentials: tuple[CredentialSpec, ...] = ()
+    vars: tuple[str, ...] = ()
     oidc_audiences: tuple[OidcAudience, ...] = ()
     concurrency: ConcurrencySpec | None = None
     hosts: tuple[CIHostKind, ...] = ()
@@ -391,6 +392,7 @@ DECLARED: tuple[Point, ...] = (
                 writes=True,
                 collects="run-legs",
                 dispatches=True,
+                vars=("LIVERY_SKIP_RUNNERS",),
                 step="Verdict",
                 note=(
                     "The one required context. Branch protection points"

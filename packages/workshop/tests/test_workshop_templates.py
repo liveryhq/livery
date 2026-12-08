@@ -470,7 +470,10 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     assert all(s["if"] == "github.event_name == 'push'" for s in carried[1:])
     verdict = gate["steps"][names.index("Verdict")]
     assert verdict["run"] == "fm ci.run --trigger=pull-request --job=gate"
-    assert verdict["env"] == {"FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}"}
+    assert verdict["env"] == {
+        "FORGE_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+        "LIVERY_SKIP_RUNNERS": "${{ vars.LIVERY_SKIP_RUNNERS }}",
+    }
     # Check runs least-privilege without contents: write; gate holds
     # contents: write and actions: write.
     assert "permissions" not in check

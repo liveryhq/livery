@@ -222,6 +222,21 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
     legs = (
         pull_request_shards(root) if run.event == "pull_request" else check_shards(root)
     )
+    if run.event == "pull_request":
+        from livery.workshop._degrade import active_degraded_runners
+
+        degraded_names = {entry.runner for entry in active_degraded_runners(root)}
+        if degraded_names:
+            kept_legs = [
+                leg
+                for leg in legs
+                if not any(
+                    platform_leg(leg).startswith(f"check-{runner}-")
+                    for runner in degraded_names
+                )
+            ]
+            if kept_legs:
+                legs = kept_legs
     by_platform: dict[str, list[str]] = defaultdict(list)
     for leg in legs:
         by_platform[platform_leg(leg)].append(leg)
