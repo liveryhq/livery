@@ -838,6 +838,7 @@ class _FakeRepository:
             config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             branch = state.default_branch
             current = state.protections.get(branch, Protection())
@@ -857,7 +858,11 @@ class _FakeRepository:
                     if config.dismiss_stale_reviews is not None
                     else current.dismiss_stale_reviews
                 ),
-                block_on_outdated=current.block_on_outdated,
+                block_on_outdated=(
+                    config.block_on_outdated
+                    if config.block_on_outdated is not None
+                    else current.block_on_outdated
+                ),
                 block_on_rejected=current.block_on_rejected,
                 required_contexts=current.required_contexts,
             )
@@ -1343,6 +1348,15 @@ class _FakePullRequests:
             outcome="success",
             ref=pr.head_branch,
         )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s base branch has advanced past its base."""
+        state = self._state()
+        pr = state.prs.get(number)
+        if pr is None or pr.state != "open":
+            return False
+        current_base = state.branches.get(pr.base_branch, "")
+        return bool(pr.base_sha and current_base and current_base != pr.base_sha)
 
 
 class _FakeChecks:

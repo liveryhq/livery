@@ -54,7 +54,9 @@ cancel endpoints. Capabilities: `auto_merge`, `force_cancel`,
   configure it first. `pr.remove_label` resolves the label id and
   deletes it on the issue (missing label or 404 is an idempotent
   no-op). `pr.update_branch` calls `POST /repos/:owner/:repo/pulls/:index/update`
-  and normalises a conflict refusal to status 409.
+  and normalises a conflict refusal to status 409. `pr.is_behind` compares
+  `GET /repos/:owner/:repo/compare/:head_sha...:base` and checks
+  `total_commits` (or commit count) `> 0`.
 - Releases and tags with `/` in the name travel URL-encoded whole.
 - `members` and `teams` speak the org endpoints; on a personal
   namespace they 404, and the fallback answers the login itself and

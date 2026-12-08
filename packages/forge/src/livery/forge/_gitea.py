@@ -534,6 +534,7 @@ class _GiteaRepository:
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -589,6 +590,8 @@ class _GiteaRepository:
             )
         if config.dismiss_stale_reviews is not None:
             payload["dismiss_stale_approvals"] = config.dismiss_stale_reviews
+        if config.block_on_outdated is not None:
+            payload["block_on_outdated_branch"] = config.block_on_outdated
         existing = self._client.request(
             f"{self._base}/branch_protections/{quote(branch)}", none_on=(404,)
         )
@@ -1105,6 +1108,26 @@ class _GiteaPullRequests:
                     detail=exc.detail,
                 ) from exc
             raise
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Compares ``head_sha...base_branch`` on Gitea: ``total_commits``
+        (or the commit list length) counts commits on the base branch
+        absent from the head. Closed, missing, or uncomparable refs
+        answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/compare/{quote(pr.head_sha, safe='')}"
+            f"...{quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return int(data.get("total_commits") or len(data.get("commits") or ())) > 0
 
 
 class _GiteaChecks:

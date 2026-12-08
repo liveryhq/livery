@@ -200,6 +200,74 @@ def test_fifo_ordering_merges_oldest_first_then_updates_next() -> None:
     assert queue_tick(repo) == QueueTickResult(actions=(), remaining=())
 
 
+def test_behind_base_pr_is_never_merged_stale_when_merge_hold_reports_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Behind PRs update first even when merge_hold reports clean/empty/mergeable."""
+    fake, repo = _setup_repo()
+    pr1 = _open_pr(fake, repo, "feat/first", title="feat: first")
+    pr2 = _open_pr(fake, repo, "feat/second", title="feat: second")
+
+    # Simulate GitHub with strict=false ("clean"), Gitea (""), and GitLab Free
+    # ("mergeable"): merge_hold never says "behind", yet is_behind detects stale PRs.
+    for forge_kind, clean_hold in (
+        ("github", "clean"),
+        ("gitea", ""),
+        ("gitlab", "mergeable"),
+    ):
+        fake.set_merge_hold("acme", "demo", pr1.number, clean_hold)
+        fake.set_merge_hold("acme", "demo", pr2.number, clean_hold)
+
+        # Before main advances, both report ready.
+        status_before = queue_status(repo, forge_kind=forge_kind)
+        assert [row.state for row in status_before] == ["ready", "ready"]
+
+    # Advance main directly: PR #1 still has merge_hold="clean" (strict=false),
+    # so queue_status MUST report "behind" and queue_tick MUST update, NEVER merge!
+    fake.push("acme", "demo", "main")
+    fake.set_merge_hold("acme", "demo", pr1.number, "clean")
+    fake.set_merge_hold("acme", "demo", pr2.number, "clean")
+
+    status_stale = queue_status(repo, forge_kind="github")
+    assert [(row.pr_number, row.state) for row in status_stale] == [
+        (pr1.number, "behind"),
+        (pr2.number, "behind"),
+    ]
+
+    res_stale = queue_tick(repo, forge_kind="github")
+    assert [(a.pr_number, a.action) for a in res_stale.actions] == [
+        (pr1.number, "updated")
+    ]
+    assert res_stale.remaining == (pr1.number, pr2.number)
+    got1 = repo.pr.get(pr1.number)
+    got2 = repo.pr.get(pr2.number)
+    assert got1 is not None and not got1.merged and got1.head_sha != pr1.head_sha
+    assert got2 is not None and not got2.merged and got2.head_sha == pr2.head_sha
+
+    # Settle PR #1 on top of the updated main -> next tick merges #1, main advances
+    # again, and PR #2 (whose merge_hold still says "") MUST update instead of
+    # merging stale in the same tick!
+    fake.settle("acme", "demo", got1.head_sha)
+    monkeypatch.setattr(repo.pr, "merge_hold", lambda _n: "")
+    res_serial = queue_tick(repo, forge_kind="gitea")
+    assert [(a.pr_number, a.action) for a in res_serial.actions] == [
+        (pr1.number, "merged"),
+        (pr2.number, "updated"),
+    ]
+    assert res_serial.remaining == (pr2.number,)
+    got2_updated = repo.pr.get(pr2.number)
+    assert got2_updated is not None and not got2_updated.merged
+    assert got2_updated.head_sha != pr2.head_sha
+
+    # Only after CI settles green on PR #2's updated head does PR #2 merge.
+    fake.settle("acme", "demo", got2_updated.head_sha)
+    res_final = queue_tick(repo, forge_kind="gitea")
+    assert [(a.pr_number, a.action) for a in res_final.actions] == [
+        (pr2.number, "merged")
+    ]
+    assert res_final.remaining == ()
+
+
 def test_wait_on_pending_and_computing_holds() -> None:
     fake, repo = _setup_repo()
     pr = _open_pr(fake, repo, "feat/pending", settle=False)

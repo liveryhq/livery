@@ -42,6 +42,9 @@ name-from = "queue.urgent-label"
 color = "d93f0b"
 description = "pull request is queued for urgent merge ahead of normal FIFO"
 
+[governance.protection]
+strict = true
+
 # Permanent workflow seams: intercept arming to queue the PR, and report queue
 # position in `fm status` / `follow_pull_request`.
 [queries]

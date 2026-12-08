@@ -671,7 +671,9 @@ class _GitlabRepository:
         if config.delete_branch_on_merge is not None:
             patch["remove_source_branch_after_merge"] = config.delete_branch_on_merge
         # allow_auto_merge needs no switch: merge when pipeline
-        # succeeds is always available on GitLab.
+        # succeeds is always available on GitLab. block_on_outdated is
+        # ignored cleanly: GitLab Free offers no branch-protection
+        # strict toggle.
         if config.require_pipeline_success is not None:
             # The one server-side block GitLab's protection offers:
             # it binds the UI's merge button too, for everyone.
@@ -1479,6 +1481,26 @@ class _GitlabPullRequests:
                 endpoint=endpoint,
                 detail=detail,
             )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether merge request *number*'s head is behind its target branch.
+
+        Compares ``from=head_sha&to=base_branch`` on GitLab: any commit
+        in the answer lives on the target branch and not in the head.
+        Closed, missing, or uncomparable refs answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/repository/compare"
+            f"?from={quote(pr.head_sha, safe='')}"
+            f"&to={quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return bool(data.get("commits"))
 
 
 def _matches(pr: PullRequest, wanted: StateFilter) -> bool:

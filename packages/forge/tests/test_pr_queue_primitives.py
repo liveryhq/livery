@@ -787,3 +787,274 @@ def test_fake_label_applied_at_tracks_add_remove_and_override() -> None:
         "acme", "ws", pr1.number, "ci:queued", "2026-01-01T00:00:05Z"
     )
     assert repo.pr.label_applied_at(pr1.number, "ci:queued") == "2026-01-01T00:00:05Z"
+
+
+# --- is_behind (fallbacks and closed/missing PRs tested FIRST) -------------
+
+
+def test_github_is_behind_fallbacks_and_compare() -> None:
+    pr_url = f"{_GH}/repos/acme/ws/pulls/5"
+    compare_url = f"{_GH}/repos/acme/ws/compare/main...head123"
+    open_pr = json.dumps(
+        {
+            "number": 5,
+            "title": "feat: x",
+            "body": "",
+            "state": "open",
+            "merged": False,
+            "head": {"ref": "feat/x", "sha": "head123"},
+            "base": {"ref": "main"},
+        }
+    )
+    closed_pr = json.dumps(
+        {
+            "number": 5,
+            "title": "feat: x",
+            "body": "",
+            "state": "closed",
+            "merged": True,
+            "head": {"ref": "feat/x", "sha": "head123"},
+            "base": {"ref": "main"},
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                # Missing and closed PRs return False without comparing.
+                _exchange("GET", pr_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", pr_url, 200, closed_pr),
+                # Compare 404 and 422 return False.
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 422, '{"message": "Unprocessable"}'),
+                # Up-to-date (behind_by == 0) returns False.
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 200, '{"behind_by": 0, "ahead_by": 2}'),
+                # Behind (behind_by > 0) returns True.
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 200, '{"behind_by": 3, "ahead_by": 1}'),
+            ]
+        )
+    )
+    pulls = GithubForge(_GH, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is True
+    opener.verify_exhausted()
+
+
+def test_gitlab_is_behind_fallbacks_and_compare() -> None:
+    mr_url = f"{_GL}/projects/acme%2Fws/merge_requests/5"
+    compare_url = f"{_GL}/projects/acme%2Fws/repository/compare?from=head123&to=main"
+    open_mr = json.dumps(
+        {
+            "iid": 5,
+            "title": "feat: x",
+            "description": "",
+            "state": "opened",
+            "source_branch": "feat/x",
+            "target_branch": "main",
+            "sha": "head123",
+        }
+    )
+    merged_mr = json.dumps(
+        {
+            "iid": 5,
+            "title": "feat: x",
+            "description": "",
+            "state": "merged",
+            "source_branch": "feat/x",
+            "target_branch": "main",
+            "sha": "head123",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", mr_url, 404, '{"message": "404 Not found"}'),
+                _exchange("GET", mr_url, 200, merged_mr),
+                _exchange("GET", mr_url, 200, open_mr),
+                _exchange("GET", compare_url, 404, '{"message": "404 Ref Not Found"}'),
+                _exchange("GET", mr_url, 200, open_mr),
+                _exchange("GET", compare_url, 200, '{"commits": []}'),
+                _exchange("GET", mr_url, 200, open_mr),
+                _exchange("GET", compare_url, 200, '{"commits": [{"id": "abc"}]}'),
+            ]
+        )
+    )
+    pulls = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is True
+    opener.verify_exhausted()
+
+
+def test_gitea_is_behind_fallbacks_and_compare() -> None:
+    pr_url = f"{_GT}/repos/acme/ws/pulls/5"
+    compare_url = f"{_GT}/repos/acme/ws/compare/head123...main"
+    open_pr = json.dumps(
+        {
+            "number": 5,
+            "title": "feat: x",
+            "body": "",
+            "state": "open",
+            "merged": False,
+            "head": {"ref": "feat/x", "sha": "head123"},
+            "base": {"ref": "main"},
+        }
+    )
+    closed_pr = json.dumps(
+        {
+            "number": 5,
+            "title": "feat: x",
+            "body": "",
+            "state": "closed",
+            "merged": False,
+            "head": {"ref": "feat/x", "sha": "head123"},
+            "base": {"ref": "main"},
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", pr_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", pr_url, 200, closed_pr),
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 404, '{"message": "Not Found"}'),
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange(
+                    "GET", compare_url, 200, '{"total_commits": 0, "commits": []}'
+                ),
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange(
+                    "GET", compare_url, 200, '{"total_commits": 2, "commits": [{}, {}]}'
+                ),
+                # Fallback to len(commits) when total_commits is absent.
+                _exchange("GET", pr_url, 200, open_pr),
+                _exchange("GET", compare_url, 200, '{"commits": [{"sha": "c1"}]}'),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is False
+    assert pulls.is_behind(5) is True
+    assert pulls.is_behind(5) is True
+    opener.verify_exhausted()
+
+
+def test_fake_is_behind_tracks_base_advance_update_and_close() -> None:
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "ws")
+    sha = fake.push("acme", "ws", "feat/a")
+    fake.settle("acme", "ws", sha)
+    pr = repo.pr.open("feat/a", "main", "feat: a", "")
+
+    assert repo.pr.is_behind(999) is False
+    assert repo.pr.is_behind(pr.number) is False
+
+    # Base advances -> behind; even if merge_hold is overridden to "clean".
+    fake.push("acme", "ws", "main")
+    fake.set_merge_hold("acme", "ws", pr.number, "clean")
+    assert repo.pr.is_behind(pr.number) is True
+
+    # update_branch brings PR up to date.
+    repo.pr.update_branch(pr.number)
+    assert repo.pr.is_behind(pr.number) is False
+
+    # Closed PR reads False even after base advances again.
+    fake.push("acme", "ws", "main")
+    assert repo.pr.is_behind(pr.number) is True
+    repo.pr.close(pr.number)
+    assert repo.pr.is_behind(pr.number) is False
+
+
+# --- RepoConfig.block_on_outdated across forges ----------------------------
+
+
+def test_configure_block_on_outdated_across_github_gitea_gitlab_and_fake() -> None:
+    # GitHub: block_on_outdated=True writes strict=True and preserves existing contexts.
+    repo_url = f"{_GH}/repos/acme/ws"
+    prot_url = f"{_GH}/repos/acme/ws/branches/main/protection"
+    repo_json = json.dumps({"default_branch": "main", "private": True})
+    existing_prot = json.dumps(
+        {
+            "required_status_checks": {"strict": False, "contexts": ["gate"]},
+            "required_pull_request_reviews": None,
+        }
+    )
+    expected_gh_put = json.dumps(
+        {
+            "required_status_checks": {"strict": True, "contexts": ["gate"]},
+            "enforce_admins": True,
+            "required_pull_request_reviews": None,
+            "restrictions": None,
+        }
+    )
+    gh_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", repo_url, 200, repo_json),
+                _exchange("GET", prot_url, 200, existing_prot),
+                _exchange("PUT", prot_url, 200, "{}", request_body=expected_gh_put),
+            ]
+        )
+    )
+    GithubForge(_GH, token="t", opener=gh_opener).repository("acme", "ws").configure(
+        RepoConfig(block_on_outdated=True)
+    )
+    gh_opener.verify_exhausted()
+
+    # Gitea: block_on_outdated=True writes block_on_outdated_branch=True on PATCH/POST.
+    gt_repo_url = f"{_GT}/repos/acme/ws"
+    gt_prot_url = f"{_GT}/repos/acme/ws/branch_protections/main"
+    expected_gt_patch = json.dumps(
+        {
+            "branch_name": "main",
+            "rule_name": "main",
+            "apply_to_admins": True,
+            "block_on_outdated_branch": True,
+        }
+    )
+    gt_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", gt_repo_url, 200, repo_json),
+                _exchange("GET", gt_prot_url, 200, '{"branch_name": "main"}'),
+                _exchange(
+                    "PATCH", gt_prot_url, 200, "{}", request_body=expected_gt_patch
+                ),
+            ]
+        )
+    )
+    GiteaForge(_GT, token="t", opener=gt_opener).repository("acme", "ws").configure(
+        RepoConfig(block_on_outdated=True)
+    )
+    gt_opener.verify_exhausted()
+
+    # GitLab: block_on_outdated is ignored cleanly without network traffic or error.
+    gl_opener = ReplayOpener(Cassette([]))
+    GitlabForge(_GL, token="t", opener=gl_opener).repository("acme", "ws").configure(
+        RepoConfig(block_on_outdated=True)
+    )
+    gl_opener.verify_exhausted()
+
+    # FakeForge: block_on_outdated sets protection and survives subsequent configures.
+    fake = FakeForge()
+    fake_repo = fake.create_repo("acme", "ws")
+    fake_repo.configure(RepoConfig(block_on_outdated=True))
+    prot = fake_repo.protection("main")
+    assert prot is not None and prot.block_on_outdated is True
+    fake_repo.configure(RepoConfig(required_contexts=("gate",)))
+    prot_after = fake_repo.protection("main")
+    assert prot_after is not None
+    assert prot_after.block_on_outdated is True
+    assert prot_after.required_contexts == ("gate",)

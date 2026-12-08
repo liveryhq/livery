@@ -309,6 +309,16 @@ class PullRequests(Protocol):
         """
         ...
 
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Returns True when pull request *number* is open and its base branch
+        has commits absent from the pull request's head commit; False when
+        up to date, closed or merged, missing, or when the forge cannot
+        compare the two refs.
+        """
+        ...
+
 
 class Checks(Protocol):
     """One repository's CI: the combined verdict, runs, jobs, and logs.

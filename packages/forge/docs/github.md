@@ -60,7 +60,9 @@ answers for the running install.
   `DELETE /repos/:owner/:repo/issues/:number/labels/:name` and treats
   404 as an idempotent no-op. `pr.update_branch` calls
   `PUT /repos/:owner/:repo/pulls/:number/update-branch` and normalises
-  a 422 merge conflict to status 409.
+  a 422 merge conflict to status 409. `pr.is_behind` compares
+  `GET /repos/:owner/:repo/compare/:base...:head_sha` and checks
+  `behind_by > 0`.
 - `issue.search` matches text client-side over the complete listing:
   GitHub's search API indexes asynchronously, and a probe that can
   miss what was just created is not a probe. Issue listings
