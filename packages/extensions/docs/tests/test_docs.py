@@ -2141,6 +2141,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "toolroom": "toolroom.tools",
         "toolroom-registry": "toolroom.registry",
         "toolroom-env": "toolroom.env",
+        "tools-site": "tools-site",
         "website": "website",
         "workshop": "workshop",
         "workshop-e2e": "workshop.e2e",
