@@ -1,6 +1,5 @@
 import {
   StrongroomClient,
-  objectPath,
   stubFromPointer,
   summaryFromCore,
   type CatalogDocument,
@@ -88,11 +87,6 @@ export function mountToolsApp(): void {
   });
 
   const client = new StrongroomClient();
-  const fetchCounter = byId<HTMLSpanElement>("fetch-counter");
-  client.onLog = () => {
-    const n = client.fetchLog.length;
-    fetchCounter.textContent = `${n} fetch${n === 1 ? "" : "es"}`;
-  };
 
   const state: {
     pointer: PointerDocument | null;
@@ -264,11 +258,11 @@ export function mountToolsApp(): void {
               .map((h) => `<span class="host-tag">${esc(hostShort(h))}</span>`)
               .join("") +
             (t.hosts.length > 3 ? `<span class="host-tag">+${t.hosts.length - 3}</span>` : "")
-          : `<span class="host-tag">${t.kind === "download" ? "no hosts" : esc(t.kind)}</span>`;
+          : `<span class="host-tag">${t.kind === "download" ? "no platforms" : esc(t.kind)}</span>`;
 
         const descText =
           t.description ||
-          (t.hydrated === false ? "Loading record metadata..." : "No description recorded.");
+          (t.hydrated === false ? "Loading..." : "No description recorded.");
 
         return `
           <button type="button" class="tool-card${active}" data-tool="${esc(t.name)}">
@@ -283,7 +277,7 @@ export function mountToolsApp(): void {
             <div class="tool-desc">${esc(descText)}</div>
             <div class="tool-card-foot">
               <span class="host-dots">${hostsPreview}</span>
-              <span class="mono tabular">${t.version_count ? `${t.version_count} ver` : "index"} ${t.latest_date ? `· ${esc(t.latest_date.slice(0, 10))}` : ""}</span>
+              <span class="mono tabular">${t.version_count ? `${t.version_count} ver` : ""} ${t.latest_date ? `· ${esc(t.latest_date.slice(0, 10))}` : ""}</span>
             </div>
           </button>
         `;
@@ -308,7 +302,7 @@ export function mountToolsApp(): void {
     if (state.snippetTab === "python") {
       return `from livery.toolroom.tools import ${meta.name}\n\n${meta.name}("--version")`;
     }
-    return `[toolroom]\nindex = "https://tools.livery.sh"\nrequires = ["${req}"]`;
+    return `[toolroom]\nrequires = ["${req}"]`;
   }
 
   async function selectTool(name: string, updateHash = true): Promise<void> {
@@ -327,7 +321,7 @@ export function mountToolsApp(): void {
     renderList();
 
     const inspector = byId("inspector");
-    inspector.innerHTML = `<div class="empty-state" style="border:0;">Loading strongroom object for <span class="mono">${esc(name)}</span>...</div>`;
+    inspector.innerHTML = `<div class="empty-state" style="border:0;">Loading <span class="mono">${esc(name)}</span>...</div>`;
 
     try {
       const core = await client.fetchObject<CoreBlob>(meta.core);
@@ -370,7 +364,6 @@ export function mountToolsApp(): void {
         verbs = await client.fetchObject<Record<string, VerbSpec>>(entry.digest);
       }
     }
-    // Backfill description from observation help when core.tool.description was empty
     if (!meta.description && observation?.help) {
       meta.description = observation.help.split("\n")[0].trim();
       renderList();
@@ -397,13 +390,13 @@ export function mountToolsApp(): void {
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Host</th><th>SHA-256</th><th>Entry points</th><th>Origin</th></tr>
+              <tr><th>Platform</th><th>SHA-256</th><th>Entry points</th><th>Download</th></tr>
             </thead>
             <tbody>
               ${ALL_HOSTS.map((h) => {
                 const dep = hostsMap[h];
                 if (!dep) {
-                  return `<tr><td class="mono muted">${h}</td><td colspan="3" class="muted">Not published for this version</td></tr>`;
+                  return `<tr><td class="mono muted">${h}</td><td colspan="3" class="muted">Not available for this version</td></tr>`;
                 }
                 const sha = dep.sha256 ?? "";
                 const eps = (dep.entry_points ?? []).join(", ") || "-";
@@ -428,8 +421,8 @@ export function mountToolsApp(): void {
           <p style="margin:0.35rem 0 0;">
             ${
               meta.kind === "system-check"
-                ? `Checked against the host system copy${core.tool?.min_version ? ` (minimum ${esc(core.tool.min_version)})` : ""}.`
-                : `Installed via the delegated <span class="mono">${esc(meta.kind)}</span> runtime at the locked version.`
+                ? `Uses the copy installed on your machine${core.tool?.min_version ? ` (minimum ${esc(core.tool.min_version)})` : ""}.`
+                : `Installed via <span class="mono">${esc(meta.kind)}</span> at the locked version.`
             }
           </p>
         </div>
@@ -458,7 +451,7 @@ export function mountToolsApp(): void {
       ${hostHtml}
 
       <div style="margin-top: 1rem;">
-        <div class="muted" style="font-size:0.74rem; margin-bottom:0.4rem;">All recorded versions (click to switch)</div>
+        <div class="muted" style="font-size:0.74rem; margin-bottom:0.4rem;">All versions (click to switch)</div>
         <div class="ver-timeline">
           ${versions
             .map(
@@ -497,11 +490,11 @@ export function mountToolsApp(): void {
 
   function renderCliTab(body: HTMLElement, meta: CatalogTool): void {
     if (!state.surfaceData) {
-      body.innerHTML = `<div class="empty-state">Fetching strongroom CLI definitions for <span class="mono">${esc(meta.name)}</span>...</div>`;
+      body.innerHTML = `<div class="empty-state">Loading CLI options for <span class="mono">${esc(meta.name)}</span>...</div>`;
       return;
     }
     if (state.surfaceData.empty) {
-      body.innerHTML = `<div class="empty-state">No CLI observations in this tree.</div>`;
+      body.innerHTML = `<div class="empty-state">No CLI options recorded for this tool.</div>`;
       return;
     }
     const { version, observation, verbs } = state.surfaceData;
@@ -520,8 +513,7 @@ export function mountToolsApp(): void {
 
     body.innerHTML = `
       <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5rem; margin-bottom:0.75rem; font-size:0.76rem;" class="mono muted">
-        <span>Observed on ${esc(version)} · ${(observation?.platforms ?? []).join(", ") || "unknown"}</span>
-        <span>extractor v${esc(observation?.extractor ?? "?")}</span>
+        <span>Version ${esc(version)} · ${(observation?.platforms ?? []).join(", ") || "all platforms"}</span>
       </div>
 
       <div class="verb-bar">
@@ -585,14 +577,8 @@ export function mountToolsApp(): void {
     }
   }
 
-  function renderRawTab(body: HTMLElement, meta: CatalogTool, core: CoreBlob): void {
-    const path = objectPath(meta.core);
-    body.innerHTML = `
-      <div style="font-size:0.78rem; margin-bottom:0.65rem;" class="mono muted">
-        GET /${esc(path)} · Cache-Control: public, max-age=31536000, immutable
-      </div>
-      <pre class="raw-pre">${esc(JSON.stringify(core, null, 2))}</pre>
-    `;
+  function renderRawTab(body: HTMLElement, core: CoreBlob): void {
+    body.innerHTML = `<pre class="raw-pre">${esc(JSON.stringify(core, null, 2))}</pre>`;
   }
 
   function renderInspector(): void {
@@ -615,17 +601,13 @@ export function mountToolsApp(): void {
             <span class="badge ${esc(meta.kind)}">${esc(meta.kind)}</span>
             ${meta.verify ? `<span class="badge">${esc(meta.verify)}</span>` : ""}
             ${meta.has_surface ? `<span class="badge typed">typed CLI</span>` : ""}
+            ${core.tool?.min_version ? `<span class="badge">min ${esc(core.tool.min_version)}</span>` : ""}
           </div>
           <div style="display:flex; gap:0.4rem;">
             ${meta.has_surface ? `<a class="btn-ghost mono" href="https://docs.livery.sh/packages/toolroom/tools/${esc(meta.name)}/" target="_blank" rel="noopener">Docs &#8599;</a>` : ""}
           </div>
         </div>
         <p class="inspector-desc">${esc(meta.description || "No description recorded.")}</p>
-        <div class="digest-line">
-          <button type="button" class="copy-pill" data-copy="${esc(meta.core)}">core ${esc(meta.core.slice(0, 19))}…</button>
-          ${meta.surface ? `<button type="button" class="copy-pill" data-copy="${esc(meta.surface)}">cli ${esc(meta.surface.slice(0, 19))}…</button>` : ""}
-          ${core.tool?.min_version ? `<span class="badge">min ${esc(core.tool.min_version)}</span>` : ""}
-        </div>
       </div>
 
       <div class="snippet-box">
@@ -642,7 +624,7 @@ export function mountToolsApp(): void {
 
       <div class="detail-tabs">
         <button type="button" class="detail-tab" data-dtab="versions" aria-selected="${state.detailTab === "versions"}">
-          Versions &amp; hosts (${versions.length})
+          Versions &amp; platforms (${versions.length})
         </button>
         ${
           meta.has_surface
@@ -650,18 +632,13 @@ export function mountToolsApp(): void {
             : ""
         }
         <button type="button" class="detail-tab" data-dtab="raw" aria-selected="${state.detailTab === "raw"}">
-          Strongroom object
+          Record JSON
         </button>
       </div>
 
       <div class="inspector-body" id="inspector-body"></div>
     `;
 
-    el.querySelectorAll<HTMLElement>("[data-copy]").forEach((b) => {
-      b.onclick = () => {
-        if (b.dataset.copy) copyText(b.dataset.copy, b);
-      };
-    });
     const copyBtn = el.querySelector<HTMLButtonElement>("#copy-snippet");
     if (copyBtn) copyBtn.onclick = () => copyText(snippet, copyBtn);
 
@@ -693,7 +670,7 @@ export function mountToolsApp(): void {
     } else if (state.detailTab === "cli") {
       renderCliTab(body, meta);
     } else {
-      renderRawTab(body, meta, core);
+      renderRawTab(body, core);
     }
   }
 
@@ -703,8 +680,6 @@ export function mountToolsApp(): void {
   }
 
   async function hydrateFromPointer(pointer: PointerDocument): Promise<void> {
-    // Only batch-hydrate small/medium indexes automatically so 1,000-tool indexes
-    // without catalog.json do not fire hundreds of requests on load.
     const names = state.tools.map((t) => t.name);
     if (names.length > 120) return;
 
@@ -732,61 +707,29 @@ export function mountToolsApp(): void {
     if (state.selectedName && state.coreData) renderInspector();
   }
 
-  byId<HTMLButtonElement>("index-info-btn").onclick = () => {
-    const rows = client.fetchLog
-      .map(
-        (f) =>
-          `<tr><td class="mono">${esc(f.at)}</td><td class="mono">/${esc(f.path)}</td><td class="mono muted">${esc(f.source)}</td><td class="mono tabular">${f.ms} ms</td></tr>`,
-      )
-      .join("");
-    const sigs = state.pointer?.signatures ?? [];
-    const sigText = sigs.length
-      ? sigs.map((s) => `${s.alg}:${s.keyid}`).join(", ")
-      : "unsigned";
-    openModal(
-      "Strongroom fetch log & pointer",
-      `
-        <p class="muted" style="margin-top:0;">
-          Schema ${esc(state.pointer?.schema ?? "-")} · Algorithm <span class="mono">${esc(state.pointer?.algorithm ?? "-")}</span> · Signatures: <span class="mono">${esc(sigText)}</span>
-        </p>
-        <div class="table-wrap" style="margin-bottom:1rem;">
-          <table>
-            <thead><tr><th>Time</th><th>Path</th><th>Source</th><th>Latency</th></tr></thead>
-            <tbody>${rows || `<tr><td colspan="4" class="muted">No fetches recorded yet.</td></tr>`}</tbody>
-          </table>
-        </div>
-        ${
-          state.pointer
-            ? `<details><summary class="mono" style="cursor:pointer;">pointer.json (${Object.keys(state.pointer.tools).length} tools)</summary><pre class="raw-pre" style="margin-top:0.5rem;">${esc(JSON.stringify(state.pointer, null, 2))}</pre></details>`
-            : ""
-        }
-      `,
-    );
-  };
-
   byId<HTMLButtonElement>("stat-licenses").onclick = async () => {
     if (state.licenses === null) {
       state.licenses =
         (await client.fetchTextOptional("THIRD-PARTY-LICENSES")) ??
-        "THIRD-PARTY-LICENSES has not been published to this index yet.";
+        "Third-party license attributions will appear here once the index is published.";
     }
-    openModal("THIRD-PARTY-LICENSES", `<pre class="raw-pre">${esc(state.licenses)}</pre>`);
+    openModal("Third-party licenses", `<pre class="raw-pre">${esc(state.licenses)}</pre>`);
   };
 
   function showAwaitingPublish(): void {
     byId("source-dot").className = "dot-warn";
-    byId("source-mode-label").textContent = "Awaiting initial signed index publish";
+    byId("source-mode-label").textContent = "Index publishing soon";
     byId("search-controls").style.display = "none";
     byId("workspace-main").innerHTML = `
       <div class="status-card">
-        <h2 class="mono">No published pointer.json yet</h2>
+        <h2>Tool index publishing soon</h2>
         <p>
-          This host (<span class="mono">tools.livery.sh</span>) is ready and serving from Cloudflare R2.
-          Once the signed strongroom index (<span class="mono">pointer.json</span>, <span class="mono">keys.json</span>, and <span class="mono">objects/sha256/*</span>) is published to the bucket, every tool, version, SHA-256 digest, and CLI definition will appear here automatically.
+          The central tool index for <span class="mono">livery</span> is being prepared.
+          Once the first release is published, you will be able to browse every available tool, version, SHA-256 checksum, and CLI command here.
         </p>
         <div class="status-actions">
-          <button type="button" class="btn-ghost mono" id="retry-boot">Check again</button>
-          <a href="https://docs.livery.sh/packages/toolroom-env/" class="btn-ghost">toolroom-env docs &#8599;</a>
+          <button type="button" class="btn-ghost mono" id="retry-boot">Refresh</button>
+          <a href="https://docs.livery.sh/packages/toolroom-env/" class="btn-ghost">Read the docs &#8599;</a>
           <a href="https://livery.sh/" class="btn-ghost">livery.sh &#8599;</a>
         </div>
       </div>
@@ -817,10 +760,9 @@ export function mountToolsApp(): void {
     }
 
     const sigs = pointer?.signatures ?? [];
-    const sigBadge = sigs.length
-      ? `signed (${sigs[0].alg}:${sigs[0].keyid.slice(0, 10)})`
-      : "unsigned";
-    byId("source-mode-label").textContent = `schema ${pointer?.schema ?? catalog?.schema ?? 1} · ${pointer?.algorithm ?? catalog?.algorithm ?? "sha256"} · ${sigBadge}`;
+    byId("source-mode-label").textContent = sigs.length
+      ? "Signed tool index"
+      : "Tool index";
 
     updateStats();
 

@@ -115,17 +115,10 @@ export interface CatalogDocument {
   tools: CatalogTool[];
 }
 
-export interface FetchLogEntry {
-  path: string;
-  source: string;
-  ms: number;
-  at: string;
-}
-
 export function objectPath(digest: string): string {
   const idx = digest.indexOf(":");
   if (idx <= 0) {
-    throw new Error(`Invalid strongroom digest: ${digest}`);
+    throw new Error(`Invalid digest: ${digest}`);
   }
   const alg = digest.slice(0, idx);
   const hex = digest.slice(idx + 1);
@@ -208,41 +201,22 @@ export function stubFromPointer(name: string, entry: PointerToolEntry): CatalogT
 
 export class StrongroomClient {
   private readonly cache = new Map<string, unknown>();
-  readonly fetchLog: FetchLogEntry[] = [];
-  onLog?: () => void;
-
-  private record(path: string, source: string, ms: number): void {
-    this.fetchLog.unshift({
-      path,
-      source,
-      ms: Math.round(ms),
-      at: new Date().toISOString().slice(11, 19),
-    });
-    if (this.fetchLog.length > 60) this.fetchLog.pop();
-    this.onLog?.();
-  }
 
   async fetchJsonOptional<T>(relPath: string): Promise<T | null> {
-    const t0 = performance.now();
     try {
       const res = await fetch(`/${relPath}`, { cache: "no-cache" });
       if (!res.ok) return null;
-      const data = (await res.json()) as T;
-      this.record(relPath, "http", performance.now() - t0);
-      return data;
+      return (await res.json()) as T;
     } catch {
       return null;
     }
   }
 
   async fetchTextOptional(relPath: string): Promise<string | null> {
-    const t0 = performance.now();
     try {
       const res = await fetch(`/${relPath}`, { cache: "no-cache" });
       if (!res.ok) return null;
-      const text = await res.text();
-      this.record(relPath, "http", performance.now() - t0);
-      return text;
+      return await res.text();
     } catch {
       return null;
     }
@@ -253,14 +227,12 @@ export class StrongroomClient {
       return this.cache.get(digest) as T;
     }
     const relPath = objectPath(digest);
-    const t0 = performance.now();
     const res = await fetch(`/${relPath}`);
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} fetching /${relPath}`);
+      throw new Error(`HTTP ${res.status} loading tool data`);
     }
     const data = (await res.json()) as T;
     this.cache.set(digest, data);
-    this.record(relPath, "immutable", performance.now() - t0);
     return data;
   }
 }

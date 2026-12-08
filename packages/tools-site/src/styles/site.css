@@ -219,9 +219,9 @@ h1 {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  cursor: pointer;
 }
-.stat-pill:hover { border-color: var(--border-strong); }
+button.stat-pill { cursor: pointer; }
+button.stat-pill:hover { border-color: var(--border-strong); }
 
 /* Search & Filter bar */
 .search-row {

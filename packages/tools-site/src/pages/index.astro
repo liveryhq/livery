@@ -3,7 +3,7 @@ import Base from "../layouts/Base.astro";
 ---
 <Base
   title="tools.livery.sh: Reproducible tool index"
-  description="Browse and search the livery toolroom index: pure-data tool records, SHA-256 verified artifacts, and typed CLI definitions served from content-addressed storage."
+  description="Browse and search verified developer tools for livery toolroom. Reproducible versions checked by SHA-256 across Linux, macOS, and Windows."
 >
   <header class="site-header">
     <div class="container header-inner">
@@ -18,10 +18,6 @@ import Base from "../layouts/Base.astro";
       </a>
 
       <div class="header-actions">
-        <button id="index-info-btn" type="button" class="btn-ghost mono" title="Inspect strongroom fetches and pointer.json">
-          <span class="dot-ok"></span>
-          <span id="fetch-counter">0 fetches</span>
-        </button>
         <button id="theme-toggle" type="button" class="btn-ghost mono" aria-label="Toggle light and dark theme">Theme</button>
         <a href="https://livery.sh/" class="btn-ghost">livery.sh &#8599;</a>
         <a href="https://docs.livery.sh/" class="btn-ghost">Docs &#8599;</a>
@@ -40,12 +36,12 @@ import Base from "../layouts/Base.astro";
           </div>
           <h1>Reproducible tool index</h1>
           <p class="hero-sub">
-            Pure-data tool records, SHA-256 verified artifacts, and typed CLI definitions served directly from content-addressed storage.
+            Verified developer tools for toolroom. Every version is checked by SHA-256 and works reproducibly across Linux, macOS, and Windows.
           </p>
         </div>
         <div class="stats-strip mono">
-          <button type="button" class="stat-pill" id="stat-tools"><strong>--</strong> tools</button>
-          <button type="button" class="stat-pill" id="stat-versions"><strong>--</strong> versions</button>
+          <span class="stat-pill" id="stat-tools"><strong>--</strong> tools</span>
+          <span class="stat-pill" id="stat-versions"><strong>--</strong> versions</span>
           <button type="button" class="stat-pill" id="stat-licenses">Licenses</button>
         </div>
       </div>
@@ -61,7 +57,7 @@ import Base from "../layouts/Base.astro";
           </div>
 
           <select id="host-filter" class="select-ctl mono" aria-label="Filter by host">
-            <option value="">All hosts</option>
+            <option value="">All platforms</option>
             <option value="macos-arm">macos-arm</option>
             <option value="macos-x64">macos-x64</option>
             <option value="linux-x64">linux-x64</option>
@@ -91,21 +87,21 @@ import Base from "../layouts/Base.astro";
       <div id="tool-list" class="tool-list"></div>
     </section>
 
-    <aside class="inspector" aria-label="Tool detail inspector" id="inspector">
-      <div class="empty-state" style="border:0;">Loading strongroom index...</div>
+    <aside class="inspector" aria-label="Tool details" id="inspector">
+      <div class="empty-state" style="border:0;">Loading tools...</div>
     </aside>
   </main>
 
   <footer>
     <div class="container footer-inner mono">
-      <span>tools.livery.sh · reads pointer.json + objects/sha256/*</span>
+      <span>tools.livery.sh · verified tool index for livery</span>
       <span>MIT · <a href="https://github.com/liveryhq/livery">liveryhq/livery</a></span>
     </div>
   </footer>
 
   <dialog id="info-modal">
     <div class="modal-head">
-      <strong class="mono" id="modal-title">Strongroom index</strong>
+      <strong class="mono" id="modal-title">Licenses</strong>
       <button type="button" class="btn-ghost mono" id="modal-close">Close</button>
     </div>
     <div class="modal-body" id="modal-body"></div>
