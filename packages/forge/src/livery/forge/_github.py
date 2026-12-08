@@ -35,7 +35,7 @@ from typing import Any
 from urllib.parse import quote
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Checks,
     Issues,
@@ -570,6 +570,7 @@ class _GithubRepository:
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -715,15 +716,21 @@ class _GithubRepository:
             }
             if config.dismiss_stale_reviews is not None or dismiss:
                 reviews["dismiss_stale_reviews"] = dismiss
+        strict = (
+            config.block_on_outdated
+            if config.block_on_outdated is not None
+            else (current.block_on_outdated if current else False)
+        )
         # restrictions and the review settings this protocol does not
-        # model are cleared by the whole-rule PUT; strict is modelled
-        # (block_on_outdated) and preserved like the rest.
+        # model are cleared by the whole-rule PUT; strict
+        # (block_on_outdated) is applied when stated and preserved
+        # otherwise, like the rest.
         self._client.request(
             f"{self._base}/branches/{quote(info.default_branch, safe='')}/protection",
             method="PUT",
             data={
                 "required_status_checks": {
-                    "strict": current.block_on_outdated if current else False,
+                    "strict": strict,
                     "contexts": list(contexts),
                 },
                 "enforce_admins": True,
@@ -937,6 +944,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
         labels=tuple(
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
+        created_at=str(data.get("created_at") or ""),
     )
 
 
@@ -1145,16 +1153,26 @@ class _GithubPullRequests:
             f"{self._base}/pulls/{number}", method="PATCH", data={"state": "open"}
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; 405 and 409 refusals pass through verbatim."""
+        payload: dict[str, object] = {
+            "merge_method": "squash",
+            "commit_title": title,
+            "commit_message": message,
+        }
+        if expected_head:
+            payload["sha"] = expected_head
         self._client.request(
             f"{self._base}/pulls/{number}/merge",
             method="PUT",
-            data={
-                "merge_method": "squash",
-                "commit_title": title,
-                "commit_message": message,
-            },
+            data=payload,
         )
 
     def _node_id(self, number: int) -> str:
@@ -1300,6 +1318,34 @@ class _GithubPullRequests:
             none_on=(404,),
         )
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/issues/{number}/events?page={page}&per_page=100",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/issues/{number}/events",
+                size=100,
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("event") != "labeled":
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = str(event.get("created_at") or "")
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
+
     def update_branch(self, number: int) -> None:
         """Merge base into pull request *number*'s head server-side.
 
@@ -1323,6 +1369,25 @@ class _GithubPullRequests:
                     detail=exc.detail,
                 ) from exc
             raise
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Compares ``base...head`` on GitHub and reads ``behind_by``:
+        positive means the base branch has commits absent from the pull
+        request's head. Closed, missing, or uncomparable refs answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/compare/{quote(pr.base_branch, safe='')}"
+            f"...{quote(pr.head_sha, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return int(data.get("behind_by") or 0) > 0
 
 
 class _GithubChecks:
@@ -1449,6 +1514,7 @@ class _GithubChecks:
                         else ""
                     ),
                     ref=str(entry.get("head_branch") or ""),
+                    attempt=max(1, int(entry.get("run_attempt") or 1)),
                 )
             )
         runs.sort(key=lambda run: run.id, reverse=True)

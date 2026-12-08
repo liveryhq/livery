@@ -39,6 +39,7 @@ Every key under `[toolroom]`:
 | `overrides` | Tools allowed to replace matching names from `index` |
 | `sources` | Local or HTTP strongroom mirrors consulted before origin URLs |
 | `host-allowed` | Tools permitted to use a qualifying copy already on `PATH` |
+| `exclude-newer` | Supply-chain cooldown or UTC cutoff ignoring newer releases when locking (`30d`, `4w`, `72h`, `2026-11-01`, or RFC 3339 timestamp) |
 | `modes` | Per-tool provisioning mode (`link`, `path`, or `none`) |
 
 ## Global options
@@ -64,6 +65,8 @@ Options:
 - `--config <path>`: read `[toolroom]` from an explicit file.
 - `--index <source>`: override `[toolroom] index`.
 - `--records <path>`: override `[toolroom] records`.
+- `--exclude-newer <value>`: override `[toolroom] exclude-newer` (e.g.
+  `30d`, `4w`, `72h`, `2026-11-01`, or an RFC 3339 timestamp).
 - `--platform <token>`: restrict target hosts (repeatable or
   comma-separated).
 - `--relock`: ignore existing pins in `toolroom.lock` and resolve newest

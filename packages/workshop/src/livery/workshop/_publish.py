@@ -138,36 +138,48 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     return tuple((member, stated[member.path]) for member in in_order)
 
 
-_MINED_AT_RE = re.compile(r"^Mined-At: ([0-9a-f]{7,40})$", re.M)
+_CHANGELOG_AT_RE = re.compile(r"^Changelog-At: ([0-9a-f]{7,40})\r?$", re.M)
+# Temporary, replaced by: removed once every active repository has cut a
+# release carrying `Changelog-At:` (notes/20261207-queue-operations-and-loop-plan.md).
+_LEGACY_MINED_AT_RE = re.compile(r"^Mined-At: ([0-9a-f]{7,40})\r?$", re.M)
 
 
-def mined_at(message: str) -> str:
-    """The mining point a release squash's *message* records, or ``""``.
+def changelog_at(message: str) -> str:
+    """The changelog point a release squash's *message* records, or ``""``.
 
-    The driver writes ``Mined-At: <sha>`` into the pull request body,
-    which becomes the squash's message at the merge. A commit without
-    the line is not a release squash: a branch's own stamp commit, or
-    a squash whose body was rewritten. The wave and the dispatch judge
-    a commit by this one rule.
+    The driver writes ``Changelog-At: <sha>`` into the pull request body,
+    which becomes the squash's message at the merge. Historical release
+    squashes already on ``main`` may carry legacy ``Mined-At: <sha>``;
+    ``Changelog-At`` wins when both appear. A commit without either line
+    is not a release squash: a branch's own stamp commit, or a squash
+    whose body was rewritten. The wave and the dispatch judge a commit by
+    this one rule.
     """
-    match = _MINED_AT_RE.search(message)
+    match = _CHANGELOG_AT_RE.search(message) or _LEGACY_MINED_AT_RE.search(message)
     return match.group(1) if match else ""
+
+
+# Temporary, replaced by: kept alongside legacy `Mined-At:` read support so
+# callers importing `livery.workshop.mined_at` keep working until legacy
+# `Mined-At:` support is retired (notes/20261207-queue-operations-and-loop-plan.md).
+mined_at = changelog_at
 
 
 def movement_check(root: Path, package: Package, ref: str) -> None:
     """Refuse when commits the entry never saw ride in this squash.
 
-    The movement analysis's backstop. The driver records the mining
-    point in the squash body (``Mined-At: <sha>``), so the moved
-    range is exact: commits between the mining point and the squash's
-    parent touching this member's paths are code the stamped entry
-    does not cover. A squash without the line is not the driver's,
-    and publishing it is refused for the same reason.
+    The movement analysis's backstop. The driver records the changelog
+    point in the squash body (``Changelog-At: <sha>``; historical squashes
+    may carry legacy ``Mined-At: <sha>``), so the moved range is exact:
+    commits between that point and the squash's parent touching this
+    member's paths are code the stamped entry does not cover. A squash
+    without the line is not the driver's, and publishing it is refused
+    for the same reason.
     """
-    point = mined_at(git.commit_message(root, ref))
+    point = changelog_at(git.commit_message(root, ref))
     if not point:
         fail(
-            f"{package.name}: the squash at {ref[:10]} carries no Mined-At"
+            f"{package.name}: the squash at {ref[:10]} carries no Changelog-At"
             " line, so the movement backstop cannot run. Releases publish"
             " only from workflow.release squashes; re-run the release to"
             " produce one."

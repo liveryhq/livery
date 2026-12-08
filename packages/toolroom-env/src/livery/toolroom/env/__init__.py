@@ -144,6 +144,9 @@ if TYPE_CHECKING:
     from livery.toolroom.env._table import SCHEMA_FRAGMENT as SCHEMA_FRAGMENT
     from livery.toolroom.env._table import TABLE as TABLE
     from livery.toolroom.env._table import TableError as TableError
+    from livery.toolroom.env._table import (
+        parse_exclude_newer as parse_exclude_newer,
+    )
     from livery.toolroom.env._table import parse_hosts as parse_hosts
     from livery.toolroom.env._table import read_table as read_table
     from livery.toolroom.env._table import validate_table as validate_table
@@ -262,6 +265,7 @@ __all__ = [
     "mode_of",
     "npm_cli",
     "observations",
+    "parse_exclude_newer",
     "parse_hosts",
     "read_pointer",
     "read_table",
@@ -393,6 +397,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "key_id": ("livery.toolroom.env._signing", "key_id"),
     "npm_cli": ("livery.toolroom.env._engine", "npm_cli"),
     "observations": ("livery.toolroom.env._record", "observations"),
+    "parse_exclude_newer": ("livery.toolroom.env._table", "parse_exclude_newer"),
     "parse_hosts": ("livery.toolroom.env._table", "parse_hosts"),
     "read_pointer": ("livery.toolroom.env._catalogue", "read_pointer"),
     "read_table": ("livery.toolroom.env._table", "read_table"),

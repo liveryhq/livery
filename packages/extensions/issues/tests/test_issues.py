@@ -848,3 +848,24 @@ def test_issues_declares_static_governance_and_isolated_govern_never_imports_it(
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_start_override_through_footman_permits_chdir_on_shell_open(
+    rig: tuple[Path, FakeForge], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``issues`` override of ``start`` keeps ``serial=True`` for ``os.chdir``."""
+    root, _fake = rig
+    _quiet_provision(monkeypatch)
+    monkeypatch.delenv("LIVERY_START_PATH", raising=False)
+
+    launched: list[tuple[str, Path | None, Path]] = []
+
+    def _capture_shell(kind: str = "", *, root: Path | None = None) -> None:
+        launched.append((kind, root, Path.cwd().resolve()))
+
+    monkeypatch.setattr("livery.workshop._shell.launch_shell", _capture_shell)
+
+    result = _invoke_start(root, "docs/issue-shell --open=shell")
+    assert getattr(result, "ok", False), getattr(result, "stderr", "")
+    expected_wt = worktree_home(root) / "docs-issue-shell"
+    assert launched == [("", expected_wt, expected_wt.resolve())]

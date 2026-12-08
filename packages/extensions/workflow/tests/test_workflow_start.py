@@ -372,7 +372,7 @@ def test_open_work_and_agent_launch_helpers(
 
     monkeypatch.setattr(
         "livery.workshop._shell.launch_shell",
-        lambda kind="": (_ for _ in ()).throw(AssertionError("opened shell")),
+        lambda kind="", **_k: (_ for _ in ()).throw(AssertionError("opened shell")),
     )
     target = tmp_path / "start-path"
     monkeypatch.setenv(START_PATH_VARIABLE, str(target))
@@ -427,6 +427,11 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert rc_path.parent.parent == footman.cache_dir() / "scratch"
     assert rc_path.parent.name.startswith(f"shell-{os.getpid()}-")
 
+    custom_root = tmp_path / "other-worktree"
+    custom_root.mkdir()
+    realised_other = _shell._realise("bash", root=custom_root)
+    assert "other-worktree" in next(iter(realised_other.files.values()))
+
     monkeypatch.setenv("SHELL", "/bin/zsh")
     if sys.platform == "win32":
         assert default_kind() == "pwsh"
@@ -439,6 +444,49 @@ def test_shell_launch_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     pwhostile.mkdir()
     pwplan = shell_launch_plan("pwsh", root=pwhostile, tmp_dir=tmp_path)
     assert "Invoke-Expression" in pwplan.argv[-1] and "odd''name" in pwplan.argv[-1]
+
+
+def test_start_through_footman_permits_chdir_for_shell_and_agent(
+    rig: tuple[Path, FakeForge], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running ``start`` through footman allows ``os.chdir`` on shell and agent."""
+    from livery.footman import Group
+    from livery.footman.testing import Runner
+
+    root, _fake = rig
+    _quiet_provision(monkeypatch)
+    monkeypatch.delenv("LIVERY_START_PATH", raising=False)
+
+    launched: list[tuple[str, Path | None, Path]] = []
+
+    def _capture_shell(kind: str = "", *, root: Path | None = None) -> None:
+        launched.append((kind, root, Path.cwd().resolve()))
+
+    monkeypatch.setattr("livery.workshop._shell.launch_shell", _capture_shell)
+
+    tree = Group("root")
+    tree.tasks["start"] = start
+
+    result = Runner().invoke("start docs/shell-open --open=shell", tasks=tree, cwd=root)
+    assert result.ok, result.stderr
+    expected_shell_wt = worktree_home(root) / "docs-shell-open"
+    assert launched == [("", expected_shell_wt, expected_shell_wt.resolve())]
+
+    monkeypatch.chdir(root)
+    exec_calls: list[tuple[str, list[str], Path]] = []
+
+    def _capture_exec(executable: str, argv: list[str]) -> None:
+        exec_calls.append((executable, argv, Path.cwd().resolve()))
+
+    monkeypatch.setattr("livery.extensions.workflow._start.os.execvp", _capture_exec)
+    agent_result = Runner().invoke(
+        "start docs/agent-open --agent=claude", tasks=tree, cwd=root
+    )
+    assert agent_result.ok, agent_result.stderr
+    expected_agent_wt = worktree_home(root) / "docs-agent-open"
+    assert len(exec_calls) == 1
+    assert exec_calls[0][0] == "claude"
+    assert exec_calls[0][2] == expected_agent_wt.resolve()
 
 
 # --- Track 2C acceptance: workspace without `issues` listed -----------------

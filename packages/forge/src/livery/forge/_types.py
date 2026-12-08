@@ -250,6 +250,11 @@ class RepoConfig:
             reviews whenever a new commit is pushed to the pull
             request branch. Needs the ``dismiss_stale_reviews``
             capability.
+        block_on_outdated: True requires a pull request's head branch
+            to be up to date with its base before merging (GitHub's
+            ``required_status_checks.strict`` and Gitea's
+            ``block_on_outdated_branch``; ignored on GitLab, whose
+            free tier offers no branch-protection strict toggle).
         protected_tag_patterns: Tag name patterns (glob) whose
             tags, once created, cannot be deleted or re-pointed by
             an ordinary push. Who may create them follows each
@@ -293,6 +298,7 @@ class RepoConfig:
     min_approvals: int | None = None
     require_codeowner_review: bool | None = None
     dismiss_stale_reviews: bool | None = None
+    block_on_outdated: bool | None = None
     secrets: Mapping[str, str] | None = None
     environments: tuple[EnvironmentConfig, ...] | None = None
     environment_secrets: Mapping[str, Mapping[str, str]] | None = None
@@ -331,6 +337,8 @@ class PullRequest:
         labels: The label names on the pull request, as
             [livery.forge.PullRequests.add_labels][] sets them and a
             person sets them on the forge.
+        created_at: When the pull request was opened, ISO 8601; empty
+            when the forge did not say.
     """
 
     number: int
@@ -345,6 +353,7 @@ class PullRequest:
     author: str = ""
     merged_sha: str = ""
     labels: tuple[str, ...] = ()
+    created_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -399,6 +408,9 @@ class Run:
             name, the ref GitLab names. A caller that dispatched a
             workflow on a ref tells its run from another ref's by
             this. Empty when the forge did not say.
+        attempt: 1-based execution attempt for this run id. GitHub and
+            Gitea increment ``run_attempt`` when a run is re-run in
+            place; forges without in-place attempt numbering report 1.
     """
 
     id: int
@@ -412,6 +424,7 @@ class Run:
     started_at: str = ""
     completed_at: str = ""
     ref: str = ""
+    attempt: int = 1
 
 
 @dataclass(frozen=True)

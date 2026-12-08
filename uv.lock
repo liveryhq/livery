@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -15,6 +15,7 @@ members = [
     "livery-extensions-changelog",
     "livery-extensions-clang-format",
     "livery-extensions-clang-tidy",
+    "livery-extensions-cloudflare",
     "livery-extensions-cmake",
     "livery-extensions-conan",
     "livery-extensions-coverage",
@@ -811,7 +812,6 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
-default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -822,6 +822,7 @@ dev = [
     { name = "livery-extensions-changelog" },
     { name = "livery-extensions-clang-format" },
     { name = "livery-extensions-clang-tidy" },
+    { name = "livery-extensions-cloudflare" },
     { name = "livery-extensions-cmake" },
     { name = "livery-extensions-conan" },
     { name = "livery-extensions-coverage", extra = ["dev"] },
@@ -870,6 +871,7 @@ dev = [
     { name = "livery-extensions-changelog", editable = "packages/extensions/changelog" },
     { name = "livery-extensions-clang-format", editable = "packages/extensions/clang-format" },
     { name = "livery-extensions-clang-tidy", editable = "packages/extensions/clang-tidy" },
+    { name = "livery-extensions-cloudflare", editable = "packages/extensions/cloudflare" },
     { name = "livery-extensions-cmake", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-conan", editable = "packages/extensions/conan" },
     { name = "livery-extensions-coverage", extras = ["dev"], editable = "packages/extensions/coverage" },
@@ -1059,6 +1061,21 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-cloudflare"
+version = "0.0.1"
+source = { editable = "packages/extensions/cloudflare" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
 
 [[package]]
 name = "livery-extensions-cmake"
@@ -1734,6 +1751,7 @@ dependencies = [
 [package.optional-dependencies]
 test = [
     { name = "livery-extensions-conan" },
+    { name = "livery-extensions-queue" },
     { name = "livery-strongroom" },
     { name = "pyyaml" },
     { name = "types-pyyaml" },
@@ -1742,6 +1760,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "livery-extensions-conan", marker = "extra == 'test'", editable = "packages/extensions/conan" },
+    { name = "livery-extensions-queue", marker = "extra == 'test'", editable = "packages/extensions/queue" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },

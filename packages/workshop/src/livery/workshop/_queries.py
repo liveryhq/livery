@@ -282,6 +282,7 @@ class ArmHandler(Protocol):
         *,
         title: str,
         message: str,
+        urgent: bool = False,
     ) -> None:
         """Arm pull request *number* for merge.
 
@@ -291,6 +292,7 @@ class ArmHandler(Protocol):
             number: Pull request number to arm.
             title: Squash merge title.
             message: Squash merge message body.
+            urgent: True to request urgent priority ahead of normal FIFO.
         """
         ...
 
@@ -349,6 +351,7 @@ class ChangeRequest:
         armed: Whether auto-merge is requested when the active workflow
             supports arming.
         armed_reason: Human-readable reason for *armed* (or why unarmed).
+        urgent: Whether urgent queue priority is requested when arming.
         allow_empty: Allow an empty commit (for example a birth setup check).
         push_target: Optional git push remote or authenticated URL override.
         local_check: Whether the workflow runs the local gate before sending.
@@ -363,6 +366,7 @@ class ChangeRequest:
     apply: Callable[[Path], None] | None = None
     armed: bool = False
     armed_reason: str = ""
+    urgent: bool = False
     allow_empty: bool = False
     push_target: str = ""
     local_check: bool = True

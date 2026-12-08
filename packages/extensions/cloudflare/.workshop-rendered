@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/cloudflare/__init__.py",
+    "src/livery/extensions/cloudflare/py.typed",
+    "tests/test_cloudflare_package.py"
+  ],
+  "cliff.toml": "5f94b093b72ea5e99cdcd5155d6efb579a79215eb4f7053e55e8b7d0eba9b5b0"
+}

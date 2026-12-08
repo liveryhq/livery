@@ -580,7 +580,7 @@ def issue_reopen(
     _assign(root, repo, work)
 
 
-@footman.task(interactive=True, override=True)
+@footman.task(interactive=True, serial=True, override=True)
 def start(
     ref: Annotated[Arg[str], ask(), suggest(_open_numbers, strict=False)] = "",
     type: Annotated[str, doc("kind override: feat, fix, chore, docs, refactor")] = "",
@@ -682,6 +682,13 @@ def submit_default(
         footman.default(_ci_automerge),
         doc("arm auto-merge (ladder: flag, WORKSHOP_AUTOMERGE, [ci] automerge)"),
     ] = False,
+    urgent: Annotated[
+        bool,
+        doc(
+            "queue with urgent priority ahead of normal FIFO"
+            " (requires --armed and queue)"
+        ),
+    ] = False,
     local_check: Annotated[
         bool, doc(f"run `{footman.prog()} check` locally before pushing")
     ] = True,
@@ -728,6 +735,7 @@ def submit_default(
             body=body,
             base=base,
             armed=armed,
+            urgent=urgent,
             local_check=local_check,
             fix=fix,
             force=force,

@@ -163,14 +163,24 @@ class PullRequests(Protocol):
         """
         ...
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately.
 
-        *title* is the squash commit subject, *message* its body. A
+        *title* is the squash commit subject, *message* its body. When
+        *expected_head* is non-empty, the forge pins the merge to that
+        head commit SHA and refuses with HTTP 409 if the pull request
+        has moved on, so a racing push cannot be merged unchecked. A
         refusal raises livery.forge.ForgeError with the status a
         caller branches on: 405 when the checks are not green, 409 on
-        a conflict. A caller that can wait arms instead
-        (livery.forge.PullRequests.arm).
+        a conflict or head SHA mismatch. A caller that can wait arms
+        instead (livery.forge.PullRequests.arm).
 
         Merging an already merged pull request is success: re-running
         a verb is its recovery procedure, and backends whose forge
@@ -277,6 +287,17 @@ class PullRequests(Protocol):
         """
         ...
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to pull request *number*, ISO 8601.
+
+        Returns the forge's timestamp string for the newest event applying
+        *label* to pull request *number*, or ``""`` when no such event exists
+        or the event stream is unavailable. Callers ordering queued pull
+        requests fall back deterministically (such as to creation time or
+        pull request number) when this answers empty.
+        """
+        ...
+
     def update_branch(self, number: int) -> None:
         """Bring pull request *number*'s head up to date with its base branch.
 
@@ -285,6 +306,16 @@ class PullRequests(Protocol):
         [livery.forge.ForgeError][] when the update is refused, with
         status 409 on a merge conflict and the forge's own words in the
         message, or 404 when *number* names no pull request.
+        """
+        ...
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Returns True when pull request *number* is open and its base branch
+        has commits absent from the pull request's head commit; False when
+        up to date, closed or merged, missing, or when the forge cannot
+        compare the two refs.
         """
         ...
 

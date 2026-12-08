@@ -14,6 +14,12 @@ color = "0e8a16"
 description = "pull request is queued for serial merge"
 
 [[governance.labels]]
+name = "ci:urgent"
+name-from = "queue.urgent-label"
+color = "d93f0b"
+description = "pull request is queued for urgent merge ahead of normal FIFO"
+
+[[governance.labels]]
 name = "ci:every-runner"
 color = "1d76db"
 description = "the gate runs every runner for this pull request"
@@ -21,6 +27,7 @@ description = "the gate runs every runner for this pull request"
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true
+strict = true
 
 [governance.features]
 issues = true

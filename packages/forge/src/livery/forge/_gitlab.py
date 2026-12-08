@@ -34,7 +34,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Checks,
     Issues,
@@ -671,7 +671,9 @@ class _GitlabRepository:
         if config.delete_branch_on_merge is not None:
             patch["remove_source_branch_after_merge"] = config.delete_branch_on_merge
         # allow_auto_merge needs no switch: merge when pipeline
-        # succeeds is always available on GitLab.
+        # succeeds is always available on GitLab. block_on_outdated is
+        # ignored cleanly: GitLab Free offers no branch-protection
+        # strict toggle.
         if config.require_pipeline_success is not None:
             # The one server-side block GitLab's protection offers:
             # it binds the UI's merge button too, for everyone.
@@ -987,6 +989,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             data.get("squash_commit_sha") or data.get("merge_commit_sha") or ""
         ),
         labels=tuple(str(label) for label in (data.get("labels") or [])),
+        created_at=str(data.get("created_at") or ""),
     )
 
 
@@ -1185,7 +1188,14 @@ class _GitlabPullRequests:
             data={"state_event": "reopen"},
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged request is success.
 
         GitLab refuses the second merge with a 405, so the refusal is
@@ -1194,29 +1204,34 @@ class _GitlabPullRequests:
         cannot be merged" it answers while the mergeability recompute
         runs after a pipeline included; a caller classifies that one
         through livery.forge.PullRequests.merge_hold. The head sha rides
-        along: newer GitLab refuses a merge without one ("SHA must be
-        provided when merging"), and pinning it also means the merge
-        takes exactly the head this call read, never a racing push.
+        along: *expected_head* when given, otherwise the head read from
+        the merge request, since newer GitLab refuses a merge without
+        ``sha`` ("SHA must be provided when merging") and pinning the
+        verified SHA prevents merging a racing push.
         """
         squash_message = f"{title}\n\n{message}" if message else title
-        current = self.get(number)
-        if current is None:
-            raise ForgeError(f"merge request {number} does not exist", status=404)
+        sha = expected_head
+        if not sha:
+            current = self.get(number)
+            if current is None:
+                raise ForgeError(f"merge request {number} does not exist", status=404)
+            sha = current.head_sha
         try:
             self._client.request(
                 f"{self._base}/merge_requests/{number}/merge",
                 method="PUT",
                 data={
-                    "sha": current.head_sha,
+                    "sha": sha,
                     "squash": True,
                     "squash_commit_message": squash_message,
                     "should_remove_source_branch": self._delete_source_branch(),
                 },
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status == 405:
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def merge_hold(self, number: int) -> str:
@@ -1407,6 +1422,35 @@ class _GitlabPullRequests:
             data={"remove_labels": name},
         )
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to MR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/merge_requests/{number}"
+                        f"/resource_label_events?page={page}&per_page=100",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/merge_requests/{number}/resource_label_events",
+                size=100,
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("action") != "add":
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = str(event.get("created_at") or "")
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
+
     def update_branch(self, number: int) -> None:
         """Rebase merge request *number* onto its target branch server-side.
 
@@ -1437,6 +1481,26 @@ class _GitlabPullRequests:
                 endpoint=endpoint,
                 detail=detail,
             )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether merge request *number*'s head is behind its target branch.
+
+        Compares ``from=head_sha&to=base_branch`` on GitLab: any commit
+        in the answer lives on the target branch and not in the head.
+        Closed, missing, or uncomparable refs answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/repository/compare"
+            f"?from={quote(pr.head_sha, safe='')}"
+            f"&to={quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return bool(data.get("commits"))
 
 
 def _matches(pr: PullRequest, wanted: StateFilter) -> bool:

@@ -1,0 +1,293 @@
+# Cloudflare destinations (`livery-extensions-cloudflare`) and live `tools.livery.sh` publishing
+
+Status: Phases 1 and 2 implemented and audited (2026-12-07); Phase 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
+(`#2062`: `livery-extensions-pages`, `fm credential.status`/`credential.setup`,
+unified registries) and closes Open items 1 and 3 of
+`notes/20261206-toolroom-registry-plan.md` plus the temporary Workers Builds
+scaffold in `notes/20261206-livery-sh-website-plan.md`.
+
+## The goal
+
+1. Ship `packages/extensions/cloudflare/` (`livery-extensions-cloudflare`) as a
+   reusable, pure-stdlib Python workshop destination extension supporting all
+   three Cloudflare static/object targets over one scoped
+   `CLOUDFLARE_API_TOKEN`:
+   - **R2 (`[[cloudflare.r2]]`)** — incremental content-addressed and directory
+     publishing with immutable object caching and atomic pointer-last ordering.
+   - **Workers Static Assets (`[[cloudflare.workers]]`)** — Cloudflare's
+     recommended target for static sites and SPAs (replacing the temporary
+     Git-connected Workers Builds scaffold for `packages/website` / `livery.sh`).
+   - **Pages (`[[cloudflare.pages]]`)** — direct-upload deployments for
+     existing Cloudflare Pages projects.
+2. Publish `https://tools.livery.sh` live on a Cloudflare R2 bucket with custom
+   domain, backed by a real offline Ed25519 root key ceremony (replacing the
+   unprovenanced placeholder `DEFAULT_INDEX_KEY`) and a Tier-1 isolated
+   `build -> artifact -> isolated sign & publish` workflow on `main`.
+
+## Ground-truth contracts (do not violate)
+
+1. **Zero changes to `livery-workshop` core for Cloudflare or `tools.livery.sh`.**
+   `livery-extensions-cloudflare` uses only public `extension.toml` hooks
+   (`[contract.*]`, `[credentials.*]`, `[ci.jobs.*]`, `[queries]`, `plugin`).
+   No Cloudflare knowledge enters `packages/workshop/`.
+2. **Pure-stdlib Tier-1 isolated publishing.** Every CI deploy job runs in
+   Tier-1 isolation (`uv run --isolated --no-project --with ... -- python3 -I
+   -m ...`) with zero `npm`, `wrangler`, or third-party HTTP/SDK dependencies
+   in the privileged publish job, and `privileged_paths(root)` automatically
+   guards `packages/extensions/cloudflare/` in `CODEOWNERS` when dogfooding.
+3. **One credential surface (`fm credential.*`).** `livery-extensions-cloudflare`
+   declares `[credentials.cloudflare]` (`CLOUDFLARE_API_TOKEN`, `access =
+   "write"`, protected environment `cloudflare`) so `fm credential.status`,
+   `fm credential.setup cloudflare`, and `fm security.check` govern it with zero
+   repository-level secrets on GitHub.
+4. **Atomic pointer-last ordering on R2.** When syncing a strongroom index (or
+   any tree declaring `last = ["keys.json", "pointer.json"]`), every immutable
+   object under `objects/` uploads first (skipping already-present keys via R2
+   object listing, with `Cache-Control: public, max-age=31536000, immutable`).
+   If any object upload fails, `keys.json` and `pointer.json` are never
+   overwritten — readers never observe a partial tree. Pointer files upload last
+   with short cache TTL (`Cache-Control: public, max-age=60`).
+5. **Hardware-backed offline root key stays strictly off CI and off git.** The
+   offline root private key(s) live solely on Willem's hardware security key(s)
+   (supporting both FIDO2 `sk-ssh-ed25519` via `ssh-keygen -Y sign` and YubiKey
+   5.7+ PIV raw `ed25519`, with primary + backup root keys pinned in
+   `DEFAULT_INDEX_KEYS` so a lost token never strands clients). Only root
+   public keys and the root-signed `keys.json` (delegating a rotating online CI
+   signing key with an expiry timestamp) are committed to git. The CI signing
+   seed (`TOOLROOM_SIGNING_SEED`) lives solely in the protected `tools-publish`
+   GitHub Environment.
+6. **Immutable published digests enforced before upload.** The unprivileged
+   index build compares against the currently published `https://tools.livery.sh`
+   pointer (or `--previous`) and refuses any digest mutation of an existing
+   `(tool, version, host)` before any artifact reaches the isolated sign &
+   publish job.
+7. **Unlisted cost is zero.** Workspaces that do not list `"cloudflare"` in
+   `[workspace] extensions` import none of `livery.extensions.cloudflare` and
+   render zero Cloudflare CI jobs or credentials.
+
+## Phases
+
+Each phase lands gate-green, audited (`phase-audit`), and mergeable alone.
+Refusals and edge cases are tested before happy paths.
+
+### Phase 1: `livery-extensions-cloudflare` foundation and R2 destination (`[[cloudflare.r2]]`) — DONE (2026-12-07)
+
+Scaffold the extension and ship the pure-stdlib Cloudflare REST client + R2
+incremental publisher + Tier-1 isolated publish entry point.
+
+**Deliverables:**
+- Scaffold `packages/extensions/cloudflare/` (`livery-extensions-cloudflare`,
+  entry point `cloudflare = "livery.extensions.cloudflare"`, `[coverage] floor =
+  100`, `[docs] name = "workshop.extensions.cloudflare"`).
+- `packages/extensions/cloudflare/src/livery/extensions/cloudflare/`:
+  - `extension.toml`:
+    - `[contract.root.cloudflare]` (`account-id`, `environment`) and
+      `[[cloudflare.r2]]` (`name`, `bucket`, `path`, `prefix`, `immutable`,
+      `last`, `cache-immutable`, `cache-mutable`, `delete-stale`, `environment`).
+    - `[credentials.cloudflare]` (`reads-as = "CLOUDFLARE_API_TOKEN"`,
+      `secret = "CLOUDFLARE_API_TOKEN"`, `access = "write"`,
+      `create = "https://dash.cloudflare.com/profile/api-tokens"`).
+    - Isolated Tier-1 merge publish job (`access = "write"`,
+      `isolated = "livery.extensions.cloudflare._entry"`,
+      `isolated-package = "livery-extensions-cloudflare"`).
+  - `_api.py`: pure-stdlib `urllib.request` client over Cloudflare's REST v4
+    API (`GET/PUT/DELETE /accounts/{account_id}/r2/buckets/{bucket_name}/objects`,
+    with `Content-Type`, `Cache-Control`, pagination, and structured
+    `CloudflareError` refusals that never echo bearer tokens).
+  - `_r2.py`: incremental directory & strongroom-index sync engine — lists
+    existing bucket keys, skips existing immutable `objects/*` entries, uploads
+    new/mutable files first, aborts without touching `last` files on any error,
+    then uploads `last` files (`keys.json`, `pointer.json`) with short TTL.
+  - `_entry.py` and `_tasks.py`: Tier-1 isolated entry point (`python3 -I -m
+    livery.extensions.cloudflare._entry`) and desk verbs (`fm cloudflare.status`,
+    `fm cloudflare.r2.deploy --dry-run`).
+- `packages/extensions/cloudflare/tests/`:
+  - Refusal tests first: missing `CLOUDFLARE_API_TOKEN` or `account-id`,
+    missing local source directory, HTTP 401/403/500 error without leaking
+    token, failed object upload leaves `pointer.json` untouched.
+  - Happy-path tests: incremental skip of existing `objects/*`, deterministic
+    upload order (`objects/*` before `keys.json` before `pointer.json`),
+    correct `Content-Type` and `Cache-Control` headers, dry-run report, and
+    workshop extension conformance kit passing at 100% coverage.
+- `packages/extensions/cloudflare/docs/index.md` and `nav.toml`.
+
+**Acceptance:**
+- `fm check` exits 0 with 100% coverage on `packages/extensions/cloudflare`.
+- `fm credential.status` (in a test workspace enabling `"cloudflare"`) lists
+  `cloudflare` under `write` access with `CLOUDFLARE_API_TOKEN`.
+- `fm layering.graph`, `fm lint.doclinks`, and `fm docs.build` exit 0.
+
+**Phase 1 audit (2026-12-07):**
+- `fm -C=.claude/worktrees/cloudflare-destination check`: exit 0 (`1m12s`; all
+  linters, mypy, basedpyright, typecomplete 100%, pyrefly, ty, layering,
+  doclinks, docrefs, docstrings, drift, provenance, and pytest green).
+- Branch coverage on `packages/extensions/cloudflare`: 468/468 statements (100%),
+  148/148 branches (100%) across 24 tests including `CLAUSES` conformance,
+  localhost HTTP fake R2 server, token redaction, atomic abort before
+  `keys.json`/`pointer.json`, incremental skip, and CI + `all_credentials`
+  verification.
+- `fm -C=.claude/worktrees/cloudflare-destination layering.graph`: exit 0 (`0.6s`).
+- `fm -C=.claude/worktrees/cloudflare-destination docs.build`: exit 0 (`3m08s`,
+  1,009 pages, 6 API pages + task reference for `extensions/cloudflare`, zero
+  issues).
+- Contracts 1, 2, 3, 4, 7 verified intact: zero edits to `packages/workshop/`,
+  pure-stdlib HTTP client, `[credentials.cloudflare]` wired onto Tier-1 isolated
+  `cloudflare` merge job, pointer-last ordering verified, unlisted workspace emits
+  zero Cloudflare job or credential. No undeclared temporaries left.
+
+### Phase 2: Workers Static Assets (`[[cloudflare.workers]]`) and Pages (`[[cloudflare.pages]]`) destinations — DONE (2026-12-07)
+
+Complete Cloudflare site hosting support using the same pure-stdlib REST client
+and `[credentials.cloudflare]` declaration.
+
+**Deliverables:**
+- `packages/extensions/cloudflare/src/livery/extensions/cloudflare/`:
+  - Extend `extension.toml` and `_contract.py` with:
+    - `[[cloudflare.workers]]` (`name`, `script`, `path`, `environment`,
+      `compatibility-date`, `assets-only`): deploys static assets via
+      Cloudflare's Assets Upload Session API
+      (`POST /accounts/{account_id}/workers/scripts/{script_name}/assets-upload-session`)
+      with manifest hashing and incremental missing-file batch uploads.
+    - `[[cloudflare.pages]]` (`name`, `project`, `path`, `branch`,
+      `environment`): deploys via Cloudflare's Pages Direct Upload API
+      (`POST /accounts/{account_id}/pages/projects/{project_name}/deployments`).
+  - `_workers.py` and `_pages.py`: pure-stdlib deploy engines + desk verbs
+    (`fm cloudflare.workers.deploy`, `fm cloudflare.pages.deploy`), each
+    supporting `--dry-run`.
+  - Wire `_entry.py` so one isolated Tier-1 publish job can dispatch configured
+    `r2`, `workers`, and `pages` targets cleanly.
+- Optional cutover in `workshop.toml`: configure `[[cloudflare.workers]]` for
+  `packages/website` (`livery.sh`), retiring the temporary Git-connected
+  Workers Builds scaffold from `notes/20261206-livery-sh-website-plan.md` once
+  verified.
+- `packages/extensions/cloudflare/tests/`: refusal + happy-path tests for both
+  Workers Static Assets upload sessions and Pages direct uploads (100%
+  coverage).
+
+**Acceptance:**
+- `fm check` exits 0 with 100% coverage on `packages/extensions/cloudflare`.
+- Fake-API conformance tests prove Workers Static Assets skips already-uploaded
+  file hashes and Pages direct upload sends manifest + files cleanly.
+- `fm docs.build` and `fm layering.graph` exit 0.
+
+**Phase 2 audit (2026-12-07):**
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 check`: exit 0 (`47s`; all
+  linters, mypy, basedpyright, typecomplete 100%, pyrefly, ty, layering,
+  doclinks, docrefs, docstrings, drift, provenance, and pytest green).
+- Branch coverage on `packages/extensions/cloudflare`: 847/847 statements
+  (100%), 278/278 branches (100%) across 29 tests including localhost fake
+  Cloudflare Workers Static Assets Upload Session and Pages Direct Upload
+  servers (proving cached-hash skipping, multipart `_headers`/`_redirects`,
+  multi-target CLI dispatch, and `fm cloudflare.{workers,pages}.deploy` verbs).
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 layering.graph`: exit 0 (`0.6s`).
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 docs.build`: exit 0 (`3m21s`,
+  1,017 pages, 8 API pages + task reference for `extensions/cloudflare`, zero
+  issues).
+- Contracts 1, 2, 3, 7 verified intact: zero edits to `packages/workshop/`,
+  pure-stdlib multipart + JSON client, single `[credentials.cloudflare]` token
+  surface, and `packages/website` (`livery.sh`) left on Workers Builds pending
+  Open #2. No undeclared temporaries left.
+
+### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required)
+
+Everything in Phase 3 that lands and proves itself without touching the
+physical hardware key.
+
+**Deliverables:**
+- `packages/toolroom-env/src/livery/toolroom/env/_signing.py` and
+  `_catalogue.py`:
+  - Add pure-stdlib `sk-ssh-ed25519` FIDO2 SSHSIG verification on top of
+    `ed25519_verify` (zero third-party deps, Rust-portable), alongside raw
+    `ed25519` (YubiKey 5.7+ PIV or software seed).
+  - Support multiple pinned root public keys (`DEFAULT_INDEX_KEYS` tuple /
+    comma-or-list `[toolroom] index-key`, 1-of-N accepted for `keys.json`) so a
+    primary + backup hardware security key can be pinned from day one.
+  - Update `packages/toolroom-env/spec/index.md` and
+    `packages/toolroom-env/spec/vectors/signing.json` with `sk-ssh-ed25519` and
+    multi-root golden vectors.
+- `packages/toolroom-registry/src/livery/toolroom/registry/_tasks.py` and
+  `_publish_entry.py`:
+  - Add `fm toolroom.index.keygen` (generates a rotating online CI Ed25519
+    signing seed to a `0600` file outside the repo, printing only its public
+    key and `keyid`, never echoing private bytes).
+  - Add `fm toolroom.index.delegate` (writes root-signed `keys.json` using
+    either a FIDO2 hardware key via `ssh-keygen -Y sign -n
+    livery-toolroom-keys` or a raw Ed25519 seed/PIV signature, verifying the
+    resulting `keys.json` before saving).
+  - Add Tier-1 isolated publish entry `livery.toolroom.registry._publish_entry`
+    combining `index_sign` (verified against pinned root key + `keys.json`) and
+    `livery.extensions.cloudflare.sync_r2_directory` (`objects/*` first,
+    `keys.json` + signed `pointer.json` last).
+
+**Acceptance:**
+- `fm check`, `fm layering.graph`, `fm lint.doclinks`, and `fm docs.build` exit
+  0 with 100% coverage on `_signing.py` and `_publish_entry.py`.
+- Golden vectors prove `sk-ssh-ed25519` verification and tampered/wrong-key
+  refusals, plus 1-of-2 primary/backup root key acceptance.
+- End-to-end fixture test proves `keygen -> delegate -> index.build ->
+  _publish_entry` signs and syncs an index to a fake R2 endpoint with
+  pointer-last ordering, and `Catalogue.of_index` verifies the published
+  pointer.
+
+### Phase 3b: Interactive hardware-key ceremony, `tools.livery.sh` R2 provisioning, and live Tier-1 cutover
+
+Requires Willem's physical hardware key(s) and interactive confirmation.
+
+**Deliverables:**
+- Run the offline hardware-key ceremony with Willem (primary + backup hardware
+  key): replace the unprovenanced placeholder `DEFAULT_INDEX_KEY` in
+  `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` with Willem's
+  real hardware root public key(s), commit root-signed
+  `packages/toolroom-registry/keys.json`, and store `TOOLROOM_SIGNING_SEED` +
+  scoped `CLOUDFLARE_API_TOKEN` in protected GitHub Environment `tools-publish`.
+- Provision Cloudflare R2 bucket `tools-livery-sh` + custom domain
+  `https://tools.livery.sh` on the `livery.sh` zone.
+- Wire the Tier-1 isolated `tools.livery.sh` publish workflow on `main`
+  (retiring the temporary unsigned `docs/tools/` generator scaffold in
+  `packages/toolroom-registry/workshop.toml`) and close Open items 1 and 3 in
+  `notes/20261206-toolroom-registry-plan.md`.
+
+**Acceptance:**
+- `fm check`, `fm drift.check`, `fm security.check --offline`, and
+  `fm layering.graph` exit 0.
+- `curl -fsSI https://tools.livery.sh/pointer.json` and
+  `curl -fsSI https://tools.livery.sh/keys.json` return HTTP 200 with valid TLS
+  and `Cache-Control: public, max-age=60`.
+- `curl -fsSI https://tools.livery.sh/THIRD-PARTY-LICENSES` returns HTTP 200
+  containing both mise and aqua MIT license texts.
+- End-to-end consumer proof in a clean scratch directory with no `[toolroom]
+  index` or `index-key` override (relying on `DEFAULT_INDEX =
+  "https://tools.livery.sh"` and `DEFAULT_INDEX_KEYS`): `toolroom lock` +
+  `toolroom create` + `toolroom run -- jq --version` succeeds, verifying the
+  two-level signature and SHA-256 artifact digest.
+
+## Temporary, replaced by
+
+| Scaffold | Replaced by | Trigger |
+| --- | --- | --- |
+| Unprovenanced placeholder `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` | Willem's real offline Ed25519 root public key | Phase 3 |
+| Unsigned `docs/tools/` generator in `packages/toolroom-registry/workshop.toml` | Tier-1 isolated sign & R2 publish to `https://tools.livery.sh` | Phase 3 |
+| Git-connected Workers Builds deploy for `packages/website` (`livery.sh`) | `[[cloudflare.workers]]` in `livery-extensions-cloudflare` | Phase 2 (optional cutover) |
+
+## Decision record
+
+- 2026-12-07, Willem: confirmed `DEFAULT_INDEX_KEY`
+  (`ed25519:xut3YHF0O4eMnra9aquA2Sh9vVLM9fIUGCnzrnDm2fM=`) has unknown origin
+  and must be replaced via a real offline root key ceremony before live publish.
+- 2026-12-07, Willem: build proper Cloudflare / R2 / Pages destination support
+  (`livery-extensions-cloudflare`) and publish `https://tools.livery.sh` live.
+- 2026-12-07, Willem: store the offline root key on a hardware security key;
+  proceed autonomously with Phases 1, 2, and 3a (everything that does not
+  require the physical hardware-key touch) while the hardware key is located.
+
+## Open
+
+1. **Bucket and environment names** (Willem, before Phase 3): confirm R2 bucket
+   name (`tools-livery-sh`), GitHub protected environment name (`cloudflare` or
+   separate `tools-publish` so `TOOLROOM_SIGNING_SEED` is isolated from general
+   site deploys — recommended: separate `tools-publish` for the signing seed),
+   and rotating CI key validity window (proposed: 1 year).
+2. **`livery.sh` cutover timing** (Willem, Phase 2): whether to switch
+   `packages/website` (`livery.sh`) from Git-connected Workers Builds onto
+   `[[cloudflare.workers]]` in Phase 2 or keep Workers Builds until Phase 3 is
+   live.

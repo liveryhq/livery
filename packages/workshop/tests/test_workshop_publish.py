@@ -19,7 +19,9 @@ from livery.workshop import _lifecycle, discover_release
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._publish import (
     Receipt,
+    changelog_at,
     floor_probe,
+    mined_at,
     movement_check,
     probe_until_served,
     publish_release,
@@ -82,7 +84,14 @@ def _member_list(root: Path, members: tuple[str, ...], version: str = "0.3.0") -
     )
 
 
-def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
+def _squash(
+    root: Path,
+    members: tuple[str, ...],
+    *,
+    mined_at: str = "",
+    trailer: str = "Changelog-At",
+    allow_empty: bool = False,
+) -> str:
     listed = ", ".join(f"livery-{m} v0.3.0" for m in members)
     for member in members:
         (root / "packages" / member / "CHANGELOG.md").write_text(
@@ -99,14 +108,13 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
             check=True,
         ).stdout.strip()
     )
-    _git(
-        root,
-        "commit",
-        "-m",
-        f"chore(release): released {listed}",
-        "-m",
-        f"Mined-At: {point}",
-    )
+    args = ["commit"]
+    if allow_empty:
+        args.append("--allow-empty")
+    args += ["-m", f"chore(release): released {listed}"]
+    if trailer:
+        args += ["-m", f"{trailer}: {point}"]
+    _git(root, *args)
     # The squash lives on the base: the recovery walks origin/main.
     _git(root, "push", "-q", "origin", "HEAD:main")
     return subprocess.run(
@@ -443,6 +451,72 @@ def test_movement_after_prepare_refuses_naming_the_commits(train) -> None:
         movement_check(root, packages["base"], sha)
     message = str(caught.value)
     assert "sneaked" in message and "workflow.release" in message
+
+
+def test_changelog_at_parses_primary_legacy_both_and_malformed_trailers() -> None:
+    full = "a" * 40
+    short = "1234567"
+    other = "b" * 40
+    # Primary trailer (LF and CRLF, full and abbreviated SHA).
+    assert changelog_at(f"chore(release): released\n\nChangelog-At: {full}\n") == full
+    assert (
+        changelog_at(f"chore(release): released\r\n\r\nChangelog-At: {short}\r\n")
+        == short
+    )
+    # Historical release squashes on main carrying legacy Mined-At still parse.
+    assert changelog_at(f"chore(release): released\n\nMined-At: {full}\n") == full
+    assert mined_at(f"chore(release): released\n\nMined-At: {short}\n") == short
+    # When both appear in either order, Changelog-At deterministically wins.
+    assert changelog_at(f"Mined-At: {other}\nChangelog-At: {full}\n") == full
+    assert changelog_at(f"Changelog-At: {full}\nMined-At: {other}\n") == full
+    # Malformed trailers are deterministically rejected.
+    for bad in (
+        "",
+        "chore(release): released livery-base v0.3.0",
+        "Changelog-At: not-a-sha",
+        "Changelog-At: 123456",  # shorter than 7 hex chars
+        f"Changelog-At: {'a' * 41}",  # longer than 40 hex chars
+        "Changelog-At: ABCDEF1",  # uppercase hex
+        f"Changelog-At: {short} trailing",
+        f"  Changelog-At: {short}",  # indented
+        "Mined-At: not-a-sha",
+    ):
+        assert changelog_at(bad) == ""
+    # A malformed Changelog-At line falls back cleanly to a valid legacy Mined-At.
+    assert changelog_at(f"Changelog-At: not-a-sha\nMined-At: {other}\n") == other
+
+
+def test_movement_check_accepts_legacy_mined_at_and_refuses_missing_trailer(
+    train,
+) -> None:
+    root, _registry, _spans = train
+    packages = {p.directory.name: p for p in discover_packages(root)}
+    # A historical release squash on main with legacy Mined-At passes when clean.
+    clean_legacy = _squash(root, ("base",), trailer="Mined-At")
+    movement_check(root, packages["base"], clean_legacy)
+    # And still catches movement after the recorded Mined-At point.
+    point = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    sneak = root / "packages" / "base" / "src" / "livery" / "base" / "legacy_sneak.py"
+    sneak.write_text("y = 2\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "feat: sneaked past legacy trailer")
+    moved_legacy = _squash(
+        root, ("base",), mined_at=point, trailer="Mined-At", allow_empty=True
+    )
+    with pytest.raises(_FAILURES) as caught:
+        movement_check(root, packages["base"], moved_legacy)
+    assert "sneaked past legacy trailer" in str(caught.value)
+    # A squash without either trailer is refused naming Changelog-At.
+    missing = _squash(root, ("base",), trailer="", allow_empty=True)
+    with pytest.raises(_FAILURES) as caught:
+        movement_check(root, packages["base"], missing)
+    assert "carries no Changelog-At line" in str(caught.value)
 
 
 def test_the_floor_probe_refuses_an_unservable_floor(train) -> None:

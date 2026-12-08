@@ -538,3 +538,315 @@ def test_fingerprint_covers_inputs_options_and_missing_lock(tmp_path: Path) -> N
     ctx2 = PhaseContext(root=root, packages=packages2)
     fp_relaxed = _proved.step_fingerprint(record, ctx2, "packages/one")
     assert fp_strict != fp_relaxed
+
+
+def test_dir_listing_digest_ignores_ephemeral_build_and_astro_dirs(
+    tmp_path: Path,
+) -> None:
+    """Ephemeral build and gitignored output dirs never shift the listing digest."""
+    (tmp_path / ".gitignore").write_text(
+        "# comment\n!keep/\ndist/\npackages/**/.astro/\n.docs-preview/\n*.tmp/\n",
+        encoding="utf-8",
+    )
+    site = tmp_path / "packages" / "website"
+    site.mkdir(parents=True)
+    (site / "package.json").write_text("{}\n", encoding="utf-8")
+
+    before = _proved.dir_listing_digest(tmp_path, "packages/website")
+    for ephemeral in (
+        ".astro",
+        ".docs-preview",
+        "dist",
+        "node_modules",
+        "site",
+        "build",
+    ):
+        (site / ephemeral).mkdir()
+        (site / ephemeral / "artifact.js").write_text("x\n", encoding="utf-8")
+
+    assert _proved.dir_listing_digest(tmp_path, "packages/website") == before
+
+    # A real source file or directory still invalidates the digest.
+    (site / "src").mkdir()
+    assert _proved.dir_listing_digest(tmp_path, "packages/website") != before
+
+
+def test_flaky_failing_units_fails_closed_before_matching_flagged_flaky(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """flaky_failing_units refuses non-flaky, mixed, empty, and unreadable stores."""
+    from livery.workshop import flaky_failing_units
+
+    # Refusals FIRST: empty SHA, non-git root, empty store, non-flaky failure.
+    assert flaky_failing_units(tmp_path, "") == ()
+    assert flaky_failing_units(tmp_path, "a" * 40, branch="feat/x") == ()
+
+    _, (clone,) = _bare_and_clones(tmp_path, count=1)
+    store = _ci_store(clone)
+    leg = "check-ubuntu-latest-3-14"
+    sha_fail = "2" * 40
+    sha_mixed = "3" * 40
+    sha_flaky_same = "4" * 40
+    sha_flaky_cross = "5" * 40
+    sha_item = "6" * 40
+
+    # Empty store (no proved refs yet) -> fails closed.
+    assert (
+        flaky_failing_units(clone, sha_fail, branch="feat/non-flaky", store=store) == ()
+    )
+
+    # Non-flaky red observation (only red seen for this fingerprint) -> fails closed.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/one",
+                    _proved.RED,
+                    fp="b" * 64,
+                    sha=sha_fail,
+                    branch="feat/non-flaky",
+                )
+            ],
+            base="feat/non-flaky",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        flaky_failing_units(clone, sha_fail, branch="feat/non-flaky", store=store) == ()
+    )
+
+    # Mixed failure: one flaky + one non-flaky unit on the same SHA -> fails closed.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/flaky",
+                    _proved.GREEN,
+                    fp="c" * 64,
+                    run="200",
+                    sha="9" * 40,
+                    branch="feat/mixed",
+                    when="2026-12-03T10:00:00Z",
+                ),
+                _obs(
+                    "test.pytest",
+                    "packages/flaky",
+                    _proved.RED,
+                    fp="c" * 64,
+                    run="201",
+                    sha=sha_mixed,
+                    branch="feat/mixed",
+                    when="2026-12-03T10:01:00Z",
+                ),
+                _obs(
+                    "lint.ruff",
+                    "packages/flaky",
+                    _proved.RED,
+                    fp="d" * 64,
+                    run="201",
+                    sha=sha_mixed,
+                    branch="feat/mixed",
+                    when="2026-12-03T10:01:00Z",
+                ),
+            ],
+            base="feat/mixed",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert flaky_failing_units(clone, sha_mixed, branch="feat/mixed", store=store) == ()
+
+    # Same-ref flaky failure: green and red under same fingerprint -> returns unit.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/one",
+                    _proved.GREEN,
+                    fp="e" * 64,
+                    run="300",
+                    sha="8" * 40,
+                    branch="feat/flaky-same",
+                    when="2026-12-03T10:00:00Z",
+                ),
+                _obs(
+                    "test.pytest",
+                    "packages/one",
+                    _proved.RED,
+                    fp="e" * 64,
+                    run="301",
+                    sha=sha_flaky_same,
+                    branch="feat/flaky-same",
+                    when="2026-12-03T10:01:00Z",
+                ),
+            ],
+            base="feat/flaky-same",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert flaky_failing_units(
+        clone, sha_flaky_same, branch="feat/flaky-same", store=store
+    ) == ("test.pytest@packages/one",)
+    # Also resolves when branch is omitted (scans all proved refs).
+    assert flaky_failing_units(clone, sha_flaky_same, store=store) == (
+        "test.pytest@packages/one",
+    )
+
+    # Cross-ref flaky: main holds green+red for fp, branch records red on head_sha.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/two",
+                    _proved.GREEN,
+                    fp="f" * 64,
+                    run="400",
+                    sha="7" * 40,
+                    branch="main",
+                    when="2026-12-03T09:00:00Z",
+                ),
+                _obs(
+                    "test.pytest",
+                    "packages/two",
+                    _proved.RED,
+                    fp="f" * 64,
+                    run="401",
+                    sha="7" * 40,
+                    branch="main",
+                    when="2026-12-03T09:05:00Z",
+                ),
+            ],
+            base="main",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/two",
+                    _proved.RED,
+                    fp="f" * 64,
+                    run="402",
+                    sha=sha_flaky_cross,
+                    branch="feat/flaky-cross",
+                    when="2026-12-03T10:05:00Z",
+                ),
+            ],
+            base="feat/flaky-cross",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert flaky_failing_units(
+        clone, sha_flaky_cross, branch="feat/flaky-cross", store=store
+    ) == ("test.pytest@packages/two",)
+
+    # Item-level flaky failure subsumes enclosing package-level red row with new fp.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/three/tests/test_flaky.py",
+                    _proved.GREEN,
+                    fp="1" * 64,
+                    run="500",
+                    sha="7" * 40,
+                    branch="main",
+                    when="2026-12-03T09:00:00Z",
+                ),
+                _obs(
+                    "test.pytest",
+                    "packages/three/tests/test_flaky.py",
+                    _proved.RED,
+                    fp="1" * 64,
+                    run="501",
+                    sha="7" * 40,
+                    branch="main",
+                    when="2026-12-03T09:05:00Z",
+                ),
+            ],
+            base="main",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _obs(
+                    "test.pytest",
+                    "packages/three/tests/test_flaky.py",
+                    _proved.RED,
+                    fp="1" * 64,
+                    run="502",
+                    sha=sha_item,
+                    branch="feat/item-flaky",
+                    when="2026-12-03T10:05:00Z",
+                ),
+                _obs(
+                    "test.pytest",
+                    "packages/three",
+                    _proved.RED,
+                    fp="9" * 64,
+                    run="502",
+                    sha=sha_item,
+                    branch="feat/item-flaky",
+                    when="2026-12-03T10:05:01Z",
+                ),
+            ],
+            base="feat/item-flaky",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert flaky_failing_units(
+        clone, sha_item, branch="feat/item-flaky", store=store
+    ) == ("test.pytest@packages/three/tests/test_flaky.py",)
+
+    # Store read failure fails closed cleanly.
+    with monkeypatch.context() as mp:
+        mp.setattr(git.Keyed, "listed", lambda *_a, **_kw: None)
+        assert (
+            flaky_failing_units(
+                clone, sha_flaky_same, branch="feat/flaky-same", store=store
+            )
+            == ()
+        )
+        assert flaky_failing_units(clone, sha_flaky_same, store=store) == ()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            git.Series,
+            "rows",
+            lambda *_a, **_kw: git.Rows(rows=(), failed=True, reason="offline"),
+        )
+        assert (
+            flaky_failing_units(
+                clone, sha_flaky_same, branch="feat/flaky-same", store=store
+            )
+            == ()
+        )

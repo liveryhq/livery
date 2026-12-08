@@ -95,7 +95,7 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
         "-m",
         f"chore(release): released {listed}",
         "-m",
-        f"Mined-At: {point}",
+        f"Changelog-At: {point}",
     )
     # The squash lives on the base: the recovery walks origin/main.
     _git(root, "push", "-q", "origin", "HEAD:main")

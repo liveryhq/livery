@@ -1077,6 +1077,7 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert manifest is not None
     assert 'name = "ci:queued"' in manifest
     assert 'name-from = "queue.label"' in manifest
+    assert "strict = true" in manifest
 
     # apply_generated writes .workshop-governance.toml and drift clears.
     changed = apply_generated(root)
@@ -1084,11 +1085,13 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert (root / GOVERNANCE_MANIFEST).is_file()
     assert project_drift(root) == []
 
-    # contract_config merges queue's ci:queued label alongside ci:every-runner.
+    # contract_config merges queue's ci:queued label alongside ci:every-runner
+    # and propagates queue's strict = true into block_on_outdated.
     cfg = contract_config(root)
     label_names = [label.name for label in (cfg.labels or ())]
     assert "ci:every-runner" in label_names
     assert "ci:queued" in label_names
+    assert cfg.block_on_outdated is True
 
     # Overriding [queue] label resolves statically via name-from.
     (root / "workshop.toml").write_text(
@@ -1149,5 +1152,18 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert merged.require_codeowner_review is True
     assert merged.dismiss_stale_reviews is True
     assert merged.require_pipeline_success is True
+    assert merged.block_on_outdated is True
     assert merged.protected_tag_patterns == ("v*",)
     assert merged.labels is not None and merged.labels[0].name == "triage"
+
+    # strict=None leaves block_on_outdated untouched; strict=False cannot relax True.
+    untouched = merge_repo_config(
+        RepoConfig(block_on_outdated=None),
+        GovernanceContribution(protection=DeclaredProtection(strict=None)),
+    )
+    assert untouched.block_on_outdated is None
+    ratcheted = merge_repo_config(
+        RepoConfig(block_on_outdated=True),
+        GovernanceContribution(protection=DeclaredProtection(strict=False)),
+    )
+    assert ratcheted.block_on_outdated is True

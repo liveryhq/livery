@@ -33,6 +33,7 @@ from livery.toolroom.env import (
     Toolenv,
     ToolenvError,
     __version__,
+    parse_exclude_newer,
     parse_hosts,
     read_table,
     resolve_graph,
@@ -133,6 +134,8 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
         table["index"] = args.index
     if args.records:
         table["records"] = args.records
+    if args.exclude_newer:
+        table["exclude-newer"] = args.exclude_newer
     if args.platform:
         tokens: list[str] = []
         for item in args.platform:
@@ -150,6 +153,14 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
 
     hosts = parse_hosts(table, where=f"{cfg_label}: [toolroom] hosts")
     host_allowed = cast("list[str]", table.get("host-allowed", []))
+    raw_exclude_newer = str(table.get("exclude-newer", "") or "").strip()
+    cutoff = (
+        parse_exclude_newer(
+            raw_exclude_newer, where=f"{cfg_label}: [toolroom] exclude-newer"
+        )
+        if raw_exclude_newer
+        else None
+    )
     catalogue = Catalogue.from_table(directory, table, home=home, offline=args.offline)
     all_reqs = _with_runtimes(requirements, catalogue)
 
@@ -164,6 +175,7 @@ def _cmd_lock(args: argparse.Namespace, home: Home) -> int:
         hosts=hosts,
         keep=keep,
         host_allowed=host_allowed,
+        exclude_newer=cutoff,
     )
 
     if not args.no_graphs and not args.offline:
@@ -411,6 +423,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Target platform or host key (repeatable or comma-separated).",
+    )
+    p_lock.add_argument(
+        "--exclude-newer",
+        default="",
+        help=(
+            "Ignore releases published newer than this cooldown or timestamp"
+            " (e.g. '30d', '4w', '72h', or '2026-11-01')."
+        ),
     )
     p_lock.add_argument(
         "--relock",

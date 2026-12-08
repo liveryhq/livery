@@ -340,6 +340,7 @@ if TYPE_CHECKING:
     from livery.workshop._proved import base_proved as base_proved
     from livery.workshop._proved import detect_item_escapes as detect_item_escapes
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
+    from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
@@ -366,6 +367,7 @@ if TYPE_CHECKING:
     from livery.workshop._publish import RELEASE_MANIFEST as RELEASE_MANIFEST
     from livery.workshop._publish import ReleasePlan as ReleasePlan
     from livery.workshop._publish import build_release_dists as build_release_dists
+    from livery.workshop._publish import changelog_at as changelog_at
     from livery.workshop._publish import collected as collected
     from livery.workshop._publish import discover_release as discover_release
     from livery.workshop._publish import index_target as index_target
@@ -635,6 +637,7 @@ __all__ = [
     "catalogue",
     "category_of",
     "chain_needs",
+    "changelog_at",
     "check_legs",
     "check_shards",
     "check_workspace",
@@ -668,6 +671,7 @@ __all__ = [
     "extension_set",
     "files_digest",
     "fix_files",
+    "flaky_failing_units",
     "follow",
     "follow_run",
     "forge_kind",
@@ -929,6 +933,7 @@ _EXPORTS: dict[str, str] = {
     "catalogue": "livery.workshop._tools",
     "category_of": "livery.workshop._categories",
     "chain_needs": "livery.workshop._seeds",
+    "changelog_at": "livery.workshop._publish",
     "check_legs": "livery.workshop._points",
     "check_shards": "livery.workshop._points",
     "check_workspace": "livery.workshop._quality",
@@ -962,6 +967,7 @@ _EXPORTS: dict[str, str] = {
     "extension_set": "livery.workshop._composition",
     "files_digest": "livery.workshop._shard",
     "fix_files": "livery.workshop._quality",
+    "flaky_failing_units": "livery.workshop._proved",
     "follow": "livery.workshop._verdict",
     "follow_run": "livery.workshop._ci_tasks",
     "forge_kind": "livery.workshop._forge_lane",

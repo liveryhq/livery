@@ -1,0 +1,31 @@
+# The package contract: everything the workshop knows about this
+# package it learns here. Declare dependencies on other workspace
+# members as [[depends]] edges with a kind and a floor.
+extensions = ["python"]
+name = "livery-extensions-cloudflare"
+description = "Cloudflare destination extension for the livery workshop: pure-stdlib incremental R2 publishing and static site hosting over one scoped CLOUDFLARE_API_TOKEN."
+
+[[depends]]
+path = "packages/workshop"
+kind = "runtime"
+floor = "0.12.0"
+
+[[depends]]
+path = "packages/footman"
+kind = "runtime"
+floor = "0.62.0"
+
+[coverage]
+# The coverage high-water mark the gate enforces; raise it as the
+# suite grows, lower it only deliberately.
+floor = 100
+
+[docs]
+# Inside the workshop's entry of the site's Packages tree.
+name = "workshop.extensions.cloudflare"
+
+[owners]
+users = ["willemkokke"]
+
+[tests]
+selection = "on"

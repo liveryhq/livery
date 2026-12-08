@@ -33,6 +33,27 @@ def _toolchain_gap() -> str:
         return f"host toolchain incomplete: {', '.join(missing)} missing"
     if sys.platform == "linux" and shutil.which("docker") is None:
         return "docker unavailable (cibuildwheel needs it for manylinux)"
+    if sys.platform == "darwin":
+        import subprocess
+
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        framework = (
+            Path("/Library/Frameworks/Python.framework/Versions")
+            / version
+            / "bin"
+            / f"python{version}"
+        )
+        if (
+            not framework.is_file()
+            and subprocess.run(
+                ["sudo", "-n", "true"], capture_output=True, check=False
+            ).returncode
+            != 0
+        ):
+            return (
+                f"cibuildwheel on macOS needs {framework}"
+                " or passwordless sudo to install it"
+            )
     if sys.platform == "win32":
         return "MSVC arming on this runner is unverified"
     return ""
@@ -533,10 +554,7 @@ def _consume_the_library(package: Package) -> None:
 
 # The build is the suite's largest cost by far (77 s on a linux leg),
 # and it is the only proof that the native kinds build on every
-# platform: the merge point's legs pay it on all three after a merge,
-# the nightly point once more on the first, and a pull request's legs
-# not at all.
-@pytest.mark.only_at("merge", "scheduled")
+# platform; proved-selection runs it on pull requests whenever affected.
 def test_the_wheel_is_platform_tagged_and_imports(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -969,10 +987,8 @@ def test_the_floor_leg_pins_conan_to_the_floor_and_tests_that_wheel(
     assert "floor leg green against acme-geometry 0.1.0" in capsys.readouterr().out
 
 
-# The build is a second cibuildwheel run and two conan creates; the
-# merge point's legs and the nightly point pay it, a pull request's
-# legs do not.
-@pytest.mark.only_at("merge", "scheduled")
+# The build is a second cibuildwheel run and two conan creates;
+# proved-selection runs it on pull requests whenever affected.
 def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1048,7 +1064,6 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
     assert "area" in message, message
 
 
-@pytest.mark.only_at("merge", "scheduled")
 def test_the_rendered_extension_configures_from_its_preset(
     build_rig: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -119,6 +119,7 @@ def test_the_public_surface_is_pinned() -> None:
         "is_records",
         "is_script_target",
         "mode_of",
+        "parse_exclude_newer",
         "parse_hosts",
         "read_trampoline",
         "write_trampoline",

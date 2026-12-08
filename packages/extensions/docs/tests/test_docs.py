@@ -2150,6 +2150,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/changelog": "workshop.extensions.changelog",
         "extensions/clang-format": "workshop.extensions.clang-format",
         "extensions/clang-tidy": "workshop.extensions.clang-tidy",
+        "extensions/cloudflare": "workshop.extensions.cloudflare",
         "extensions/cmake": "workshop.extensions.cmake",
         "extensions/conan": "workshop.extensions.conan",
         "extensions/coverage": "workshop.extensions.coverage",

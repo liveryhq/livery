@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import quote
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
     Checks,
     Issues,
@@ -534,6 +534,7 @@ class _GiteaRepository:
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -589,6 +590,8 @@ class _GiteaRepository:
             )
         if config.dismiss_stale_reviews is not None:
             payload["dismiss_stale_approvals"] = config.dismiss_stale_reviews
+        if config.block_on_outdated is not None:
+            payload["block_on_outdated_branch"] = config.block_on_outdated
         existing = self._client.request(
             f"{self._base}/branch_protections/{quote(branch)}", none_on=(404,)
         )
@@ -748,6 +751,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
         labels=tuple(
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
+        created_at=_when(data.get("created_at")),
     )
 
 
@@ -872,27 +876,38 @@ class _GiteaPullRequests:
             f"{self._base}/pulls/{number}", method="PATCH", data={"state": "open"}
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged pull request is success.
 
         Gitea refuses the second merge with a 405, so the refusal is
         absorbed only after verifying the pull request really merged;
         every other 405 or 409 passes through verbatim.
         """
+        payload: dict[str, object] = {
+            "Do": "squash",
+            "merge_title_field": title,
+            "merge_message_field": message,
+        }
+        if expected_head:
+            payload["head_commit_id"] = expected_head
         try:
             self._client.request(
                 f"{self._base}/pulls/{number}/merge",
                 method="POST",
-                data={
-                    "Do": "squash",
-                    "merge_title_field": title,
-                    "merge_message_field": message,
-                },
+                data=payload,
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status == 405:
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def arm(self, number: int, *, title: str, message: str = "") -> None:
@@ -1041,6 +1056,36 @@ class _GiteaPullRequests:
             none_on=(404,),
         )
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/issues/{number}/timeline?page={page}&limit=50",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/issues/{number}/timeline",
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("type") != "label":
+                continue
+            # Gitea marks label removals on the timeline with an empty body.
+            if "body" in event and not event.get("body"):
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = _when(event.get("created_at"))
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
+
     def update_branch(self, number: int) -> None:
         """Merge base into pull request *number*'s head server-side.
 
@@ -1063,6 +1108,26 @@ class _GiteaPullRequests:
                     detail=exc.detail,
                 ) from exc
             raise
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Compares ``head_sha...base_branch`` on Gitea: ``total_commits``
+        (or the commit list length) counts commits on the base branch
+        absent from the head. Closed, missing, or uncomparable refs
+        answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/compare/{quote(pr.head_sha, safe='')}"
+            f"...{quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return int(data.get("total_commits") or len(data.get("commits") or ())) > 0
 
 
 class _GiteaChecks:
@@ -1144,6 +1209,7 @@ class _GiteaChecks:
                     started_at=_when(entry.get("started_at")),
                     completed_at=_when(entry.get("completed_at")),
                     ref=str(entry.get("head_branch") or ""),
+                    attempt=max(1, int(entry.get("run_attempt") or 1)),
                 )
             )
         runs.sort(key=lambda run: run.id, reverse=True)

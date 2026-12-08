@@ -894,6 +894,10 @@ def merge_repo_config(
             bool(base.require_pipeline_success) or prot.require_pipeline_success
         )
 
+    merged_block_on_outdated = base.block_on_outdated
+    if prot.strict is not None:
+        merged_block_on_outdated = bool(base.block_on_outdated) or prot.strict
+
     merged_tags = base.protected_tag_patterns
     if contribution.protected_tag_patterns:
         merged_tags = tuple(
@@ -928,6 +932,7 @@ def merge_repo_config(
         min_approvals=merged_min_approvals,
         require_codeowner_review=merged_codeowner,
         dismiss_stale_reviews=merged_dismiss,
+        block_on_outdated=merged_block_on_outdated,
         labels=merged_labels,
     )
 

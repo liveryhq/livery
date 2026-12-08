@@ -123,6 +123,11 @@ class Faults:
         rate_limit_reset: The reset time a `rate_limited` refusal
             names, as seconds since the epoch; None for a forge that
             does not say.
+        computing_mergeability: The next N calls to
+            livery.forge.PullRequests.merge_hold answer ``"unknown"``
+            before reporting the pull request's true mergeability
+            state, as GitHub does briefly after a push or workflow
+            completion while asynchronously recomputing mergeability.
     """
 
     lose_arm_schedule: int = 0
@@ -132,6 +137,7 @@ class Faults:
     drop_connections: int = 0
     rate_limited: int = 0
     rate_limit_reset: float | None = None
+    computing_mergeability: int = 0
 
     def drop(self, endpoint: str) -> None:
         """Raise the armed poll fault: a spent budget first, then a dropped one."""
@@ -170,6 +176,8 @@ class _PullRequestState:
     events: list[ScheduleEvent] = field(default_factory=list)
     merged_sha: str = ""
     labels: list[str] = field(default_factory=list)
+    label_applied_at: dict[str, str] = field(default_factory=dict)
+    created_at: str = ""
     head_repo: str = ""
     base_sha: str = ""
     conflict: bool = False
@@ -211,6 +219,7 @@ class _RunState:
     ref: str = ""
     failure_reason: str = ""
     annotations: list[Annotation] = field(default_factory=list)
+    attempt: int = 1
 
 
 @dataclass
@@ -294,6 +303,7 @@ class FakeForge:
         self._next_sha = 1
         self._next_run = 1
         self._next_job = 1
+        self._next_event = 1
 
     # -- the protocol half -------------------------------------------------
 
@@ -395,6 +405,16 @@ class FakeForge:
         """Test helper: set the verbatim merge hold returned by ``merge_hold``."""
         pr = self._require_pr(self._require_repo(owner, name), number)
         pr.hold = hold
+
+    def set_label_applied_at(
+        self, owner: str, name: str, number: int, label: str, timestamp: str
+    ) -> None:
+        """Test helper: override or clear when *label* was applied to PR *number*."""
+        pr = self._require_pr(self._require_repo(owner, name), number)
+        if timestamp:
+            pr.label_applied_at[label] = timestamp
+        else:
+            pr.label_applied_at.pop(label, None)
 
     def set_failure_reason(self, owner: str, name: str, job: int, reason: str) -> None:
         """Test helper: set a job's structured failure reason (GitLab-style)."""
@@ -588,6 +608,11 @@ class FakeForge:
         sha = f"{self._next_sha:040x}"
         self._next_sha += 1
         return sha
+
+    def _event_stamp(self) -> str:
+        stamp = _stamp(self._next_event * 60)
+        self._next_event += 1
+        return stamp
 
     def _start_run(
         self,
@@ -813,6 +838,7 @@ class _FakeRepository:
             config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             branch = state.default_branch
             current = state.protections.get(branch, Protection())
@@ -832,7 +858,11 @@ class _FakeRepository:
                     if config.dismiss_stale_reviews is not None
                     else current.dismiss_stale_reviews
                 ),
-                block_on_outdated=current.block_on_outdated,
+                block_on_outdated=(
+                    config.block_on_outdated
+                    if config.block_on_outdated is not None
+                    else current.block_on_outdated
+                ),
                 block_on_rejected=current.block_on_rejected,
                 required_contexts=current.required_contexts,
             )
@@ -976,6 +1006,7 @@ class _FakePullRequests:
             author=pr.author,
             merged_sha=pr.merged_sha,
             labels=tuple(pr.labels),
+            created_at=pr.created_at,
         )
 
     def open(
@@ -1025,6 +1056,7 @@ class _FakePullRequests:
             base_branch=base,
             head_repo=fork_owner,
             base_sha=state.branches[base],
+            created_at=self._fake._event_stamp(),
         )
         state.next_pr += 1
         state.prs[pr.number] = pr
@@ -1100,7 +1132,14 @@ class _FakePullRequests:
             )
         pr.state = "open"
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately; a merged one is success."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
@@ -1108,6 +1147,18 @@ class _FakePullRequests:
             return
         if pr.state != "open":
             raise ForgeError(f"pull request {number} is not open", status=405)
+        head_state = (
+            self._fake._repos.get((pr.head_repo, self._name), state)
+            if pr.head_repo
+            else state
+        )
+        current_head = head_state.branches.get(pr.head_branch, pr.head_sha)
+        if expected_head and current_head != expected_head:
+            raise ForgeError(
+                f"pull request {number}: head commit {current_head}"
+                f" does not match expected {expected_head}",
+                status=409,
+            )
         if pr.conflict:
             raise ForgeError(
                 f"pull request {number}: merge conflict between {pr.base_branch}"
@@ -1208,6 +1259,9 @@ class _FakePullRequests:
         """Published hold state, or empty when nothing holds the pull request."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
+        if self._fake.faults.computing_mergeability > 0:
+            self._fake.faults.computing_mergeability -= 1
+            return "unknown"
         if pr.hold:
             return pr.hold
         if pr.conflict:
@@ -1245,12 +1299,21 @@ class _FakePullRequests:
         for name in names:
             if name not in pr.labels:
                 pr.labels.append(name)
+                pr.label_applied_at[name] = self._fake._event_stamp()
 
     def remove_label(self, number: int, name: str) -> None:
         """Remove *name* from pull request *number*; absent label is a no-op."""
         pr = self._fake._require_pr(self._state(), number)
         if name in pr.labels:
             pr.labels.remove(name)
+        pr.label_applied_at.pop(name, None)
+
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        pr = self._state().prs.get(number)
+        if pr is None:
+            return ""
+        return pr.label_applied_at.get(label, "")
 
     def update_branch(self, number: int) -> None:
         """Advance pull request *number* onto its base; refuse conflicts with 409."""
@@ -1285,6 +1348,15 @@ class _FakePullRequests:
             outcome="success",
             ref=pr.head_branch,
         )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s base branch has advanced past its base."""
+        state = self._state()
+        pr = state.prs.get(number)
+        if pr is None or pr.state != "open":
+            return False
+        current_base = state.branches.get(pr.base_branch, "")
+        return bool(pr.base_sha and current_base and current_base != pr.base_sha)
 
 
 class _FakeChecks:
@@ -1343,6 +1415,7 @@ class _FakeChecks:
                 started_at=run.started_at,
                 completed_at=run.completed_at,
                 ref=run.ref,
+                attempt=run.attempt,
             )
             for run in selected
         )
@@ -1396,6 +1469,7 @@ class _FakeChecks:
         run_state.log = ""
         run_state.failure_reason = ""
         run_state.annotations.clear()
+        run_state.attempt += 1
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
         """Cancel run *run*; ``force`` needs the force_cancel capability."""
