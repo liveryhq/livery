@@ -561,6 +561,13 @@ def build_workspace_spec(
             for job in point.jobs
             if not job.joins and _renders(point, job, answers)
         )
+        pr_types = point.pull_request_types
+        if (
+            point.name == "pull-request"
+            and "pull_request" in point.events
+            and narrowed == runners
+        ):
+            pr_types = tuple(t for t in pr_types if t != "labeled")
         triggers.append(
             CITriggerSpec(
                 name=point.name,
@@ -581,7 +588,7 @@ def build_workspace_spec(
                 ref_input=point.ref_input,
                 cron=point.cron,
                 workflow_run=point.workflow_run,
-                pull_request_types=point.pull_request_types,
+                pull_request_types=pr_types,
                 concurrency=point.concurrency,
                 note=point.note,
             )

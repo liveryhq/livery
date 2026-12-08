@@ -160,6 +160,7 @@ def stored_unit(
     closure: str = "k" * 64,
     run: str = "7",
     sha: str = "a" * 40,
+    owner_closure: str = "",
 ) -> Unit:
     """The unit at *path* holding *parts*, parts as JSON holds them, as a record does.
 
@@ -172,7 +173,9 @@ def stored_unit(
         kept, named = fmt.stored(fmt.decode(raw, source="a test's part"))
         held.append(kept)
         facts.update(named)
-    return Unit(path, closure, run, sha, tuple(held), facts)
+    return Unit(
+        path, closure, run, sha, tuple(held), facts, owner_closure=owner_closure
+    )
 
 
 def read_parts(unit: Unit) -> list[fmt.Part]:
