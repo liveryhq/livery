@@ -124,4 +124,13 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
           TARGET_REF: ${{ inputs.ref }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
-        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi
+        run: |
+          if ! command -v uv >/dev/null 2>&1; then
+            _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"
+            if [ ! -x "$_uv_dir/uv" ]; then
+              curl -LsSf https://astral.sh/uv/install.sh |
+                env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2
+            fi
+            export PATH="$_uv_dir:$PATH"
+          fi
+          if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi
