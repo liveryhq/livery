@@ -1,7 +1,7 @@
 {
   "keys": [
     {
-      "expires": "2027-12-08T03:00:40Z",
+      "expires": "2027-12-08T04:55:07Z",
       "key": "ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=",
       "keyid": "sha256:e3478bebc29613950964b018377d9976cfe8d31d7a1018d300fc4d51063432a3",
       "role": "pointer"
@@ -10,9 +10,9 @@
   "schema": 1,
   "signatures": [
     {
-      "alg": "ed25519",
-      "keyid": "sha256:f34c9a013839d71d8e57661610cd380c4560e980892eaa2a77dd54d6c12ee8b2",
-      "sig": "lr7n54pLp7PtQwRjAM1LOUdXPs/hujUDdTc+xj9H+Ev6fwhP4p3lpK/tH9aQeD450KgCqkEkvEMtrU+ZZFQ1CQ=="
+      "alg": "ssh-ed25519",
+      "keyid": "sha256:f080bdeee535c68eea1eb9561ce6d6af00c6730a1d15a75ace8d019e48f467ab",
+      "sig": "U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgRLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQAAAAUbGl2ZXJ5LXRvb2xyb29tLWtleXMAAAAAAAAABnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAjb7CIEzrLeJvZVT90tiDuTPuo065SuzkCQWfqRcGxmjTLU9XwkyMO6zAXT/H99l99Z+0Lm1yyWD+UlsdLyQ4Cw=="
     }
   ]
 }

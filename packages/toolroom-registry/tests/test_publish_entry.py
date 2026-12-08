@@ -30,6 +30,7 @@ from livery.toolroom.env import (
     RecordDelta,
     Surface,
     build_sk_sshsig_blob,
+    build_ssh_sshsig_blob,
     ed25519_public_key,
     encode_sk_public_key,
     generate_keypair,
@@ -258,6 +259,62 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     )
     sk_doc = json.loads(sk_keys_out.read_text(encoding="utf-8"))
     assert list(verify_keys_document(sk_doc, sk_pub_str)) == [key_id(ci_pub)]
+
+    # 5. delegate via inline ssh-ed25519 public key + --ssh-program (1Password)
+    #    and via a .pub file directly.
+    from livery.toolroom.env._signing import SSH_ED25519_KEY_TYPE, _ssh_pack_string
+
+    op_seed, op_pub = generate_keypair()
+    op_wire = _ssh_pack_string(SSH_ED25519_KEY_TYPE.encode()) + _ssh_pack_string(
+        ed25519_public_key(op_seed)
+    )
+    op_pub_line = (
+        f"{SSH_ED25519_KEY_TYPE} {base64.b64encode(op_wire).decode('ascii')} 1password"
+    )
+    seen_programs: list[str] = []
+
+    def _fake_op_sign(
+        cmd: list[str], **_kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        seen_programs.append(cmd[0])
+        payload_file = Path(cmd[-1])
+        blob = build_ssh_sshsig_blob(
+            op_seed, payload_file.read_bytes(), namespace=SSHSIG_KEYS_NAMESPACE
+        )
+        armored = (
+            "-----BEGIN SSH SIGNATURE-----\n"
+            + base64.b64encode(blob).decode("ascii")
+            + "\n-----END SSH SIGNATURE-----\n"
+        )
+        Path(f"{payload_file}.sig").write_text(armored, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_op_sign)
+    op_keys_out = tmp_path / "op-keys.json"
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(op_keys_out),
+        root_ssh_key=op_pub_line,
+        ssh_program="/Applications/1Password.app/Contents/MacOS/op-ssh-sign",
+    )
+    assert seen_programs == ["/Applications/1Password.app/Contents/MacOS/op-ssh-sign"]
+    op_doc = json.loads(op_keys_out.read_text(encoding="utf-8"))
+    assert op_doc["signatures"][0]["alg"] == "ssh-ed25519"
+    assert list(verify_keys_document(op_doc, op_pub)) == [key_id(ci_pub)]
+
+    op_pub_file = tmp_path / "op-root.pub"
+    op_pub_file.write_text(op_pub_line + "\n", encoding="utf-8")
+    op_keys_out2 = tmp_path / "op-keys-2.json"
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(op_keys_out2),
+        root_ssh_key=str(op_pub_file),
+    )
+    assert seen_programs[-1] == "ssh-keygen"
+    op_doc2 = json.loads(op_keys_out2.read_text(encoding="utf-8"))
+    assert list(verify_keys_document(op_doc2, op_pub)) == [key_id(ci_pub)]
 
 
 def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(

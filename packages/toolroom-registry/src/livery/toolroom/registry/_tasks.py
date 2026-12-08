@@ -3330,15 +3330,23 @@ def index_delegate(
     root_ssh_key: Annotated[
         str,
         doc(
-            "path to an OpenSSH FIDO2 hardware key handle (runs"
-            " `ssh-keygen -Y sign -n livery-toolroom-keys`)"
+            "path to an OpenSSH key / .pub file, or an inline OpenSSH public"
+            " key line (runs `ssh-keygen -Y sign -n livery-toolroom-keys` or"
+            " --ssh-program for SSH agents like 1Password)"
         ),
     ] = "",
+    ssh_program: Annotated[
+        str,
+        doc(
+            "SSH signing program implementing `-Y sign` (default: ssh-keygen;"
+            " e.g. /Applications/1Password.app/Contents/MacOS/op-ssh-sign)"
+        ),
+    ] = "ssh-keygen",
     root_pub: Annotated[
         str,
         doc(
             "root public key string (sk-ssh-ed25519:... / ed25519:...) or path"
-            " to an OpenSSH .pub file (inferred from <root_ssh_key>.pub when omitted)"
+            " to an OpenSSH .pub file (inferred from --root-ssh-key when omitted)"
         ),
     ] = "",
     root_sig: Annotated[
@@ -3364,9 +3372,13 @@ def index_delegate(
 
     Supports three signing paths:
 
-    1. **Hardware FIDO2 key (`--root-ssh-key`):** invokes ``ssh-keygen -Y sign
-       -n livery-toolroom-keys`` over the canonical unsigned `keys.json`
-       payload so the offline private key never leaves the hardware token.
+    1. **SSH / 1Password / FIDO2 key (`--root-ssh-key`):** invokes
+       ``ssh-keygen -Y sign -n livery-toolroom-keys`` (or ``--ssh-program``,
+       such as 1Password's ``op-ssh-sign``) over the canonical unsigned
+       `keys.json` payload so the offline private key never touches disk or
+       leaves the hardware token/agent. Accepts a private/FIDO2 key file, a
+       ``.pub`` file, or an inline ``ssh-ed25519 ...`` /
+       ``sk-ssh-ed25519@openssh.com ...`` public key line.
     2. **Pre-computed air-gapped SSHSIG (`--root-sig` + `--root-pub`):**
        attaches and verifies an already-produced SSHSIG file.
     3. **Raw Ed25519 seed (`--root-seed-env`):** signs with a 32-byte Ed25519
@@ -3387,7 +3399,7 @@ def index_delegate(
         SSHSIG_KEYS_NAMESPACE,
         DelegatedKey,
         SignatureError,
-        attach_sk_sshsig,
+        attach_sshsig,
         decode_public_key,
         ed25519_public_key,
         encode_public_key,
@@ -3463,29 +3475,48 @@ def index_delegate(
             sig_path = Path(root_sig).expanduser().resolve()
             if not sig_path.is_file():
                 fail(f"{sig_path}: signature file not found")
-            signed = attach_sk_sshsig(
+            signed = attach_sshsig(
                 unsigned_doc,
                 resolved_root,
                 sig_path.read_text(encoding="utf-8"),
                 expected_namespace=SSHSIG_KEYS_NAMESPACE,
             )
         else:
-            key_path = Path(root_ssh_key).expanduser().resolve()
-            if not key_path.is_file():
-                fail(f"{key_path}: SSH key file not found")
-            pub_source = root_pub or str(Path(f"{key_path}.pub"))
+            cleaned_key = root_ssh_key.strip()
+            inline_pub = cleaned_key.startswith(
+                ("ssh-ed25519 ", "sk-ssh-ed25519@openssh.com ")
+            )
+            key_path: Path | None
+            if inline_pub:
+                key_path = None
+                pub_source = root_pub or cleaned_key
+            else:
+                key_path = Path(cleaned_key).expanduser().resolve()
+                if not key_path.is_file():
+                    fail(f"{key_path}: SSH key file not found")
+                default_pub = (
+                    str(key_path)
+                    if key_path.suffix == ".pub"
+                    else str(Path(f"{key_path}.pub"))
+                )
+                pub_source = root_pub or default_pub
             resolved_root = _resolve_root_pub(pub_source)
             payload = canonical(unsigned_doc)
+            program = ssh_program.strip() or "ssh-keygen"
             with tempfile.TemporaryDirectory(prefix="livery-delegate-") as tmpdir:
+                sign_key_path = key_path
+                if sign_key_path is None:
+                    sign_key_path = Path(tmpdir) / "root.pub"
+                    sign_key_path.write_text(cleaned_key + "\n", encoding="utf-8")
                 payload_path = Path(tmpdir) / "keys-unsigned.json"
                 payload_path.write_bytes(payload)
                 proc = subprocess.run(
                     [
-                        "ssh-keygen",
+                        program,
                         "-Y",
                         "sign",
                         "-f",
-                        str(key_path),
+                        str(sign_key_path),
                         "-n",
                         SSHSIG_KEYS_NAMESPACE,
                         str(payload_path),
@@ -3493,17 +3524,23 @@ def index_delegate(
                     capture_output=True,
                     text=True,
                     check=False,
+                    cwd=tmpdir,
+                    env=dict(os.environ),
                 )
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout).strip()
-                    fail(f"ssh-keygen -Y sign failed ({proc.returncode}): {detail}")
+                    fail(f"{program} -Y sign failed ({proc.returncode}): {detail}")
                 sig_file = Path(f"{payload_path}.sig")
-                if not sig_file.is_file():
-                    fail("ssh-keygen -Y sign produced no .sig file")
-                signed = attach_sk_sshsig(
+                if sig_file.is_file():
+                    sig_text = sig_file.read_text(encoding="utf-8")
+                elif "-----BEGIN SSH SIGNATURE-----" in proc.stdout:
+                    sig_text = proc.stdout
+                else:
+                    fail(f"{program} -Y sign produced no .sig file")
+                signed = attach_sshsig(
                     unsigned_doc,
                     resolved_root,
-                    sig_file.read_text(encoding="utf-8"),
+                    sig_text,
                     expected_namespace=SSHSIG_KEYS_NAMESPACE,
                 )
         active = verify_keys_document(signed, resolved_root)

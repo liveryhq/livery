@@ -55,6 +55,9 @@ KEYS_SCHEMA = 1
 SIGNATURE_ALG = "ed25519"
 """Algorithm tag for raw Ed25519 signatures in multi-signature envelopes."""
 
+SSH_SIGNATURE_ALG = "ssh-ed25519"
+"""Algorithm tag for OpenSSH ``ssh-ed25519`` SSHSIG envelopes (e.g. ssh-agent)."""
+
 SK_SIGNATURE_ALG = "sk-ssh-ed25519"
 """Algorithm tag for FIDO2 ``sk-ssh-ed25519@openssh.com`` SSHSIG envelopes."""
 
@@ -260,6 +263,125 @@ def extract_sshsig_blob(armored_or_base64: str) -> bytes:
         raise SignatureError(f"malformed base64 in SSH signature: {error}") from None
 
 
+def _parse_sshsig_v1(
+    message: bytes, sshsig_blob: bytes, *, expected_namespace: str
+) -> tuple[bytes, bytes, bytes] | None:
+    """Unpack an SSHSIG v1 blob into ``(pubkey_blob, sig_blob, signed_data)``."""
+    if len(sshsig_blob) < 10 or sshsig_blob[:6] != _SSHSIG_MAGIC:
+        return None
+    if int.from_bytes(sshsig_blob[6:10], "big") != _SSHSIG_VERSION:
+        return None
+    try:
+        pubkey_blob, pos = _ssh_unpack_string(sshsig_blob, 10, where="sshsig")
+        namespace, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
+        reserved, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
+        hash_alg, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
+        sig_blob, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
+    except SignatureError:
+        return None
+    if pos != len(sshsig_blob) or namespace != expected_namespace.encode("utf-8"):
+        return None
+    msg_hash = _hash_for_sshsig(hash_alg, message)
+    if msg_hash is None:
+        return None
+    signed_data = (
+        _SSHSIG_MAGIC
+        + _ssh_pack_string(namespace)
+        + _ssh_pack_string(reserved)
+        + _ssh_pack_string(hash_alg)
+        + _ssh_pack_string(msg_hash)
+    )
+    return pubkey_blob, sig_blob, signed_data
+
+
+def build_ssh_sshsig_blob(
+    seed: bytes,
+    message: bytes,
+    *,
+    namespace: str,
+    hash_alg: str = "sha512",
+) -> bytes:
+    """Build an OpenSSH ``ssh-ed25519`` SSHSIG binary blob.
+
+    Follows OpenSSH ``PROTOCOL.sshsig`` bit-for-bit so golden vectors and
+    tests exercise the exact verification path used for OpenSSH keys and
+    SSH agents (including 1Password's SSH agent / ``op-ssh-sign``).
+    """
+    hash_alg_bytes = hash_alg.encode("ascii")
+    msg_hash = _hash_for_sshsig(hash_alg_bytes, message)
+    if msg_hash is None:
+        raise SignatureError(f"unsupported SSHSIG hash algorithm {hash_alg!r}")
+    pub = ed25519_public_key(seed)
+    ns_bytes = namespace.encode("utf-8")
+    pubkey_blob = _ssh_pack_string(
+        SSH_ED25519_KEY_TYPE.encode("ascii")
+    ) + _ssh_pack_string(pub)
+    signed_data = (
+        _SSHSIG_MAGIC
+        + _ssh_pack_string(ns_bytes)
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(hash_alg_bytes)
+        + _ssh_pack_string(msg_hash)
+    )
+    raw_sig = ed25519_sign(seed, signed_data)
+    sig_blob = _ssh_pack_string(
+        SSH_ED25519_KEY_TYPE.encode("ascii")
+    ) + _ssh_pack_string(raw_sig)
+    return (
+        _SSHSIG_MAGIC
+        + _SSHSIG_VERSION.to_bytes(4, "big")
+        + _ssh_pack_string(pubkey_blob)
+        + _ssh_pack_string(ns_bytes)
+        + _ssh_pack_string(b"")
+        + _ssh_pack_string(hash_alg_bytes)
+        + _ssh_pack_string(sig_blob)
+    )
+
+
+def verify_ssh_sshsig(
+    public_key: bytes,
+    message: bytes,
+    sshsig_blob: bytes,
+    *,
+    expected_namespace: str,
+) -> bool:
+    """Verify an OpenSSH ``ssh-ed25519`` SSHSIG binary blob.
+
+    Enforces exact SSHSIG v1 framing, matching namespace, matching
+    ``ssh-ed25519`` public key, and a valid Ed25519 signature over the
+    ``PROTOCOL.sshsig`` signed data.
+    """
+    if len(public_key) != 32:
+        return False
+    parsed = _parse_sshsig_v1(
+        message, sshsig_blob, expected_namespace=expected_namespace
+    )
+    if parsed is None:
+        return False
+    pubkey_blob, sig_blob, signed_data = parsed
+
+    try:
+        key_type, kpos = _ssh_unpack_string(pubkey_blob, 0, where="pubkey")
+        blob_pub, kpos = _ssh_unpack_string(pubkey_blob, kpos, where="pubkey")
+    except SignatureError:
+        return False
+    if (
+        kpos != len(pubkey_blob)
+        or key_type != SSH_ED25519_KEY_TYPE.encode("ascii")
+        or blob_pub != public_key
+    ):
+        return False
+
+    try:
+        sig_type, spos = _ssh_unpack_string(sig_blob, 0, where="sig")
+        raw_sig, spos = _ssh_unpack_string(sig_blob, spos, where="sig")
+    except SignatureError:
+        return False
+    if spos != len(sig_blob) or sig_type != SSH_ED25519_KEY_TYPE.encode("ascii"):
+        return False
+    return ed25519_verify(public_key, signed_data, raw_sig)
+
+
 def build_sk_sshsig_blob(
     seed: bytes,
     message: bytes,
@@ -334,27 +456,14 @@ def verify_sk_sshsig(
     valid Ed25519 signature over ``sha256(app) || flags || counter ||
     sha256(signed_data)``.
     """
-    if len(public_key) != 32 or len(sshsig_blob) < 10:
+    if len(public_key) != 32:
         return False
-    if sshsig_blob[:6] != _SSHSIG_MAGIC:
+    parsed = _parse_sshsig_v1(
+        message, sshsig_blob, expected_namespace=expected_namespace
+    )
+    if parsed is None:
         return False
-    if int.from_bytes(sshsig_blob[6:10], "big") != _SSHSIG_VERSION:
-        return False
-    try:
-        pubkey_blob, pos = _ssh_unpack_string(sshsig_blob, 10, where="sshsig")
-        namespace, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
-        reserved, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
-        hash_alg, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
-        sig_blob, pos = _ssh_unpack_string(sshsig_blob, pos, where="sshsig")
-    except SignatureError:
-        return False
-    if pos != len(sshsig_blob):
-        return False
-    if namespace != expected_namespace.encode("utf-8"):
-        return False
-    msg_hash = _hash_for_sshsig(hash_alg, message)
-    if msg_hash is None:
-        return False
+    pubkey_blob, sig_blob, signed_data = parsed
 
     # Verify embedded public key matches pinned (public_key, application).
     try:
@@ -384,13 +493,6 @@ def verify_sk_sshsig(
     if (flags & _FIDO_USER_PRESENT) == 0:
         return False
 
-    signed_data = (
-        _SSHSIG_MAGIC
-        + _ssh_pack_string(namespace)
-        + _ssh_pack_string(reserved)
-        + _ssh_pack_string(hash_alg)
-        + _ssh_pack_string(msg_hash)
-    )
     fido_payload = (
         hashlib.sha256(blob_app).digest()
         + bytes([flags])
@@ -559,6 +661,44 @@ def sign_document(document: Mapping[str, Any], seed: bytes) -> dict[str, Any]:
     return out
 
 
+def attach_sshsig(
+    document: Mapping[str, Any],
+    root_public_key: str,
+    sshsig: str | bytes,
+    *,
+    expected_namespace: str = SSHSIG_KEYS_NAMESPACE,
+) -> dict[str, Any]:
+    """Verify an OpenSSH ``ssh-ed25519`` or ``sk-ssh-ed25519`` SSHSIG and attach it."""
+    blob = extract_sshsig_blob(sshsig) if isinstance(sshsig, str) else sshsig
+    payload = _canonical_unsigned(document)
+    kid = key_id(root_public_key)
+    if root_public_key.startswith(SK_KEY_PREFIX):
+        raw_pub, app = decode_sk_public_key(root_public_key)
+        alg = SK_SIGNATURE_ALG
+        ok = verify_sk_sshsig(
+            raw_pub, app, payload, blob, expected_namespace=expected_namespace
+        )
+    else:
+        raw_pub = decode_public_key(root_public_key)
+        alg = SSH_SIGNATURE_ALG
+        ok = verify_ssh_sshsig(
+            raw_pub, payload, blob, expected_namespace=expected_namespace
+        )
+    if not ok:
+        raise SignatureError(f"invalid {alg} signature for {kid}")
+    sig_b64 = base64.b64encode(blob).decode("ascii")
+    existing = document.get("signatures")
+    sigs: list[dict[str, str]] = (
+        [dict(item) for item in existing if isinstance(item, dict)]
+        if isinstance(existing, list)
+        else []
+    )
+    sigs.append({"alg": alg, "keyid": kid, "sig": sig_b64})
+    out = {k: v for k, v in document.items() if k != "signatures"}
+    out["signatures"] = sigs
+    return out
+
+
 def attach_sk_sshsig(
     document: Mapping[str, Any],
     root_public_key: str,
@@ -567,27 +707,10 @@ def attach_sk_sshsig(
     expected_namespace: str = SSHSIG_KEYS_NAMESPACE,
 ) -> dict[str, Any]:
     """Verify a FIDO2 ``sk-ssh-ed25519`` SSHSIG over *document* and attach it."""
-    raw_pub, app = decode_sk_public_key(root_public_key)
-    blob = extract_sshsig_blob(sshsig) if isinstance(sshsig, str) else sshsig
-    payload = _canonical_unsigned(document)
-    if not verify_sk_sshsig(
-        raw_pub, app, payload, blob, expected_namespace=expected_namespace
-    ):
-        raise SignatureError(
-            f"invalid {SK_SIGNATURE_ALG} signature for {key_id(root_public_key)}"
-        )
-    kid = key_id(root_public_key)
-    sig_b64 = base64.b64encode(blob).decode("ascii")
-    existing = document.get("signatures")
-    sigs: list[dict[str, str]] = (
-        [dict(item) for item in existing if isinstance(item, dict)]
-        if isinstance(existing, list)
-        else []
+    decode_sk_public_key(root_public_key)
+    return attach_sshsig(
+        document, root_public_key, sshsig, expected_namespace=expected_namespace
     )
-    sigs.append({"alg": SK_SIGNATURE_ALG, "keyid": kid, "sig": sig_b64})
-    out = {k: v for k, v in document.items() if k != "signatures"}
-    out["signatures"] = sigs
-    return out
 
 
 def _parse_utc(timestamp: str, *, where: str) -> datetime:
@@ -659,7 +782,7 @@ def _verify_envelope(
             raise SignatureError(
                 f"{where}: signature entry must have string alg, keyid, sig"
             )
-        if alg not in (SIGNATURE_ALG, SK_SIGNATURE_ALG):
+        if alg not in (SIGNATURE_ALG, SSH_SIGNATURE_ALG, SK_SIGNATURE_ALG):
             continue
         saw_supported = True
         pub_encoded = trusted.get(kid)
@@ -674,6 +797,15 @@ def _verify_envelope(
         if alg == SIGNATURE_ALG:
             if pub_encoded.startswith(KEY_PREFIX) and ed25519_verify(
                 decode_public_key(pub_encoded), payload, sig_bytes
+            ):
+                return kid
+            raise SignatureError(f"{where}: invalid {alg} signature for {kid}")
+        if alg == SSH_SIGNATURE_ALG:
+            if pub_encoded.startswith(KEY_PREFIX) and verify_ssh_sshsig(
+                decode_public_key(pub_encoded),
+                payload,
+                sig_bytes,
+                expected_namespace=expected_namespace,
             ):
                 return kid
             raise SignatureError(f"{where}: invalid {alg} signature for {kid}")

@@ -71,7 +71,7 @@ BUILD_FILE = "build.json"
 DEFAULT_INDEX = "https://tools.livery.sh"
 """Published tool index used by default when ``[toolroom] index`` is absent."""
 
-DEFAULT_INDEX_KEY = "ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ="
+DEFAULT_INDEX_KEY = "ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ="
 """Pinned primary root public key for `DEFAULT_INDEX`."""
 
 DEFAULT_INDEX_KEYS: tuple[str, ...] = (DEFAULT_INDEX_KEY,)

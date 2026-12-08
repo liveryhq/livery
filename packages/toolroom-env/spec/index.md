@@ -94,6 +94,11 @@ Signatures live in an algorithm-tagged multi-signature envelope
 (`canonical()`) of the document with the `signatures` key removed:
 
 - `alg: "ed25519"` carries a base64-encoded 64-byte raw RFC 8032 signature.
+- `alg: "ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
+  blob signed by a standard Ed25519 SSH key or SSH agent (such as 1Password's
+  SSH agent / `op-ssh-sign` via `-Y sign -n livery-toolroom-keys` for
+  `keys.json` or `-n livery-toolroom-pointer` for `pointer.json`), verified
+  against an `ed25519:<base64>` public key.
 - `alg: "sk-ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
   blob (from `ssh-keygen -Y sign -n livery-toolroom-keys` for `keys.json` or
   `-n livery-toolroom-pointer` for `pointer.json`). Clients verify the `SSHSIG`

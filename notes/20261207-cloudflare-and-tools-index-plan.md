@@ -267,13 +267,19 @@ Requires Willem's interactive confirmation for the offline root key ceremony,
 Cloudflare R2 provisioning, and protected GitHub Environment setup.
 
 **Deliverables:**
+- Add pure-stdlib `ssh-ed25519` SSHSIG verification (`verify_ssh_sshsig`,
+  `build_ssh_sshsig_blob`, `attach_sshsig`, `SSH_SIGNATURE_ALG`) alongside
+  `sk-ssh-ed25519` and raw `ed25519` so an offline Ed25519 root key held in
+  1Password's SSH agent signs `keys.json` via `ssh-keygen -Y sign` without the
+  root private key ever touching disk.
 - Run the offline root key ceremony with Willem: replace the unprovenanced
   placeholder `DEFAULT_INDEX_KEY` in
   `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` with Willem's
-  offline Ed25519 root public key
-  (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`), commit root-signed
-  `packages/toolroom-registry/keys.json` delegating the 365-day rotating online
-  CI key (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`), and store
+  1Password Ed25519 SSH root public key
+  (`ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ=`), commit root-signed
+  `packages/toolroom-registry/keys.json` (`alg: "ssh-ed25519"`) delegating the
+  365-day rotating online CI key
+  (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`), and store
   `TOOLROOM_SIGNING_SEED` + scoped `CLOUDFLARE_API_TOKEN` in protected GitHub
   Environment `tools-publish`.
 - Provision Cloudflare R2 bucket `tools-livery-sh` + custom domain
@@ -322,10 +328,15 @@ Cloudflare R2 provisioning, and protected GitHub Environment setup.
   `f358c854f4f7b3fb4c55b9ef3a399560`; GitHub protected Environment
   `tools-publish` (`Protected branches only`) provisioned with
   `CLOUDFLARE_API_TOKEN` and `TOOLROOM_SIGNING_SEED`.
-- Contracts 1–7 intact; Contract 5 uses an offline Ed25519 root key stored in
-  Willem's password manager per Willem's 2026-12-08 decision (YubiKey 5 NFC
-  firmware 5.1.2 predates `ed25519-sk`), with 1-of-N `DEFAULT_INDEX_KEYS`
-  ready to add a hardware root key later without stranding clients.
+- Contracts 1–7 intact; Contract 5 uses a native 1Password Ed25519 SSH key
+  (`ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ=`) signing via
+  1Password's SSH agent (`alg: "ssh-ed25519"` SSHSIG) per Willem's 2026-12-08
+  decision (YubiKey 5 NFC firmware 5.1.2 predates `ed25519-sk`), so the root
+  private key never touches disk, with 1-of-N `DEFAULT_INDEX_KEYS` ready to
+  add a hardware root key later without stranding clients.
+- Branch coverage on `packages/toolroom-env/src/livery/toolroom/env/_signing.py`:
+  471/471 statements (100%), 156/156 branches (100%), including real
+  `ssh-keygen -Y sign` interoperability and `ssh-ed25519` golden vectors.
 - Post-merge verification remaining: run `curl -fsSI` checks on
   `https://tools.livery.sh/{pointer.json,keys.json,THIRD-PARTY-LICENSES}` and
   end-to-end `toolroom lock` + `toolroom create` + `toolroom run` after the
@@ -335,7 +346,7 @@ Cloudflare R2 provisioning, and protected GitHub Environment setup.
 
 | Scaffold | Replaced by | Trigger |
 | --- | --- | --- |
-| Unprovenanced placeholder `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` | Willem's real offline Ed25519 root public key (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`) | Done (Phase 3b, 2026-12-08) |
+| Unprovenanced placeholder `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` | Willem's 1Password Ed25519 SSH root public key (`ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ=`) | Done (Phase 3b, 2026-12-08) |
 | Unsigned `docs/tools/` generator in `packages/toolroom-registry/workshop.toml` | Tier-1 isolated `.github/workflows/tools-publish.yml` sign & R2 publish to `https://tools.livery.sh` | Done (Phase 3b, 2026-12-08) |
 | Git-connected Workers Builds deploy for `packages/website` (`livery.sh`) | `[[cloudflare.workers]]` in `livery-extensions-cloudflare` | Phase 2 (optional cutover) |
 
@@ -350,10 +361,12 @@ Cloudflare R2 provisioning, and protected GitHub Environment setup.
   proceed autonomously with Phases 1, 2, and 3a (everything that does not
   require the physical hardware-key touch) while the hardware key is located.
 - 2026-12-08, Willem: YubiKey 5 NFC firmware 5.1.2 lacks `ed25519-sk` (added in
-  5.2.3), so anchor `DEFAULT_INDEX_KEYS` with an offline Ed25519 root key
-  stored in Willem's password manager (`ed25519:SX9LXQm8z2V18oDsEZ+3c/4qYRp2d+cH12WMcj6gBDQ=`),
-  delegating a 365-day rotating online CI key (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`)
-  in checked-in `packages/toolroom-registry/keys.json`.
+  5.2.3), so add `ssh-ed25519` SSHSIG support and anchor `DEFAULT_INDEX_KEYS`
+  with a native 1Password Ed25519 SSH root key
+  (`ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ=`), delegating a 365-day
+  rotating online CI key (`ed25519:9aCjiyORF+dQRjF6wNuRrFovfVPH7MaRORFO2LRK62A=`)
+  in checked-in `packages/toolroom-registry/keys.json` via 1Password's SSH agent
+  so the root private key never touches disk.
 - 2026-12-08, Willem: use R2 bucket `tools-livery-sh` with custom domain
   `https://tools.livery.sh`, protected GitHub Environment `tools-publish`
   (`Protected branches only`, legacy `bot` environment deleted), and per-service
