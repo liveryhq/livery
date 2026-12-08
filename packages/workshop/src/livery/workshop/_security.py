@@ -806,16 +806,6 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                         f" only (secrets: {listed})"
                     )
                 )
-        if "bot" in existing_envs and "bot" not in set(envs.values()):
-            findings.append(
-                Finding(
-                    "security: environment bot: legacy 'bot' environment is still"
-                    " present on GitHub; move its secrets to"
-                    f" {envs['automation']!r}"
-                    f" (`{prog} workflow.secret.set FORGE_TOKEN`) and delete the"
-                    " stale 'bot' environment"
-                )
-            )
         for secret in repo.secret_names():
             findings.append(
                 Finding(
@@ -933,7 +923,6 @@ def security_check(
             or "gitlab-free" in finding.what
             or "gitea:" in finding.what
             or "skipped" in finding.what
-            or "legacy 'bot'" in finding.what
         ):
             print(f"  WARN  {finding.what}")
         else:

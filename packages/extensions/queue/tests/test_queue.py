@@ -1685,7 +1685,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
             triggers = doc.get("on", doc.get(True))
             assert "pull_request_target" not in triggers
             assert triggers["push"] == {"branches": ["main"]}
-            assert triggers["schedule"] == [{"cron": "*/15 * * * *"}]
+            assert triggers["schedule"] == [{"cron": "0 * * * *"}]
             assert triggers["workflow_run"] == {
                 "workflows": ["ci"],
                 "types": ["completed"],

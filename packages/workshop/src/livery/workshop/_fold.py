@@ -264,7 +264,20 @@ def fold_run(
 
     is_main_push = run.event == "push" and run.ref == "refs/heads/main"
     if is_main_push and main_check_policy(root) == "never":
-        promote_main_from_proved_tree(root, run=run, store=store)
+        proved_tree = (
+            verify_queue_main_narrowing(
+                root,
+                active_run=run,
+                expected_legs=main_expected_legs(root),
+                policy="never",
+                store=store,
+            )
+            if queue_enabled(root)
+            else None
+        )
+        promote_main_from_proved_tree(
+            root, run=run, store=store, proved_tree=proved_tree
+        )
         return
     if run.run_id:
         verified, verified_why = read_verified_plan(root, run.run_id, store=store)
