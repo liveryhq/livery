@@ -1,10 +1,10 @@
 # Batched and speculative merge queue
 
-Status: proposed 2026-12-08. Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md`
-(Wave 3 complete, serial CI queue live on `liveryhq/livery`) and
+Status: approved 2026-12-08 (all design decisions resolved; ready for Phase 1).
+Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
+complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
 Resolves Open #3 of `notes/20261206-merge-queue-and-core-vocabulary-plan.md`.
-Awaiting Willem's rulings on Open #1–#4 before Phase 1 begins.
 
 ## Problem and what exists today
 
@@ -89,6 +89,7 @@ or cassette before later phases depend on it.
 | Under `strict = true` (`block_on_outdated = True`) + `enforce_admins = true`, `merge_now(B)` is refused with 405/409 as soon as `A` advances `main`, even when `B` already carries a green `gate` status | GitHub, Gitea | `_github.py:_protect_default_branch`, `_gitea.py:_protect_default_branch` | Existing (`queue` tests) |
 | Under `strict = false` + `required_contexts = ("gate",)` (GitHub/Gitea) or `only_allow_merge_if_pipeline_succeeds = true` (GitLab), sequential `merge_now(A)`, `merge_now(B)`, `merge_now(C)` with `expected_head` succeeds back-to-back without `update_branch` when each PR head already has a green `gate` | GitHub, Gitea, GitLab | `_github.py:merge_now`, `_gitea.py:merge_now`, `_gitlab.py:merge_now` | Phase 1 / Phase 4 |
 | Gitea Actions has no branch-scoped secrets (`scoped_secrets` unsupported); any push to a same-repo branch can read repository Actions secrets | Gitea | `notes/20261205-fork-pr-workflow.md`; `_security.py` | Existing (`test_workshop_security.py`) |
+| `[skip ci]` in a squash commit body skips creating `on: push` workflow runs natively across GitHub Actions, GitLab CI, and Gitea Actions | GitHub, Gitea, GitLab | Forge CI docs; local Gitea/GitLab containers | Phase 1 / Phase 4 |
 | `git merge-tree --write-tree --merge-base=<mb> <tip> <head>` + `git commit-tree` synthesizes a squash commit purely in `.git/objects` without touching the working tree, index, or hooks | Git >= 2.38 | `livery.git._ops.merge_tree` | Phase 1 |
 
 ## Ground-truth contracts (do not violate)
@@ -106,30 +107,36 @@ or cassette before later phases depend on it.
    `environment` (`govern`, `automation`, `pypi`) or protected CI variable.
    `fm security.check --offline` enforces this invariant statically on every
    rendered workflow.
-3. **Fork PRs never expose upstream secrets.** Fork PRs are never pushed onto a
-   same-repo `livery-queue/**` branch on any forge lacking `scoped_secrets`
-   (Gitea). By default (`batch-forks = false`), fork PRs fall back to serial
-   landing on all forges; opt-in `batch-forks = true` is refused on Gitea and
-   admits a fork PR only after maintainer queueing (`ci:queued` / `ci:urgent`),
-   required approvals, and a green read-only fork `gate`.
+3. **Fork PRs never touch upstream branches.** Fork PRs (`pr.is_fork`) always
+   fall back to serial landing on all forges (never pushed onto a same-repo
+   `livery-queue/**` branch), guaranteeing zero upstream token, secret, or
+   cache exposure on every forge including Gitea.
 4. **Main stays linear, forge-signed, and every landed PR reads Merged.** Each
    member of a green batch lands through `repo.pr.merge_now(..., expected_head=...)`
    in priority/FIFO order, preserving the PR's title as subject and body intact
-   for `git-cliff` and `Changelog-At:`. No bot push rewrites `main`, and the
-   mechanism works identically with `[owners] approvals >= 1` and
-   `enforce_admins = true`.
+   for `git-cliff` and `Changelog-At:`. Intermediate commits `M_1..M_{K-1}` append
+   `[skip ci]` to the squash body so only the batch tip `M_K` runs `main` CI
+   (with `govern --if-changed` diffing across all preceding `[skip ci]` commits
+   in the batch, and partial-landing abort dispatching `ci.yml` on `main`). No
+   bot push rewrites `main`, and the mechanism works identically with
+   `[owners] approvals >= 1` and `enforce_admins = true`.
 5. **Every commit on `main` is covered by `proved/trees` — with batch provenance
    explicit.** Under batched mode, the batch tip tree `T_K` is stamped as
    `kind = "direct"` and intermediate batch squash trees `T_1..T_{K-1}` (when not
    already directly proved) are stamped as `kind = "batch-member"` referencing
    `batch_tree = T_K`. On `push` to `main`:
-   - `batch-member` trees skip `check` cleanly and do **not** promote `T_K`'s
-     rows prematurely.
-   - `direct` `T_K` promotes the batch's proved rows and `proved-parts` to `main`
-     in one OID-preserving `git.merge_refs` push and skips `check`.
+   - `batch-member` trees (if run without `[skip ci]`) verify `batch_tree` is
+     proved `direct` across all legs (`<0.1s`), skip `check`, and when already
+     superseded on `origin/main` fast-exit `docs`/`pages`/`coverage`/`release`/
+     `janitor` without premature promotion.
+   - `direct` `T_K` verifies narrowing (`<0.1s`), promotes the batch's proved
+     rows and `proved-parts` to `main` in one OID-preserving `git.merge_refs`
+     push, and runs `docs`/`pages`/`govern`/`release`/`janitor` once for the
+     whole batch.
    - Any commit landing on `main` with neither a direct nor valid batch-member
-     stamp (for example a stale manual UI merge or `--bypass-queue`) still fails
-     `verify_queue_main_narrowing` loudly when explicit `[ci] main-check` is set.
+     stamp (for example a stale manual UI merge or `--bypass-queue`) fails
+     `verify_queue_main_narrowing` loudly in `gate` (`<0.1s`, always on when
+     `queue` is enabled).
 6. **Zero forge-specific branching in `packages/extensions/queue/`.** Every forge
    operation goes through `livery.forge` (`Repository`, `PullRequests`, `Checks`)
    with `FakeForge` parity and recorded cassettes across GitHub, GitLab, and
@@ -159,18 +166,23 @@ or cassette before later phases depend on it.
      starved or reordered: collect the longest ready prefix of up to
      `max-batch-size` PRs in the same priority tier (urgent PRs never share a
      batch with normal PRs so a bad normal PR cannot delay an urgent fix or
-     release PR). A PR is batch-ready when its own PR `gate` is green (under
-     `pre-check = true`), it carries no review or governance hold
-     (`_review_hold`), it is not a draft, and it satisfies `batch-forks`.
-     Any PR with a merge conflict against `main` is evicted immediately so it
-     does not block PRs behind it.
+     release PR). Every PR must always pass its own narrowed PR `gate` before
+     joining a batch (pre-check is always on), carry no review or governance
+     hold (`_review_hold`), not be a draft, and not be a fork PR (fork PRs
+     fall back to serial landing). Any PR with a merge conflict against `main`
+     is evicted immediately so it does not block PRs behind it.
    - If the prefix has length 1 and PR #1 is already up-to-date with `main` and
-     green, **fast-path land immediately via `merge_now`** — zero synthetic
-     batch branch needed!
-   - If the prefix has length 1 and PR #1 is behind `main`, either run a 1-PR
-     batch on `livery-queue/batch-<id>` (which reuses PR #1's proved units and
-     avoids pushing to the author's branch or triggering approval dismissal!) or
-     wait up to `batch-window-seconds` when configured > 0.
+     green, **fast-path land immediately via `merge_now`** — zero settle wait
+     and zero synthetic batch branch needed!
+   - Otherwise, when starting a fresh non-urgent, non-bisect batch with fewer
+     than `max-batch-size` ready PRs and `batch-window-seconds > 0` (default
+     `10`, bounded `0..60`), wait `batch-window-seconds` inside the already-booted
+     `queue.yml` runner and re-read open queued PRs once to coalesce bursts
+     submitted seconds apart (zero extra billed minutes on 1-minute billing,
+     zero timer/cron dependency).
+   - A lone behind-`main` PR runs as a 1-PR batch on `livery-queue/batch-<id>`
+     (reusing its proved units, never mutating the author's PR branch or
+     dismissing approvals).
 2. **Pure-git batch synthesis (`_batch.py`):**
    - Fetch `main` and each member PR's `head_sha` (via `repo.pr.head_ref(n)`).
    - Starting from `tip = main_sha`, for each PR `k` in the candidate prefix:
@@ -206,29 +218,40 @@ or cassette before later phases depend on it.
      - `T_K` as `ProvedTree(kind="direct", branch=batch_slug, ...)`, and
      - each intermediate `T_1..T_{K-1}` (not already present as `direct` in
        `proved/trees`) as `ProvedTree(kind="batch-member", batch_tree=T_K, ...)`.
-4. **Landing (Strategy A — recommended; see Open #1 for Strategy B):**
+4. **Landing (mode-aware static `strict = false` + `[skip ci]` on `M_1..M_{K-1}`):**
    - `queue.yml` wakes via `workflow_run` (`ci` completed), sees the batch's
      `tip_sha` is green, transitions state to `"landing"`, and merges each member
-     in order:
+     in order (`i = 1..K`):
      - Verify `repo.branch_sha(base)` equals the expected `main` tip (initially
        `base_sha`, then each previous merge's `merged_sha`). If `main` moved
-       out-of-band, stop landing the remaining members, clean up the batch
-       branch, and let the next tick re-batch the remaining PRs on new `main`.
-     - Call `repo.pr.merge_now(pr.number, title=pr.title, message=pr.body,
+       out-of-band, stop landing the remaining members, dispatch `ci.yml` on
+       `main` if `>= 1` intermediate `[skip ci]` commit already landed, clean up
+       the batch branch, and let the next tick re-batch the remaining PRs on new
+       `main`.
+     - Append `[skip ci]` to the squash body for intermediate commits
+       `i < K` (omitting it on the batch tip `i == K`) and call
+       `repo.pr.merge_now(pr.number, title=pr.title, message=body,
        expected_head=pr.head_sha)`.
      - If `merge_now` returns 409 (PR head moved since batch started), stop
-       landing from this PR onward, clean up, and re-batch.
+       landing from this PR onward, dispatch `ci.yml` on `main` if `>= 1`
+       intermediate commit already landed, clean up, and re-batch.
    - Delete `refs/heads/livery-queue/batch-<id>` and clear the active slot in
      `refs/workshop/queue/state`.
-   - On `main`'s post-merge `push` runs, `M_1..M_{K-1}` hit `batch-member` (skip
-     `check`, no premature promotion) and `M_K` hits `direct` `T_K` (promotes
-     proved rows + `proved-parts` from `batch_slug` to `main`, skips `check`).
+   - On `main`: `M_1..M_{K-1}` boot zero runners; `M_K` hits `direct` `T_K`
+     (verifies `<0.1s` narrowing, promotes proved rows + `proved-parts` from
+     `batch_slug` to `main`, builds/deploys `docs` + `pages`, runs `govern`
+     diffing `M_0..M_K` across the skipped commits, checks `release`, and sweeps
+     `janitor` once for the entire batch). If any `batch-member` commit ever
+     runs `ci.yml` without `[skip ci]`, it verifies `batch_tree` and fast-exits
+     when already superseded on `origin/main`.
 5. **Failure isolation (flaky check -> prefix-first binary bisect):**
    - If the batch's `tip_sha` is `red`:
-     1. Check `flaky_failing_units(root, batch.tip_sha, branch=batch.branch)`.
-        If every failing unit is already flagged flaky and `not batch.flaky_retried`
-        (and `attempts <= 1`), trigger 1 `repo.checks.rerun`, set
-        `flaky_retried = True`, and return `waiting`.
+     1. Check `flaky_failing_units(root, batch.tip_sha, branch=batch.branch,
+        extra_bases=batch.member_bases)`.
+        If every failing unit is already flagged flaky (`green > 0` and
+        `red > 0` on the exact same fingerprint across batch, member, and `main`
+        refs) and `not batch.flaky_retried` (and `attempts <= 1`), trigger 1
+        `repo.checks.rerun`, set `flaky_retried = True`, and return `waiting`.
      2. If `len(members) == 1`: evict that PR as `evicted-red` (comment naming
         the failing check/units, strip queue labels), delete batch branch, clear
         state, and advance to remaining PRs.
@@ -255,10 +278,12 @@ or cassette before later phases depend on it.
      cancelled batch remain in `proved/` and are reused when the normal batch
      rebuilds after the urgent PR lands.
 7. **Speculative parallel trains (Phase 5, layered on top):**
-   - Replaces the single active slot in `refs/workshop/queue/state` with an
-     ordered list of up to `max-speculative` slots (default `2`, chosen from the
-     2026-11-22 measurement showing macOS wait p90 spikes to 824s when 3+ runs
-     are open concurrently).
+   - Activates `slots` in `refs/workshop/queue/state` (already stored as
+     `slots: list[BatchState]` from Phase 3 with `max_slots = 1` in `"batched"`
+     mode!) up to `max-speculative` slots (default `2`, configurable; sized for
+     multi-engineer + AI teams where 6+ engineers and their agents keep queue
+     depth continuously above `max-batch-size`, while respecting macOS runner
+     queue contention measured on 2026-11-22).
    - Slot 1 builds `train-1 = main + B_1`; slot 2 builds `train-2 = train-1 + B_2`
      (inheriting `train-1` in `extra_bases` for proved-unit reuse) and runs CI
      in parallel with slot 1.
@@ -305,7 +330,13 @@ are written before happy-path tests in every phase.
   - Support data-only conditional `strict` protection in `_governance.py` and
     `.workshop-governance.toml` (`strict-when-mode = ["serial"]` or equivalent
     pure-data rule resolved during `fm sync`, so isolated `govern` never imports
-    extension Python; gated on Open #1).
+    extension Python).
+  - Bump `govern`'s checkout `fetch-depth` (to `max_batch_size + 2`, min `20`)
+    when `queue_batch_branches` is active, and teach `contract_changed(root)`
+    in `_governance.py` (used by `_govern_entry --if-changed`) to walk back
+    past any immediately preceding commits whose body carries `[skip ci]`
+    (`M_{K-1}..M_1` to `M_0`) and diff `M_0..HEAD`, so governance edits in any
+    batch member reconcile on `M_K` with pure git history.
   - Add an offline security check in `packages/workshop/src/livery/workshop/_security.py`
     that fails if any job carrying `environment:`, `FORGE_ADMIN_TOKEN`,
     `FORGE_TOKEN`, `PYPI_TOKEN`, or `pages` deploy can trigger on
@@ -319,6 +350,7 @@ are written before happy-path tests in every phase.
 - [ ] `fm test.pytest -- packages/forge/tests packages/git/tests packages/workshop/tests/test_workshop_security.py packages/workshop/tests/test_workshop_ci_model.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_templates.py` exits 0, including refusal/security tests written first:
   - [ ] `test_security_check_refuses_privileged_job_reachable_from_queue_branch`
   - [ ] `test_queue_branch_push_never_promotes_to_merge_trigger_or_govern`
+  - [ ] `test_contract_changed_walks_back_over_skip_ci_batch_commits`
   - [ ] `test_commit_tree_and_merge_tree_never_modify_working_tree_or_index`
   - [ ] `test_branch_sha_is_fork_and_head_ref_conformance` (fake + cassettes for GitHub, GitLab, Gitea)
 - [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
@@ -341,6 +373,15 @@ are written before happy-path tests in every phase.
     `refs/heads/livery-queue/*` branch). Verify exact platform matching and
     flaky-unit refusal hold across all loaded bases (`green > 0 and red > 0`
     across any loaded ref still marks the unit flaky and refuses to skip it!).
+  - Extend `flaky_failing_units` to accept `extra_bases: Sequence[str] = ()` so
+    cross-branch proofs from member PR branches count toward flaky detection on
+    a batch branch.
+  - Add top-level **`fm ci.flaky`** (`--all`, `--json`) in `_ci_tasks.py` /
+    `_proved.py`: aggregates green/red counts across refs (matching
+    `flaky_failing_units`) and filters by default to **active** flakes whose
+    flaky fingerprint/read-set still matches the current checkout (so fixing a
+    flaky test clears it automatically once its fingerprint changes; `--all`
+    shows historical resolved entries too).
   - Extend `ProvedTree` with backwards-compatible optional fields
     `kind: Literal["direct", "batch-member"] = "direct"` and
     `batch_tree: str = ""` (existing `proved/trees` rows without `kind` parse as
@@ -349,21 +390,26 @@ are written before happy-path tests in every phase.
     writing `tip_tree` as `"direct"` and each intermediate `member_trees` entry
     not already `"direct"` in `proved/trees` as `"batch-member"` pointing to
     `batch_tree = tip_tree`.
-- `packages/workshop/src/livery/workshop/_legs.py`, `_fold.py`, `_ci_tasks.py`:
+- `packages/workshop/src/livery/workshop/_legs.py`, `_fold.py`, `_ci_tasks.py`,
+  `packages/extensions/coverage/` (`_union.py`), `packages/extensions/docs/`:
   - Prefetch `extra_bases` refs in `_prefetch_prefixes` during `plan_legs` so
     disjoint PRs shrink shards proportionally on `livery-queue/**` runs.
   - Teach `_stamp_green_tree` (`_ci_tasks.py`) to call `stamp_batch_proved_trees`
     when running on a `livery-queue/**` branch whose `BatchProvenance` lists
     `expected_trees`.
   - Teach `verify_queue_main_narrowing`, `_try_verified_main_early_out`, and
-    `promote_main_from_proved_tree` (`_legs.py`):
-    - On a `kind == "batch-member"` tree: verify its referenced `batch_tree`
-      exists in `proved/trees` with `kind == "direct"` across all
-      `expected_legs` (failing loudly if missing or incomplete!), emit
-      `skip_check=true`, and skip `promote_proved_tree_to_main` so `main`'s
-      proved store is only updated once `batch_tree` itself lands.
-    - On a `kind == "direct"` tree: promote proved rows and `proved-parts` to
-      `main` and emit `skip_check=true` as today.
+    `promote_main_from_proved_tree` (`_legs.py`) plus `gate` / `coverage.union` /
+    `docs`:
+    - On a `kind == "batch-member"` tree (safety net if an intermediate commit
+      runs without `[skip ci]`): verify its referenced `batch_tree` exists in
+      `proved/trees` with `kind == "direct"` across all `expected_legs`
+      (failing loudly if missing or incomplete!), emit `skip_check=true`, skip
+      `promote_proved_tree_to_main`, and when `HEAD` is already superseded by a
+      newer commit on `origin/main` fast-exit `docs`/`pages`/`coverage.union`/
+      `release`/`janitor` cleanly.
+    - On a `kind == "direct"` tree: verify narrowing (`<0.1s`), promote proved
+      rows and `proved-parts` to `main`, and run `docs`/`pages`/`coverage`/
+      `release`/`janitor` once as today.
 
 **What this phase does not cover:**
 - Creating, landing, or bisecting batches in `packages/extensions/queue/`.
@@ -375,6 +421,7 @@ are written before happy-path tests in every phase.
   - [ ] `test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only`
   - [ ] `test_overlapping_member_branches_reselect_affected_items_on_batch_run`
   - [ ] `test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes`
+  - [ ] `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes`
 - [ ] `fm check` exits 0.
 
 ---
@@ -384,16 +431,18 @@ are written before happy-path tests in every phase.
 **Deliverables:**
 - `packages/extensions/queue/src/livery/extensions/queue/extension.toml`:
   - Expand `[contract.root.queue.mode]` `values = ["serial", "batched"]`.
-  - Add `[contract.root.queue.max-batch-size]` (int, default `5`),
-    `[contract.root.queue.batch-window-seconds]` (int, default `0`),
-    `[contract.root.queue.pre-check]` (bool, default `true`), and
-    `[contract.root.queue.batch-forks]` (bool, default `false`).
+  - Add `[contract.root.queue.max-batch-size]` (int, default `5`, min `1`) and
+    `[contract.root.queue.batch-window-seconds]` (int, default `10`, bounded
+    `0..60`). Pre-check is always on (no `pre-check = false` knob) and fork PRs
+    always fall back to serial landing (no `batch-forks` knob).
   - Update `[governance.protection]` to use Phase 1's data-only conditional
-    `strict` declaration (strict `true` in `"serial"`, `false` in `"batched"`,
-    subject to Open #1).
+    `strict` declaration (`strict = true` in `"serial"`, `false` in `"batched"`).
 - `packages/extensions/queue/src/livery/extensions/queue/_batch.py`:
-  - Define `BatchState`, `BatchMember`, `QUEUE_STATE: git.Series`
-    (`refs/workshop/queue/state`, `window=50`), and `BatchBuilder` protocol
+  - Define `BatchState`, `BatchMember`, `QueueState(slots: tuple[BatchState, ...])`
+    (storing `slots` as a list from Phase 3 with `max_slots = 1` in `"batched"`
+    mode — zero schema migration for Phase 5 and immediately ready for a future
+    queue web UI!), `QUEUE_STATE: git.Series` (`refs/workshop/queue/state`,
+    `window=50`), and `BatchBuilder` protocol
     (`synthesize(base_sha, members) -> SynthesizedBatch | ConflictResult`,
     `push_branch(branch, tip_sha)`, `delete_branch(branch)`).
   - Implement `GitBatchBuilder` using `livery.git` (`fetch`, `merge_tree`,
@@ -407,23 +456,31 @@ are written before happy-path tests in every phase.
     - **Reconcile & stale cleanup:** detect moved `main`, moved PR head SHA,
       removed label, closed/draft PR, or newly acquired review hold -> cancel
       stale batch run, delete `livery-queue/*` branch, rebuild.
-    - **Fork fallback:** route fork PRs (`pr.is_fork`) serially when
-      `not cfg.batch_forks` or when `not forge.supports("scoped_secrets")`.
-    - **Single-PR fast-path:** if only 1 PR is ready and already up-to-date with
-      `main` and green, call `merge_now` directly without pushing a batch branch.
+    - **Fork fallback:** route fork PRs (`pr.is_fork`) serially on all forges
+      (never pushed onto `livery-queue/*`).
+    - **Single-PR fast-path & in-runner settle window:** if only 1 PR is ready
+      and already up-to-date with `main` and green, call `merge_now` directly
+      without sleeping or pushing a batch branch. Otherwise, before launching a
+      fresh non-urgent, non-bisect batch with `< max_batch_size` ready PRs and
+      `batch_window_seconds > 0`, sleep `batch_window_seconds` inside the
+      already-booted runner and re-list open queued PRs once to coalesce bursts.
+      A lone behind-`main` PR runs as a 1-PR `livery-queue/batch-<id>` branch.
     - **Conflict classification during synthesis:** evict a PR that conflicts
       against `main` alone (`evicted-conflict`); cut the batch cleanly before a
       PR that conflicts only against an earlier batch member (leaving it queued
       without eviction).
-    - **Sequential landing with `main` tip verification:** verify `branch_sha(base)`
-      matches expected tip before each `merge_now(..., expected_head=...)`; stop
-      and re-batch remaining members if `main` moved out-of-band or a PR head
-      raced.
+    - **Sequential landing with `main` tip verification & `[skip ci]`:** verify
+      `branch_sha(base)` matches expected tip before each
+      `merge_now(..., expected_head=...)`; append `[skip ci]` to the squash body
+      of `M_1..M_{K-1}` and omit it on `M_K`. If `main` moved out-of-band or a
+      PR head raced mid-landing after `>= 1` merge, dispatch `ci.yml` on `main`,
+      stop landing, and re-batch remaining members.
     - **Flaky-first red handling & prefix-first binary bisect:** check
-      `flaky_failing_units(root, batch.tip_sha, branch=batch.branch)` first
-      (bounded 1 rerun per `tip_sha`), evict size-1 culprit, or split
-      `left = members[:mid]` / `right = members[mid:]` carrying
-      `parent_batch = batch.branch` in `BatchProvenance`.
+      `flaky_failing_units(root, batch.tip_sha, branch=batch.branch,
+      extra_bases=batch.member_bases)` first (bounded 1 rerun per `tip_sha`),
+      evict size-1 culprit, or split `left = members[:mid]` /
+      `right = members[mid:]` carrying `parent_batch = batch.branch` in
+      `BatchProvenance`.
     - **`ci:urgent` preemption:** cancel `"running"` normal batch, run urgent
       PR(s) isolated from normal PRs, never interrupt `"landing"`.
     - **Observability & live follow:** extend `QueueStatusEntry`, `fm queue.status`,
@@ -441,11 +498,13 @@ are written before happy-path tests in every phase.
 - [ ] `fm test.pytest -- packages/extensions/queue/tests` exits 0 with coverage >= 90%, including refusal/fallback tests written first:
   - [ ] `test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr`
   - [ ] `test_batched_base_conflict_evicts_conflicting_pr_and_continues`
-  - [ ] `test_batched_mid_landing_main_move_stops_and_rebatches_remaining`
+  - [ ] `test_batched_mid_landing_main_move_stops_dispatches_main_ci_and_rebatches`
+  - [ ] `test_batched_landing_appends_skip_ci_to_intermediates_only`
+  - [ ] `test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent`
   - [ ] `test_batched_red_checks_flaky_units_once_before_bisecting`
   - [ ] `test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits`
   - [ ] `test_batched_urgent_preempts_running_batch_but_not_landing_batch`
-  - [ ] `test_batched_fork_pr_falls_back_to_serial_by_default_and_always_on_gitea`
+  - [ ] `test_batched_fork_pr_always_falls_back_to_serial_on_all_forges`
   - [ ] `test_batched_tick_is_idempotent_across_restarts`
 - [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
 - [ ] `fm check` exits 0.
@@ -471,16 +530,17 @@ are written before happy-path tests in every phase.
   - Offline `FakeForge` + real-git + real `queue_tick` rehearsal for both
     `gitea` and `gitlab`, plus live container verification against
     `fm forge.dev.up --with-docker`.
-- `workshop.toml` (dogfooding on `livery`, gated on Open #4):
+- `workshop.toml` (dogfooding on `livery`):
   - Enable `[queue] mode = "batched"` (inheriting `queue`'s default
     `[ci] main-check = "never"`, where `gate` still runs `<0.1s` loud
     `verify_queue_main_narrowing` on every push to `main`).
   - Run `fm sync` to regenerate `.github/workflows/ci.yml`,
     `.workshop-governance.toml`, and `CODEOWNERS`.
 - Docs:
-  - Update `packages/workshop/docs/development-patterns.md` (batched queue
-    flow, bisect-on-red, urgent preemption, fork fallback) and
-    `packages/workshop/docs/security.md` (`livery-queue/**` minimal-access
+  - Update `packages/extensions/queue/docs/index.md` (batched queue flow,
+    `[skip ci]` landing, settle window, bisect-on-red, urgent preemption, fork
+    serial fallback, `fm ci.flaky`), `packages/workshop/docs/development-patterns.md`,
+    and `packages/workshop/docs/security.md` (`livery-queue/**` minimal-access
     boundary).
 
 **Acceptance:**
@@ -497,17 +557,21 @@ are written before happy-path tests in every phase.
 
 ---
 
-### Phase 5 (gated on Phase 4 measurements): Speculative parallel trains (`mode = "speculative"`)
+### Phase 5 (after Phase 4 proves batched mechanics): Speculative parallel trains (`mode = "speculative"`)
 
-Starts only after Phase 4 has run on `liveryhq/livery` and metrics confirm queue
-depth and runner wait justify pipelining concurrent batches (see Open #4).
+Sequenced after Phase 4 proves single-slot batched mechanics cleanly on
+`liveryhq/livery` and local-forge containers. Built specifically for larger
+multi-engineer + AI teams (e.g. 6+ engineers and their AI agents keeping queue
+depth continuously above `max-batch-size`), not gated solely on `livery`'s own
+single-maintainer queue depth (`livery` may stay on `"batched"` or opt into
+`"speculative"` based on macOS runner headroom).
 
 **Deliverables:**
 - `packages/extensions/queue/`:
   - Add `"speculative"` to `[contract.root.queue.mode]` and
     `[contract.root.queue.max-speculative]` (int, default `2`).
-  - Generalize `QUEUE_STATE` from 1 active batch slot to an ordered pipeline of
-    up to `max-speculative` slots (`slots[0] = main + B_1`,
+  - Activate multi-slot pipelining on Phase 3's `QueueState.slots` up to
+    `max-speculative` slots (`slots[0] = main + B_1`,
     `slots[1] = slots[0].tip + B_2`, passing `slots[0].branch` in
     `slots[1]`'s `BatchProvenance.extra_bases`).
   - On `slots[0]` green landing: promote `slots[1]` to `slots[0]` (its base now
@@ -530,10 +594,9 @@ depth and runner wait justify pipelining concurrent batches (see Open #4).
 
 ## Temporary, replaced by
 
-| Temporary artifact | Introduced in | Replaced / removed by |
-| --- | --- | --- |
-| Explicit `[ci] main-check = "if-unproved"` on `livery` during batched rollout | Phase 4 | Drop explicit override to inherit `"never"` default once batched `proved/trees` narrowing is verified across 30+ live batched landings |
-| Single-slot `active_batch` field in `refs/workshop/queue/state` | Phase 3 | Generalized to `slots: list[BatchState]` (reading legacy single-slot cleanly) in Phase 5 |
+None — `main-check = "never"` already runs `<0.1s` loud narrowing verification
+in `gate` (PR #2082), and `QueueState.slots` uses the multi-slot list shape
+from Phase 3 with zero migration debt.
 
 ## Decision record
 
@@ -547,58 +610,58 @@ depth and runner wait justify pipelining concurrent batches (see Open #4).
 - **2026-12-07 (Willem, in `notes/20261206-merge-queue-and-core-vocabulary-plan.md`):**
   `[ci] main-check` defaults to `"never"` when `queue` is enabled, and explicit
   `main-check` in queue mode fails loudly if `proved/trees` narrowing does not
-  hold on `main`.
+  hold on `main`. (Extended 2026-12-08 in PR #2082 so `gate` always runs `<0.1s`
+  loud narrowing verification even under `main-check = "never"`.)
 - **2026-12-07 (Willem, in `notes/20261207-queue-operations-and-loop-plan.md`):**
   Default labels are `ci:queued` and `ci:urgent`; automatic flaky reruns in
   `queue_tick` are capped at 1 per `head_sha`; `fm submit.merge` refuses without
   `--bypass-queue` when `queue` is listed.
+- **2026-12-08 (Willem, design review):**
+  1. **Landing under branch protection:** Mode-aware static `strict = false` in
+     `.workshop-governance.toml` for batched/speculative modes (uniform 2–5s
+     landing across GitHub, GitLab, Gitea). Follow-up: once the private GitHub
+     App + App Manifest flow ships, add GitHub Repository Ruleset support so
+     Web-UI `strict = true` stays enforced for humans with the private App as
+     bypass actor.
+  2. **Pre-check & lone behind-`main` PR:** Pre-check is always on (no
+     `pre-check = false` knob — PRs must be green on their own before entering
+     a batch). A lone behind-`main` PR runs as a 1-PR synthetic
+     `livery-queue/batch-<id>` branch (never mutates author branches or
+     dismisses approvals); an up-to-date lone PR fast-paths straight to
+     `merge_now`.
+  3. **Batch sizing, settle window, bisect & flaky visibility:** Default
+     `max-batch-size = 5` and configurable `batch-window-seconds = 10`
+     (in-runner settle bounded `0..60`, skipped on up-to-date fast-path / full
+     batch / bisect / urgent), both tunable later via `ci.balance`
+     (`BALANCE_PROPOSALS`). Prefix-first binary bisect + 1 bounded proof-based
+     flaky rerun (`extra_bases=member_bases`), plus top-level `fm ci.flaky`
+     listing active flakes matching the current checkout (clears automatically
+     when fixed).
+  4. **Intermediate `main` commits:** Append `[skip ci]` to the squash body of
+     `M_1..M_{K-1}` and omit it on `M_K` (zero intermediate runners booted);
+     bump `govern`'s checkout depth and walk `contract_changed` back over
+     preceding `[skip ci]` commits (`M_0..HEAD`); dispatch `ci.yml` on `main`
+     if landing aborts mid-batch; retain `batch-member` fast-exit as safety net.
+  5. **Fork PRs:** Always fall back to serial landing on all forges (no
+     `batch-forks` knob — external contributions stay off upstream branches).
+  6. **State schema & Phase 5:** Store `slots: list[BatchState]` from Phase 3
+     (`max_slots = 1` in `"batched"`). Ship Phases 1–4 first (dogfooding
+     `"batched"` on `livery`), then build Phase 5 (`"speculative"`) for
+     multi-engineer + AI team workloads (6+ engineers + agents).
+
+## Follow-ups (after this plan)
+
+- **GitHub App Manifest (`POST /settings/apps/new`) in `fm credential.setup` +
+  GitHub Repository Ruleset bypass actor:** 2-click private GitHub App creation
+  owned by the user's org, enabling Web-UI `strict = true` for humans in
+  batched/speculative mode with the private App as ruleset bypass actor.
+- **`ci.balance` queue tuning (`BALANCE_PROPOSALS`):** Read historical batch
+  telemetry from `refs/workshop/queue/batches` to propose optimal per-repo
+  `[queue] max-batch-size` and `[queue] batch-window-seconds`.
+- **Per-repo queue web UI (`fm queue.ui` / static Pages dashboard / viewer-OAuth
+  SPA):** Pure visual view + forge-API action layer reading `QueueState.slots`
+  from `refs/workshop/queue/state`.
 
 ## Open
 
-1. **Landing mechanics under `strict = true` branch protection (Owner: Willem,
-   blocks Phase 1).**
-   Under `strict = true` (`block_on_outdated = True`) with `enforce_admins = true`,
-   GitHub and Gitea reject `merge_now(B)` the instant `A` advances `main`.
-   - **Option A (Recommended):** Make `queue`'s static `[governance.protection]
-     strict` mode-aware: `strict = true` in `"serial"` mode, `strict = false`
-     in `"batched"` / `"speculative"` mode (keeping `required_contexts = ("gate",)`
-     and `enforce_admins = true`). Pre-checked PRs already hold a green `gate`,
-     so a green batch lands all `K` PRs back-to-back via `merge_now(...,
-     expected_head=...)` in ~2–5s identically on GitHub, GitLab, and Gitea, with
-     `approvals >= 1`, forge commit signing, and full fork-PR support. Stale
-     merges remain blocked by `fm submit.merge` refusal and caught loudly on
-     `main` by `verify_queue_main_narrowing`.
-   - **Option B:** Keep `strict = true` everywhere by adding `Checks.set_status`
-     to `livery.forge` and running sequential `update_branch` + synthetic `gate`
-     status relay per PR during landing. Preserves server-side `strict` against
-     manual UI clicks, but costs 15–45s per PR at landing, introduces per-forge
-     status/Check-Run race complexity (GitHub token split vs Gitea Actions status
-     overwrite), risks approval dismissal on GitLab/Gitea rebases, and fails on
-     read-only fork PRs.
-2. **Pre-checked batching and default batch parameters (Owner: Willem, blocks
-   Phase 3).**
-   - **Recommended defaults:** `pre-check = true` (PRs pass their own narrowed
-     PR `gate` before joining a batch — filters broken PRs before they poison a
-     batch, populates `proved/<branch>/<leg>` for cross-branch reuse, and avoids
-     `Checks.set_status`), `max-batch-size = 5` (bounds bisect depth to 3 rounds),
-     `batch-window-seconds = 0` (no artificial wait for a lone PR), and
-     prefix-first binary bisect (strict FIFO fairness + handles mutual
-     interaction failures without extra rules).
-   - **Alternative:** Allow `pre-check = false` (skip PR CI when queued on open
-     and post `gate` status from the batch run), trading higher bisect frequency
-     and requiring `Checks.set_status` for fewer total runs on very clean repos.
-3. **Fork PRs in batched mode (Owner: Willem, blocks Phase 3).**
-   - **Recommended default:** `[queue] batch-forks = false` — fork PRs fall back
-     to serial landing on all forges (never pushed onto an upstream
-     `livery-queue/**` branch, guaranteeing zero upstream token or secret
-     exposure). Opt-in `batch-forks = true` is allowed only on forges supporting
-     `scoped_secrets` (GitHub and GitLab, statically refused on Gitea) and only
-     after maintainer queueing, required approvals, and a green read-only fork
-     `gate`.
-4. **Phase 5 speculative trains & `livery` dogfooding switch (Owner: Willem,
-   blocks Phase 4/5).**
-   - **Recommended:** Ship Phases 1–4 (`mode = "batched"` + cross-branch
-     proved-unit reuse + prefix-first bisect + e2e) and switch `liveryhq/livery`
-     to `mode = "batched"` (with explicit `main-check = "if-unproved"`) in
-     Phase 4; gate Phase 5 (`mode = "speculative"`, `max-speculative = 2`) on
-     measured queue-depth and macOS runner wait data from live batched runs.
+None — all design decisions resolved on 2026-12-08 (see `## Decision record`).
