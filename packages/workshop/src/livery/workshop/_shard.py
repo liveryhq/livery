@@ -564,8 +564,9 @@ def write_shard_plan(
     verified_tree: str = "",
     verified_branch: str = "",
     verified_run: str = "",
+    scopes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> str:
-    """Write planned shard counts per platform leg onto ``plan/<run_id>``."""
+    """Write planned shard counts (and optional scopes) onto ``plan/<run_id>``."""
     target_store = state_store(root) if store is None else store
     payload: dict[str, Any] = {
         "schema": SCHEMA,
@@ -575,6 +576,8 @@ def write_shard_plan(
         payload["verified_tree"] = verified_tree
         payload["verified_branch"] = verified_branch
         payload["verified_run"] = verified_run
+    if scopes:
+        payload["scopes"] = {leg: dict(entry) for leg, entry in sorted(scopes.items())}
     return PLANS.series(run_id).put(
         target_store,
         {PLAN_FILE: payload},
@@ -632,3 +635,36 @@ def read_shard_plan(
             return None, f"plan/{run_id}: invalid shard count {value!r} for {leg}"
         counts[str(leg)] = value
     return counts, ""
+
+
+def read_planned_scope(
+    root: Path,
+    run_id: str,
+    leg: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[Any, str]:
+    """Read the pinned `LegScope` for *leg* from ``plan/<run_id>``, if present."""
+    from livery.workshop import _scope
+
+    if not run_id or not leg:
+        return None, ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    raw_scopes = found.data.get("scopes")
+    if not isinstance(raw_scopes, Mapping):
+        return None, ""
+    base_leg = platform_leg(leg)
+    entry = raw_scopes.get(base_leg)
+    if not isinstance(entry, Mapping):
+        return None, ""
+    kind = str(entry.get("scope", "") or "")
+    if kind not in _scope.KNOWN:
+        return None, f"plan/{run_id}: invalid planned scope {kind!r} for {base_leg}"
+    raw_pkgs = entry.get("packages") or ()
+    packages = tuple(str(p) for p in raw_pkgs) if isinstance(raw_pkgs, list) else ()
+    return _scope.LegScope(kind, packages, leg=base_leg), ""
