@@ -1,0 +1,114 @@
+---
+import Base from "../layouts/Base.astro";
+---
+<Base
+  title="tools.livery.sh: Verified tool index for livery"
+  description="Browse and search verified developer tools for livery toolroom. Reproducible versions checked by SHA-256 across Linux, macOS, and Windows."
+>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="4" rx="1" stroke="currentColor" stroke-width="1.6" />
+          <rect x="3" y="10.5" width="14" height="3.5" rx="1" stroke="currentColor" stroke-width="1.6" opacity="0.75" />
+          <rect x="3" y="16.5" width="9" height="3.5" rx="1" fill="var(--accent)" />
+        </svg>
+        <span class="mono">tools.livery</span>
+        <span class="mono brand-sub">.sh</span>
+      </a>
+
+      <div class="header-actions">
+        <button id="theme-toggle" type="button" class="btn-ghost mono" aria-label="Toggle light and dark theme">Theme</button>
+        <a href="https://livery.sh/" class="btn-ghost">livery.sh &#8599;</a>
+        <a href="https://docs.livery.sh/" class="btn-ghost">Docs &#8599;</a>
+      </div>
+    </div>
+  </header>
+
+  <section id="top" class="hero-band">
+    <div class="hero-grid" aria-hidden="true"></div>
+    <div class="container hero-inner">
+      <div class="hero-top">
+        <div>
+          <div class="eyebrow mono">
+            <span id="source-dot" class="dot-ok"></span>
+            <span id="source-mode-label">Loading index...</span>
+          </div>
+          <h1>Verified tool index for livery</h1>
+          <p class="hero-sub">
+            Developer tools for toolroom. Every version is checked by SHA-256 and works reproducibly across Linux, macOS, and Windows.
+          </p>
+        </div>
+        <div class="stats-strip mono">
+          <span class="stat-pill" id="stat-tools"><strong>--</strong> tools</span>
+          <span class="stat-pill" id="stat-versions"><strong>--</strong> versions</span>
+          <button type="button" class="stat-pill" id="stat-licenses">Licenses</button>
+        </div>
+      </div>
+
+      <div id="search-controls">
+        <div class="search-row">
+          <div class="search-box">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input id="search-input" type="search" placeholder="Search tools, descriptions, entry points, or hosts..." autocomplete="off" />
+            <span class="search-kbd mono">/</span>
+          </div>
+
+          <select id="host-filter" class="select-ctl mono" aria-label="Filter by host">
+            <option value="">All platforms</option>
+            <option value="macos-arm">macos-arm</option>
+            <option value="macos-x64">macos-x64</option>
+            <option value="linux-x64">linux-x64</option>
+            <option value="linux-arm">linux-arm</option>
+            <option value="windows-x64">windows-x64</option>
+            <option value="windows-arm">windows-arm</option>
+          </select>
+
+          <select id="sort-select" class="select-ctl" aria-label="Sort tools">
+            <option value="name">Sort: Name (A-Z)</option>
+            <option value="date">Sort: Recently updated</option>
+            <option value="versions">Sort: Most versions</option>
+          </select>
+        </div>
+
+        <div class="chip-row" id="kind-chips"></div>
+      </div>
+    </div>
+  </section>
+
+  <main id="workspace-main" class="container workspace">
+    <section aria-label="Tool list">
+      <div class="list-meta">
+        <span id="results-count" class="mono tabular">Loading tools...</span>
+        <button id="clear-filters" type="button" class="btn-ghost" style="display:none; padding: 0.2rem 0.55rem;">Clear filters</button>
+      </div>
+      <div id="tool-list" class="tool-list"></div>
+    </section>
+
+    <aside class="inspector" aria-label="Tool details" id="inspector">
+      <div class="empty-state" style="border:0;">Loading tools...</div>
+    </aside>
+  </main>
+
+  <footer>
+    <div class="container footer-inner mono">
+      <span>tools.livery.sh</span>
+      <span>MIT · <a href="https://github.com/liveryhq/livery">liveryhq/livery</a></span>
+    </div>
+  </footer>
+
+  <dialog id="info-modal">
+    <div class="modal-head">
+      <strong class="mono" id="modal-title">Licenses</strong>
+      <button type="button" class="btn-ghost mono" id="modal-close">Close</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+  </dialog>
+
+  <script>
+    import { mountToolsApp } from "../lib/app";
+    mountToolsApp();
+  </script>
+</Base>

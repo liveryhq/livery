@@ -21,6 +21,7 @@
 /packages/forge/ @willemkokke
 /packages/git/ @willemkokke
 /packages/toolroom/ @willemkokke
+/packages/tools-site/ @willemkokke
 /packages/website/ @willemkokke
 /packages/workshop/ @willemkokke
 /packages/workshop-e2e/ @willemkokke
