@@ -558,3 +558,39 @@ def test_full_workspace_matrices_shards_caches_pages_and_dispatches() -> None:
         assert isinstance(
             yaml.safe_load(rendered_same[".github/workflows/ci.yml"]), dict
         )
+
+
+@pytest.mark.parametrize(
+    ("host_kind", "wf_path"),
+    [
+        ("github-actions", ".github/workflows/ci.yml"),
+        ("gitea-actions", ".gitea/workflows/ci.yml"),
+    ],
+)
+def test_actions_hosts_render_pull_request_types_with_and_without_labeled(
+    host_kind: str, wf_path: str
+) -> None:
+    for types in (
+        ("opened", "synchronize", "reopened"),
+        ("opened", "synchronize", "reopened", "labeled"),
+    ):
+        spec = CIWorkspaceSpec(
+            prog="fm",
+            runners=("ubuntu-latest",),
+            pull_request_runners=("ubuntu-latest",),
+            python_versions=("3.13",),
+            gate_pythons=("3.13",),
+            triggers=(
+                CITriggerSpec(
+                    name="pull-request",
+                    workflow="ci.yml",
+                    events=("pull_request",),
+                    trust="untrusted",
+                    pull_request_types=types,
+                    jobs=(CIJobSpec(name="check", trigger="pull-request"),),
+                ),
+            ),
+        )
+        doc = yaml.safe_load(ci_host(host_kind).render(spec)[wf_path])
+        triggers = doc.get("on", doc.get(True))
+        assert triggers["pull_request"] == {"types": list(types)}
