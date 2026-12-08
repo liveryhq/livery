@@ -859,3 +859,127 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
     unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
     with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
         _legs.plan_legs(work, run=unproved_run, store=store)
+
+
+def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue mode verifies proved/trees in gate even under default main-check=never."""
+    from livery.footman import Failed
+
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    # Queue enabled with no explicit main-check -> inherits default "never".
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="930",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+
+    # 1. Missing proved/trees record -> gate's fold_run fails loudly.
+    pattern = (
+        rf"queue mode narrowing invariant failed on main.*{sha[:12]}"
+        rf".*{tree_id[:12]}.*no proved/trees record.*main-check = 'never'"
+    )
+    with pytest.raises(Failed, match=pattern):
+        _fold.fold_run(work, main_run)
+
+    # Direct plan_legs under queue + main-check=never also enforces narrowing.
+    with pytest.raises(Failed, match=pattern):
+        _legs.plan_legs(work, run=main_run, store=store)
+
+    # 2. Partial proved legs -> gate's fold_run fails loudly naming the missing leg.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-partial-never",
+            run_id="929",
+            sha=sha,
+            legs=("check-ubuntu-latest-3.14",),
+            store=store,
+        )
+        == ""
+    )
+    with pytest.raises(
+        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
+    ):
+        _fold.fold_run(work, main_run)
+
+    # 3. workflow_dispatch on main never fails narrowing even under queue.
+    dispatch_out = tmp_path / "dispatch_never.txt"
+    dispatch_run = dataclasses.replace(
+        main_run, run_id="931", event="workflow_dispatch"
+    )
+    _dm, d_planned = _legs.plan_legs(
+        work, run=dispatch_run, output=dispatch_out, store=store
+    )
+    assert d_planned
+    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+    # fold_run on workflow_dispatch also skips narrowing (proceeds to shard fold).
+    with pytest.raises(Failed, match="none left an artifact"):
+        _fold.fold_run(work, dispatch_run, folders={})
+
+    # 4. Once all expected legs are proved, gate's fold_run passes and promotes.
+    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-full-never",
+            run_id="932",
+            sha=sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    _fold.fold_run(work, main_run)
+    verified, plan_why = _shard.read_verified_plan(work, "930", store=store)
+    assert plan_why == ""
+    assert verified == _shard.VerifiedPlan(
+        tree=tree_id, branch="feat-full-never", run="932"
+    )
+
+
+def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Non-queue repos with explicit main-check=never skip narrowing verification."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml").read_text("utf-8") + 'main-check = "never"\n',
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="940",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+
+    # Without queue enabled, unproved tree logs not-promoted and passes cleanly.
+    _fold.fold_run(work, main_run)
+    assert "not promoted" in capsys.readouterr().out
+
+    out = tmp_path / "non_queue_never.txt"
+    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    assert planned == {}
+    assert "skip_check=true" in out.read_text("utf-8").splitlines()

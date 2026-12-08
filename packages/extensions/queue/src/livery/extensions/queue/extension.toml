@@ -56,8 +56,8 @@ strict = true
 [ci.triggers.queue]
 workflow = "queue.yml"
 events = ["push", "workflow_run", "schedule", "workflow_dispatch"]
-cron = "*/15 * * * *"
-note = "Serial merge queue: advances on pushes to main, completed CI runs, a 15-minute polling fallback, or manual dispatch."
+cron = "0 * * * *"
+note = "Serial merge queue: advances on pushes to main, completed CI runs, an hourly polling fallback, or manual dispatch."
 
 [ci.triggers.queue.workflow-run]
 workflows = ["ci"]

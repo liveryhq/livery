@@ -541,6 +541,14 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     assert gh_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
     assert "github.event_name != 'push'" in gh_doc["jobs"]["check"]["if"]
     assert gh_doc["jobs"]["gate"]["if"] == "always()"
+    gate_checkout = next(
+        s for s in gh_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
+    )
+    assert gate_checkout["with"]["fetch-depth"] == 0
+    assert any(
+        "ci.run --trigger=pull-request --job=gate" in s.get("run", "")
+        for s in gh_doc["jobs"]["gate"]["steps"]
+    )
 
     # 2. GitHub Actions with static legs (PR-runner subset, no dynamic selection).
     gh_static = tmp_path / "gh-static"
@@ -593,3 +601,12 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     )
     q_doc = yaml.safe_load(generate(q_root)[".github/workflows/ci.yml"])
     assert q_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert q_doc["jobs"]["gate"]["if"] == "always()"
+    q_gate_checkout = next(
+        s for s in q_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
+    )
+    assert q_gate_checkout["with"]["fetch-depth"] == 0
+    assert any(
+        "ci.run --trigger=pull-request --job=gate" in s.get("run", "")
+        for s in q_doc["jobs"]["gate"]["steps"]
+    )

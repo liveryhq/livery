@@ -19,6 +19,7 @@ jobs:
   # only the shards it needs; the planned counts are written on the run's
   # plan ref for the gate job's fold.
   legs:
+    if: github.event_name != 'push'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -50,7 +51,7 @@ jobs:
   # commits among them, or from the merge base with the pull request's
   # base branch; each needs history a shallow clone lacks.
   check:
-    if: needs.legs.outputs.skip_check != 'true'
+    if: github.event_name != 'push' && needs.legs.outputs.skip_check != 'true'
     needs: [legs]
     strategy:
       fail-fast: false
