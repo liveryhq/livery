@@ -2658,7 +2658,7 @@ def task_docs(directory: Path) -> dict[str, str]:
     """
     package = ".".join(directory.parts[-1:])
     modules: dict[str, ast.Module] = {}
-    for path in sorted(directory.rglob("*.py")):
+    for path in sorted(directory.rglob("*.py"), key=lambda p: p.as_posix()):
         relative = path.relative_to(directory).with_suffix("")
         dotted = ".".join(part for part in relative.parts if part != "__init__")
         modules[dotted] = ast.parse(path.read_text("utf-8"), filename=str(path))
