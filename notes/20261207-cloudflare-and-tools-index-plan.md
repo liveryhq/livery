@@ -1,6 +1,6 @@
 # Cloudflare destinations (`livery-extensions-cloudflare`) and live `tools.livery.sh` publishing
 
-Status: Phase 1 implemented and audited (2026-12-07); Phases 2 and 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
+Status: Phases 1 and 2 implemented and audited (2026-12-07); Phase 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
 (`#2062`: `livery-extensions-pages`, `fm credential.status`/`credential.setup`,
 unified registries) and closes Open items 1 and 3 of
 `notes/20261206-toolroom-registry-plan.md` plus the temporary Workers Builds
@@ -135,7 +135,7 @@ incremental publisher + Tier-1 isolated publish entry point.
   `cloudflare` merge job, pointer-last ordering verified, unlisted workspace emits
   zero Cloudflare job or credential. No undeclared temporaries left.
 
-### Phase 2: Workers Static Assets (`[[cloudflare.workers]]`) and Pages (`[[cloudflare.pages]]`) destinations
+### Phase 2: Workers Static Assets (`[[cloudflare.workers]]`) and Pages (`[[cloudflare.pages]]`) destinations — DONE (2026-12-07)
 
 Complete Cloudflare site hosting support using the same pure-stdlib REST client
 and `[credentials.cloudflare]` declaration.
@@ -169,6 +169,24 @@ and `[credentials.cloudflare]` declaration.
 - Fake-API conformance tests prove Workers Static Assets skips already-uploaded
   file hashes and Pages direct upload sends manifest + files cleanly.
 - `fm docs.build` and `fm layering.graph` exit 0.
+
+**Phase 2 audit (2026-12-07):**
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 check`: exit 0 (`47s`; all
+  linters, mypy, basedpyright, typecomplete 100%, pyrefly, ty, layering,
+  doclinks, docrefs, docstrings, drift, provenance, and pytest green).
+- Branch coverage on `packages/extensions/cloudflare`: 847/847 statements
+  (100%), 278/278 branches (100%) across 29 tests including localhost fake
+  Cloudflare Workers Static Assets Upload Session and Pages Direct Upload
+  servers (proving cached-hash skipping, multipart `_headers`/`_redirects`,
+  multi-target CLI dispatch, and `fm cloudflare.{workers,pages}.deploy` verbs).
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 layering.graph`: exit 0 (`0.6s`).
+- `fm -C=.claude/worktrees/cloudflare-destination-p2 docs.build`: exit 0 (`3m21s`,
+  1,017 pages, 8 API pages + task reference for `extensions/cloudflare`, zero
+  issues).
+- Contracts 1, 2, 3, 7 verified intact: zero edits to `packages/workshop/`,
+  pure-stdlib multipart + JSON client, single `[credentials.cloudflare]` token
+  surface, and `packages/website` (`livery.sh`) left on Workers Builds pending
+  Open #2. No undeclared temporaries left.
 
 ### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required)
 

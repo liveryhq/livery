@@ -12,8 +12,24 @@ from livery.footman import fail
 #: Default Cloudflare REST API v4 base URL.
 API_BASE = "https://api.cloudflare.com/client/v4"
 
-#: Environment variable carrying the scoped Cloudflare API bearer token.
+#: Environment variable carrying the umbrella Cloudflare API bearer token.
 TOKEN_ENV = "CLOUDFLARE_API_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.r2]]`` targets.
+R2_TOKEN_ENV = "CLOUDFLARE_R2_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.workers]]`` targets.
+WORKERS_TOKEN_ENV = "CLOUDFLARE_WORKERS_TOKEN"
+
+#: Service-scoped token env var preferred for ``[[cloudflare.pages]]`` targets.
+PAGES_TOKEN_ENV = "CLOUDFLARE_PAGES_TOKEN"
+
+#: Mapping of Cloudflare destination service kind to its scoped token env var.
+SERVICE_TOKEN_ENVS: dict[str, str] = {
+    "r2": R2_TOKEN_ENV,
+    "workers": WORKERS_TOKEN_ENV,
+    "pages": PAGES_TOKEN_ENV,
+}
 
 #: Environment variable optionally supplying the Cloudflare account ID.
 ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
@@ -26,6 +42,15 @@ DEFAULT_CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 
 #: Default ``Cache-Control`` header for mutable files and atomic pointer files.
 DEFAULT_CACHE_MUTABLE = "public, max-age=60"
+
+#: Default Workers compatibility date when omitted from ``[[cloudflare.workers]]``.
+DEFAULT_COMPATIBILITY_DATE = "2025-01-01"
+
+#: Default Workers Static Assets ``not_found_handling`` mode.
+DEFAULT_NOT_FOUND_HANDLING = "404-page"
+
+#: Supported Workers Static Assets ``not_found_handling`` modes.
+NOT_FOUND_MODES = ("none", "404-page", "single-page-application")
 
 
 @dataclass(frozen=True)
@@ -45,6 +70,7 @@ class R2Target:
         cache_mutable: ``Cache-Control`` header applied to regular and ``last`` files.
         delete_stale: Whether remote keys under *prefix* absent locally are
             deleted after new uploads succeed.
+        token_env: Optional per-target environment variable override.
         environment: Optional deployment environment override.
     """
 
@@ -57,6 +83,53 @@ class R2Target:
     cache_immutable: str = DEFAULT_CACHE_IMMUTABLE
     cache_mutable: str = DEFAULT_CACHE_MUTABLE
     delete_stale: bool = False
+    token_env: str = ""
+    environment: str = DEFAULT_ENVIRONMENT
+
+
+@dataclass(frozen=True)
+class WorkersTarget:
+    """One ``[[cloudflare.workers]]`` Static Assets deployment target.
+
+    Attributes:
+        name: Unique logical target name (defaults to *script* when omitted).
+        script: Target Cloudflare Worker script name.
+        path: Local static assets directory path.
+        compatibility_date: Workers compatibility date (``YYYY-MM-DD``).
+        assets_only: Whether to deploy as an assets-only Worker.
+        not_found_handling: Static assets not-found routing mode.
+        token_env: Optional per-target environment variable override.
+        environment: Optional deployment environment override.
+    """
+
+    name: str
+    script: str
+    path: str
+    compatibility_date: str = DEFAULT_COMPATIBILITY_DATE
+    assets_only: bool = True
+    not_found_handling: str = DEFAULT_NOT_FOUND_HANDLING
+    token_env: str = ""
+    environment: str = DEFAULT_ENVIRONMENT
+
+
+@dataclass(frozen=True)
+class PagesTarget:
+    """One ``[[cloudflare.pages]]`` Direct Upload deployment target.
+
+    Attributes:
+        name: Unique logical target name (defaults to *project* when omitted).
+        project: Target Cloudflare Pages project name.
+        path: Local built static site directory path.
+        branch: Optional branch name (empty string for default production branch).
+        token_env: Optional per-target environment variable override.
+        environment: Optional deployment environment override.
+    """
+
+    name: str
+    project: str
+    path: str
+    branch: str = ""
+    token_env: str = ""
     environment: str = DEFAULT_ENVIRONMENT
 
 
@@ -70,12 +143,16 @@ class CloudflareConfig:
             ``CLOUDFLARE_ACCOUNT_ID``; empty string when unset).
         environment: Default deployment environment name.
         r2: Configured ``[[cloudflare.r2]]`` targets in declaration order.
+        workers: Configured ``[[cloudflare.workers]]`` targets in declaration order.
+        pages: Configured ``[[cloudflare.pages]]`` targets in declaration order.
     """
 
     enabled: bool
     account_id: str = ""
     environment: str = DEFAULT_ENVIRONMENT
     r2: tuple[R2Target, ...] = ()
+    workers: tuple[WorkersTarget, ...] = ()
+    pages: tuple[PagesTarget, ...] = ()
 
 
 def _clean_rel_path(raw: str, *, where: str) -> str:
@@ -143,6 +220,7 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
         delete_stale_raw = entry.get("delete-stale", False)
         if not isinstance(delete_stale_raw, bool):
             fail(f"{where}.delete-stale: expected a boolean")
+        token_env = str(entry.get("token-env") or "").strip()
         environment = str(entry.get("environment") or "").strip() or default_env
         targets.append(
             R2Target(
@@ -155,6 +233,104 @@ def _parse_r2_targets(raw: object, *, default_env: str) -> tuple[R2Target, ...]:
                 cache_immutable=cache_immutable,
                 cache_mutable=cache_mutable,
                 delete_stale=delete_stale_raw,
+                token_env=token_env,
+                environment=environment,
+            )
+        )
+    return tuple(targets)
+
+
+def _parse_workers_targets(
+    raw: object, *, default_env: str
+) -> tuple[WorkersTarget, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        fail(
+            "[cloudflare] workers: expected an array of tables ([[cloudflare.workers]])"
+        )
+    targets: list[WorkersTarget] = []
+    seen_names: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"[[cloudflare.workers]][{index}]"
+        if not isinstance(entry, Mapping):
+            fail(f"{where}: expected a table")
+        script = str(entry.get("script") or "").strip()
+        if not script:
+            fail(f"{where}: missing required 'script'")
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            fail(f"{where}: missing required 'path'")
+        name = str(entry.get("name") or "").strip() or script
+        if name in seen_names:
+            fail(f"{where}: duplicate Cloudflare Workers target name {name!r}")
+        seen_names.add(name)
+
+        compat = (
+            str(entry.get("compatibility-date") or "").strip()
+            or DEFAULT_COMPATIBILITY_DATE
+        )
+        assets_only_raw = entry.get("assets-only", True)
+        if not isinstance(assets_only_raw, bool):
+            fail(f"{where}.assets-only: expected a boolean")
+        not_found = (
+            str(entry.get("not-found-handling") or "").strip()
+            or DEFAULT_NOT_FOUND_HANDLING
+        )
+        if not_found not in NOT_FOUND_MODES:
+            fail(
+                f"{where}.not-found-handling: {not_found!r} must be one of"
+                f" {', '.join(NOT_FOUND_MODES)}"
+            )
+        token_env = str(entry.get("token-env") or "").strip()
+        environment = str(entry.get("environment") or "").strip() or default_env
+        targets.append(
+            WorkersTarget(
+                name=name,
+                script=script,
+                path=path,
+                compatibility_date=compat,
+                assets_only=assets_only_raw,
+                not_found_handling=not_found,
+                token_env=token_env,
+                environment=environment,
+            )
+        )
+    return tuple(targets)
+
+
+def _parse_pages_targets(raw: object, *, default_env: str) -> tuple[PagesTarget, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        fail("[cloudflare] pages: expected an array of tables ([[cloudflare.pages]])")
+    targets: list[PagesTarget] = []
+    seen_names: set[str] = set()
+    for index, entry in enumerate(raw):
+        where = f"[[cloudflare.pages]][{index}]"
+        if not isinstance(entry, Mapping):
+            fail(f"{where}: expected a table")
+        project = str(entry.get("project") or "").strip()
+        if not project:
+            fail(f"{where}: missing required 'project'")
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            fail(f"{where}: missing required 'path'")
+        name = str(entry.get("name") or "").strip() or project
+        if name in seen_names:
+            fail(f"{where}: duplicate Cloudflare Pages target name {name!r}")
+        seen_names.add(name)
+
+        branch = str(entry.get("branch") or "").strip()
+        token_env = str(entry.get("token-env") or "").strip()
+        environment = str(entry.get("environment") or "").strip() or default_env
+        targets.append(
+            PagesTarget(
+                name=name,
+                project=project,
+                path=path,
+                branch=branch,
+                token_env=token_env,
                 environment=environment,
             )
         )
@@ -181,6 +357,8 @@ def parse_cloudflare_config(
         or (env.get(ACCOUNT_ENV) or "").strip()
     )
     r2 = _parse_r2_targets(cf_map.get("r2"), default_env=environment)
+    workers = _parse_workers_targets(cf_map.get("workers"), default_env=environment)
+    pages = _parse_pages_targets(cf_map.get("pages"), default_env=environment)
 
     explicit_enabled = cf_map.get("enabled")
     if explicit_enabled is False:
@@ -188,13 +366,15 @@ def parse_cloudflare_config(
     elif explicit_enabled is True:
         enabled = True
     else:
-        enabled = bool(r2)
+        enabled = bool(r2 or workers or pages)
 
     return CloudflareConfig(
         enabled=enabled,
         account_id=account_id,
         environment=environment,
         r2=r2,
+        workers=workers,
+        pages=pages,
     )
 
 
@@ -209,7 +389,43 @@ def read_cloudflare_config(
     return parse_cloudflare_config(read_contract(root), environ=environ)
 
 
+def token_env_candidates(service: str, *, token_env: str = "") -> tuple[str, ...]:
+    """Ordered Cloudflare API token env var names checked for *service*.
+
+    Order: explicit *token_env* (when set) -> service-scoped env var
+    (``CLOUDFLARE_R2_TOKEN`` / ``CLOUDFLARE_WORKERS_TOKEN`` /
+    ``CLOUDFLARE_PAGES_TOKEN``) -> umbrella ``CLOUDFLARE_API_TOKEN``.
+    """
+    ordered: list[str] = []
+    for candidate in (
+        token_env.strip(),
+        SERVICE_TOKEN_ENVS.get(service, ""),
+        TOKEN_ENV,
+    ):
+        if candidate and candidate not in ordered:
+            ordered.append(candidate)
+    return tuple(ordered)
+
+
+def resolve_token(
+    service: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    token_env: str = "",
+) -> tuple[str, str]:
+    """Resolve ``(token, env_var_name)`` for *service* using the fallback ladder.
+
+    Returns ``("", "")`` when none of the candidate environment variables are set.
+    """
+    env = os.environ if environ is None else environ
+    for var in token_env_candidates(service, token_env=token_env):
+        value = (env.get(var) or "").strip()
+        if value:
+            return value, var
+    return "", ""
+
+
 def cloudflare_enabled(root: Path) -> bool:
     """Predicate used by ``extension.toml`` to decide whether Cloudflare CI renders."""
     cfg = read_cloudflare_config(root)
-    return cfg.enabled and bool(cfg.r2)
+    return cfg.enabled and bool(cfg.r2 or cfg.workers or cfg.pages)
