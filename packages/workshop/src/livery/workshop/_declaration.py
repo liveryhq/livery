@@ -1174,6 +1174,11 @@ class _Reader:
             isolated=str(entry.get("isolated", "")),
             isolated_args=tuple(str(a) for a in entry.get("isolated-args", ())),
             isolated_package=str(entry.get("isolated-package", "")),
+            isolated_with=tuple(
+                str(pkg).strip()
+                for pkg in entry.get("isolated-with", ())
+                if str(pkg).strip()
+            ),
             inputs=self.inputs(entry["inputs"], (*where, "inputs"))
             if "inputs" in entry
             else None,
@@ -2724,28 +2729,32 @@ def task_docs(directory: Path) -> dict[str, str]:
 def _group_assigned(
     node: ast.stmt, module: str, groups: dict[tuple[str, str], str]
 ) -> tuple[str, str] | None:
-    """The variable and the group *node* assigns: ``group("x")``, ``<g>.group("y")``."""
+    """The variable and group *node* assigns: ``group``, ``Group``, ``<g>.group``."""
+    target: ast.expr | None = None
+    value: ast.expr | None = None
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target, value = node.targets[0], node.value
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        target, value = node.target, node.value
     if not (
-        isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and isinstance(node.value, ast.Call)
-        and node.value.args
-        and isinstance(node.value.args[0], ast.Constant)
-        and isinstance(node.value.args[0].value, str)
+        isinstance(target, ast.Name)
+        and isinstance(value, ast.Call)
+        and value.args
+        and isinstance(value.args[0], ast.Constant)
+        and isinstance(value.args[0].value, str)
     ):
         return None
-    name = node.value.args[0].value
-    func = node.value.func
-    if isinstance(func, ast.Name) and func.id == "group":
-        return node.targets[0].id, name
+    name = value.args[0].value
+    func = value.func
+    if isinstance(func, ast.Name) and func.id in ("group", "Group"):
+        return target.id, name
     if (
         isinstance(func, ast.Attribute)
         and func.attr == "group"
         and isinstance(func.value, ast.Name)
         and (module, func.value.id) in groups
     ):
-        return node.targets[0].id, f"{groups[(module, func.value.id)]}.{name}"
+        return target.id, f"{groups[(module, func.value.id)]}.{name}"
     return None
 
 

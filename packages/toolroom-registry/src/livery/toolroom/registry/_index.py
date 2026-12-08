@@ -223,6 +223,23 @@ def load_records(records: Path) -> list[Record]:
     return [Record.load(path) for path in records_in(records)]
 
 
+def _extract_tool_digests(data: object) -> dict[tuple[str, str], str]:
+    """Extract ``{(version, host): sha256}`` from one parsed core tool blob."""
+    if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
+        return {}
+    per_tool: dict[tuple[str, str], str] = {}
+    for ver in data["versions"]:
+        if not isinstance(ver, dict) or not isinstance(ver.get("version"), str):
+            continue
+        hosts = ver.get("hosts")
+        if not isinstance(hosts, dict):
+            continue
+        for host, dep in hosts.items():
+            if isinstance(dep, dict) and isinstance(dep.get("sha256"), str):
+                per_tool[(ver["version"], str(host))] = dep["sha256"]
+    return per_tool
+
+
 def _published_digests(
     index_dir: Path, pointer: Mapping[str, Any] | None
 ) -> dict[str, dict[tuple[str, str], str]]:
@@ -241,19 +258,72 @@ def _published_digests(
             data = json.loads(prev_store.fetch(digest).read_bytes())
         except (ValueError, MissingObject, OSError):
             continue
-        if not isinstance(data, dict) or not isinstance(data.get("versions"), list):
+        per_tool = _extract_tool_digests(data)
+        if per_tool:
+            out[str(name)] = per_tool
+    return out
+
+
+def _published_digests_from_url(
+    base_url: str,
+    current_digests: Mapping[str, str],
+) -> dict[str, dict[tuple[str, str], str]]:
+    """Fetch changed tools' published digests from a live HTTP(S) index base URL.
+
+    Returns an empty mapping on HTTP 404 for ``pointer.json`` (first-time
+    bootstrap publish). Tools whose record digest matches the live pointer
+    require zero object fetches.
+    """
+    import hashlib
+    import urllib.error
+    import urllib.request
+
+    from livery.strongroom import Digest
+
+    base = base_url.rstrip("/")
+    pointer_url = f"{base}/{POINTER}"
+    try:
+        with urllib.request.urlopen(pointer_url, timeout=30) as response:
+            pointer = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            print(f"bootstrap: {pointer_url} not yet live")
+            return {}
+        raise ValueError(f"{pointer_url}: HTTP {error.code}") from error
+    if not isinstance(pointer, dict) or not isinstance(pointer.get("tools"), dict):
+        raise ValueError(f"{pointer_url}: pointer carries no tools object")
+
+    out: dict[str, dict[tuple[str, str], str]] = {}
+    for name, entry in pointer["tools"].items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("core"), str):
             continue
-        per_tool: dict[tuple[str, str], str] = {}
-        for ver in data["versions"]:
-            if not isinstance(ver, dict) or not isinstance(ver.get("version"), str):
-                continue
-            hosts = ver.get("hosts")
-            if not isinstance(hosts, dict):
-                continue
-            for host, dep in hosts.items():
-                if isinstance(dep, dict) and isinstance(dep.get("sha256"), str):
-                    per_tool[(ver["version"], str(host))] = dep["sha256"]
-        out[str(name)] = per_tool
+        # Unchanged record digest guarantees identical versions and artifact hashes.
+        if entry.get("record") == current_digests.get(str(name)):
+            continue
+        try:
+            digest = Digest.parse(entry["core"])
+        except ValueError:
+            continue
+        obj_url = (
+            f"{base}/objects/{digest.algorithm}"
+            f"/{digest.encoded[:2]}/{digest.encoded[2:]}"
+        )
+        try:
+            with urllib.request.urlopen(obj_url, timeout=30) as response:
+                raw = response.read()
+        except (urllib.error.URLError, OSError) as error:
+            raise ValueError(
+                f"{obj_url}: could not fetch core blob ({error})"
+            ) from error
+        if hashlib.sha256(raw).hexdigest() != digest.encoded:
+            raise ValueError(f"{obj_url}: object digest mismatch")
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            continue
+        per_tool = _extract_tool_digests(data)
+        if per_tool:
+            out[str(name)] = per_tool
     return out
 
 
@@ -283,7 +353,7 @@ def build(
     into: Path,
     *,
     from_genesis: bool = False,
-    previous_index: Path | None = None,
+    previous_index: Path | str | None = None,
     sign_seed: bytes | None = None,
     keys_doc: Mapping[str, Any] | None = None,
     extra_licenses: Iterable[str] = (),
@@ -340,19 +410,25 @@ def build(
         for record in loaded
     }
     previous: dict[str, Any] = {}
-    baseline_dir = previous_index if previous_index is not None else into
-    baseline_pointer: dict[str, Any] | None = None
-    if previous_index is not None:
-        baseline_pointer = read_pointer(previous_index)
-    elif not from_genesis:
-        baseline_pointer = read_pointer(into)
-        previous = dict(baseline_pointer["tools"]) if baseline_pointer else {}
+    if isinstance(previous_index, str) and previous_index.startswith(
+        ("http://", "https://")
+    ):
+        published = _published_digests_from_url(previous_index, digests)
     else:
-        try:
+        prev_path = Path(previous_index) if previous_index is not None else None
+        baseline_dir = prev_path if prev_path is not None else into
+        baseline_pointer: dict[str, Any] | None = None
+        if prev_path is not None:
+            baseline_pointer = read_pointer(prev_path)
+        elif not from_genesis:
             baseline_pointer = read_pointer(into)
-        except ValueError:
-            baseline_pointer = None
-    published = _published_digests(baseline_dir, baseline_pointer)
+            previous = dict(baseline_pointer["tools"]) if baseline_pointer else {}
+        else:
+            try:
+                baseline_pointer = read_pointer(into)
+            except ValueError:
+                baseline_pointer = None
+        published = _published_digests(baseline_dir, baseline_pointer)
     _check_immutability(loaded, published)
 
     store = open_index(into)

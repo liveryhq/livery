@@ -302,8 +302,9 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
             if job.joins or not job.isolated:
                 continue
             pkg = resolve_isolated_package(root, job.isolated, job.isolated_package)
-            if pkg not in packages:
-                packages.append(pkg)
+            for dist_name in (pkg, *job.isolated_with):
+                if dist_name not in packages:
+                    packages.append(dist_name)
 
     patterns: list[str] = []
     for pkg in packages:

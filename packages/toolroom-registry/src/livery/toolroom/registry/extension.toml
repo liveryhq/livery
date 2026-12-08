@@ -1,0 +1,108 @@
+# The toolroom-registry extension: declares the Tier-1 isolated tools-publish
+# CI trigger and protected environment for publishing a signed strongroom tool
+# index to Cloudflare R2. Read strictly as TOML data at every mount.
+
+[extension]
+description = "Toolroom registry publisher: generates the Tier-1 isolated tools-publish CI workflow (unprivileged index build + signed atomic R2 sync) and governs its protected deployment environment."
+api-version = 1
+plugin = "livery.toolroom.registry"
+
+[contract.root.toolroom-publish]
+types = ["table"]
+doc = "Toolroom index publishing settings for the generated tools-publish CI trigger"
+
+[contract.root.toolroom-publish.account-id]
+types = ["str"]
+doc = "Cloudflare account ID hosting the index R2 bucket; falls back to CLOUDFLARE_ACCOUNT_ID at runtime when absent"
+
+[contract.root.toolroom-publish.bucket]
+types = ["str"]
+doc = "target Cloudflare R2 bucket name holding the published toolroom index"
+
+[contract.root.toolroom-publish.delete-stale]
+types = ["bool"]
+doc = "whether remote keys absent from the built index are deleted after pointer.json updates; false when absent"
+
+[contract.root.toolroom-publish.environment]
+types = ["str"]
+doc = "protected deployment environment name for tools-publish; \"tools-publish\" when absent"
+
+[contract.root.toolroom-publish.index]
+types = ["str"]
+doc = "workspace-relative output directory for the built index artifact; \"dist/tools-index\" when absent"
+
+[contract.root.toolroom-publish.index-url]
+types = ["str"]
+doc = "live HTTP(S) base URL of the published index used to enforce artifact digest immutability during build"
+
+[contract.root.toolroom-publish.keys]
+types = ["str"]
+doc = "workspace-relative path to root-signed keys.json delegation document copied beside pointer.json"
+
+[contract.root.toolroom-publish.prefix]
+types = ["str"]
+doc = "optional key prefix inside the target R2 bucket; empty for bucket root"
+
+[contract.root.toolroom-publish.root-key]
+types = ["str"]
+doc = "optional comma-separated root public key(s) overriding DEFAULT_INDEX_KEYS"
+
+[[governance.environments]]
+name = "tools-publish"
+name-from = "toolroom-publish.environment"
+
+[credentials.toolroom-signing-seed]
+doc = "rotating online Ed25519 signing seed for toolroom pointer.json"
+access = "write"
+reads-as = "TOOLROOM_SIGNING_SEED"
+secret = "TOOLROOM_SIGNING_SEED"
+
+[credentials.cloudflare-r2]
+doc = "narrowly scoped Cloudflare R2 API token for tools-publish (falls back to CLOUDFLARE_API_TOKEN)"
+access = "write"
+optional = true
+reads-as = "CLOUDFLARE_R2_TOKEN"
+secret = "CLOUDFLARE_R2_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+[credentials.cloudflare]
+doc = "umbrella Cloudflare API token fallback for tools-publish R2 sync"
+access = "write"
+reads-as = "CLOUDFLARE_API_TOKEN"
+secret = "CLOUDFLARE_API_TOKEN"
+create = "https://dash.cloudflare.com/profile/api-tokens"
+
+[ci.triggers.tools-publish]
+workflow = "tools-publish.yml"
+events = ["push", "workflow_dispatch"]
+push-paths = [
+    "packages/toolroom-registry/**",
+    "packages/toolroom-env/**",
+    ".github/workflows/tools-publish.yml",
+]
+note = "Tier-1 isolated publish workflow for the toolroom strongroom index: unprivileged build followed by signed atomic R2 sync."
+
+[ci.triggers.tools-publish.concurrency]
+group = "tools-publish"
+cancel-in-progress = false
+
+[ci.jobs.tools-publish.build]
+access = "minimal"
+publishes = "tools-index"
+paths = ["dist/tools-index"]
+retention-days = 1
+entries = [
+    "toolroom.index.build --into=dist/tools-index --from-contract",
+]
+note = "Build the unsigned strongroom index and verify digest immutability against the live pointer."
+
+[ci.jobs.tools-publish.publish]
+needs = ["build"]
+access = "write"
+token = "none"
+environment = "tools-publish"
+collects = "tools-index"
+isolated = "livery.toolroom.registry._publish_entry"
+isolated-package = "livery-toolroom-registry"
+isolated-with = ["livery-extensions-cloudflare"]
+note = "Sign pointer.json with the rotating online key, verify against pinned root keys, and sync atomically to Cloudflare R2 in Tier 1 isolation."

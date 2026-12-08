@@ -45,10 +45,10 @@ test = [
 [project.entry-points."footman.tasks"]
 "livery.toolroom.registry" = "livery.toolroom.registry:tasks"
 
-# A project that depends on the bench directly gets the tools verbs
-# through footman's project rung.
-[project.entry-points."footman.builtin"]
-"livery.toolroom.registry" = "livery.toolroom.registry:tasks"
+# Workshop extension entry point for declaring the generated tools-publish
+# CI trigger and its protected governance environment.
+[project.entry-points."workshop.extensions"]
+"toolroom-registry" = "livery.toolroom.registry"
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

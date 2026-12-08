@@ -66,6 +66,9 @@ extensions = [
     "queue",
     # The python formatter and linter, configured by the root ruff.toml.
     "ruff",
+    # Toolroom registry index publisher: generates tools-publish.yml and
+    # governs its protected deployment environment.
+    "toolroom-registry",
     # The type checker over every platform at once, configured by the
     # root ty.toml.
     "ty",
@@ -190,10 +193,14 @@ profile = true
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
 
-[ci.environments]
-# Protected deployment environment holding TOOLROOM_SIGNING_SEED and
-# CLOUDFLARE_API_TOKEN for .github/workflows/tools-publish.yml.
-tools-publish = "tools-publish"
+[toolroom-publish]
+# Settings for the generated Tier-1 isolated tools-publish.yml workflow
+# publishing https://tools.livery.sh to Cloudflare R2.
+bucket = "tools-livery-sh"
+account-id = "f358c854f4f7b3fb4c55b9ef3a399560"
+keys = "packages/toolroom-registry/keys.json"
+index-url = "https://tools.livery.sh"
+environment = "tools-publish"
 
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,

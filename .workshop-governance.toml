@@ -29,6 +29,10 @@ name = "github-pages"
 name-from = "pages.environment"
 managed = false
 
+[[governance.environments]]
+name = "tools-publish"
+name-from = "toolroom-publish.environment"
+
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true

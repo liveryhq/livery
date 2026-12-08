@@ -754,6 +754,10 @@ doc = "CLI arguments passed to the isolated entry module; none when absent"
 types = ["str"]
 doc = "distribution name installed for the isolated entry module; inferred when absent"
 
+[contract.extension.ci.jobs."*"."*".isolated-with]
+types = ["strs"]
+doc = "additional distributions included alongside isolated-package in the Tier 1 uv run --isolated closure"
+
 [contract.extension.ci.jobs."*"."*".oidc]
 types = ["list"]
 doc = "OIDC identity token audiences minted for this write job"
@@ -862,8 +866,8 @@ doc = "the comment the rendered CI file carries above the job"
 
 [contract.extension.ci.jobs."*"."*".token]
 types = ["str"]
-doc = "the credential the job's tasks see as FORGE_TOKEN: job, the run's own token; higher access uses access = 'write' or 'admin'"
-values = ["job"]
+doc = "the credential the job's tasks see as FORGE_TOKEN: job (the run's own token) or none (no forge token or repo write grant, for external-destination write jobs holding only declared credentials)"
+values = ["job", "none"]
 
 [contract.extension.ci.triggers]
 types = ["table"]
