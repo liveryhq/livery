@@ -1,0 +1,11 @@
+# Seeded from the astro-site preset at birth; this file is the
+# workspace's own. Edit it directly: nothing rewrites it.
+extensions = ["astro"]
+name = "livery-tools-site"
+description = "The tools.livery.sh reproducible tool index UI: an Astro static site reading strongroom pointer.json and content-addressed objects dynamically."
+
+[docs]
+api = false
+
+[owners]
+users = ["willemkokke"]
