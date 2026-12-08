@@ -1,6 +1,7 @@
 # Cloudflare destinations (`livery-extensions-cloudflare`) and live `tools.livery.sh` publishing
 
 Status: Phases 1, 2, and 3a implemented and audited (2026-12-07); Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
+Status: Phases 1 and 2 implemented and audited (2026-12-07); Phase 3a queued next; Phase 3b awaits Willem's interactive hardware-key ceremony. Follows Core Vocabulary Track 3B
 (`#2062`: `livery-extensions-pages`, `fm credential.status`/`credential.setup`,
 unified registries) and closes Open items 1 and 3 of
 `notes/20261206-toolroom-registry-plan.md` plus the temporary Workers Builds
@@ -189,6 +190,7 @@ and `[credentials.cloudflare]` declaration.
   Open #2. No undeclared temporaries left.
 
 ### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required) — DONE (2026-12-07)
+### Phase 3a: Hardware-key verification (`sk-ssh-ed25519`), multi-root trust anchors, and signing/publish entry points (no hardware key required)
 
 Everything in Phase 3 that lands and proves itself without touching the
 physical hardware key.
