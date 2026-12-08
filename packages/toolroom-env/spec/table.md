@@ -34,6 +34,7 @@ and key.
 | `overrides` | `list[str]` | Tool names permitted to exist in both `index` and `records`, with `records` winning. Empty by default. |
 | `sources` | `list[str]` | Strongroom mirror tiers (local folder paths relative to project root, or HTTP(S) URLs) consulted in order before origin URLs. |
 | `host-allowed` | `list[str]` | Tool names allowed to be satisfied by a qualifying binary already on `PATH`. |
+| `exclude-newer` | `str` | Supply-chain cooldown or UTC cutoff ignoring releases published newer than this threshold when locking (`30d`, `4w`, `72h`, `YYYY-MM-DD`, or RFC 3339 timestamp with timezone). |
 | `modes` | `table[str, str]` | Per-tool provisioning mode override. Every value must be one of `"link"`, `"path"`, or `"none"`. |
 
 ## Host scope resolution (`hosts`)

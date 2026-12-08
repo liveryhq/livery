@@ -1808,3 +1808,158 @@ def test_lock_and_home_edge_cases_for_full_coverage(tmp_path: Path) -> None:
     assert home.materialize_graph(custom) == first
     with pytest.raises(ValueError, match="graph digest mismatch"):
         home.materialize_graph(Graph("pylock", digest_of(b"a"), "b"))
+
+
+def test_resolve_lock_exclude_newer_cooldown_and_refusals(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from livery.toolroom.env import Listed
+
+    anchor = datetime(2026, 12, 7, 0, 0, 0, tzinfo=UTC)
+    records = tmp_path / "records"
+    # Tool with published-at timestamps across old, cooldown-excluded, and undated.
+    Record(
+        "ruff",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "0.14.0",
+                "2026-10-01",
+                {},
+                surface=_surface(),
+                published_at="2026-10-01T00:00:00Z",
+            ),
+            RecordDelta(
+                2,
+                "0.15.0",
+                "2026-12-01",
+                {},
+                surface=Surface(("Linux",), 1),
+                published_at="2026-12-01T00:00:00Z",
+            ),
+        ),
+    ).save(records)
+    # Legacy tool with only calendar `date` (no published-at) + an undated version.
+    Record(
+        "legacy",
+        kind="pypi",
+        deltas=(
+            RecordDelta(1, "1.0.0", "2026-10-15", {}, surface=_surface()),
+            RecordDelta(2, "2.0.0", "2026-11-25", {}, surface=Surface(("Linux",), 1)),
+            RecordDelta(3, "3.0.0", "", {}, surface=Surface(("Linux",), 1)),
+        ),
+    ).save(records)
+    # Optional tool whose only version is newer than the cooldown.
+    Record(
+        "freshopt",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-12-05",
+                {},
+                surface=_surface(),
+                published_at="2026-12-05T00:00:00Z",
+            ),
+        ),
+    ).save(records)
+
+    cat = Catalogue.of_records(records)
+    lock = resolve_lock(
+        cat,
+        [
+            Requirement.parse("ruff"),
+            Requirement.parse("legacy"),
+            Requirement.parse("freshopt?"),
+        ],
+        hosts=("linux-x64",),
+        exclude_newer="30d",
+        now=anchor,
+    )
+    # 0.15.0 (Dec 1) and 2.0.0/3.0.0 (Nov 25 / undated) are excluded by 30d cooldown.
+    assert lock.tools["ruff"].version == "0.14.0"
+    assert lock.tools["legacy"].version == "1.0.0"
+    assert "freshopt" not in lock.tools
+
+    # Existing held pin stands without churn when keep is passed.
+    pinned = Lock(("linux-x64",), {"ruff": Locked("0.15.0")})
+    kept_lock = resolve_lock(
+        cat,
+        [Requirement.parse("ruff")],
+        hosts=("linux-x64",),
+        keep=pinned,
+        exclude_newer="30d",
+        now=anchor,
+    )
+    assert kept_lock.tools["ruff"].version == "0.15.0"
+
+    # Explicit naive datetime cutoff and blank string are handled cleanly.
+    naive_lock = resolve_lock(
+        cat,
+        [Requirement.parse("ruff")],
+        hosts=("linux-x64",),
+        exclude_newer=datetime(2026, 11, 7, 0, 0, 0),
+    )
+    assert naive_lock.tools["ruff"].version == "0.14.0"
+    blank_lock = resolve_lock(
+        cat,
+        [Requirement.parse("ruff")],
+        hosts=("linux-x64",),
+        exclude_newer="   ",
+    )
+    assert blank_lock.tools["ruff"].version == "0.15.0"
+
+    # Floor requiring a too-new version refuses clearly naming cutoff and version.
+    with pytest.raises(
+        LockError,
+        match=r"ruff: every matching version is excluded by exclude-newer"
+        r" \(2026-11-07T00:00:00Z\); newest excluded is 0\.15\.0"
+        r" \(2026-12-01T00:00:00Z\)",
+    ):
+        resolve_lock(
+            cat,
+            [Requirement.parse("ruff>=0.15")],
+            hosts=("linux-x64",),
+            exclude_newer="30d",
+            now=anchor,
+        )
+
+    # Undated version only -> refused naming 'undated'.
+    with pytest.raises(LockError, match=r"newest excluded is 3\.0\.0 \(undated\)"):
+        resolve_lock(
+            cat,
+            [Requirement.parse("legacy>=3.0")],
+            hosts=("linux-x64",),
+            exclude_newer="30d",
+            now=anchor,
+        )
+
+    # Malformed exclude_newer string raises LockError.
+    with pytest.raises(LockError, match="unsupported duration unit"):
+        resolve_lock(
+            cat,
+            [Requirement.parse("ruff")],
+            hosts=("linux-x64",),
+            exclude_newer="1m",
+            now=anchor,
+        )
+
+    # Malformed published_at / date strings on a synthetic Listed return None cleanly.
+    from livery.toolroom.env._lock import _version_timestamp
+
+    bad_listed = Listed(
+        "bad",
+        "pypi",
+        "",
+        ("1.0", "2.0", "3.0"),
+        {},
+        published_at={"1.0": "not-a-timestamp", "2.0": "2026-10-01T00:00:00"},
+        dates={"3.0": "not-a-date"},
+    )
+    assert _version_timestamp(bad_listed, "1.0") is None
+    assert _version_timestamp(bad_listed, "2.0") == datetime(
+        2026, 10, 1, 0, 0, 0, tzinfo=UTC
+    )
+    assert _version_timestamp(bad_listed, "3.0") is None

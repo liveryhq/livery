@@ -58,6 +58,13 @@ def tools_lock(
     relock: Annotated[
         list[str] | None, doc("delegated tools whose graph is resolved again")
     ] = None,
+    exclude_newer: Annotated[
+        str,
+        doc(
+            "ignore releases newer than this cooldown or timestamp"
+            " (e.g. '30d', '4w', '72h', '2026-11-01')"
+        ),
+    ] = "",
 ) -> None:
     """Resolve every site's requirements and write `toolroom.lock`.
 
@@ -99,7 +106,12 @@ def tools_lock(
         return
     before = current_lock(root)
     moving = tool_names(root) if upgrade else named
-    lock = write_lock(root, upgrade=moving, relock=tuple(relock or ()))
+    lock = write_lock(
+        root,
+        upgrade=moving,
+        relock=tuple(relock or ()),
+        exclude_newer=exclude_newer,
+    )
     for name in named:
         if name not in lock.tools:
             held = ", ".join(sorted(lock.tools)) or "nothing"

@@ -7,6 +7,10 @@
 types = ["table"]
 doc = "the tools the project pins: the catalogue, local records and overrides, the supported hosts, the requirements, the host allowances, the modes and the mirrors"
 
+[contract.root.toolroom.exclude-newer]
+types = ["str"]
+doc = "ignore releases published newer than this cooldown or timestamp when locking (for example '30d', '4w', '72h', '2026-11-01', or an RFC 3339 UTC timestamp)"
+
 [contract.root.toolroom.host-allowed]
 types = ["strs"]
 doc = "the tools whose copy already installed on a machine is used instead of the store's; none when absent"
