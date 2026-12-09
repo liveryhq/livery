@@ -6,6 +6,11 @@
 description = "Astro static sites: dependencies synced on pinned Node, typechecked with astro check, built into a named static output, link-checked over the built HTML, and previewed through fm run."
 api-version = 1
 
+# Astro checks (Node/npm/astro check/build/link-check) are platform-neutral;
+# a pull request affecting only Astro packages runs on the first CI runner alone.
+[ci]
+platform-neutral = true
+
 # Reuses the pinned Node runtime already in toolroom.lock across all six
 # hosts; npm is reached beside it via livery.toolroom.env.npm_cli.
 [toolroom]

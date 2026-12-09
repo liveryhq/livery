@@ -653,6 +653,7 @@ JUDGED = (
     "layering.private-reaches (python): echo, native, lib",
     "layering.runner-terminal (python): echo, native, lib",
     "layering.declared-imports (python): echo, native, lib",
+    "lint.path-sort (python): echo, native, lib",
     "format.ruff (ruff): echo, native, lib",
     "lint.ruff (ruff): echo, native, lib",
 )

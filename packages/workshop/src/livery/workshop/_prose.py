@@ -440,12 +440,13 @@ def render_compositions(root: Path, audience: str | None) -> str:
     no extension is listed under ``none``.
     """
     from livery.workshop._composition import extension_set, implied
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import installed_declaration, installed_set
     from livery.workshop._packages import discover_packages
     from livery.workshop._phases import declared_phases
     from livery.workshop._steps import judges_extensions, steps_by_name
 
-    gated = {name for name, spec in declared_phases().items() if spec.gated}
+    scope = frozenset(installed_set(root))
+    gated = {name for name, spec in declared_phases(scope).items() if spec.gated}
     members: dict[tuple[str, ...], list[str]] = {}
     for package in discover_packages(root):
         held = extension_set(package)

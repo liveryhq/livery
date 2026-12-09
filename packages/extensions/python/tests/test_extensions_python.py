@@ -140,6 +140,7 @@ def test_python_conforms(clause: Clause, tmp_path: Path) -> None:
         "layering.declared-imports",
         "layering.private-reaches",
         "layering.runner-terminal",
+        "lint.path-sort",
     ]
     subject = Subject("livery.extensions.python", sets=(("python",),), steps=steps)
     assert clause.judge(subject) == []

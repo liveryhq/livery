@@ -71,6 +71,7 @@ from livery.workshop._shard import (
 
 if TYPE_CHECKING:
     from livery.git import StateStore
+    from livery.workshop._graph import PRNarrowing
 
 
 def _configured_runners_and_shards(
@@ -148,16 +149,16 @@ def _selected_items_for_leg(
     point: str,
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
-) -> tuple[tuple[str, ...], str]:
-    """Compute which test items *leg* will execute; fails open to *all_items*."""
+) -> tuple[tuple[str, ...], str, str, tuple[str, ...]]:
+    """Compute selected test items and pinned scope for *leg*; fails open."""
     from livery.footman import Failed
-    from livery.workshop import _steps
+    from livery.workshop import _scope, _steps
     from livery.workshop._phases import PhaseContext
 
     if not all_items:
-        return (), ""
+        return (), "", _scope.NOTHING, ()
     if run is not None and run.event == "workflow_dispatch":
-        return all_items, "workflow_dispatch runs full gate"
+        return all_items, "workflow_dispatch runs full gate", _scope.FULL, ()
 
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
     target_platform = Platform(os=os_label, image="", python=version)
@@ -176,6 +177,7 @@ def _selected_items_for_leg(
         for suite_path in by_suite:
             candidates.append((record, suite_path))
 
+    has_proved_rows = False
     if candidates:
         primary, branch_rows, _why = lookup_proved_rows_for_decision(
             root,
@@ -184,6 +186,7 @@ def _selected_items_for_leg(
             store=store,
         )
         if primary or branch_rows:
+            has_proved_rows = True
             packages = tuple(s for s in suites if s.path != "tests")
             ctx = PhaseContext(
                 root=root,
@@ -200,6 +203,20 @@ def _selected_items_for_leg(
                 exact_image=False,
             )
             skipped_units.update(decision.proved)
+
+    all_test_pkgs = {tgt for _, tgt in candidates if tgt != "."}
+    running_test_pkgs = {
+        tgt
+        for rec, tgt in candidates
+        if tgt != "." and unit_id(rec.name, tgt) not in skipped_units
+    }
+    pinned_pkgs: tuple[str, ...] = ()
+    if not has_proved_rows or (all_test_pkgs and running_test_pkgs >= all_test_pkgs):
+        pinned_scope = _scope.FULL
+    elif not running_test_pkgs:
+        pinned_scope = _scope.NOTHING
+    else:
+        pinned_scope, pinned_pkgs = _scope.AFFECTED, tuple(sorted(running_test_pkgs))
 
     selected: set[str] = set()
     file_cache: dict[str, str] = {}
@@ -238,7 +255,7 @@ def _selected_items_for_leg(
                 selected.update(selectable)
             else:
                 selected.update(sel.selected)
-    return tuple(sorted(selected)), ""
+    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs
 
 
 def _write_legs_output(
@@ -246,15 +263,61 @@ def _write_legs_output(
     matrix: Mapping[str, Any],
     *,
     skip_check: bool,
+    skip_docs: bool = False,
 ) -> None:
-    """Append ``matrix`` and ``skip_check`` outputs for GitHub/Gitea Actions."""
+    """Append ``matrix``, ``skip_check``, and ``skip_docs`` outputs for Actions."""
     if output is None:
         return
     encoded = json.dumps(matrix, separators=(",", ":"))
-    skip_flag = "true" if skip_check else "false"
+    skip_check_flag = "true" if skip_check else "false"
+    skip_docs_flag = "true" if skip_docs else "false"
     with output.open("a", encoding="utf-8") as handle:
         handle.write(f"matrix={encoded}\n")
-        handle.write(f"skip_check={skip_flag}\n")
+        handle.write(f"skip_check={skip_check_flag}\n")
+        handle.write(f"skip_docs={skip_docs_flag}\n")
+
+
+def _pr_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+) -> PRNarrowing | None:
+    """Classify a pull request's changed files into its narrowing tier, or ``None``.
+
+    Applies only on non-fork ``pull_request`` runs without
+    ``EVERY_RUNNER_LABEL`` in a workspace declaring ``[ci] affected-legs``.
+    Fails open to ``None`` (full matrix) if the base ref is absent or git
+    cannot diff against it.
+    """
+    from livery.workshop._graph import classify_pr_changes
+    from livery.workshop._quality import affected_legs
+
+    if (
+        run is None
+        or run.event != "pull_request"
+        or run.is_fork_pr
+        or EVERY_RUNNER_LABEL in run.labels
+        or not run.base_ref
+        or not affected_legs(root)
+    ):
+        return None
+    base = run.base_ref
+    try:
+        paths = tuple(git.changed_paths(root, base))
+    except git.GitError:
+        try:
+            git.fetch(root)
+            paths = tuple(git.changed_paths(root, base))
+        except git.GitError as error:
+            print(f"  legs: no diff against origin/{base} ({error}); full matrix")
+            return None
+    narrowing = classify_pr_changes(
+        root,
+        packages,
+        paths,
+        before=lambda: git.merge_base(root, base),
+    )
+    return None if narrowing.tier == "full" else narrowing
 
 
 def main_expected_legs(root: Path) -> tuple[str, ...]:
@@ -661,6 +724,56 @@ def plan_legs(
         return early_out
 
     packages = discover_packages(root)
+    narrowing = _pr_narrowing(root, packages, active_run)
+    narrowed_tier = ""
+    narrowed_tree = ""
+    if narrowing is not None and narrowing.skip_check:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            plan_ok = True
+            if record and active_run is not None and active_run.run_id:
+                plan_why = write_shard_plan(
+                    root,
+                    active_run.run_id,
+                    {},
+                    store=store,
+                    narrowed_tier=narrowing.tier,
+                    narrowed_tree=tree_id,
+                    skip_check=True,
+                    skip_docs=narrowing.skip_docs,
+                )
+                if plan_why:
+                    print(
+                        f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                        " running checks"
+                    )
+                    plan_ok = False
+            if plan_ok:
+                skipped = "check and docs" if narrowing.skip_docs else "check"
+                print(
+                    f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                    f" skipping {skipped}"
+                )
+                _write_legs_output(
+                    output,
+                    placeholder_matrix,
+                    skip_check=True,
+                    skip_docs=narrowing.skip_docs,
+                )
+                return placeholder_matrix, {}
+
+    all_runners = list(runners)
+    if narrowing is not None and narrowing.single_runner and len(runners) > 1:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            runners = runners[:1]
+            narrowed_tier = narrowing.tier
+            narrowed_tree = tree_id
+            print(
+                f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                f" running {runners[0]} alone"
+            )
+
     ws_suite = workspace_suite(root)
     suites = (*packages, ws_suite) if ws_suite is not None else packages
 
@@ -689,6 +802,7 @@ def plan_legs(
     )
 
     planned: dict[str, int] = {}
+    planned_scopes: dict[str, dict[str, Any]] = {}
     leg_counts: dict[tuple[str, str], int] = {}
     with snapshot_ctx:
         escaped: frozenset[str] = frozenset()
@@ -716,9 +830,9 @@ def plan_legs(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int]:
+        ) -> tuple[str, str, int, str, int, str, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
-            selected, note = _selected_items_for_leg(
+            selected, note, scope_name, scope_pkgs = _selected_items_for_leg(
                 root,
                 leg=leg,
                 os_label=runner,
@@ -745,7 +859,17 @@ def plan_legs(
                 other=reading.other if reading is not None and reading.enough else 0.0,
                 speed=reading.speed if reading is not None and reading.enough else 0.0,
             )
-            return (runner, version, max_shards, leg, count, note, len(selected))
+            return (
+                runner,
+                version,
+                max_shards,
+                leg,
+                count,
+                note,
+                len(selected),
+                scope_name,
+                scope_pkgs,
+            )
 
         if len(split_specs) > 1:
             with ThreadPoolExecutor(max_workers=len(split_specs)) as pool:
@@ -757,9 +881,24 @@ def plan_legs(
         else:
             results = [_evaluate(spec) for spec in split_specs]
 
-        for runner, version, max_shards, leg, count, note, sel_count in results:
+        for (
+            runner,
+            version,
+            max_shards,
+            leg,
+            count,
+            note,
+            sel_count,
+            scope_name,
+            scope_pkgs,
+        ) in results:
             planned[leg] = count
             leg_counts[(runner, version)] = count
+            if count > 1:
+                planned_scopes[leg] = {
+                    "scope": scope_name,
+                    "packages": list(scope_pkgs),
+                }
             suffix = f" ({note})" if note else ""
             print(
                 f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
@@ -770,8 +909,32 @@ def plan_legs(
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
     elif record and active_run is not None and active_run.run_id:
-        why = write_shard_plan(root, active_run.run_id, planned, store=store)
+        why = write_shard_plan(
+            root,
+            active_run.run_id,
+            planned,
+            store=store,
+            scopes=planned_scopes or None,
+            narrowed_tier=narrowed_tier,
+            narrowed_tree=narrowed_tree,
+        )
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
-    _write_legs_output(output, matrix, skip_check=False)
+            if narrowed_tier == "platform-neutral" and len(all_runners) > len(runners):
+                # Without plan/<run_id>, coverage.union cannot know the
+                # non-first runners were intentionally skipped; fail open.
+                fallback_counts: dict[tuple[str, str], int] = {}
+                fallback_planned: dict[str, int] = {}
+                for runner in all_runners:
+                    max_shards = configured.get(runner, 1)
+                    for version in versions:
+                        leg = f"check-{runner}-{version}"
+                        count = leg_counts.get((runner, version), max_shards)
+                        fallback_counts[(runner, version)] = count
+                        fallback_planned[leg] = count
+                matrix = matrix_for_leg_counts(
+                    all_runners, versions, fallback_counts, sharded=has_split
+                )
+                planned = fallback_planned
+    _write_legs_output(output, matrix, skip_check=False, skip_docs=False)
     return matrix, planned

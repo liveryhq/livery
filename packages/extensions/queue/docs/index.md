@@ -152,7 +152,7 @@ manual `workflow_dispatch` runs on `main` always run the full gate.
 - `fm submit --armed` queues the current branch's PR by applying `ci:queued`
   (via the `submit.arm` hook) and triggers a best-effort `workflow_dispatch` of
   `queue.yml` on the base branch.
-- `fm submit --armed --urgent` (or `fm queue.add [pr] --urgent`) applies
+- `fm submit --armed --urgent` (or `fm queue.add --pr=<N> --urgent`) applies
   `ci:urgent`, ordering the PR ahead of normal `ci:queued` entries.
 - Within each priority tier (`ci:urgent` first, then `ci:queued`), entries are
   ordered FIFO by when the queue label was applied (`label_applied_at`, falling
@@ -163,10 +163,10 @@ manual `workflow_dispatch` runs on `main` always run the full gate.
 - `fm queue.status` — read-only FIFO list of queued PRs with their priority
   tier and current classified state (`ready`, `behind`, `waiting`, `held`,
   `conflict`, `red`).
-- `fm queue.add [pr] [--urgent]` — add the normal or urgent queue label to a
-  pull request (this branch's open PR when omitted).
-- `fm queue.drop [pr]` — remove any queue labels from a pull request (this
-  branch's open PR when omitted).
+- `fm queue.add [--pr=VALUE] [--urgent]` — add the normal or urgent queue label
+  to a pull request (this branch's open PR when omitted).
+- `fm queue.drop [--pr=VALUE]` — remove any queue labels from a pull request
+  (this branch's open PR when omitted).
 - `fm queue.tick` — run one deterministic step of the serial merge queue:
   evict conflicting or red entries with an explanatory comment, update a
   behind-base head, wait on pending CI or review holds, and merge green

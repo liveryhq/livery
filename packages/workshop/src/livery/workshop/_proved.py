@@ -1267,6 +1267,349 @@ def read_unit_rows(
     return tuple(UnitRow.from_dict(row.data) for row in found.rows), ""
 
 
+@dataclass(frozen=True)
+class FlakyRecord:
+    """One flaky ``(leg, unit, fingerprint)`` entry aggregated across proved refs.
+
+    Attributes:
+        unit: Canonical unit identifier (``<step>@<target>``).
+        step: Step name.
+        target: Target path (item path, package path, or ``"."``).
+        leg: Platform leg label (or ``"local"``).
+        fingerprint: Shared SHA-256 fingerprint across the green and red verdicts.
+        green: Aggregated green count across loaded proved refs.
+        red: Aggregated red count across loaded proved refs.
+        last_seen: Newest ISO 8601 UTC timestamp observed for this fingerprint.
+        active: Whether the recorded fingerprint/read-set still matches *root*.
+        status: ``"active"`` when *active* is true, else ``"resolved"``.
+        reason: Empty when active, else why the entry no longer matches *root*.
+        bases: Sorted base names (``main``, branch slugs, ``local``) holding rows.
+        sha: Commit SHA of the newest observation.
+        run: Forge run id of the newest observation.
+    """
+
+    unit: str
+    step: str
+    target: str
+    leg: str
+    fingerprint: str
+    green: int
+    red: int
+    last_seen: str
+    active: bool
+    status: str
+    reason: str = ""
+    bases: tuple[str, ...] = ()
+    sha: str = ""
+    run: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "active": self.active,
+            "bases": list(self.bases),
+            "fingerprint": self.fingerprint,
+            "green": self.green,
+            "last_seen": self.last_seen,
+            "leg": self.leg,
+            "reason": self.reason,
+            "red": self.red,
+            "run": self.run,
+            "sha": self.sha,
+            "status": self.status,
+            "step": self.step,
+            "target": self.target,
+            "unit": self.unit,
+        }
+
+
+@dataclass
+class _FlakyBucket:
+    """Mutable accumulator for cross-ref aggregation of one flaky fingerprint."""
+
+    unit: str
+    step: str
+    target: str
+    leg: str
+    fingerprint: str
+    green: int = 0
+    red: int = 0
+    last_seen: str = ""
+    sha: str = ""
+    run: str = ""
+    read_set: str = ""
+    bases: set[str] = field(default_factory=set)
+    blob_series: list[git.Series] = field(default_factory=list)
+    seen_runs: dict[tuple[str, str, str], tuple[int, int]] = field(default_factory=dict)
+
+    def add(self, base: str, entry: ReadSetEntry, series: git.Series) -> None:
+        self.bases.add(base)
+        g = entry.counts.get(GREEN, 0)
+        r = entry.counts.get(RED, 0)
+        if entry.run:
+            obs_key = (entry.run, entry.attempt, entry.when)
+            prev = self.seen_runs.get(obs_key)
+            if prev is None:
+                self.seen_runs[obs_key] = (g, r)
+                self.green += g
+                self.red += r
+            else:
+                new_g = max(prev[0], g)
+                new_r = max(prev[1], r)
+                self.green += new_g - prev[0]
+                self.red += new_r - prev[1]
+                self.seen_runs[obs_key] = (new_g, new_r)
+        else:
+            self.green += g
+            self.red += r
+        if entry.when >= self.last_seen:
+            self.last_seen = entry.when
+            self.sha = entry.sha or self.sha
+            self.run = entry.run or self.run
+        if entry.read_set:
+            if not self.read_set:
+                self.read_set = entry.read_set
+            if series not in self.blob_series:
+                self.blob_series.append(series)
+
+
+def collect_flaky_records(
+    root: Path,
+    *,
+    leg: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[tuple[FlakyRecord, ...], str]:
+    """Aggregate flaky entries across proved refs and classify active vs resolved.
+
+    Combines ``green`` and ``red`` counts per ``(leg, unit, fingerprint)`` across
+    every loaded ``proved/<base>/<leg>`` ref (or local ``proved-local`` when
+    ``leg="local"``), so an entry green on ``main`` and red on a branch at the
+    same fingerprint surfaces as flaky. When item-level flaky rows exist for a
+    ``(leg, step)`` under a package target, the enclosing package-level row is
+    suppressed in favor of item-level precision.
+
+    Each flaky record is checked against *root* on disk: item-level entries via
+    their recorded `ItemReadSet` blob, unit-level entries via `step_fingerprint`.
+    Falls back cleanly to the offline mirror (``proved/main/*``) when origin is
+    unreachable.
+    """
+    from livery.footman import Failed
+    from livery.workshop import _steps
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._shard import ONE
+
+    target_store = state_store(root) if store is None else store
+    leg_filter = leg.strip()
+    leg_slug = git.slug(leg_filter) if leg_filter else ""
+
+    def _leg_matches(candidate: str) -> bool:
+        return (
+            not leg_filter or candidate == leg_filter or git.slug(candidate) == leg_slug
+        )
+
+    buckets: dict[tuple[str, str, str], _FlakyBucket] = {}
+
+    def _scan_series(base: str, leg_name: str, series: git.Series) -> str:
+        found = series.rows(
+            target_store,
+            only=lambda name: not name.startswith(READS_PREFIX),
+        )
+        if found.failed:
+            return found.reason
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            for entry in row.entries:
+                if not entry.fingerprint:
+                    continue
+                key = (leg_name, row.unit, entry.fingerprint)
+                bucket = buckets.get(key)
+                if bucket is None:
+                    bucket = _FlakyBucket(
+                        unit=row.unit,
+                        step=row.step,
+                        target=row.target,
+                        leg=leg_name,
+                        fingerprint=entry.fingerprint,
+                    )
+                    buckets[key] = bucket
+                bucket.add(base, entry, series)
+        return ""
+
+    blob_cache: dict[tuple[str, str], ItemReadSet | None] = {}
+
+    def _load_blobs(flaky_buckets: Sequence[_FlakyBucket]) -> None:
+        for bucket in flaky_buckets:
+            if not bucket.read_set:
+                continue
+            blob_name = read_set_blob_name(bucket.read_set)
+            for series in bucket.blob_series:
+                cache_key = (series.ref, bucket.read_set)
+                if cache_key in blob_cache:
+                    if blob_cache[cache_key] is not None:
+                        break
+                    continue
+                text, why = series.file(target_store, blob_name)
+                decoded: ItemReadSet | None = None
+                if not why and text is not None:
+                    try:
+                        blob_data = json.loads(text)
+                    except ValueError:
+                        blob_data = None
+                    if isinstance(blob_data, Mapping):
+                        decoded = ItemReadSet.from_dict(blob_data)
+                blob_cache[cache_key] = decoded
+                if decoded is not None:
+                    break
+
+    def _finish_scan(keys: Sequence[tuple[str, ...]]) -> tuple[list[_FlakyBucket], str]:
+        for base_key, leg_name in dict.fromkeys(keys):
+            if not _leg_matches(leg_name):
+                continue
+            why = _scan_series(base_key, leg_name, FAMILY.at(base_key, leg_name))
+            if why:
+                return [], why
+        if leg_filter == "local":
+            _scan_series("local", "local", LOCAL)
+        flaky_list = [b for b in buckets.values() if b.green > 0 and b.red > 0]
+        _load_blobs(flaky_list)
+        return flaky_list, ""
+
+    flaky_buckets: list[_FlakyBucket] = []
+    scan_error = ""
+    if leg_filter == "local":
+        local_why = _scan_series("local", "local", LOCAL)
+        if local_why:
+            return (), local_why
+        flaky_buckets = [b for b in buckets.values() if b.green > 0 and b.red > 0]
+        _load_blobs(flaky_buckets)
+    else:
+        with git.remote_snapshot(target_store, fetch=(f"{FAMILY.name}/",)):
+            listed = FAMILY.listed(target_store)
+            if listed is not None:
+                flaky_buckets, scan_error = _finish_scan(listed)
+        if listed is None:
+            with git.fetched_snapshot(target_store):
+                mirrored_keys = FAMILY.listed(target_store, MAIN)
+                if mirrored_keys is None:
+                    return (), "proved: keys could not be listed"
+                flaky_buckets, scan_error = _finish_scan(mirrored_keys)
+    if scan_error:
+        return (), scan_error
+    if not flaky_buckets:
+        return (), ""
+
+    # Prefer item-level precision when item-level flaky rows exist under a
+    # package target for the same (leg, step).
+    effective = [
+        bucket
+        for bucket in flaky_buckets
+        if not any(
+            other.leg == bucket.leg
+            and other.step == bucket.step
+            and other.target.startswith(f"{bucket.target}/")
+            for other in flaky_buckets
+        )
+    ]
+
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
+    installed_dists: dict[str, str] | None = None
+    fp_cache: FingerprintContext | None = None
+    phase_ctx: PhaseContext | None = None
+    computed_fps: dict[tuple[str, str], str] = {}
+    head_sha_cached: str | None = None
+
+    def _current_unit_fp(step_name: str, target: str) -> str:
+        nonlocal fp_cache, phase_ctx
+        key = (step_name, target)
+        if key not in computed_fps:
+            if fp_cache is None or phase_ctx is None:
+                try:
+                    packages = discover_packages(root)
+                except ValueError:
+                    packages = ()
+                fp_cache = FingerprintContext.for_root(root, packages)
+                phase_ctx = PhaseContext(
+                    root=root, packages=packages, trigger="pull-request", shard=ONE
+                )
+            try:
+                record = _steps.step_for(step_name)
+            except (KeyError, Failed):
+                computed_fps[key] = ""
+            else:
+                computed_fps[key] = step_fingerprint(
+                    record, phase_ctx, target, cache=fp_cache
+                )
+        return computed_fps[key]
+
+    def _head_sha() -> str:
+        nonlocal head_sha_cached
+        if head_sha_cached is None:
+            try:
+                head_sha_cached = git.head_sha(root)
+            except git.GitError:
+                head_sha_cached = ""
+        return head_sha_cached
+
+    records: list[FlakyRecord] = []
+    for bucket in effective:
+        if bucket.read_set:
+            read_set: ItemReadSet | None = None
+            for series in bucket.blob_series:
+                read_set = blob_cache.get((series.ref, bucket.read_set))
+                if read_set is not None:
+                    break
+            if read_set is None:
+                active = False
+                reason = "read-set missing"
+            else:
+                if installed_dists is None:
+                    installed_dists = _installed_distributions()
+                active, mismatch = _item_read_set_matches_cached(
+                    read_set,
+                    root,
+                    file_cache=file_cache,
+                    dir_cache=dir_cache,
+                    installed_dists=installed_dists,
+                    check_missing_dists=False,
+                )
+                reason = "" if active else mismatch
+        else:
+            expected_fp = _current_unit_fp(bucket.step, bucket.target)
+            if expected_fp:
+                active = bucket.fingerprint == expected_fp
+                reason = "" if active else "fingerprint moved"
+            else:
+                head = _head_sha()
+                active = bool(head) and bool(bucket.sha) and bucket.sha == head
+                reason = "" if active else "fingerprint moved"
+        records.append(
+            FlakyRecord(
+                unit=bucket.unit,
+                step=bucket.step,
+                target=bucket.target,
+                leg=bucket.leg,
+                fingerprint=bucket.fingerprint,
+                green=bucket.green,
+                red=bucket.red,
+                last_seen=bucket.last_seen,
+                active=active,
+                status="active" if active else "resolved",
+                reason=reason,
+                bases=tuple(sorted(bucket.bases)),
+                sha=bucket.sha,
+                run=bucket.run,
+            )
+        )
+
+    records.sort(key=lambda r: (r.unit, r.leg))
+    records.sort(key=lambda r: r.last_seen, reverse=True)
+    records.sort(key=lambda r: not r.active)
+    return tuple(records), ""
+
+
 def flaky_units(
     root: Path,
     *,

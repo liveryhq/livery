@@ -14,7 +14,7 @@ package's floor in the words `floor_status` gives.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import livery.footman as footman
 from livery.extensions.coverage import _marks
 from livery.extensions.coverage._format import (
+    Entry,
     Merged,
     OtherVersion,
     Part,
@@ -31,6 +32,7 @@ from livery.extensions.coverage._format import (
     digest,
     merge,
     numbers,
+    ranges,
 )
 from livery.extensions.coverage._leg import suites_of
 from livery.extensions.coverage._marks import AUTO_RATCHET, DEFAULT_EPSILON
@@ -219,6 +221,26 @@ def figures(
     return found
 
 
+def _measured_files(
+    root: Path, packages: tuple[Package, ...], *, none_ok: bool = False
+) -> tuple[Mapping[str, Merged], tuple[str, ...]]:
+    """Load the merged coverage files and units at *root* (union or last local run)."""
+    try:
+        unioned = read_union(root)
+    except PartError as error:
+        fail(f"coverage: {error}")
+    if unioned is not None:
+        return unioned.files, unioned.units
+    files, units = _left_files(root)
+    if not units and not none_ok and not all(native(item) for item in packages):
+        fail(
+            "coverage: nothing measured here: no union was written at"
+            f" {root}, and no measured run on this machine left data; run the"
+            " tests measured first"
+        )
+    return files, units
+
+
 def measured_coverage(
     root: Path, packages: tuple[Package, ...], *, none_ok: bool = False
 ) -> dict[str, float]:
@@ -236,20 +258,170 @@ def measured_coverage(
     data for a package that is not native is empty under *none_ok*, and
     refuses otherwise.
     """
-    try:
-        unioned = read_union(root)
-    except PartError as error:
-        fail(f"coverage: {error}")
-    if unioned is not None:
-        return figures(root, unioned.files, unioned.units, packages)
-    files, units = _left_files(root)
-    if not units and not none_ok and not all(native(item) for item in packages):
-        fail(
-            "coverage: nothing measured here: no union was written at"
-            f" {root}, and no measured run on this machine left data; run the"
-            " tests measured first"
-        )
+    files, units = _measured_files(root, packages, none_ok=none_ok)
     return figures(root, files, units, packages)
+
+
+@dataclass(frozen=True)
+class FileReport:
+    """Per-file missing statements and partial branches across any measurer."""
+
+    path: str
+    measurer: str
+    statements: int
+    missed_statements: int
+    branches: int
+    partial_branches: int
+    percent: float
+    missing_lines: str
+    missing_branches: tuple[str, ...]
+
+
+def _missing_branches(entry: Entry, missing_lines: frozenset[int]) -> tuple[str, ...]:
+    """Format uncovered branches on executed lines for any measurer format."""
+    found: list[str] = []
+    for branch in entry.branches:
+        if branch.taken > 0 or branch.source in missing_lines:
+            continue
+        if branch.target is None:
+            found.append(f"{branch.source}#{branch.index}")
+        elif branch.target < 0:
+            found.append(f"{branch.source}->exit")
+        else:
+            found.append(f"{branch.source}->{branch.target}")
+    for line, total, ran in entry.branch_counts:
+        if ran < total and line not in missing_lines:
+            found.append(f"{line} ({ran}/{total})")
+    return tuple(found)
+
+
+def _normalize_filter(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.strip("/")
+
+
+def _matches_filter(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith(f"{prefix}/")
+
+
+def format_report(
+    root: Path,
+    packages: tuple[Package, ...],
+    *,
+    paths: Sequence[str] = (),
+    all_files: bool = False,
+) -> list[str]:
+    """Build per-package and per-file missing-coverage lines across all measurers.
+
+    Works identically across Python (``coverage.py``), C++ (``gcov`` /
+    ``llvm-cov``), and any other language whose measurer writes coverage
+    parts or registers a reduction. Refuses when *paths* names a path that
+    matches no measured package or source file, or when no measured data
+    exists at *root*.
+    """
+    from livery.workshop import category_of
+
+    files, units = _measured_files(root, packages, none_ok=False)
+    filters = tuple(item for item in (_normalize_filter(raw) for raw in paths) if item)
+    held = set(units)
+    natives = {package.path for package in packages if native(package)}
+    others = any(unit not in natives for unit in held)
+
+    lines: list[str] = []
+    matched_filters: set[str] = set()
+    for package in packages:
+        if package.path == WORKSPACE_TESTS:
+            continue
+        if (package.path not in held) if package.path in natives else not others:
+            continue
+        prefix = f"{package.path}/"
+        pkg_filter_hit = False
+        if filters:
+            for flt in filters:
+                if _matches_filter(package.path, flt) or flt.startswith(prefix):
+                    pkg_filter_hit = True
+            if not pkg_filter_hit:
+                continue
+
+        reports: list[FileReport] = []
+        covered = coverable = 0
+        for name, reading in sorted(files.items()):
+            if not name.startswith(prefix) or not (root / name).is_file():
+                continue
+            if category_of(package, name[len(prefix) :]).name != SOURCE:
+                continue
+            if filters:
+                hits = [
+                    flt
+                    for flt in filters
+                    if _matches_filter(name, flt) or _matches_filter(package.path, flt)
+                ]
+                if not hits:
+                    continue
+                matched_filters.update(hits)
+            counted = numbers(reading.entry, reading.measurer)
+            covered += counted.covered
+            coverable += counted.coverable
+            missing = reading.entry.statements - reading.entry.executed
+            missing_br = _missing_branches(reading.entry, missing)
+            pct = (
+                100.0 * counted.covered / counted.coverable
+                if counted.coverable
+                else 100.0
+            )
+            reports.append(
+                FileReport(
+                    path=name,
+                    measurer=reading.measurer.name,
+                    statements=counted.statements,
+                    missed_statements=len(missing),
+                    branches=counted.branches,
+                    partial_branches=counted.partial,
+                    percent=pct,
+                    missing_lines=ranges(missing),
+                    missing_branches=missing_br,
+                )
+            )
+        if filters and not reports:
+            pkg_hits = [flt for flt in filters if _matches_filter(package.path, flt)]
+            if not pkg_hits:
+                continue
+            matched_filters.update(pkg_hits)
+        pkg_pct = 100.0 * covered / coverable if coverable else 100.0
+        gaps = [
+            item for item in reports if item.missed_statements or item.partial_branches
+        ]
+        if not gaps and not all_files:
+            lines.append(
+                f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable})"
+                " — no missing lines or branches"
+            )
+            continue
+        lines.append(f"  {package.path}: {pkg_pct:.1f}% ({covered}/{coverable})")
+        shown = reports if all_files else gaps
+        for item in shown:
+            parts: list[str] = []
+            if item.missing_lines:
+                parts.append(f"lines {item.missing_lines}")
+            if item.missing_branches:
+                parts.append(f"branches {', '.join(item.missing_branches)}")
+            detail = "; ".join(parts) if parts else "covered"
+            lines.append(
+                f"    {item.path}  {item.percent:5.1f}%  [{item.measurer}]  {detail}"
+            )
+
+    if filters:
+        unmatched = [flt for flt in filters if flt not in matched_filters]
+        if unmatched:
+            fail(
+                "coverage: no measured package or source file matches "
+                + ", ".join(repr(item) for item in unmatched)
+            )
+    if not lines:
+        fail("coverage: nothing measured here; run the tests measured first")
+    return lines
 
 
 def _left_files(root: Path) -> tuple[Mapping[str, Merged], tuple[str, ...]]:

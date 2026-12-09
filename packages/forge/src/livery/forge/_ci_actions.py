@@ -635,6 +635,7 @@ class _ActionsHostBase:
                 "    outputs:\n",
                 "      matrix: ${{ steps.legs.outputs.matrix }}\n",
                 "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
+                "      skip_docs: ${{ steps.legs.outputs.skip_docs }}\n",
                 "    steps:\n",
                 self._checkout_step(
                     spec,
@@ -743,6 +744,15 @@ class _ActionsHostBase:
             conditions.append("github.event_name != 'push'")
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
+        if job.name == "docs" and self._dynamic_shards(trigger, spec):
+            if self._skip_main_check(trigger, spec):
+                conditions.append(
+                    "always() && !cancelled() && (github.event_name == 'push'"
+                    " || (needs.legs.result == 'success'"
+                    " && needs.legs.outputs.skip_docs != 'true'))"
+                )
+            else:
+                conditions.append("needs.legs.outputs.skip_docs != 'true'")
         if conditions:
             lines.append(f"    if: {' && '.join(conditions)}\n")
 
@@ -750,6 +760,12 @@ class _ActionsHostBase:
         if self._needs_due(trigger, spec):
             needs = ["due", *needs]
         if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+            needs = ["legs", *needs]
+        if (
+            job.name == "docs"
+            and self._dynamic_shards(trigger, spec)
+            and "legs" not in needs
+        ):
             needs = ["legs", *needs]
         if (
             job.always

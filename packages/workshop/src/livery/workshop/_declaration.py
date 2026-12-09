@@ -333,6 +333,9 @@ class Declaration:
         env: The environment variables it needs, in the file's order.
         governance: Static repository governance contributions declared
             under ``[governance]``, parsed without importing extension code.
+        platform_neutral: Whether ``[ci] platform-neutral = true`` is declared
+            so packages holding this extension default to single-runner CI on
+            pull requests.
     """
 
     extension: str
@@ -374,6 +377,7 @@ class Declaration:
     )
     env: tuple[DeclaredVariable, ...] = ()
     governance: GovernanceContribution | None = None
+    platform_neutral: bool = False
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -539,10 +543,33 @@ def _read(
             f"{path}:\n" + "\n".join(f"  {line}" for line in problems)
         )
     reader.shipped_for(data)
+    from livery.workshop import _phases, _queries
+
     own = phase_specs_of(data, path, extension=extension)
-    reader.specs = _known_phases(own, path)
+    identity = data.get("extension", {})
+    direct_scope = frozenset(
+        (
+            extension,
+            *(str(name) for name in identity.get("requires", ())),
+            *readable,
+        )
+    )
+    reader.own_phases = own
+    reader.direct_scope = direct_scope
+    if own:
+        reader.specs = _known_phases(own, path)
+        reader.specs_stage = 2
+    else:
+        reader.specs = dict(_phases.base_phases())
+        reader.specs_stage = 0
     own_queries = query_specs_of(data, path, extension=extension, package=package)
-    reader.query_specs = _known_queries(own_queries, path)
+    reader.own_queries = own_queries
+    if own_queries:
+        reader.query_specs = _known_queries(own_queries, path)
+        reader.query_specs_stage = 2
+    else:
+        reader.query_specs = dict(_queries.base_queries())
+        reader.query_specs_stage = 0
     from livery.workshop._categories import known_categories
 
     own_categories = {str(name) for name in data.get("categories", ())}
@@ -638,6 +665,7 @@ def _read(
         templates=templates,
         env=reader.variables(data),
         governance=governance,
+        platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
     )
 
 
@@ -654,6 +682,11 @@ class _Reader:
         #: The declared queries an answer in this file may name, the
         #: same way.
         self.query_specs: dict[str, QuerySpec] = {}
+        self.own_phases: dict[str, PhaseSpec] = {}
+        self.own_queries: dict[str, QuerySpec] = {}
+        self.direct_scope: frozenset[str] = frozenset()
+        self.specs_stage: int = 0
+        self.query_specs_stage: int = 0
         #: The category names an inputs entry in this file may name.
         self.categories: set[str] = set()
 
@@ -669,6 +702,16 @@ class _Reader:
         the nearest spelling.
         """
         found = self.specs.get(name)
+        if found is None and self.specs_stage < 1 and self.direct_scope:
+            self.specs = _known_phases(
+                self.own_phases, self.path, within=self.direct_scope
+            )
+            self.specs_stage = 1
+            found = self.specs.get(name)
+        if found is None and self.specs_stage < 2:
+            self.specs = _known_phases(self.own_phases, self.path)
+            self.specs_stage = 2
+            found = self.specs.get(name)
         if found is None:
             near = difflib.get_close_matches(name, list(self.specs), n=1)
             hint = f"; did you mean {near[0]!r}?" if near else ""
@@ -1670,6 +1713,16 @@ class _Reader:
         """
         where = (*prefix, "queries", name)
         spec = self.query_specs.get(name)
+        if spec is None and self.query_specs_stage < 1 and self.direct_scope:
+            self.query_specs = _known_queries(
+                self.own_queries, self.path, within=self.direct_scope
+            )
+            self.query_specs_stage = 1
+            spec = self.query_specs.get(name)
+        if spec is None and self.query_specs_stage < 2:
+            self.query_specs = _known_queries(self.own_queries, self.path)
+            self.query_specs_stage = 2
+            spec = self.query_specs.get(name)
         if spec is None:
             near = difflib.get_close_matches(name, list(self.query_specs), n=1)
             hint = f"; did you mean {near[0]!r}?" if near else ""
@@ -2429,7 +2482,12 @@ def template_declarations(extension: str, package: str) -> tuple[DeclaredTemplat
     )
 
 
-def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec]:
+def _known_queries(
+    own: dict[str, QuerySpec],
+    path: Path,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, QuerySpec]:
     """Every declared query an answer in a file may name: the installed ones and *own*.
 
     Raises:
@@ -2439,7 +2497,7 @@ def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec
     from livery.workshop import _queries
     from livery.workshop._contract_keys import shown
 
-    known = dict(_queries.declared_queries())
+    known = dict(_queries.declared_queries(within))
     for name, spec in own.items():
         held = known.get(name)
         if held is not None and held.extension != spec.extension:
@@ -2451,7 +2509,12 @@ def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec
     return known
 
 
-def _known_phases(own: dict[str, PhaseSpec], path: Path) -> dict[str, PhaseSpec]:
+def _known_phases(
+    own: dict[str, PhaseSpec],
+    path: Path,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, PhaseSpec]:
     """Every declared phase a file may name: the installed declarations' and *own*.
 
     Raises:
@@ -2460,7 +2523,7 @@ def _known_phases(own: dict[str, PhaseSpec], path: Path) -> dict[str, PhaseSpec]
     """
     from livery.workshop import _phases
 
-    known = dict(_phases.declared_phases())
+    known = dict(_phases.declared_phases(within))
     for name, spec in own.items():
         held = known.get(name)
         if held is not None and held.extension != spec.extension:
@@ -2481,11 +2544,13 @@ def _step_tables(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def installed_provides() -> dict[str, frozenset[str]]:
+def installed_provides(
+    *, within: frozenset[str] | None = None
+) -> dict[str, frozenset[str]]:
     """Every output key an installed extension or the base provides, by phase.
 
     Reads builtin steps and every installed extension's ``extension.toml``
-    (top-level and ``[for.<target>]`` tables) without importing anything.
+    (or only those in *within* when given) without importing anything.
     Used to distinguish a read no extension of any set could ever provide
     (refused statically) from one whose provider is merely absent from a
     given package's set (skipped cleanly at runtime and shown in
@@ -2504,6 +2569,8 @@ def installed_provides() -> dict[str, frozenset[str]]:
                 key for key, _kind in record.provides
             )
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         path = declaration_file(entry.value.partition(":")[0])
         if path is None:
             continue
@@ -2658,7 +2725,7 @@ def task_docs(directory: Path) -> dict[str, str]:
     """
     package = ".".join(directory.parts[-1:])
     modules: dict[str, ast.Module] = {}
-    for path in sorted(directory.rglob("*.py")):
+    for path in sorted(directory.rglob("*.py"), key=lambda p: p.as_posix()):
         relative = path.relative_to(directory).with_suffix("")
         dotted = ".".join(part for part in relative.parts if part != "__init__")
         modules[dotted] = ast.parse(path.read_text("utf-8"), filename=str(path))

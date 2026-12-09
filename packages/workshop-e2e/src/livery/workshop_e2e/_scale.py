@@ -252,7 +252,10 @@ def leaf(members: list[tuple[str, str]]) -> str:
 
 def edit_member(root: Path, name: str) -> Path:
     """Append one covered, formatted statement to *name*'s module; the file edited."""
-    found = sorted((root / "packages" / name / "src").rglob("__init__.py"))
+    found = sorted(
+        (root / "packages" / name / "src").rglob("__init__.py"),
+        key=lambda p: p.as_posix(),
+    )
     if not found:
         fail(f"packages/{name}: no package module to edit")
     module = found[-1]

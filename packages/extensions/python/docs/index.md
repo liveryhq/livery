@@ -126,6 +126,12 @@ the files a narrowed run reaches or every source:
   source, the module, the distribution and the `pyproject.toml` to
   declare it in.
 
+- `lint.path-sort`: recursive `Path.rglob(...)` walks under `src` and root
+  `tasks.py` passed directly to `sorted(...)` must supply an explicit `key=`
+  (such as `key=lambda p: p.as_posix()`) or sort POSIX strings, because
+  Windows `Path` comparisons are case-insensitive and diverge from POSIX
+  lexicographic order.
+
 An allowed reach is a table of the root contract:
 
 ```toml
