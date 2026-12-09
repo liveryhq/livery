@@ -343,9 +343,13 @@ if TYPE_CHECKING:
     from livery.workshop._proved import NO_SELECT_VARIABLE as NO_SELECT_VARIABLE
     from livery.workshop._proved import PROVED_FAMILY as PROVED_FAMILY
     from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
+    from livery.workshop._proved import QUEUE_BATCHES as QUEUE_BATCHES
+    from livery.workshop._proved import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
+    from livery.workshop._proved import BatchProvenance as BatchProvenance
     from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
     from livery.workshop._proved import ItemSelection as ItemSelection
+    from livery.workshop._proved import ProvedTree as ProvedTree
     from livery.workshop._proved import RanItems as RanItems
     from livery.workshop._proved import ReadSetEntry as ReadSetEntry
     from livery.workshop._proved import UnitRow as UnitRow
@@ -357,6 +361,11 @@ if TYPE_CHECKING:
     from livery.workshop._proved import dir_listing_digest as dir_listing_digest
     from livery.workshop._proved import flaky_failing_units as flaky_failing_units
     from livery.workshop._proved import head_tree_id as head_tree_id
+    from livery.workshop._proved import is_queue_branch as is_queue_branch
+    from livery.workshop._proved import (
+        is_superseded_batch_member as is_superseded_batch_member,
+    )
+    from livery.workshop._proved import is_superseded_on_main as is_superseded_on_main
     from livery.workshop._proved import item_read_set_matches as item_read_set_matches
     from livery.workshop._proved import (
         item_selection_disabled as item_selection_disabled,
@@ -366,7 +375,9 @@ if TYPE_CHECKING:
     from livery.workshop._proved import proved_unit_key as proved_unit_key
     from livery.workshop._proved import proved_unit_keys as proved_unit_keys
     from livery.workshop._proved import put_proved_part as put_proved_part
+    from livery.workshop._proved import read_batch_provenance as read_batch_provenance
     from livery.workshop._proved import read_proved_part as read_proved_part
+    from livery.workshop._proved import read_proved_tree as read_proved_tree
     from livery.workshop._proved import read_ran_items as read_ran_items
     from livery.workshop._proved import record_escapes as record_escapes
     from livery.workshop._proved import (
@@ -378,6 +389,12 @@ if TYPE_CHECKING:
     )
     from livery.workshop._proved import rows_for_run as rows_for_run
     from livery.workshop._proved import shadow_select_items as shadow_select_items
+    from livery.workshop._proved import (
+        stamp_batch_proved_trees as stamp_batch_proved_trees,
+    )
+    from livery.workshop._proved import (
+        write_batch_provenance as write_batch_provenance,
+    )
     from livery.workshop._provenance import generated_header as generated_header
     from livery.workshop._publish import RELEASE_MANIFEST as RELEASE_MANIFEST
     from livery.workshop._publish import ReleasePlan as ReleasePlan
@@ -576,6 +593,8 @@ __all__ = [
     "PROVED_FAMILY",
     "PROVED_PARTS",
     "PUBLIC_MODULES",
+    "QUEUE_BATCHES",
+    "QUEUE_BRANCH_PREFIX",
     "RECENT_RUNS",
     "RELEASE_MANIFEST",
     "RENDERED_MANIFEST",
@@ -598,6 +617,7 @@ __all__ = [
     "WORKSPACE_TESTS",
     "ArmHandler",
     "BalanceProposer",
+    "BatchProvenance",
     "Category",
     "ChangeRequest",
     "ChangeResult",
@@ -624,6 +644,7 @@ __all__ = [
     "PhaseContext",
     "Proposal",
     "Prose",
+    "ProvedTree",
     "Query",
     "RanItems",
     "ReadSetEntry",
@@ -720,6 +741,9 @@ __all__ = [
     "installed_extensions",
     "is_example",
     "is_main_push",
+    "is_queue_branch",
+    "is_superseded_batch_member",
+    "is_superseded_on_main",
     "isolated_test",
     "item_read_set_matches",
     "item_selection_disabled",
@@ -762,6 +786,7 @@ __all__ = [
     "pull_request_shards",
     "put_proved_part",
     "python_matrix",
+    "read_batch_provenance",
     "read_contract",
     "read_degraded_runners",
     "read_durations",
@@ -769,6 +794,7 @@ __all__ = [
     "read_manifest",
     "read_narrowed_plan",
     "read_proved_part",
+    "read_proved_tree",
     "read_ran_items",
     "read_rendered",
     "read_shard",
@@ -815,6 +841,7 @@ __all__ = [
     "speed_marks",
     "stack",
     "stale_locks",
+    "stamp_batch_proved_trees",
     "stamp_package",
     "state_store",
     "step_enabled",
@@ -841,6 +868,7 @@ __all__ = [
     "workspace_root",
     "workspace_suite",
     "workspace_variables",
+    "write_batch_provenance",
 ]
 
 # The module each lazily served name lives in.
@@ -849,6 +877,7 @@ _EXPORTS: dict[str, str] = {
     "ArmHandler": "livery.workshop._queries",
     "BALANCE_PROPOSALS": "livery.workshop._queries",
     "BalanceProposer": "livery.workshop._queries",
+    "BatchProvenance": "livery.workshop._proved",
     "CHANGE_SEND": "livery.workshop._queries",
     "COMPILE_COMMANDS": "livery.workshop._queries",
     "CONTRACT": "livery.workshop._contract",
@@ -908,12 +937,15 @@ _EXPORTS: dict[str, str] = {
     "PROVED_FAMILY": "livery.workshop._proved",
     "PROVED_PARTS": "livery.workshop._proved",
     "PUBLIC_MODULES": "livery.workshop._queries",
+    "QUEUE_BATCHES": "livery.workshop._proved",
+    "QUEUE_BRANCH_PREFIX": "livery.workshop._proved",
     "Pace": "livery.workshop._verdict",
     "Package": "livery.workshop._packages",
     "Pending": "livery.workshop._verdict",
     "PhaseContext": "livery.workshop._phases",
     "Proposal": "livery.workshop._balance",
     "Prose": "livery.workshop._prose",
+    "ProvedTree": "livery.workshop._proved",
     "Query": "livery.workshop._queries",
     "RECENT_RUNS": "livery.workshop._ci_tasks",
     "RELEASE_MANIFEST": "livery.workshop._publish",
@@ -1029,6 +1061,9 @@ _EXPORTS: dict[str, str] = {
     "installed_extensions": "livery.workshop._extensions",
     "is_example": "livery.workshop._examples",
     "is_main_push": "livery.workshop._ci_context",
+    "is_queue_branch": "livery.workshop._proved",
+    "is_superseded_batch_member": "livery.workshop._proved",
+    "is_superseded_on_main": "livery.workshop._proved",
     "isolated_test": "livery.workshop._lifecycle",
     "item_read_set_matches": "livery.workshop._proved",
     "item_selection_disabled": "livery.workshop._proved",
@@ -1071,6 +1106,7 @@ _EXPORTS: dict[str, str] = {
     "pull_request_shards": "livery.workshop._points",
     "put_proved_part": "livery.workshop._proved",
     "python_matrix": "livery.workshop._pythons",
+    "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
     "read_durations": "livery.workshop._shard",
@@ -1078,6 +1114,7 @@ _EXPORTS: dict[str, str] = {
     "read_manifest": "livery.workshop._publish",
     "read_narrowed_plan": "livery.workshop._shard",
     "read_proved_part": "livery.workshop._proved",
+    "read_proved_tree": "livery.workshop._proved",
     "read_ran_items": "livery.workshop._proved",
     "read_rendered": "livery.workshop._fragment_engine",
     "read_shard": "livery.workshop._shard",
@@ -1124,6 +1161,7 @@ _EXPORTS: dict[str, str] = {
     "speed_marks": "livery.workshop._speed",
     "stack": "livery.workshop._stack",
     "stale_locks": "livery.workshop._sync",
+    "stamp_batch_proved_trees": "livery.workshop._proved",
     "stamp_package": "livery.workshop._lifecycle",
     "state_store": "livery.workshop._ci_context",
     "step_enabled": "livery.workshop._steps",
@@ -1149,6 +1187,7 @@ _EXPORTS: dict[str, str] = {
     "workspace_root": "livery.workshop._extensions",
     "workspace_suite": "livery.workshop._packages",
     "workspace_variables": "livery.workshop._variables",
+    "write_batch_provenance": "livery.workshop._proved",
 }
 
 #: The public packages beneath the root, served whole on first use.

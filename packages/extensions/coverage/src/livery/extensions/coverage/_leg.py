@@ -807,6 +807,25 @@ def unrecorded(
     return tuple(out)
 
 
+def _batch_extra_bases(root: Path, run: RunContext) -> tuple[str, ...]:
+    """Extra coverage record bases from `BatchProvenance` on ``livery-queue/*`` runs."""
+    from livery.workshop import (
+        QUEUE_BATCHES,
+        is_queue_branch,
+        read_batch_provenance,
+        state_store,
+    )
+
+    if run.is_fork_pr:
+        return ()
+    branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    if not is_queue_branch(branch):
+        return ()
+    with git.remote_snapshot(state_store(root), fetch=(QUEUE_BATCHES.name,)):
+        prov, why = read_batch_provenance(root, branch)
+    return prov.lookup_bases() if not why and prov is not None else ()
+
+
 def with_unstored_suites(
     root: Path,
     run: RunContext,
@@ -820,12 +839,22 @@ def with_unstored_suites(
     fresh, and the line says why.
     """
     from livery.extensions.coverage._record import record_bases
+    from livery.workshop import is_queue_branch
 
     kept = {package.path for package in subset}
     skipped = tuple(
         package for package in suites_of(packages) if package.path not in kept
     )
-    bases = record_bases("" if run.is_fork_pr else run.head_ref)
+    branch = (
+        ""
+        if run.is_fork_pr
+        else (
+            run.head_ref
+            or (run.ref.removeprefix("refs/heads/") if is_queue_branch(run.ref) else "")
+        )
+    )
+    extra_bases = _batch_extra_bases(root, run)
+    bases = record_bases(branch, extra_bases=extra_bases)
     extra = {
         unit.path for unit in unrecorded(root, run, packages, skipped, bases=bases)
     }
@@ -861,10 +890,15 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         return marker
     from livery.extensions.coverage._record import record_bases, record_prefixes
     from livery.git import remote_snapshot
-    from livery.workshop import tested
+    from livery.workshop import is_queue_branch, tested
 
     ran_state = read_ran_items(root)
     named = set(marker.packages)
+    queue_branch = (
+        run.ref.removeprefix("refs/heads/")
+        if not run.is_fork_pr and is_queue_branch(run.ref)
+        else ""
+    )
     if scope == "full":
         if not ran_state.skipped:
             return marker
@@ -879,7 +913,7 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         if not item_candidates:
             return marker
         pkg_candidates: tuple[Package, ...] = ()
-        branch = marker.branch or run.head_ref
+        branch = marker.branch or run.head_ref or queue_branch
     elif scope == "verified":
         expanded = expand_units(root, tested(units_of(root, packages)))
         pkg_candidates = tuple(unit.owner for unit in expanded if not unit.item)
@@ -903,14 +937,19 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
                 or (unit.path in ran_state.skipped and unit.path not in ran_state.ran)
             )
         )
-        branch = marker.branch or run.head_ref
+        branch = marker.branch or run.head_ref or queue_branch
 
-    bases = record_bases("" if run.is_fork_pr else branch)
+    extra_bases = _batch_extra_bases(root, run)
+    effective_branch = "" if run.is_fork_pr else branch
+    bases = record_bases(effective_branch, extra_bases=extra_bases)
     missing_pkgs: tuple[Package, ...] = ()
     missing_items: list[CoverageUnit] = []
     with remote_snapshot(
         state_store(root),
-        fetch=("proved/", *record_prefixes("" if run.is_fork_pr else branch)),
+        fetch=(
+            "proved/",
+            *record_prefixes(effective_branch, extra_bases=extra_bases),
+        ),
     ):
         missing_pkgs = unrecorded(root, run, packages, pkg_candidates, bases=bases)
         if item_candidates:
