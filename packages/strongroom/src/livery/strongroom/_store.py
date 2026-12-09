@@ -1169,7 +1169,7 @@ class Store:
         """
         found: list[Digest] = live_roots(self)
         base = self.root / "refs"
-        for path in sorted(base.rglob("*")):
+        for path in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
             if not path.is_file() or path.name.endswith(_RESERVED_SUFFIXES):
                 continue
             try:

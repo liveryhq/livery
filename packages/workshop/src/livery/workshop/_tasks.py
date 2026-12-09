@@ -24,6 +24,7 @@ from livery.workshop import (  # noqa: F401
     _pr_worktree,
     _provenance,
     _quality,
+    _rebase,
     _run,
     _security,
     _shell,

@@ -708,7 +708,7 @@ def _fragments(
         return []
     guards = dict(when_map or {})
     found: list[Fragment] = []
-    for source in sorted(base.rglob("*")):
+    for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
@@ -1025,7 +1025,7 @@ def create_package(
         # Kept package fragments (e.g. cmake's .gitignore, changelog's cliff.toml)
         kept_dir = content / PACKAGE_CONTENT
         if kept_dir.is_dir():
-            for source in sorted(kept_dir.rglob("*")):
+            for source in sorted(kept_dir.rglob("*"), key=lambda p: p.as_posix()):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
                 relative = (
@@ -1049,7 +1049,7 @@ def create_package(
         ):
             if not base_dir.is_dir():
                 continue
-            for source in sorted(base_dir.rglob("*")):
+            for source in sorted(base_dir.rglob("*"), key=lambda p: p.as_posix()):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
                 relative = (

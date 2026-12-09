@@ -333,6 +333,9 @@ class Declaration:
         env: The environment variables it needs, in the file's order.
         governance: Static repository governance contributions declared
             under ``[governance]``, parsed without importing extension code.
+        platform_neutral: Whether ``[ci] platform-neutral = true`` is declared
+            so packages holding this extension default to single-runner CI on
+            pull requests.
     """
 
     extension: str
@@ -374,6 +377,7 @@ class Declaration:
     )
     env: tuple[DeclaredVariable, ...] = ()
     governance: GovernanceContribution | None = None
+    platform_neutral: bool = False
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -638,6 +642,7 @@ def _read(
         templates=templates,
         env=reader.variables(data),
         governance=governance,
+        platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
     )
 
 
@@ -2658,7 +2663,7 @@ def task_docs(directory: Path) -> dict[str, str]:
     """
     package = ".".join(directory.parts[-1:])
     modules: dict[str, ast.Module] = {}
-    for path in sorted(directory.rglob("*.py")):
+    for path in sorted(directory.rglob("*.py"), key=lambda p: p.as_posix()):
         relative = path.relative_to(directory).with_suffix("")
         dotted = ".".join(part for part in relative.parts if part != "__init__")
         modules[dotted] = ast.parse(path.read_text("utf-8"), filename=str(path))

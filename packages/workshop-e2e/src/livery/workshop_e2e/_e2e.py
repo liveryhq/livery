@@ -1077,7 +1077,10 @@ def _stamp_content(package: Package, root: Path) -> None:
 
     tree = package.directory
     digest = hashlib.sha256()
-    for path in sorted(path for path in tree.rglob("*") if path.is_file()):
+    for path in sorted(
+        (path for path in tree.rglob("*") if path.is_file()),
+        key=lambda p: p.as_posix(),
+    ):
         digest.update(path.relative_to(tree).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())

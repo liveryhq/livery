@@ -469,6 +469,16 @@ are written before happy-path tests in every phase.
       against `main` alone (`evicted-conflict`); cut the batch cleanly before a
       PR that conflicts only against an earlier batch member (leaving it queued
       without eviction).
+    - **Consumer-repo Tier 1 `.workshop-rendered` healing:** on consumer
+      repositories (where `livery-workshop` is installed as a pinned wheel
+      rather than an editable checkout), when `git merge-tree` detects a
+      cross-PR or base conflict strictly confined to `.workshop-rendered` files
+      (and `workshop.toml` itself merged cleanly), Tier 1 `queue.yml` can safely
+      regenerate those `.workshop-rendered` files purely from the merged TOML
+      contracts using `main`'s isolated `python3 -I` `livery-workshop` (zero PR
+      code execution), saving a batch split or eviction. `uv.lock` conflicts and
+      editable-workshop repositories remain desk-side via `fm rebase` (preserving
+      Tier 1 isolation).
     - **Sequential landing with `main` tip verification & `[skip ci]`:** verify
       `branch_sha(base)` matches expected tip before each
       `merge_now(..., expected_head=...)`; append `[skip ci]` to the squash body
@@ -648,6 +658,15 @@ from Phase 3 with zero migration debt.
      (`max_slots = 1` in `"batched"`). Ship Phases 1–4 first (dogfooding
      `"batched"` on `livery`), then build Phase 5 (`"speculative"`) for
      multi-engineer + AI team workloads (6+ engineers + agents).
+  7. **Consumer-repo Tier 1 `.workshop-rendered` healing vs desk-side `fm rebase`:**
+     On consumer repositories (pinned `livery-workshop` wheel, non-editable),
+     Phase 3's Tier 1 `queue.yml` may heal cross-PR or base `git merge-tree`
+     conflicts strictly confined to `.workshop-rendered` files (with a clean
+     `workshop.toml` merge) purely from merged TOML contracts via `main`'s
+     isolated `python3 -I` `livery-workshop` (zero PR code execution), avoiding
+     unnecessary batch splits or evictions. `uv.lock` conflicts and
+     editable-workshop repositories stay desk-side via `fm rebase` so Tier 1
+     isolation is never weakened.
 
 ## Follow-ups (after this plan)
 

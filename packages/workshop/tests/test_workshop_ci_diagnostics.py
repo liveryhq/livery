@@ -1,0 +1,778 @@
+"""Tests for ``fm ci.flaky`` and ``fm ci.narrowing`` diagnostics."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+from livery import git
+from livery.workshop import _ci_tasks, _narrowing_report, _proved, _shard
+from livery.workshop._packages import Edge, Package
+
+_ENV = {
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=_ENV,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _bare_and_clone(tmp_path: Path) -> tuple[Path, Path]:
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    _git(bare, "init", "--bare", "-q", "-b", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(bare), str(clone))
+    (clone / "workshop.toml").write_text("[workspace]\n", encoding="utf-8")
+    _git(clone, "add", "workshop.toml")
+    _git(clone, "commit", "-q", "-m", "seed")
+    _git(clone, "push", "-q", "-u", "origin", "main")
+    return bare, clone
+
+
+def _ci_store(root: Path) -> git.StateStore:
+    return git.StateStore(
+        root,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _platform(os_name: str = "ubuntu-latest") -> _proved.Platform:
+    return _proved.Platform(os=os_name, image="ubuntu24:20261201.1", python="3.14.6")
+
+
+def _write_pkg(
+    root: Path,
+    rel: str,
+    name: str,
+    *,
+    depends: tuple[str, ...] = (),
+) -> None:
+    pkg_dir = root / rel
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    lines = [f'name = "{name}"']
+    for dep in depends:
+        lines.append("")
+        lines.append("[[depends]]")
+        lines.append(f'path = "{dep}"')
+        lines.append('kind = "runtime"')
+        lines.append('floor = "0.1.0"')
+    (pkg_dir / "workshop.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# --- fm ci.flaky --------------------------------------------------------------
+
+
+def test_ci_flaky_reports_active_flake_and_clears_after_edit(tmp_path: Path) -> None:
+    """Active item flake clears after edit while staying visible under ``--all``."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    test_file = clone / "packages/alpha/tests/test_alpha.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_one(): assert True\n", encoding="utf-8")
+
+    rel = "packages/alpha/tests/test_alpha.py"
+    rs = _proved.ItemReadSet(files={rel: _sha(test_file)})
+    fp = rs.fingerprint()
+    leg = "check-ubuntu-latest-3-14"
+
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="101",
+                    branch="main",
+                    when="2026-12-08T10:00:00+00:00",
+                    read_set=rs,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.RED,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="102",
+                    branch="main",
+                    when="2026-12-08T11:00:00+00:00",
+                    read_set=rs,
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    lines = _ci_tasks.flaky_flow(clone, store=store)
+    text = "\n".join(lines)
+    assert "1 active flaky test(s)" in text
+    assert f"test.pytest@{rel}" in text
+    assert f"[{leg}]" in text
+    assert "green=1 red=1" in text
+    assert "active" in text
+
+    # Editing the test file invalidates its read-set -> automatically cleared.
+    test_file.write_text("def test_one(): assert 1 == 1\n", encoding="utf-8")
+    cleared = "\n".join(_ci_tasks.flaky_flow(clone, store=store))
+    assert "no active flaky tests" in cleared
+    assert "1 resolved" in cleared
+
+    # --all still surfaces the historical flake marked resolved.
+    all_lines = "\n".join(_ci_tasks.flaky_flow(clone, include_all=True, store=store))
+    assert f"test.pytest@{rel}" in all_lines
+    assert "resolved" in all_lines
+    assert rel in all_lines
+
+
+def test_ci_flaky_aggregates_across_refs_and_prefers_item_precision(
+    tmp_path: Path,
+) -> None:
+    """Cross-ref green+red is flaky and item rows suppress enclosing package rows."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    _write_pkg(clone, "packages/beta", "beta")
+    test_file = clone / "packages/beta/tests/test_beta.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_b(): pass\n", encoding="utf-8")
+
+    rel = "packages/beta/tests/test_beta.py"
+    rs = _proved.ItemReadSet(files={rel: _sha(test_file)})
+    fp = rs.fingerprint()
+    leg = "check-ubuntu-latest-3-14"
+    pkg_fp = "b" * 64
+
+    # Green on main (both item and enclosing package).
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="201",
+                    branch="main",
+                    when="2026-12-08T08:00:00+00:00",
+                    read_set=rs,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta",
+                    verdict=_proved.GREEN,
+                    fingerprint=pkg_fp,
+                    platform=_platform(),
+                    run="201",
+                    branch="main",
+                    when="2026-12-08T08:00:00+00:00",
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    # Red on a feature branch at the exact same fingerprints.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.RED,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="202",
+                    branch="feat/something",
+                    when="2026-12-08T09:00:00+00:00",
+                    read_set=rs,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta",
+                    verdict=_proved.RED,
+                    fingerprint=pkg_fp,
+                    platform=_platform(),
+                    run="202",
+                    branch="feat/something",
+                    when="2026-12-08T09:00:00+00:00",
+                ),
+            ],
+            base="feat-something",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    payload = json.loads(
+        "\n".join(_ci_tasks.flaky_flow(clone, as_json=True, store=store))
+    )
+    assert len(payload) == 1
+    rec = payload[0]
+    assert rec["unit"] == f"test.pytest@{rel}"
+    assert rec["green"] == 1
+    assert rec["red"] == 1
+    assert rec["active"] is True
+    assert rec["status"] == "active"
+    assert sorted(rec["bases"]) == ["feat-something", "main"]
+
+
+def test_ci_flaky_leg_filter_and_clean_state(tmp_path: Path) -> None:
+    """``--leg`` filters strictly to the requested leg; clean store reports clean."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+
+    clean = "\n".join(_ci_tasks.flaky_flow(clone, store=store))
+    assert "no active flaky tests" in clean
+
+    test_file = clone / "packages/gamma/tests/test_gamma.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("x = 1\n", encoding="utf-8")
+    rel = "packages/gamma/tests/test_gamma.py"
+    rs = _proved.ItemReadSet(files={rel: _sha(test_file)})
+    fp = rs.fingerprint()
+
+    for leg_name in ("check-ubuntu-latest-3-14", "check-macos-latest-3-14"):
+        assert (
+            _proved.write_observations(
+                clone,
+                [
+                    _proved.Observation(
+                        step="test.pytest",
+                        target=rel,
+                        verdict=_proved.GREEN,
+                        fingerprint=fp,
+                        platform=_platform(),
+                        run=f"g-{leg_name}",
+                        when="2026-12-08T10:00:00+00:00",
+                        read_set=rs,
+                    ),
+                    _proved.Observation(
+                        step="test.pytest",
+                        target=rel,
+                        verdict=_proved.RED,
+                        fingerprint=fp,
+                        platform=_platform(),
+                        run=f"r-{leg_name}",
+                        when="2026-12-08T11:00:00+00:00",
+                        read_set=rs,
+                    ),
+                ],
+                base=_proved.MAIN,
+                leg=leg_name,
+                store=store,
+            )
+            == ""
+        )
+
+    mac_only = json.loads(
+        "\n".join(
+            _ci_tasks.flaky_flow(
+                clone, leg="check-macos-latest-3.14", as_json=True, store=store
+            )
+        )
+    )
+    assert len(mac_only) == 1
+    assert mac_only[0]["leg"] == "check-macos-latest-3-14"
+
+    win_only = "\n".join(
+        _ci_tasks.flaky_flow(clone, leg="check-windows-latest-3-14", store=store)
+    )
+    assert "no active flaky tests" in win_only
+
+    # Local desk proved-local rows stay out of default CI ci.flaky, but appear
+    # when explicitly requested with --leg=local.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="loc-1",
+                    when="2026-12-08T12:00:00+00:00",
+                    read_set=rs,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.RED,
+                    fingerprint=fp,
+                    platform=_platform(),
+                    run="loc-2",
+                    when="2026-12-08T12:05:00+00:00",
+                    read_set=rs,
+                ),
+            ],
+            local=True,
+            store=store,
+        )
+        == ""
+    )
+    local_only = json.loads(
+        "\n".join(_ci_tasks.flaky_flow(clone, leg="local", as_json=True, store=store))
+    )
+    assert len(local_only) == 1
+    assert local_only[0]["leg"] == "local"
+    default_legs = {
+        rec["leg"]
+        for rec in json.loads(
+            "\n".join(_ci_tasks.flaky_flow(clone, as_json=True, store=store))
+        )
+    }
+    assert "local" not in default_legs
+
+
+def test_ci_flaky_unit_level_row_and_offline_mirror_fallback(tmp_path: Path) -> None:
+    """Unit-level flaky rows track HEAD/fingerprint and fall back to offline mirror."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    head = _git(clone, "rev-parse", "HEAD")
+    leg = "check-ubuntu-latest-3-14"
+
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="custom.step",
+                    target=".",
+                    verdict=_proved.GREEN,
+                    fingerprint="c" * 64,
+                    platform=_platform(),
+                    run="401",
+                    sha=head,
+                    branch="main",
+                    when="2026-12-08T10:00:00+00:00",
+                ),
+                _proved.Observation(
+                    step="custom.step",
+                    target=".",
+                    verdict=_proved.RED,
+                    fingerprint="c" * 64,
+                    platform=_platform(),
+                    run="402",
+                    sha=head,
+                    branch="main",
+                    when="2026-12-08T11:00:00+00:00",
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    # Mirror proved/main/ locally, then point origin at a missing repo.
+    fetched = git.fetch_store(store, series=(), prefixes=(_proved.MAIN_PREFIX,))
+    assert fetched.why == ""
+    _git(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+
+    offline = json.loads(
+        "\n".join(_ci_tasks.flaky_flow(clone, as_json=True, store=store))
+    )
+    assert len(offline) == 1
+    assert offline[0]["unit"] == "custom.step@."
+    assert offline[0]["active"] is True
+
+    # Moving HEAD resolves the unit-level flake when its step is unregistered.
+    (clone / "note.txt").write_text("hi\n", encoding="utf-8")
+    _git(clone, "add", "note.txt")
+    _git(clone, "commit", "-q", "-m", "move head")
+    after_move = "\n".join(_ci_tasks.flaky_flow(clone, store=store))
+    assert "no active flaky tests" in after_move
+    all_after = json.loads(
+        "\n".join(
+            _ci_tasks.flaky_flow(clone, include_all=True, as_json=True, store=store)
+        )
+    )
+    assert len(all_after) == 1
+    assert all_after[0]["status"] == "resolved"
+
+
+# --- fm ci.narrowing ----------------------------------------------------------
+
+
+def test_narrowing_analysis_blast_radius_undeclared_and_widest() -> None:
+    """Blast-radius ranking, [dir] tags, closure, --undeclared, and widest tests."""
+    # Dependency chain: app -> mid -> core; unrelated is outside app's closure.
+    root = Path("/tmp/ws")
+    core = Package(
+        directory=root / "packages/core", path="packages/core", name="core", depends=()
+    )
+    mid = Package(
+        directory=root / "packages/mid",
+        path="packages/mid",
+        name="mid",
+        depends=(Edge(path="packages/core", kind="runtime", floor="0.1.0"),),
+    )
+    app = Package(
+        directory=root / "packages/app",
+        path="packages/app",
+        name="app",
+        depends=(Edge(path="packages/mid", kind="runtime", floor="0.1.0"),),
+    )
+    unrelated = Package(
+        directory=root / "packages/unrelated",
+        path="packages/unrelated",
+        name="unrelated",
+        depends=(),
+    )
+    packages = (core, mid, app, unrelated)
+
+    items = (
+        _narrowing_report.RecordedItem(
+            item="packages/app/tests/test_app.py",
+            unit="test.pytest@packages/app/tests/test_app.py",
+            step="test.pytest",
+            owner="packages/app",
+            duration=12.0,
+            read_set=_proved.ItemReadSet(
+                files={
+                    ".coveragerc": "hc",  # dotfile root pin (keeps leading dot)
+                    "conftest.py": "h0",  # root pin (in-closure)
+                    "packages/app/src/app.py": "h1",  # own package (in-closure)
+                    "packages/core/src/core.py": "h2",  # transitive dep (in-closure)
+                    "packages/unrelated/src/secret.py": "h3",  # UNDECLARED
+                },
+                dirs={
+                    ".": "d0",  # UNDECLARED root dir listing
+                    "packages/app/tests": "d1",  # own package dir (in-closure)
+                },
+            ),
+        ),
+        _narrowing_report.RecordedItem(
+            item="packages/mid/tests/test_mid.py",
+            unit="test.pytest@packages/mid/tests/test_mid.py",
+            step="test.pytest",
+            owner="packages/mid",
+            duration=4.0,
+            read_set=_proved.ItemReadSet(
+                files={
+                    "conftest.py": "h0",
+                    "packages/mid/src/mid.py": "h4",
+                    "packages/unrelated/src/secret.py": "h3",  # UNDECLARED
+                },
+                dirs={
+                    ".": "d0",  # UNDECLARED
+                },
+            ),
+        ),
+        _narrowing_report.RecordedItem(
+            item="packages/core/tests/test_core.py",
+            unit="test.pytest@packages/core/tests/test_core.py",
+            step="test.pytest",
+            owner="packages/core",
+            duration=2.0,
+            read_set=_proved.ItemReadSet(
+                files={
+                    "conftest.py": "h0",
+                    "packages/core/src/core.py": "h2",
+                },
+                dirs={},
+            ),
+        ),
+    )
+
+    full = _narrowing_report.analyze_narrowing(
+        items,
+        packages,
+        leg="check-ubuntu-latest-3-14",
+        top=10,
+        undeclared_only=False,
+        durations_available=True,
+    )
+    assert full.summary.items == 3
+    assert full.summary.total_seconds == 18.0
+    assert full.summary.max_files == 5
+    assert full.summary.median_files == 3.0
+    assert full.summary.undeclared_reads == 4  # app:(secret, .), mid:(secret, .)
+
+    # Top blast radius includes conftest.py, [dir] ., .coveragerc (dot preserved),
+    # and packages/unrelated/src/secret.py (undeclared across 2 pkgs).
+    by_key = {(e.kind, e.path): e for e in full.blast_radius}
+    assert by_key[("file", ".coveragerc")].items_hit == 1
+    assert by_key[("file", ".coveragerc")].undeclared_packages_hit == 0
+    assert by_key[("file", "conftest.py")].items_hit == 3
+    assert by_key[("file", "conftest.py")].undeclared_packages_hit == 0
+    assert by_key[("dir", ".")].items_hit == 2
+    assert by_key[("dir", ".")].undeclared_packages_hit == 2
+    assert by_key[("file", "packages/core/src/core.py")].undeclared_packages_hit == 0
+    assert (
+        by_key[("file", "packages/unrelated/src/secret.py")].undeclared_packages_hit
+        == 2
+    )
+
+    # Widest test: test_app.py has 2 undeclared reads & 4 files & 12.0s -> ranks first.
+    assert full.widest_tests[0].item == "packages/app/tests/test_app.py"
+    assert full.widest_tests[0].undeclared_reads == 2
+    assert full.widest_tests[0].undeclared_packages_touched == 1
+
+    rendered = "\n".join(_narrowing_report.render_narrowing_report(full))
+    assert "[dir] ." in rendered
+    assert "[undeclared: 2 pkgs]" in rendered
+
+    # --undeclared omits in-closure files like conftest.py and core.py.
+    undecl = _narrowing_report.analyze_narrowing(
+        items,
+        packages,
+        leg="check-ubuntu-latest-3-14",
+        top=10,
+        undeclared_only=True,
+        durations_available=True,
+    )
+    undecl_paths = {(e.kind, e.path) for e in undecl.blast_radius}
+    assert ("file", "conftest.py") not in undecl_paths
+    assert ("file", "packages/core/src/core.py") not in undecl_paths
+    assert ("dir", ".") in undecl_paths
+    assert ("file", "packages/unrelated/src/secret.py") in undecl_paths
+    # test_core.py has 0 undeclared reads so it is excluded from --undeclared widest.
+    assert [w.item for w in undecl.widest_tests] == [
+        "packages/app/tests/test_app.py",
+        "packages/mid/tests/test_mid.py",
+    ]
+
+
+def test_narrowing_flow_end_to_end_with_durations_diff_and_json(tmp_path: Path) -> None:
+    """End-to-end ``narrowing_flow`` reads proved+durations, --diff, and --json."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+
+    _write_pkg(clone, "packages/core", "core")
+    _write_pkg(clone, "packages/app", "app", depends=("packages/core",))
+    core_src = clone / "packages/core/src/core.py"
+    core_src.parent.mkdir(parents=True)
+    core_src.write_text("VALUE = 1\n", encoding="utf-8")
+    app_test = clone / "packages/app/tests/test_app.py"
+    app_test.parent.mkdir(parents=True)
+    app_test.write_text("def test_app(): pass\n", encoding="utf-8")
+    core_test = clone / "packages/core/tests/test_core.py"
+    core_test.parent.mkdir(parents=True)
+    core_test.write_text("def test_core(): pass\n", encoding="utf-8")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "packages")
+    _git(clone, "push", "-q", "origin", "main")
+
+    # Empty proved store reports a graceful message.
+    empty_lines, empty_why = _narrowing_report.narrowing_flow(clone, store=store)
+    assert empty_why == ""
+    assert "no proved item rows recorded" in "\n".join(empty_lines)
+
+    # Seed proved/main on two legs so default leg selection picks ubuntu check leg.
+    rs_app = _proved.ItemReadSet(
+        files={
+            "packages/app/tests/test_app.py": _sha(app_test),
+            "packages/core/src/core.py": _sha(core_src),
+        },
+        absent=("packages/app/extra.toml",),
+        dirs={
+            "packages/core/src": _proved.dir_listing_digest(clone, "packages/core/src")
+        },
+    )
+    rs_core = _proved.ItemReadSet(
+        files={
+            "packages/core/tests/test_core.py": _sha(core_test),
+            "packages/core/src/core.py": _sha(core_src),
+        },
+        dirs={".": _proved.dir_listing_digest(clone, ".")},
+    )
+    ubuntu_leg = "check-ubuntu-latest-3-14"
+    mac_leg = "check-macos-latest-3-14"
+    for leg_name in (mac_leg, ubuntu_leg):
+        assert (
+            _proved.write_observations(
+                clone,
+                [
+                    _proved.Observation(
+                        step="test.pytest",
+                        target="packages/app/tests/test_app.py",
+                        verdict=_proved.GREEN,
+                        fingerprint=rs_app.fingerprint(),
+                        platform=_platform(),
+                        run="301",
+                        branch="main",
+                        when="2026-12-08T12:00:00+00:00",
+                        read_set=rs_app,
+                    ),
+                    _proved.Observation(
+                        step="test.pytest",
+                        target="packages/core/tests/test_core.py",
+                        verdict=_proved.GREEN,
+                        fingerprint=rs_core.fingerprint(),
+                        platform=_platform(),
+                        run="301",
+                        branch="main",
+                        when="2026-12-08T12:00:00+00:00",
+                        read_set=rs_core,
+                    ),
+                ],
+                base=_proved.MAIN,
+                leg=leg_name,
+                store=store,
+            )
+            == ""
+        )
+
+    # Write durations for the ubuntu leg.
+    assert (
+        _shard.DURATIONS.series(ubuntu_leg).put(
+            store,
+            {
+                "run-301.json": {
+                    "run": "301",
+                    "head": 1.0,
+                    "items": {
+                        "packages/app/tests/test_app.py": 7.5,
+                        "packages/core/tests/test_core.py": 2.5,
+                    },
+                }
+            },
+            message="durations seed",
+        )
+        == ""
+    )
+
+    json_lines, why = _narrowing_report.narrowing_flow(clone, as_json=True, store=store)
+    assert why == ""
+    data = json.loads("\n".join(json_lines))
+    assert data["summary"]["leg"] == ubuntu_leg
+    assert data["summary"]["items"] == 2
+    assert data["summary"]["durations_available"] is True
+    assert data["summary"]["total_seconds"] == 10.0
+
+    # Branch diff: modify packages/core/src/core.py in place (should NOT trigger
+    # [dir] . or [dir] packages/core/src) and create absent packages/app/extra.toml.
+    _git(clone, "checkout", "-q", "-b", "feat/check-diff")
+    core_src.write_text("VALUE = 2\n", encoding="utf-8")
+    (clone / "packages/app/extra.toml").write_text("k = 1\n", encoding="utf-8")
+    (clone / "packages/core/src/new_helper.py").write_text("x = 1\n", encoding="utf-8")
+
+    diff_lines, diff_why = _narrowing_report.narrowing_flow(
+        clone, diff=True, base="main", as_json=True, store=store
+    )
+    assert diff_why == ""
+    diff_data = json.loads("\n".join(diff_lines))
+    assert diff_data["selected_items"] == 2
+    assert diff_data["selected_seconds"] == 10.0
+    by_item = {row["item"]: row["triggers"] for row in diff_data["selected"]}
+    assert "packages/core/src/core.py" in by_item["packages/app/tests/test_app.py"]
+    assert "absent:packages/app/extra.toml" in by_item["packages/app/tests/test_app.py"]
+    assert any(
+        t.startswith("[dir] packages/core/src")
+        for t in by_item["packages/app/tests/test_app.py"]
+    )
+    # test_core.py listed ".", which was not structurally changed by package edits.
+    assert by_item["packages/core/tests/test_core.py"] == ["packages/core/src/core.py"]
+
+    # Human-readable diff renders cleanly too.
+    human_diff, human_why = _narrowing_report.narrowing_flow(
+        clone, diff=True, base="main", store=store
+    )
+    assert human_why == ""
+    human_text = "\n".join(human_diff)
+    assert "selected: 2/2 item(s) (100.0%), 10.0/10.0s (100.0%)" in human_text
+    assert "packages/app/tests/test_app.py" in human_text
+
+    # Unknown leg and negative --top return clear error reasons.
+    _, bad_leg_why = _narrowing_report.narrowing_flow(
+        clone, leg="check-nope-3-14", store=store
+    )
+    assert "no proved rows for leg" in bad_leg_why
+    _, bad_top_why = _narrowing_report.narrowing_flow(clone, top=-1, store=store)
+    assert "non-negative" in bad_top_why
+
+    # Offline mirror fallback reads proved/main/<leg> cleanly without origin.
+    fetched = git.fetch_store(store, series=(), prefixes=(_proved.MAIN_PREFIX,))
+    assert fetched.why == ""
+    _git(clone, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    offline_lines, offline_why = _narrowing_report.narrowing_flow(
+        clone, as_json=True, store=store
+    )
+    assert offline_why == ""
+    offline_data = json.loads("\n".join(offline_lines))
+    assert offline_data["summary"]["leg"] == ubuntu_leg
+    assert offline_data["summary"]["items"] == 2
+    assert offline_data["summary"]["durations_available"] is False
+
+
+def test_narrowing_explain_diff_edge_cases() -> None:
+    """Unrecorded read-sets, empty diffs, and truncation render cleanly."""
+    items = (
+        _narrowing_report.RecordedItem(
+            item="packages/a/tests/test_unrec.py",
+            unit="test.pytest@packages/a/tests/test_unrec.py",
+            step="test.pytest",
+            owner="packages/a",
+            duration=3.0,
+            read_set=_proved.ItemReadSet(files={}, unrecorded=True),
+        ),
+        _narrowing_report.RecordedItem(
+            item="packages/a/tests/test_many.py",
+            unit="test.pytest@packages/a/tests/test_many.py",
+            step="test.pytest",
+            owner="packages/a",
+            duration=5.0,
+            read_set=_proved.ItemReadSet(
+                files={f"f{i}.py": f"h{i}" for i in range(6)},
+            ),
+        ),
+    )
+    empty = _narrowing_report.explain_diff(
+        items,
+        leg="check-ubuntu-latest-3-14",
+        base="main",
+        changed_paths=(),
+        changed_dirs={},
+    )
+    assert "no changed paths vs base" in "\n".join(
+        _narrowing_report.render_diff_report(empty)
+    )
+
+    many = _narrowing_report.explain_diff(
+        items,
+        leg="check-ubuntu-latest-3-14",
+        base="main",
+        changed_paths=[f"f{i}.py" for i in range(6)],
+        changed_dirs={},
+    )
+    rendered = "\n".join(_narrowing_report.render_diff_report(many, top=1))
+    assert "+2 more" in rendered
+    assert "... and 1 more item(s)" in rendered
+    assert any(
+        s.item == "packages/a/tests/test_unrec.py" and s.triggers == ("unrecorded",)
+        for s in many.selected
+    )
