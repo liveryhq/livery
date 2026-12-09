@@ -881,6 +881,14 @@ def is_queue_branch(branch_or_ref: str) -> bool:
     return clean.startswith(QUEUE_BRANCH_PREFIX)
 
 
+def _is_queue_branch_or_slug(branch_or_ref: str) -> bool:
+    """Whether *branch_or_ref* names a ``livery-queue/*`` branch or its slug."""
+    if is_queue_branch(branch_or_ref):
+        return True
+    clean = branch_or_ref.strip().removeprefix("refs/heads/")
+    return clean.startswith(git.slug(QUEUE_BRANCH_PREFIX))
+
+
 @dataclass(frozen=True)
 class BatchProvenance:
     """Provenance manifest for a synthetic ``livery-queue/*`` merge batch.
@@ -1057,9 +1065,15 @@ def read_batch_provenance(
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
-    # Fast path when the branch follows ``livery-queue/batch-<id>``.
+    # Fast path when the branch follows ``livery-queue/batch-<id>`` (or its slug).
+    slug_prefix = git.slug(QUEUE_BRANCH_PREFIX)
     if clean.startswith(QUEUE_BRANCH_PREFIX):
         tail = clean[len(QUEUE_BRANCH_PREFIX) :]
+    elif clean.startswith(slug_prefix):
+        tail = clean[len(slug_prefix) :]
+    else:
+        tail = ""
+    if tail:
         candidate_id = (
             tail.removeprefix("batch-") if tail.startswith("batch-") else tail
         )
@@ -4382,12 +4396,12 @@ def _merge_parts_entries_for_promotion(
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
     Current rows (top-level files with a single dot) in *incoming* replace
-    *existing*'s current rows, demoting any replaced or removed ``main`` current
-    row that carries a ``closure`` key into a kept row under
-    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. All blobs,
-    live kept rows, and unchanged current rows carry across by OID without ever
-    decompressing or re-hashing their bytes; kept rows older than
-    `PARTS_KEPT_FOR` are dropped.
+    *existing*'s current rows, demoting any replaced ``main`` current row that
+    carries a ``closure`` key into a kept row under
+    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. Current rows
+    absent from *incoming*, all blobs, live kept rows, and unchanged current
+    rows carry across by OID without ever decompressing or re-hashing their
+    bytes; kept rows older than `PARTS_KEPT_FOR` are dropped.
     """
     moment = now or datetime.now(UTC)
     incoming_current = {
@@ -4399,10 +4413,10 @@ def _merge_parts_entries_for_promotion(
             if not _is_expired_kept_part(name, moment):
                 kept[name] = oid
             continue
-        if name in incoming_current and incoming[name] == oid:
+        if name not in incoming_current or incoming[name] == oid:
             kept[name] = oid
             continue
-        # Replaced or removed current row: keep under <stamp>.<closure>.<name>
+        # Replaced current row: keep under <stamp>.<closure>.<name>
         # when it carries a closure so concurrent runs still find it.
         try:
             old_data = json.loads(read_text(oid))
@@ -4415,8 +4429,6 @@ def _merge_parts_entries_for_promotion(
         )
         if closure:
             kept[f"{stamp}.{closure}.{name}"] = oid
-        elif name not in incoming_current:
-            kept[name] = oid
     for name, oid in incoming.items():
         if not _is_expired_kept_part(name, moment):
             kept[name] = oid
@@ -4556,10 +4568,14 @@ def promote_proved_tree_to_main(
 
     Merges ``proved/<branch>/<leg>`` into ``proved/main/<leg>`` and every
     extension's ``proved-parts/<ext>/<branch>/<leg>`` into
-    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs* in one
-    OID-preserving batch push. Returns ``(True, "")`` when already on ``main``
-    or when every ref promotes cleanly; returns ``(False, reason)`` on any
-    store read/write failure so callers fail open and run checks normally.
+    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs* in
+    OID-preserving batch pushes. When *proved_tree* names a ``livery-queue/*``
+    batch branch, also carries forward the proved rows and ``proved-parts``
+    from its `BatchProvenance.lookup_bases` first so rows reused (and skipped)
+    on the batch branch land on ``main`` while the batch tip's fresher rows
+    still win on overlap. Returns ``(True, "")`` when already on ``main`` or
+    when every ref promotes cleanly; returns ``(False, reason)`` on any store
+    read/write failure so callers fail open and run checks normally.
     """
     if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
         return (
@@ -4572,7 +4588,7 @@ def promote_proved_tree_to_main(
     from livery.workshop._shard import platform_leg
 
     target_store = state_store(root) if store is None else store
-    branch_slug = git.slug(proved_tree.branch)
+    branch_slug = git.slug(proved_tree.branch.strip().removeprefix("refs/heads/"))
     effective_legs = (
         [
             leg
@@ -4589,24 +4605,7 @@ def promote_proved_tree_to_main(
     if not leg_slugs:
         return True, ""
 
-    # Discover which extensions hold proved-parts for this branch and legs.
-    parts_keys = PROVED_PARTS.listed(target_store)
-    if parts_keys is None:
-        return False, "proved-parts refs could not be listed"
-    matching_parts = sorted(
-        (ext, leg_slug)
-        for ext, base, leg_slug in parts_keys
-        if base == branch_slug and leg_slug in leg_slugs
-    )
-
-    prefixes: list[str] = []
-    for leg_slug in leg_slugs:
-        prefixes.append(f"{FAMILY.name}/{branch_slug}/{leg_slug}")
-        prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
-    for ext, leg_slug in matching_parts:
-        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{branch_slug}/{leg_slug}")
-        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{MAIN}/{leg_slug}")
-
+    is_batch = _is_queue_branch_or_slug(proved_tree.branch)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
     def _merge_units(
@@ -4627,35 +4626,76 @@ def promote_proved_tree_to_main(
             existing, incoming, read_text, stamp=stamp
         )
 
-    ops: list[git.RefMerge] = [
-        git.RefMerge(
-            source=FAMILY.at(branch_slug, leg_slug).ref,
-            target=FAMILY.at(MAIN, leg_slug).ref,
-            message=(
-                f"proved: promote {branch_slug} ({proved_tree.tree[:12]})"
-                f" to main on {leg_slug}"
-            ),
-            merge=_merge_units,
-        )
-        for leg_slug in leg_slugs
-    ]
-    ops.extend(
-        git.RefMerge(
-            source=PROVED_PARTS.at(ext, branch_slug, leg_slug).ref,
-            target=PROVED_PARTS.at(ext, MAIN, leg_slug).ref,
-            message=(
-                f"proved-parts({ext}): promote {branch_slug}"
-                f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
-            ),
-            merge=_merge_parts,
-        )
-        for ext, leg_slug in matching_parts
-    )
+    outer_fetch = (QUEUE_BATCHES.name,) if is_batch else ()
+    with git.remote_snapshot(target_store, fetch=outer_fetch):
+        extra_slugs: tuple[str, ...] = ()
+        if is_batch:
+            try:
+                prov, prov_why = read_batch_provenance(
+                    root, proved_tree.branch, store=target_store
+                )
+            except (git.GitError, OSError):
+                prov, prov_why = None, "error"
+            if not prov_why and prov is not None:
+                extra_slugs = tuple(
+                    dict.fromkeys(
+                        s
+                        for s in prov.lookup_bases()
+                        if s and s != MAIN and s != branch_slug
+                    )
+                )
+        source_slugs = (*extra_slugs, branch_slug)
+        source_set = set(source_slugs)
 
-    with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
-        why = git.merge_refs(target_store, ops, ci_only=True)
-        if why:
-            return False, why
+        # Discover which extensions hold proved-parts for any source branch and legs.
+        parts_keys = PROVED_PARTS.listed(target_store)
+        if parts_keys is None:
+            return False, "proved-parts refs could not be listed"
+        matching_parts_by_base: dict[str, list[tuple[str, str]]] = {}
+        for ext, base, leg_slug in sorted(parts_keys):
+            if base in source_set and leg_slug in leg_slugs:
+                matching_parts_by_base.setdefault(base, []).append((ext, leg_slug))
+
+        prefixes: list[str] = []
+        for leg_slug in leg_slugs:
+            for src_slug in source_slugs:
+                prefixes.append(f"{FAMILY.name}/{src_slug}/{leg_slug}")
+            prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
+        for src_slug in source_slugs:
+            for ext, leg_slug in matching_parts_by_base.get(src_slug, ()):
+                prefixes.append(f"{PROVED_PARTS.name}/{ext}/{src_slug}/{leg_slug}")
+                prefixes.append(f"{PROVED_PARTS.name}/{ext}/{MAIN}/{leg_slug}")
+
+        with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
+            for src_slug in source_slugs:
+                ops: list[git.RefMerge] = [
+                    git.RefMerge(
+                        source=FAMILY.at(src_slug, leg_slug).ref,
+                        target=FAMILY.at(MAIN, leg_slug).ref,
+                        message=(
+                            f"proved: promote {src_slug} ({proved_tree.tree[:12]})"
+                            f" to main on {leg_slug}"
+                        ),
+                        merge=_merge_units,
+                    )
+                    for leg_slug in leg_slugs
+                ]
+                ops.extend(
+                    git.RefMerge(
+                        source=PROVED_PARTS.at(ext, src_slug, leg_slug).ref,
+                        target=PROVED_PARTS.at(ext, MAIN, leg_slug).ref,
+                        message=(
+                            f"proved-parts({ext}): promote {src_slug}"
+                            f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
+                        ),
+                        merge=_merge_parts,
+                    )
+                    for ext, leg_slug in matching_parts_by_base.get(src_slug, ())
+                )
+                if ops:
+                    why = git.merge_refs(target_store, ops, ci_only=True)
+                    if why:
+                        return False, why
 
     return True, ""
 
