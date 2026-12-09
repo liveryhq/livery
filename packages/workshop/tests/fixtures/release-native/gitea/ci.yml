@@ -93,7 +93,7 @@ jobs:
   # or the owners file. The commit's own file list decides whether
   # anything is governed; a depth of one would read a squash as a root.
   govern:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

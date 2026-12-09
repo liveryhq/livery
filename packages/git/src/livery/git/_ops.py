@@ -844,16 +844,70 @@ def merge_parents(root: Path) -> tuple[str, str] | None:
     return parents[0].decode(), parents[1].decode()
 
 
-def merge_tree(root: Path, base: str, head: str) -> str:
+def merge_tree(root: Path, base: str, head: str, *, merge_base: str = "") -> str:
     """The tree a merge of *head* onto *base* yields, written to this clone.
 
-    No working tree or index is touched; only the objects are
-    written.
+    When *merge_base* is given, passes ``--merge-base=<merge_base>`` so a
+    synthetic three-way merge uses that exact ancestor (such as combining a
+    PR branched from ``main`` onto an intermediate batch tip). No working
+    tree or index is touched; only the objects are written.
 
     Raises:
         GitError: On a conflict, with git's words.
     """
-    return run(root, "merge-tree", "--write-tree", base, head).splitlines()[0].strip()
+    args = ["merge-tree", "--write-tree"]
+    if merge_base:
+        args.append(f"--merge-base={merge_base}")
+    args.extend((base, head))
+    return run(root, *args).splitlines()[0].strip()
+
+
+def commit_tree(
+    root: Path,
+    tree: str,
+    *,
+    parents: Sequence[str] = (),
+    message: str,
+    author: tuple[str, str] | None = None,
+    committer: tuple[str, str] | None = None,
+) -> str:
+    """Create a commit object for *tree* purely in ``.git/objects``.
+
+    Never touches the working tree, the index, ``HEAD``, or any git hook.
+    *message* is passed via a temporary ``-F`` file so multi-line text and
+    Windows command-line metacharacters are preserved verbatim.
+
+    Args:
+        root: The repository's working directory.
+        tree: Tree object id to record in the commit.
+        parents: Zero or more parent commit ids, in order.
+        message: Commit message text.
+        author: Optional ``(name, email)`` tuple for ``GIT_AUTHOR_*``.
+        committer: Optional ``(name, email)`` tuple for ``GIT_COMMITTER_*``.
+
+    Returns:
+        The new commit's 40-character SHA.
+
+    Raises:
+        GitError: When ``git commit-tree`` rejects *tree* or *parents*.
+    """
+    env: dict[str, str] | None = None
+    if author is not None or committer is not None:
+        env = dict(os.environ)
+        if author is not None:
+            env["GIT_AUTHOR_NAME"] = author[0]
+            env["GIT_AUTHOR_EMAIL"] = author[1]
+        if committer is not None:
+            env["GIT_COMMITTER_NAME"] = committer[0]
+            env["GIT_COMMITTER_EMAIL"] = committer[1]
+    with tempfile.TemporaryDirectory() as scratch:
+        msg_file = Path(scratch) / "message.txt"
+        msg_file.write_text(message, encoding="utf-8", newline="\n")
+        args = ["commit-tree", tree]
+        for parent in parents:
+            args.extend(("-p", parent))
+        args.extend(("-F", str(msg_file)))
+        return run(root, *args, env=env).strip()
 
 
 def changed_paths(root: Path, base: str) -> list[str]:

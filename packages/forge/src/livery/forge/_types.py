@@ -339,6 +339,9 @@ class PullRequest:
             person sets them on the forge.
         created_at: When the pull request was opened, ISO 8601; empty
             when the forge did not say.
+        is_fork: True when the pull request's head comes from a fork
+            repository (including a deleted fork), False for a same-
+            repository branch.
     """
 
     number: int
@@ -354,6 +357,7 @@ class PullRequest:
     merged_sha: str = ""
     labels: tuple[str, ...] = ()
     created_at: str = ""
+    is_fork: bool = False
 
 
 @dataclass(frozen=True)

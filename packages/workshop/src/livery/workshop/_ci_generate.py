@@ -91,11 +91,25 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     from livery.workshop._envfile import parse_env_file
     from livery.workshop._governance import ci_environments
     from livery.workshop._packages import discover_packages
-    from livery.workshop._points import schedule
+    from livery.workshop._points import queue_enabled, schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
+    queue_table = contract.get("queue") or {}
+    queue_mode = str(queue_table.get("mode") or "serial").strip()
+    queue_batch_branches = queue_enabled(root) and queue_mode in (
+        "batched",
+        "speculative",
+    )
+    raw_batch_size = queue_table.get("max-batch-size")
+    queue_max_batch_size = (
+        raw_batch_size
+        if isinstance(raw_batch_size, int)
+        and not isinstance(raw_batch_size, bool)
+        and raw_batch_size >= 1
+        else 5
+    )
     forge_kind = str((contract.get("forge") or {}).get("kind", "github"))
     host_override = str(ci.get("host") or "").strip()
     resolved_host = host_override or default_ci_host(forge_kind)
@@ -118,6 +132,8 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "pull_request_shards": pull_request_shards,
         "selection_enabled": selection_enabled,
         "main_check": main_check_policy(root),
+        "queue_batch_branches": queue_batch_branches,
+        "queue_max_batch_size": queue_max_batch_size,
         "required_context": str(ci.get("required-context", "gate")),
         "environments": ci_environments(contract),
         "python_versions": python_matrix(root),
@@ -208,8 +224,20 @@ def _joins_of(
     ]
 
 
+def _event_clause(event: str) -> str:
+    if event == "push":
+        return "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    return f"github.event_name == '{event}'"
+
+
 def _event_filter(point: Point) -> str:
-    return " || ".join(f"github.event_name == '{event}'" for event in point.events)
+    if len(point.events) == 1:
+        return _event_clause(point.events[0])
+    clauses = [
+        f"({_event_clause(event)})" if event == "push" else _event_clause(event)
+        for event in point.events
+    ]
+    return " || ".join(clauses)
 
 
 def _condition(point: Point, other: Point) -> str:
@@ -482,6 +510,15 @@ def _build_job_spec(
     if point.name == "scheduled":
         stage = "check"
 
+    fetch = job.fetch
+    if (
+        point.name == "merge"
+        and job.name == "govern"
+        and bool(answers.get("queue_batch_branches", False))
+    ):
+        max_batch_size = int(answers.get("queue_max_batch_size", 5))
+        fetch = str(max(max_batch_size + 2, 20))
+
     return CIJobSpec(
         name=job.name,
         trigger=point.name,
@@ -491,7 +528,7 @@ def _build_job_spec(
         pythons=job.pythons,
         needs=_needs(point, job, answers, everything),
         always=job.always,
-        fetch=job.fetch,
+        fetch=fetch,
         token=job.token,
         token_var=token_var,
         token_secret=token_secret,
@@ -609,6 +646,7 @@ def build_workspace_spec(
         selection_enabled=bool(answers.get("selection_enabled", False)),
         due_triggers=tuple(str(p) for p in answers.get("due_points", ())),
         main_check=answers.get("main_check", "if-unproved"),
+        queue_batch_branches=bool(answers.get("queue_batch_branches", False)),
         every_runner_label=EVERY_RUNNER_LABEL,
         rung_prefix=RUNG_PREFIX,
         header=header,

@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: approved 2026-12-08 (all design decisions resolved; ready for Phase 1).
+Status: Phase 1 complete 2026-12-09 (gate-green on `feat/batched-queue-p1`); ready for Phase 2.
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -347,14 +347,14 @@ are written before happy-path tests in every phase.
   (serial queue behaviour is unchanged).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/forge/tests packages/git/tests packages/workshop/tests/test_workshop_security.py packages/workshop/tests/test_workshop_ci_model.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_templates.py` exits 0, including refusal/security tests written first:
-  - [ ] `test_security_check_refuses_privileged_job_reachable_from_queue_branch`
-  - [ ] `test_queue_branch_push_never_promotes_to_merge_trigger_or_govern`
-  - [ ] `test_contract_changed_walks_back_over_skip_ci_batch_commits`
-  - [ ] `test_commit_tree_and_merge_tree_never_modify_working_tree_or_index`
-  - [ ] `test_branch_sha_is_fork_and_head_ref_conformance` (fake + cassettes for GitHub, GitLab, Gitea)
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/forge/tests packages/git/tests packages/workshop/tests/test_workshop_security.py packages/workshop/tests/test_workshop_ci_model.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_templates.py` exits 0 (762 tests: 498 forge, 172 git, 92 workshop), including refusal/security tests written first:
+  - [x] `test_security_check_refuses_privileged_job_reachable_from_queue_branch` (`packages/workshop/tests/test_workshop_security.py`)
+  - [x] `test_queue_branch_push_never_promotes_to_merge_trigger_or_govern` (`packages/workshop/tests/test_workshop_ci_model.py`)
+  - [x] `test_contract_changed_walks_back_over_skip_ci_batch_commits` (`packages/workshop/tests/test_workshop_governance.py`)
+  - [x] `test_commit_tree_and_merge_tree_never_modify_working_tree_or_index` (`packages/git/tests/test_git_ops.py`)
+  - [x] `test_branch_sha_is_fork_and_head_ref_conformance` (`packages/forge/tests/test_pr_queue_primitives.py`, fake + cassettes for GitHub, GitLab, Gitea)
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0 (`sync` 2.8s, `drift.check` 1.3s, `security.check --offline` 0.2s).
+- [x] `fm check` exits 0 (`ok check (2m34s)`, all 327 units green across ruff, basedpyright, typecomplete, mypy, pyrefly, ty, layering, docstrings, drift, and full pytest suite).
 
 ---
 
@@ -667,6 +667,15 @@ from Phase 3 with zero migration debt.
      unnecessary batch splits or evictions. `uv.lock` conflicts and
      editable-workshop repositories stay desk-side via `fm rebase` so Tier 1
      isolation is never weakened.
+- **2026-12-09 (Phase 1 implementation notes):**
+  - Data-only conditional `strict` protection is spelled
+    `[governance.protection.strict-when]` (`key`, `default`, `values`) in
+    `extension.toml` / `contract.toml`, resolved purely via `tomllib` at
+    `fm sync` time into plain `strict = true` or `strict = false` in
+    `.workshop-governance.toml`.
+  - The Actions non-main-push guard is spelled
+    `(github.event_name != 'push' || github.ref != 'refs/heads/main')`
+    (De Morgan equivalent of `!(...)`) because a leading `!` starts a YAML tag.
 
 ## Follow-ups (after this plan)
 

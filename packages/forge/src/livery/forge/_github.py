@@ -781,6 +781,17 @@ class _GithubRepository:
             is not None
         )
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/branches/{quote(branch, safe='')}", none_on=(404,)
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("sha") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
+
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when none is configured.
 
@@ -916,6 +927,31 @@ def _label_names(client: JsonClient, base: str) -> set[str]:
     }
 
 
+def _is_fork_pr(head: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
+    """Whether GitHub *head* and *base* pull request descriptors cross repositories."""
+    head_repo = head.get("repo")
+    base_repo = base.get("repo")
+    if isinstance(head_repo, Mapping) and isinstance(base_repo, Mapping):
+        head_id = head_repo.get("id")
+        base_id = base_repo.get("id")
+        if head_id is not None and base_id is not None:
+            return bool(head_id != base_id)
+        head_full = str(head_repo.get("full_name") or "").lower()
+        base_full = str(base_repo.get("full_name") or "").lower()
+        if head_full and base_full:
+            return head_full != base_full
+    elif head_repo is None and "repo" in head and isinstance(base_repo, Mapping):
+        # Deleted fork repository: head.repo is null while base.repo is populated.
+        return True
+    head_label = str(head.get("label") or "")
+    base_label = str(base.get("label") or "")
+    if ":" in head_label and ":" in base_label:
+        return (
+            head_label.partition(":")[0].lower() != base_label.partition(":")[0].lower()
+        )
+    return False
+
+
 def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """GitHub's pull request JSON, normalised.
 
@@ -945,6 +981,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
         created_at=str(data.get("created_at") or ""),
+        is_fork=_is_fork_pr(head, base),
     )
 
 
@@ -1388,6 +1425,10 @@ class _GithubPullRequests:
         if not isinstance(data, dict):
             return False
         return int(data.get("behind_by") or 0) > 0
+
+    def head_ref(self, number: int) -> str:
+        """GitHub's fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
 
 
 class _GithubChecks:
