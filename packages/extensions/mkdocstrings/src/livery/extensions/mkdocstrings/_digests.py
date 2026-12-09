@@ -75,7 +75,10 @@ def _tree_digest(directories: Sequence[Path]) -> str:
     """Deterministic SHA-256 of every ``.py`` and ``.pyi`` file under *directories*."""
     digest = hashlib.sha256()
     for base in sorted(directories):
-        for path in sorted(p for p in base.rglob("*") if p.is_file()):
+        for path in sorted(
+            (p for p in base.rglob("*") if p.is_file()),
+            key=lambda p: p.as_posix(),
+        ):
             if "__pycache__" in path.parts or path.suffix not in (".py", ".pyi"):
                 continue
             digest.update(path.relative_to(base).as_posix().encode() + b"\0")

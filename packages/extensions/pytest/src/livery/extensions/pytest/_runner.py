@@ -432,7 +432,7 @@ def declared_test_reads(
             present[rel] = _file_sha256(target)
         elif target.is_dir():
             dirs[rel] = _dir_digest(root, rel)
-            for child in sorted(target.rglob("*")):
+            for child in sorted(target.rglob("*"), key=lambda p: p.as_posix()):
                 if child.is_file():
                     c_rel = child.relative_to(root).as_posix()
                     if not _is_ignored_relative(c_rel):
@@ -920,7 +920,7 @@ def _expand_targets(root: Path, targets: Sequence[str]) -> tuple[str, ...]:
         if candidate.is_file():
             found.append(rel)
         elif candidate.is_dir():
-            for path in sorted(candidate.rglob("*.py")):
+            for path in sorted(candidate.rglob("*.py"), key=lambda p: p.as_posix()):
                 if path.is_file() and (
                     path.name.startswith("test_") or path.name.endswith("_test.py")
                 ):

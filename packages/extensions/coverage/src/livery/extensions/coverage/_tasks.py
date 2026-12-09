@@ -118,6 +118,38 @@ def coverage_enforce() -> None:
     enforce_coverage(root, discover_packages(root))
 
 
+@coverage_group.task(name="report")
+def coverage_report(
+    *paths: Annotated[
+        str,
+        doc(
+            "optional package or source paths to filter"
+            " (all measured packages when omitted)"
+        ),
+    ],
+    all_files: Annotated[
+        bool,
+        doc("include fully covered files as well as files with gaps"),
+    ] = False,
+) -> None:
+    """Print per-file missing lines and partial branches from measured coverage data.
+
+    Reads the gate's union file when present, or the data the last local
+    measured test run left, across every language whose measurer writes
+    coverage parts or registers a reduction (Python ``coverage.py``, C++
+    ``gcov``/``llvm-cov``, Cobertura). By default shows only files with
+    uncovered statements or partial branches; pass ``--all-files`` to list
+    every measured source file.
+    """
+    from livery.extensions.coverage._floors import format_report
+
+    root = _root()
+    for line in format_report(
+        root, discover_packages(root), paths=paths, all_files=all_files
+    ):
+        print(line)
+
+
 @coverage_group.task(name="accept")
 def coverage_accept(
     package: Annotated[str, doc("the package path, as packages/forge")],
