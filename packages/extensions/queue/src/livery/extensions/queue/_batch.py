@@ -583,6 +583,13 @@ class GitBatchBuilder:
         """True when *base_sha* is an ancestor of *pr.head_sha*."""
         if not base_sha or not pr.head_sha:
             return False
+        self._ensure_commit(
+            base_sha, f"refs/heads/{pr.base_branch}" if pr.base_branch else ""
+        )
+        head_ref = (
+            f"refs/heads/{pr.head_branch}" if pr.head_branch and not pr.is_fork else ""
+        )
+        self._ensure_commit(pr.head_sha, head_ref)
         if not self._has_object(base_sha) or not self._has_object(pr.head_sha):
             return False
         res = git.call(self._root, "merge-base", "--is-ancestor", base_sha, pr.head_sha)

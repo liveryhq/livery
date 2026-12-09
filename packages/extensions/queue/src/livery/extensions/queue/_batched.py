@@ -484,20 +484,6 @@ def _collect_ready_prefix(
                 return [], True
             break
 
-        hold_reason = _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
-        if hold_reason:
-            if not ready:
-                actions.append(
-                    QueueEntry(
-                        pr_number=pr.number,
-                        action="held",
-                        detail=hold_reason,
-                        head_sha=pr.head_sha,
-                    )
-                )
-                return [], True
-            break
-
         verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
         if verdict.state == "red":
             retried = _flaky_retry_entry(
@@ -548,6 +534,24 @@ def _collect_ready_prefix(
                         pr_number=pr.number,
                         action="waiting",
                         detail=verdict.detail or f"waiting for {required_context}",
+                        head_sha=pr.head_sha,
+                    )
+                )
+                return [], True
+            break
+
+        # Evaluate review/governance holds AFTER check verdicts are green:
+        # GitHub reports mergeable_state="blocked" whenever a required check is
+        # pending, cancelled, or red, so checking _review_hold first would hold
+        # instead of waiting, auto-rerunning unfinished shards, or evicting red.
+        hold_reason = _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
+        if hold_reason:
+            if not ready:
+                actions.append(
+                    QueueEntry(
+                        pr_number=pr.number,
+                        action="held",
+                        detail=hold_reason,
                         head_sha=pr.head_sha,
                     )
                 )

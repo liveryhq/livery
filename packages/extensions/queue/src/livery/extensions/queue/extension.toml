@@ -81,6 +81,8 @@ cancel-in-progress = false
 [ci.jobs.queue.queue]
 access = "write"
 environment = "automation"
+fetch = "full"
+pushes = true
 isolated = "livery.extensions.queue._entry"
 isolated-package = "livery-extensions-queue"
 note = "Run one deterministic tick of the serial merge queue in Tier 1 isolation."

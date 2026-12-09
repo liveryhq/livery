@@ -1838,3 +1838,148 @@ def test_batched_prefix_boundaries_error_absorption_and_root_defaults(
     )
     assert isinstance(synth_remote, SynthesizedBatch)
     assert git.file_at(clone2, synth_remote.tip_sha, "extra.txt") == "hi\n"
+
+
+def test_batched_precheck_evaluates_verdict_before_github_blocked_hold() -> None:
+    """GitHub reports mergeable_state='blocked' while checks are pending/cancelled/red.
+
+    Batched pre-check admission must evaluate ``_check_verdict`` BEFORE
+    ``_review_hold`` (matching serial mode and ``queue_status``) so cancelled
+    shards trigger automatic rerun, pending checks wait cleanly, red checks
+    evict, and ``blocked`` holds only once checks are green.
+    """
+    from livery.forge import Job
+
+    # 1. Cancelled shard while merge_hold='blocked' -> auto-reruns unfinished run!
+    fake, repo = _setup_batched_repo()
+    _open_pr(fake, repo, "feat/cancelled", outcome="failure")
+    _patch(repo.pr, "merge_hold", lambda _n: "blocked")
+    _patch(
+        repo.checks,
+        "jobs",
+        lambda _rid: (
+            Job(1, "check (ubuntu-latest)", "completed", "success"),
+            Job(2, "check (macos-latest)", "completed", "cancelled"),
+            Job(3, "gate", "completed", "failure"),
+        ),
+    )
+    rerun_ids: list[int | str] = []
+    _patch(repo.checks, "rerun", lambda rid: rerun_ids.append(rid))
+
+    res = queue_tick(
+        repo,
+        mode="batched",
+        forge_kind="github",
+        batch_window_seconds=0,
+        builder=FakeBatchBuilder(),
+        state_store=MemoryBatchStateStore(),
+    )
+    assert res.actions[0].action == "waiting"
+    assert "re-running unfinished check" in res.actions[0].detail
+    assert len(rerun_ids) == 1
+
+    # 2. Pending check while merge_hold='blocked' -> waiting (not held by blocked).
+    fake2, repo2 = _setup_batched_repo()
+    _open_pr(fake2, repo2, "feat/pending", outcome="hang", settle=False)
+    _patch(repo2.pr, "merge_hold", lambda _n: "blocked")
+    res2 = queue_tick(
+        repo2,
+        mode="batched",
+        forge_kind="github",
+        batch_window_seconds=0,
+        builder=FakeBatchBuilder(),
+        state_store=MemoryBatchStateStore(),
+    )
+    assert res2.actions[0].action == "waiting"
+
+    # 3. Red check while merge_hold='blocked' -> evicted-red (not stuck held).
+    fake3, repo3 = _setup_batched_repo()
+    pr3 = _open_pr(fake3, repo3, "feat/red", outcome="failure")
+    _patch(repo3.pr, "merge_hold", lambda _n: "blocked")
+    res3 = queue_tick(
+        repo3,
+        mode="batched",
+        forge_kind="github",
+        batch_window_seconds=0,
+        builder=FakeBatchBuilder(),
+        state_store=MemoryBatchStateStore(),
+    )
+    assert res3.actions[0].action == "evicted-red"
+    assert "ci:queued" not in (repo3.pr.get(pr3.number) or pr3).labels
+
+    # 4. Green check while merge_hold='blocked' (e.g. missing approval) -> held!
+    fake4, repo4 = _setup_batched_repo()
+    _open_pr(fake4, repo4, "feat/needs-review", outcome="success")
+    _patch(repo4.pr, "merge_hold", lambda _n: "blocked")
+    res4 = queue_tick(
+        repo4,
+        mode="batched",
+        forge_kind="github",
+        batch_window_seconds=0,
+        builder=FakeBatchBuilder(),
+        state_store=MemoryBatchStateStore(),
+    )
+    assert res4.actions[0].action == "held"
+    assert "blocked" in res4.actions[0].detail
+
+
+def test_git_batch_builder_is_up_to_date_fetches_missing_pr_head_in_fresh_clone(
+    tmp_path: Path,
+) -> None:
+    """`GitBatchBuilder.is_up_to_date` fetches missing PR heads on single-branch clones.
+
+    In CI (`queue.yml`), checkout fetches `main` only; without fetching the PR
+    head commit, `is_up_to_date` would always return False and disable the
+    single-PR fast-path.
+    """
+    bare, work = _init_git_repo_with_remote(tmp_path / "up-to-date")
+    base_sha = git.head_sha(work)
+    # PR #1 is based on current main (up to date).
+    pr1_sha = _commit_branch(work, "feat/current", {"a.txt": "1\n"})
+    # Advance main so PR #1 is now behind, and open PR #2 on new main.
+    git.run(work, "checkout", "main")
+    (work / "main.txt").write_text("v2\n", encoding="utf-8")
+    git.run(work, "add", "main.txt")
+    git.run(work, "commit", "-m", "main v2")
+    git.run(work, "push", "origin", "main")
+    new_main = git.head_sha(work)
+    pr2_sha = _commit_branch(work, "feat/fresh", {"b.txt": "2\n"})
+
+    # Fresh clone containing ONLY main (no PR refs fetched yet, mirroring CI).
+    ci_clone = tmp_path / "ci-clone"
+    git.run(
+        tmp_path,
+        "clone",
+        "--single-branch",
+        "--branch",
+        "main",
+        str(bare),
+        str(ci_clone),
+    )
+    builder = GitBatchBuilder(ci_clone)
+    pr_behind = PullRequest(
+        number=1,
+        title="behind",
+        body="",
+        head_branch="feat/current",
+        head_sha=pr1_sha,
+        base_branch="main",
+        state="open",
+        merged=False,
+        url="",
+    )
+    pr_current = PullRequest(
+        number=2,
+        title="current",
+        body="",
+        head_branch="feat/fresh",
+        head_sha=pr2_sha,
+        base_branch="main",
+        state="open",
+        merged=False,
+        url="",
+    )
+    assert builder.is_up_to_date(new_main, pr_current) is True
+    assert builder.is_up_to_date(new_main, pr_behind) is False
+    # Also confirm original base_sha is an ancestor of pr_behind.
+    assert builder.is_up_to_date(base_sha, pr_behind) is True
