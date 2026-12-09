@@ -69,6 +69,8 @@ def _hand_off(
     url: str = "",
     local: bool = False,
     extension: str = "",
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> None:
     """Finish the birth with the runner *root*'s environment holds, inside *root*.
 
@@ -101,6 +103,8 @@ def _hand_off(
             ("owner", owner),
             ("url", url),
             ("extension", extension),
+            ("toolroom-index", toolroom_index),
+            ("toolroom-index-key", toolroom_index_key),
         )
         if value
     ]
@@ -108,6 +112,72 @@ def _hand_off(
         argv.append("--local")
     print(f"  environment: the birth continues with {runner}")
     footman.run(argv, cwd=root, capture=False)
+
+
+def _apply_toolroom_overrides(
+    contract_path: Path,
+    *,
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
+) -> None:
+    """Update ``[toolroom] index`` and ``index-key`` when overridden."""
+    idx = toolroom_index.strip()
+    key = toolroom_index_key.strip()
+    if not idx and not key:
+        return
+    original = contract_path.read_text("utf-8")
+    header = re.search(r"^\[toolroom\]\s*$", original, flags=re.MULTILINE)
+    if header is None:
+        additions = ["", "[toolroom]"]
+        if idx:
+            additions.append(f"index = {toml_string(idx)}")
+        if key:
+            additions.append(f"index-key = {toml_string(key)}")
+        updated = original.rstrip("\n") + "\n" + "\n".join(additions) + "\n"
+    else:
+        body_start = header.end()
+        next_header = re.search(r"^\[", original[body_start:], flags=re.MULTILINE)
+        body_end = (
+            body_start + next_header.start()
+            if next_header is not None
+            else len(original)
+        )
+        section = original[body_start:body_end]
+        if idx:
+            idx_line = f"index = {toml_string(idx)}"
+            if re.search(r"^index\s*=.*$", section, flags=re.MULTILINE):
+                section = re.sub(
+                    r"^index\s*=.*$",
+                    lambda _: idx_line,
+                    section,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+            else:
+                section = f"\n{idx_line}" + section
+        if key:
+            key_line = f"index-key = {toml_string(key)}"
+            if re.search(r"^index-key\s*=.*$", section, flags=re.MULTILINE):
+                section = re.sub(
+                    r"^index-key\s*=.*$",
+                    lambda _: key_line,
+                    section,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+            else:
+                idx_match = re.search(r"^index\s*=.*$", section, flags=re.MULTILINE)
+                if idx_match is not None:
+                    section = (
+                        section[: idx_match.end()]
+                        + f"\n{key_line}"
+                        + section[idx_match.end() :]
+                    )
+                else:
+                    section = f"\n{key_line}" + section
+        updated = original[:body_start] + section + original[body_end:]
+    if updated != original:
+        contract_path.write_text(updated, encoding="utf-8", newline="\n")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -284,6 +354,20 @@ def new_project(
             " names python for the workspace's own tests"
         ),
     ] = "",
+    toolroom_index: Annotated[
+        str,
+        doc(
+            "toolroom catalogue URL or path written to [toolroom] index"
+            " (default: the published central toolroom index)"
+        ),
+    ] = "",
+    toolroom_index_key: Annotated[
+        str,
+        doc(
+            "pinned root public key(s) written to [toolroom] index-key"
+            " (default: the published index's built-in root keys)"
+        ),
+    ] = "",
     resume: Annotated[bool, hidden] = False,
 ) -> None:
     """Create a workspace in an empty or new folder, end to end, as one verb.
@@ -324,7 +408,14 @@ def new_project(
         # the project's runner finishes it.
         finish = _finish if workspace_root() == root else _hand_off
         finish(
-            root, forge=forge, owner=owner, url=url, local=local, extension=extension
+            root,
+            forge=forge,
+            owner=owner,
+            url=url,
+            local=local,
+            extension=extension,
+            toolroom_index=toolroom_index,
+            toolroom_index_key=toolroom_index_key,
         )
         return
     if held:
@@ -375,10 +466,16 @@ def new_project(
         lines.append(f'owner = "{owner}"')
     if url:
         lines.append(f'url = "{url}"')
+    index_value = toolroom_index.strip() or PUBLISHED_INDEX
+    index_key_value = toolroom_index_key.strip()
     lines += [
         "",
         "[toolroom]",
-        f'index = "{PUBLISHED_INDEX}"',
+        f"index = {toml_string(index_value)}",
+    ]
+    if index_key_value:
+        lines.append(f"index-key = {toml_string(index_key_value)}")
+    lines += [
         "",
         "[ci]",
         'runners = ["ubuntu-latest"]',
@@ -388,7 +485,13 @@ def new_project(
     print("  workshop.toml: seeded")
 
     _prepare(root)
-    _hand_off(root, local=local, extension=extension)
+    _hand_off(
+        root,
+        local=local,
+        extension=extension,
+        toolroom_index=index_value if toolroom_index.strip() else "",
+        toolroom_index_key=index_key_value,
+    )
 
 
 def _check_answers(name: str, *, forge: str, owner: str, url: str, local: bool) -> None:
@@ -439,6 +542,8 @@ def _finish(
     url: str = "",
     local: bool = False,
     extension: str = "",
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> None:
     """Finish *root*'s birth from inside it: everything after its environment.
 
@@ -447,6 +552,11 @@ def _finish(
     """
     from livery.workshop._contract import load_contract
 
+    _apply_toolroom_overrides(
+        root / "workshop.toml",
+        toolroom_index=toolroom_index,
+        toolroom_index_key=toolroom_index_key,
+    )
     contract = load_contract(root / "workshop.toml")
     workspace = contract.get("workspace") or {}
     seeded = contract.get("forge") or {}

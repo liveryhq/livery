@@ -1391,12 +1391,114 @@ def _unpushed_commits(root: Path) -> list[str]:
     return git.unpushed(root)
 
 
+def _docker_host_alias() -> str:
+    """Host name reachable by both this host and local Docker containers."""
+    import socket
+
+    try:
+        socket.getaddrinfo("host.docker.internal", None)
+    except OSError:
+        return "127.0.0.1"
+    return "host.docker.internal"
+
+
+@dataclass(frozen=True)
+class LocalToolroomIndex:
+    """An ephemeral locally built, signed, and HTTP-served toolroom index.
+
+    Attributes:
+        url: HTTP base URL serving ``pointer.json`` and content-addressed blobs.
+        index_key: Ephemeral ``ed25519:<base64>`` public key verifying ``pointer.json``.
+        directory: Temporary directory holding the built index files.
+    """
+
+    url: str
+    index_key: str
+    directory: Path
+
+
+@contextlib.contextmanager
+def serve_local_toolroom_index(
+    driver: Path,
+    *,
+    mode: str = "host",
+    records: Path | None = None,
+) -> Generator[LocalToolroomIndex, None, None]:
+    """Build, sign, and serve a local toolroom index from *driver*'s records.
+
+    Builds ``packages/toolroom-registry/records`` (or *records* when given)
+    into a temporary directory signed with a fresh ephemeral Ed25519 keypair,
+    serves it over a background HTTP server, and tears down both the server
+    and temporary directory on exit. In ``docker`` mode the server binds
+    ``0.0.0.0`` and advertises ``host.docker.internal`` when resolvable so
+    both host processes and container runners can fetch from it; in ``host``
+    mode it binds ``127.0.0.1``.
+    """
+    import functools as _functools
+    import socket
+    import tempfile
+    import threading
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    from livery.toolroom.env import generate_keypair
+
+    records_dir = (
+        records
+        if records is not None
+        else driver / "packages" / "toolroom-registry" / "records"
+    )
+    if not records_dir.is_dir():
+        fail(f"--local-toolroom-index: records directory not found at {records_dir}")
+    try:
+        from livery.toolroom.registry import build as build_toolroom_index
+    except ImportError as error:
+        fail(
+            "--local-toolroom-index requires livery-toolroom-registry"
+            f" in this environment: {error}"
+        )
+
+    seed, public_key = generate_keypair()
+    with tempfile.TemporaryDirectory(prefix="livery-e2e-toolroom-index-") as tmpdir:
+        index_dir = Path(tmpdir) / "index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        build_toolroom_index(records_dir, index_dir, sign_seed=seed)
+
+        class _QuietIndexHandler(SimpleHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                del format, args
+
+        handler_cls = _functools.partial(_QuietIndexHandler, directory=str(index_dir))
+        bind_host = "0.0.0.0" if mode == "docker" else "127.0.0.1"
+        advertise_host = _docker_host_alias() if mode == "docker" else "127.0.0.1"
+        _ = socket  # keep explicit import for static checks
+        server = ThreadingHTTPServer((bind_host, 0), handler_cls)
+        port = server.server_address[1]
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        thread.start()
+        try:
+            yield LocalToolroomIndex(
+                url=f"http://{advertise_host}:{port}/",
+                index_key=public_key,
+                directory=index_dir,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+
 def _birth(
     kind: str,
     url: str,
     index: str = "",
     stack: Sequence[str] = (),
     driver: Path | None = None,
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> Path:
     """Birth or resume the loop's workspace; the root it lives at.
 
@@ -1441,6 +1543,12 @@ def _birth(
             f"--url={_lane(kind).alias}",
             "--description=The workshop's local CI loop. Scratch; recreated freely.",
             *([f"--extensions={','.join(stack)}"] if stack else []),
+            *([f"--toolroom-index={toolroom_index}"] if toolroom_index else []),
+            *(
+                [f"--toolroom-index-key={toolroom_index_key}"]
+                if toolroom_index_key
+                else []
+            ),
             *resume,
         ],
         cwd=driver if driver is not None else home,
@@ -4095,6 +4203,8 @@ class Pass:
     stack: tuple[str, ...] = ()
     members: tuple[str, ...] = ()
     with_queue: bool = False
+    toolroom_index: str = ""
+    toolroom_index_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -4177,12 +4287,18 @@ def _born(pass_: Pass) -> None:
         _align_main(root)
     from livery.workshop import workspace_root
 
+    birth_extra: dict[str, str] = {}
+    if pass_.toolroom_index:
+        birth_extra["toolroom_index"] = pass_.toolroom_index
+    if pass_.toolroom_index_key:
+        birth_extra["toolroom_index_key"] = pass_.toolroom_index_key
     root = _birth(
         forge,
         pass_.url,
         index=_dev_index(forge, pass_.stack),
         stack=pass_.stack,
         driver=workspace_root(),
+        **birth_extra,
     )
     _authenticate_remote(root, lane_token, forge)
     provision(forge)
@@ -4496,6 +4612,7 @@ def e2e(
     extension: str = "",
     from_main: bool = False,
     with_queue: bool = False,
+    local_toolroom_index: bool = False,
 ) -> None:
     """Exercise the CI and release story on a local environment, by scenario.
 
@@ -4583,24 +4700,41 @@ def e2e(
         _require_host_alias(forge)
         if daemon_needed(chosen):
             _require_runner_docker(forge)
-        pass_ = Pass(
-            forge,
-            CURRENT.url or os.environ.get(_lane(forge).url_var, ""),
-            fresh,
-            extension=extension,
-            stack=stack,
-            members=members,
-            with_queue=queue_active,
-        )
-        RUNS.count = 0
-        try:
-            for item in chosen:
-                run_scenario(pass_, item)
-        finally:
-            for line in timing_table(pass_.timings):
-                print(line)
-            driver = workspace_root()
-            if driver is not None:
-                print(record_pass(driver, pass_, asked))
-        names = ", ".join(item.name for item in chosen)
-        print(f"  the loop proved {names}")
+        with contextlib.ExitStack() as resources:
+            toolroom_index_url = ""
+            toolroom_index_key = ""
+            if local_toolroom_index:
+                if driver is None:
+                    fail(
+                        "--local-toolroom-index requires a source checkout"
+                        " containing packages/toolroom-registry/records"
+                    )
+                served = resources.enter_context(
+                    serve_local_toolroom_index(driver, mode=CURRENT.mode)
+                )
+                toolroom_index_url = served.url
+                toolroom_index_key = served.index_key
+                print(f"  local toolroom index: {toolroom_index_url}")
+            pass_ = Pass(
+                forge,
+                CURRENT.url or os.environ.get(_lane(forge).url_var, ""),
+                fresh,
+                extension=extension,
+                stack=stack,
+                members=members,
+                with_queue=queue_active,
+                toolroom_index=toolroom_index_url,
+                toolroom_index_key=toolroom_index_key,
+            )
+            RUNS.count = 0
+            try:
+                for item in chosen:
+                    run_scenario(pass_, item)
+            finally:
+                for line in timing_table(pass_.timings):
+                    print(line)
+                driver = workspace_root()
+                if driver is not None:
+                    print(record_pass(driver, pass_, asked))
+            names = ", ".join(item.name for item in chosen)
+            print(f"  the loop proved {names}")
