@@ -36,6 +36,7 @@ from livery.forge._protocol import (
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._types import (
     Annotation,
@@ -757,6 +758,7 @@ class _FakeRepository:
         self.issue: Issues = _FakeIssues(fake, owner, name)
         self.release: Releases = _FakeReleases(fake, owner, name)
         self.schedule: Schedules = _FakeSchedules(fake, owner, name)
+        self.variables: Variables = _FakeVariables(fake, owner, name)
         self._fake = fake
 
     @property
@@ -1925,3 +1927,24 @@ class FakeDriver:
     def required_context(self) -> str:
         """The fake reports checks under the plain job name."""
         return "gate"
+
+
+class _FakeVariables:
+    """In-memory repository CI variables backed by ``_RepoState.variables``."""
+
+    def __init__(self, fake: FakeForge, owner: str, name: str) -> None:
+        self._fake = fake
+        self._owner = owner
+        self._name = name
+
+    def get(self, name: str) -> str | None:
+        """Read variable *name*, or None when absent."""
+        return self._fake._require_repo(self._owner, self._name).variables.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update variable *name* with *value*."""
+        self._fake._require_repo(self._owner, self._name).variables[name] = value
+
+    def delete(self, name: str) -> None:
+        """Delete variable *name*; absent is a no-op."""
+        self._fake._require_repo(self._owner, self._name).variables.pop(name, None)

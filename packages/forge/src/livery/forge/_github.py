@@ -43,6 +43,7 @@ from livery.forge._protocol import (
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
@@ -475,6 +476,7 @@ class _GithubRepository:
         self.issue: Issues = _GithubIssues(forge, client, self._base)
         self.release: Releases = _GithubReleases(client, self._base)
         self.schedule: Schedules = DeclinedSchedules("github")
+        self.variables: Variables = _GithubVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -2008,4 +2010,47 @@ class _GithubIssues:
             f"{self._base}/issues/{number}",
             method="PATCH",
             data={"state": "open"},
+        )
+
+
+class _GithubVariables:
+    """The plaintext Actions variable operations of one GitHub repository."""
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        return str(data.get("value", ""))
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update repository Actions variable *name*."""
+        exists = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if exists is None:
+            self._client.request(
+                f"{self._base}/actions/variables",
+                method="POST",
+                data={"name": name, "value": value},
+            )
+        else:
+            self._client.request(
+                f"{self._base}/actions/variables/{quote(name)}",
+                method="PATCH",
+                data={"name": name, "value": value},
+            )
+
+    def delete(self, name: str) -> None:
+        """Delete repository Actions variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}",
+            method="DELETE",
+            none_on=(404,),
         )

@@ -2491,3 +2491,50 @@ def test_gate_failure_with_cancelled_shard_reruns_once_without_false_eviction(
         (pr_gate.number, "evicted-red")
     ]
     assert rerun_calls == []
+
+
+def test_queue_status_prints_degraded_banner_and_degrades_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from livery.forge import Unsupported
+
+    root = _workspace(tmp_path / "ws", '["queue"]')
+    fake, repo = _setup_repo()
+    pr1 = _open_pr(fake, repo, "feat/one", title="feat: one", queued=True)
+
+    monkeypatch.setattr(queue_tasks, "workspace_root", lambda: root)
+    monkeypatch.setattr(queue_tasks, "this_repository", lambda _r: repo)
+    monkeypatch.setattr(queue_tasks, "this_forge", lambda _r: fake)
+
+    # Active degraded runner variable prints banner at top of queue.status.
+    future = (datetime.now(UTC) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    repo.variables.set("LIVERY_SKIP_RUNNERS", f"macos-latest@{future}")
+    queue_tasks.status()
+    out = capsys.readouterr().out
+    lines = out.strip().splitlines()
+    assert f"DEGRADED: skipping macos-latest until {future}" in lines[0]
+    assert f"1. PR #{pr1.number} [ready]" in out
+
+    # Expired degraded entry prints no banner.
+    past = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    repo.variables.set("LIVERY_SKIP_RUNNERS", f"macos-latest@{past}")
+    queue_tasks.status()
+    out_expired = capsys.readouterr().out
+    assert "DEGRADED:" not in out_expired
+    assert f"1. PR #{pr1.number} [ready]" in out_expired
+
+    # Best-effort: ForgeError and Unsupported from variables.get are swallowed silently.
+    for exc in (ForgeError("forbidden", status=403), Unsupported("no vars")):
+        monkeypatch.setattr(
+            repo.variables,
+            "get",
+            lambda _name, _e=exc: (_ for _ in ()).throw(_e),
+        )
+        queue_tasks.status()
+        out_err = capsys.readouterr().out
+        assert "DEGRADED:" not in out_err
+        assert f"1. PR #{pr1.number} [ready]" in out_err

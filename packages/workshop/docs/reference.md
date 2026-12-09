@@ -1471,6 +1471,22 @@ absence.
   the forge by hand. The repository's configuration creates the label
   (`fm workflow.configure`), and the coverage union expects every leg
   from a labelled pull request.
+- `fm ci.degrade`: time-bounded outage valve for temporarily bypassing a
+  broken CI runner platform on pull requests without committing a
+  workflow change. `fm ci.degrade --skip=macos-latest --for=4h` writes
+  the plaintext repository CI variable `LIVERY_SKIP_RUNNERS` as
+  comma-separated `<runner>@<iso-utc-expiry>` entries (capped at 24h),
+  refusing unknown runners or emptying `[ci] runners`. Expired entries
+  are ignored automatically; `fm ci.degrade --status` (or bare
+  `fm ci.degrade`) reports active bypasses and remaining TTL, and
+  `fm ci.degrade --clear` deletes the variable. During a degraded pull
+  request run, `ci.legs` omits the bypassed runner with a warning and
+  records it on `plan/<run_id>`, `coverage.union` carries that leg's
+  suites from `main`'s record, and `proved/trees` records the skipped
+  runner so `main`'s narrowing check passes while promoting only the
+  legs that ran. Scheduled audits and manual `workflow_dispatch` runs
+  ignore degraded mode, and `fm queue.status` surfaces an active bypass
+  banner.
 - A runner's check leg runs as the shards the contract gives it.
   `[ci] shards` maps a runner label to a count, one for a runner it
   does not name, so `shards = { "windows-latest" = 4 }` splits the

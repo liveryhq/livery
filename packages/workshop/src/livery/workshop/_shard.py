@@ -33,7 +33,7 @@ import json
 import re
 import statistics
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -586,8 +586,10 @@ def write_shard_plan(
     narrowed_tree: str = "",
     skip_check: bool = False,
     skip_docs: bool = False,
+    degraded_runners: Sequence[str] | None = None,
+    degraded_tree: str = "",
 ) -> str:
-    """Write planned shard counts (and optional scopes) onto ``plan/<run_id>``."""
+    """Write planned shard counts (plus scopes/degraded data) to ``plan/<run_id>``."""
     target_store = state_store(root) if store is None else store
     payload: dict[str, Any] = {
         "schema": SCHEMA,
@@ -604,6 +606,12 @@ def write_shard_plan(
         payload["narrowed_tree"] = narrowed_tree
         payload["skip_check"] = skip_check
         payload["skip_docs"] = skip_docs
+    if degraded_runners:
+        cleaned = sorted({runner for runner in degraded_runners if runner})
+        if cleaned:
+            payload["degraded_runners"] = cleaned
+            if degraded_tree:
+                payload["degraded_tree"] = degraded_tree
     return PLANS.series(run_id).put(
         target_store,
         {PLAN_FILE: payload},
@@ -639,6 +647,36 @@ def read_narrowed_plan(
         ),
         "",
     )
+
+
+def read_degraded_runners(
+    root: Path,
+    run_id: str,
+    *,
+    expected_tree: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Read degraded runner labels recorded on ``plan/<run_id>``.
+
+    When *expected_tree* is given and the plan carries a ``degraded_tree``,
+    returns ``((), "")`` if the trees do not match so degraded metadata stays
+    bound to the exact tree planned.
+    """
+    if not run_id:
+        return (), ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return (), why
+    if found is None:
+        return (), ""
+    recorded_tree = str(found.data.get("degraded_tree", "") or "")
+    if expected_tree and recorded_tree and recorded_tree != expected_tree:
+        return (), ""
+    raw = found.data.get("degraded_runners")
+    if not isinstance(raw, list):
+        return (), ""
+    return tuple(sorted({str(r) for r in raw if str(r)})), ""
 
 
 def read_verified_plan(

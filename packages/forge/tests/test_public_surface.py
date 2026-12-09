@@ -87,6 +87,7 @@ def test_the_surface_is_declared() -> None:
         "TriggerEvent",
         "TrustLevel",
         "Unsupported",
+        "Variables",
         "WorkflowInputSpec",
         "WorkflowRunFilter",
         "__version__",

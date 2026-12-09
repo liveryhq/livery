@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from livery.forge._protocol import Releases as Releases
     from livery.forge._protocol import Repository as Repository
     from livery.forge._protocol import Schedules as Schedules
+    from livery.forge._protocol import Variables as Variables
     from livery.forge._registry import SimpleRegistry as SimpleRegistry
     from livery.forge._types import Annotation as Annotation
     from livery.forge._types import AnnotationLevel as AnnotationLevel
@@ -215,6 +216,7 @@ __all__ = [
     "TriggerEvent",
     "TrustLevel",
     "Unsupported",
+    "Variables",
     "WorkflowInputSpec",
     "WorkflowRunFilter",
     "__version__",
@@ -317,6 +319,7 @@ _EXPORTS: dict[str, str] = {
     "TriggerEvent": "livery.forge._ci_types",
     "TrustLevel": "livery.forge._ci_types",
     "Unsupported": "livery.forge._errors",
+    "Variables": "livery.forge._protocol",
     "WorkflowInputSpec": "livery.forge._ci_types",
     "WorkflowRunFilter": "livery.forge._ci_types",
     "build_app_manifest": "livery.forge._github_app",

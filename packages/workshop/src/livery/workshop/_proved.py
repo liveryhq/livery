@@ -3727,16 +3727,20 @@ class ProvedTree:
     sha: str
     legs: tuple[str, ...]
     when: str = ""
+    degraded: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
-        return {
+        payload: dict[str, Any] = {
             "branch": self.branch,
             "legs": list(self.legs),
             "run": self.run,
             "sha": self.sha,
             "tree": self.tree,
         }
+        if self.degraded:
+            payload["degraded"] = list(self.degraded)
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], *, when: str = "") -> ProvedTree | None:
@@ -3751,6 +3755,12 @@ class ProvedTree:
         legs = tuple(sorted({str(leg) for leg in raw_legs if str(leg)}))
         if not legs:
             return None
+        raw_degraded = data.get("degraded")
+        degraded = (
+            tuple(sorted({str(r) for r in raw_degraded if str(r)}))
+            if isinstance(raw_degraded, list)
+            else ()
+        )
         return cls(
             tree=tree,
             branch=branch,
@@ -3758,6 +3768,7 @@ class ProvedTree:
             sha=sha,
             legs=legs,
             when=when or str(data.get("when", "") or ""),
+            degraded=degraded,
         )
 
 
@@ -3805,6 +3816,7 @@ def stamp_proved_tree(
     run_id: str,
     sha: str,
     legs: Sequence[str],
+    degraded: Sequence[str] = (),
     store: git.StateStore | None = None,
 ) -> str:
     """Record *tree_id* as proved green across *legs* on `TREES`; ``""`` or reason."""
@@ -3813,6 +3825,7 @@ def stamp_proved_tree(
     normalized_legs = tuple(sorted({leg for leg in legs if leg}))
     if not normalized_legs:
         return "no check legs to stamp"
+    normalized_degraded = tuple(sorted({r for r in degraded if r}))
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
@@ -3822,6 +3835,7 @@ def stamp_proved_tree(
         run=run_id,
         sha=sha,
         legs=normalized_legs,
+        degraded=normalized_degraded,
     )
     return TREES.put(
         target_store,
@@ -4048,7 +4062,19 @@ def promote_proved_tree_to_main(
 
     target_store = state_store(root) if store is None else store
     branch_slug = git.slug(proved_tree.branch)
-    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in expected_legs if leg})
+    effective_legs = (
+        [
+            leg
+            for leg in expected_legs
+            if not any(
+                platform_leg(leg).startswith(f"check-{runner}-")
+                for runner in proved_tree.degraded
+            )
+        ]
+        if proved_tree.degraded
+        else list(expected_legs)
+    )
+    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in effective_legs if leg})
     if not leg_slugs:
         return True, ""
 

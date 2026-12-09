@@ -653,6 +653,31 @@ class Issues(Protocol):
         ...
 
 
+class Variables(Protocol):
+    """One repository's plaintext CI variables, addressed by name.
+
+    Variables are non-secret configuration values exposed to CI workflows
+    (including pull request runs). Reads of an absent variable answer
+    None and deletes of an absent variable are idempotent no-ops.
+    """
+
+    def get(self, name: str) -> str | None:
+        """The value of variable *name*, or None when it does not exist."""
+        ...
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update variable *name* with *value*.
+
+        Idempotent: creates *name* when absent and updates it in place
+        when present.
+        """
+        ...
+
+    def delete(self, name: str) -> None:
+        """Delete variable *name*; one already absent is a no-op."""
+        ...
+
+
 class Repository(Protocol):
     """One repository on one forge.
 
@@ -695,6 +720,11 @@ class Repository(Protocol):
     @property
     def schedule(self) -> Schedules:
         """The pipeline schedule operations (capability ``pipeline_schedules``)."""
+        ...
+
+    @property
+    def variables(self) -> Variables:
+        """The plaintext CI variable operations."""
         ...
 
     def ensure_pages(self, *, build_type: str = "workflow") -> None:

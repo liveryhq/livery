@@ -107,6 +107,7 @@ jobs:
       - name: Verdict
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.run --trigger=pull-request --job=gate
   # The repository settings reconciled when the merge changed a contract
   # or the owners file. The commit's own file list decides whether

@@ -96,6 +96,16 @@ def _resolved() -> tuple[Repository, Path]:
     return this_repository(root), root
 
 
+def _resolved_admin() -> tuple[Repository, Path]:
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    from livery.workshop._forge_lane import admin_repository
+
+    repo, _var = admin_repository(root)
+    return repo, root
+
+
 def _target_pr(
     repo: Repository, root: Path, ref: str, *, allow_closed: bool = False
 ) -> PullRequest | None:
@@ -1446,6 +1456,36 @@ def _stamp_green_tree(
             proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
     if not proved_legs:
         return
+    degraded_runners: tuple[str, ...] = ()
+    stamp_legs = list(proved_legs)
+    if run.event == "pull_request":
+        from livery.workshop._degrade import active_degraded_runners
+        from livery.workshop._shard import read_degraded_runners
+
+        degraded_set: set[str] = set()
+        planned_degraded, _plan_why = read_degraded_runners(
+            root, run.run_id, expected_tree=tree_id
+        )
+        degraded_set.update(planned_degraded)
+        degraded_set.update(entry.runner for entry in active_degraded_runners(root))
+        degraded_runners = tuple(
+            sorted(
+                runner
+                for runner in degraded_set
+                if not any(leg.startswith(f"check-{runner}-") for leg in proved_legs)
+            )
+        )
+        if degraded_runners:
+            all_main = main_expected_legs(root)
+            non_degraded_main = {
+                leg
+                for leg in all_main
+                if not any(
+                    leg.startswith(f"check-{runner}-") for runner in degraded_runners
+                )
+            }
+            if non_degraded_main.issubset(set(proved_legs)):
+                stamp_legs = sorted(set(proved_legs) | set(all_main))
     branch = leg_base(run)
     why = stamp_proved_tree(
         root,
@@ -1453,14 +1493,20 @@ def _stamp_green_tree(
         branch=branch,
         run_id=run.run_id,
         sha=run.head_sha or git.head_sha(root),
-        legs=proved_legs,
+        legs=stamp_legs,
+        degraded=degraded_runners,
     )
     if why:
         print(f"  proved: tree {tree_id[:12]} not stamped ({why})")
     else:
+        degraded_note = (
+            f"; degraded, skipped: {', '.join(degraded_runners)}"
+            if degraded_runners
+            else ""
+        )
         print(
             f"  proved: stamped tree {tree_id[:12]} ({branch},"
-            f" {len(proved_legs)} leg(s))"
+            f" {len(stamp_legs)} leg(s){degraded_note})"
         )
 
 
@@ -2157,3 +2203,215 @@ def ci_narrowing(
         fail(why)
     for line in lines:
         print(line)
+
+
+def degrade_flow(
+    repo: Repository,
+    root: Path,
+    *,
+    skip: str = "",
+    duration: str = "4h",
+    clear: bool = False,
+    status: bool = False,
+    as_json: bool = False,
+    now: object = None,
+) -> None:
+    """Manage the time-bounded ``LIVERY_SKIP_RUNNERS`` CI outage valve.
+
+    ``--skip=<runner>`` validates that every named runner is listed in
+    ``[ci] runners`` and that at least one runner remains active, parses
+    *duration* (capped at 24h), merges with any non-expired existing entries,
+    and stores ``LIVERY_SKIP_RUNNERS`` via ``repo.variables.set``.
+    ``--clear`` deletes ``LIVERY_SKIP_RUNNERS``. ``--status`` (or no action
+    flags) reads ``LIVERY_SKIP_RUNNERS`` and reports active bypasses and
+    remaining TTL.
+    """
+    import json as _json
+    from datetime import UTC, datetime
+
+    from livery.workshop._degrade import (
+        SKIP_RUNNERS_VAR,
+        DegradedRunner,
+        configured_runners,
+        format_degraded_runners,
+        format_duration,
+        parse_degraded_runners,
+        parse_duration,
+    )
+
+    if clear and skip:
+        fail("pass either --skip or --clear, not both")
+    if clear and status:
+        fail("pass either --clear or --status, not both")
+    if skip and status:
+        fail("pass either --skip or --status, not both")
+
+    current = now if isinstance(now, datetime) else datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+
+    def _entry_dict(entry: DegradedRunner) -> dict[str, object]:
+        return {
+            "runner": entry.runner,
+            "expires_at": entry.format_expiry(),
+            "remaining_seconds": int(entry.remaining(now=current).total_seconds()),
+        }
+
+    if clear:
+        try:
+            repo.variables.delete(SKIP_RUNNERS_VAR)
+        except ForgeError as exc:
+            fail(f"could not clear {SKIP_RUNNERS_VAR}: {exc}")
+        if as_json:
+            print(
+                _json.dumps(
+                    {
+                        "variable": SKIP_RUNNERS_VAR,
+                        "cleared": True,
+                        "degraded": [],
+                    }
+                )
+            )
+        else:
+            print(f"  cleared {SKIP_RUNNERS_VAR} (no runners degraded)")
+        return
+
+    if skip:
+        requested = list(
+            dict.fromkeys(piece.strip() for piece in skip.split(",") if piece.strip())
+        )
+        if not requested:
+            fail("--skip requires at least one runner label")
+        try:
+            delta = parse_duration(duration)
+        except ValueError as exc:
+            fail(str(exc))
+        configured = configured_runners(root)
+        unknown = [runner for runner in requested if runner not in configured]
+        if unknown:
+            fail(
+                f"unknown runner(s): {', '.join(unknown)};"
+                f" [ci] runners lists {', '.join(configured)}"
+            )
+        try:
+            existing_raw = repo.variables.get(SKIP_RUNNERS_VAR)
+        except ForgeError as exc:
+            fail(f"could not read {SKIP_RUNNERS_VAR}: {exc}")
+        existing_entries = parse_degraded_runners(
+            existing_raw or "", now=current, warn=lambda _msg: None
+        )
+        expires_at = (current + delta).replace(microsecond=0)
+        merged_by_name: dict[str, DegradedRunner] = {
+            entry.runner: entry
+            for entry in existing_entries
+            if entry.runner in configured
+        }
+        for runner in requested:
+            merged_by_name[runner] = DegradedRunner(
+                runner=runner, expires_at=expires_at
+            )
+        remaining = [runner for runner in configured if runner not in merged_by_name]
+        if not remaining:
+            fail(
+                f"refused: cannot degrade all [ci] runners"
+                f" ({', '.join(configured)}); at least one runner must remain active"
+            )
+        merged = tuple(merged_by_name[name] for name in sorted(merged_by_name))
+        encoded = format_degraded_runners(merged)
+        try:
+            repo.variables.set(SKIP_RUNNERS_VAR, encoded)
+        except ForgeError as exc:
+            fail(f"could not set {SKIP_RUNNERS_VAR}: {exc}")
+        if as_json:
+            print(
+                _json.dumps(
+                    {
+                        "variable": SKIP_RUNNERS_VAR,
+                        "value": encoded,
+                        "degraded": [_entry_dict(entry) for entry in merged],
+                    }
+                )
+            )
+        else:
+            for entry in merged:
+                rem = format_duration(entry.remaining(now=current))
+                print(
+                    f"  DEGRADED: skipping {entry.runner} until"
+                    f" {entry.format_expiry()} ({rem} remaining)"
+                )
+            print(f"  set {SKIP_RUNNERS_VAR}={encoded}")
+        return
+
+    # Status mode (explicit --status or invoked with no action flags).
+    try:
+        raw = repo.variables.get(SKIP_RUNNERS_VAR)
+    except ForgeError as exc:
+        fail(f"could not read {SKIP_RUNNERS_VAR}: {exc}")
+    active = parse_degraded_runners(raw or "", now=current)
+    if as_json:
+        print(
+            _json.dumps(
+                {
+                    "variable": SKIP_RUNNERS_VAR,
+                    "degraded": [_entry_dict(entry) for entry in active],
+                }
+            )
+        )
+        return
+    if not active:
+        print("  no runners degraded")
+        return
+    for entry in active:
+        rem = format_duration(entry.remaining(now=current))
+        print(
+            f"  DEGRADED: skipping {entry.runner} until"
+            f" {entry.format_expiry()} ({rem} remaining)"
+        )
+
+
+@ci.task(name="degrade")
+def ci_degrade(
+    skip: Annotated[
+        str,
+        doc("runner label(s) to bypass on pull requests, comma-separated"),
+    ] = "",
+    for_: Annotated[
+        str,
+        doc("TTL duration for the bypass (e.g. 30m, 4h, 1d; max 24h)"),
+    ] = "4h",
+    clear: Annotated[
+        bool,
+        doc("clear all degraded runner bypasses (delete LIVERY_SKIP_RUNNERS)"),
+    ] = False,
+    status: Annotated[
+        bool,
+        doc("show active degraded runners and remaining TTL"),
+    ] = False,
+    json: Annotated[
+        bool,
+        doc("emit machine-readable JSON output"),
+    ] = False,
+) -> None:
+    """Temporarily bypass an outaged CI runner platform with automatic TTL expiry.
+
+    Stores a time-bounded ``LIVERY_SKIP_RUNNERS`` repository CI variable on the
+    forge (``<runner>@<iso-utc-expiry>``, capped at 24h) so pull requests keep
+    merging during a hosted runner outage with zero commits. Scheduled audits
+    and manual ``workflow_dispatch`` runs ignore degraded mode. At least one
+    runner from ``[ci] runners`` always remains active.
+    """
+    if skip or clear:
+        repo, root = _resolved_admin()
+    else:
+        repo, root = _resolved()
+    degrade_flow(
+        repo,
+        root,
+        skip=skip,
+        duration=for_,
+        clear=clear,
+        status=status,
+        as_json=json,
+    )

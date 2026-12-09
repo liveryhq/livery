@@ -44,6 +44,8 @@ jobs:
         run: bash setup.sh github
       - id: legs
         name: Plan check legs
+        env:
+          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.legs --trigger=pull-request --output="$GITHUB_OUTPUT"
   # The check legs: each runs the gate read-only and uploads its timing
   # row and spooled leg files as an ephemeral artifact for the gate job,
@@ -173,6 +175,7 @@ jobs:
       - name: Verdict
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.run --trigger=pull-request --job=gate
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

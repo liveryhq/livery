@@ -20,7 +20,7 @@ from livery.extensions.queue._engine import (
     read_queue_config,
 )
 from livery.footman import doc, fail, group
-from livery.forge import ForgeError, PullRequest, Repository
+from livery.forge import ForgeError, PullRequest, Repository, Unsupported
 from livery.workshop import this_forge, this_repository, workspace_root
 
 queue = group("queue", help="Serial merge queue over labelled pull requests")
@@ -160,10 +160,34 @@ def watch(
     _watch_loop(repo, cfg, base_branch=base, interval=cadence, root=root)
 
 
+def _print_degraded_banner(repo: Repository) -> None:
+    """Print a loud banner when ``LIVERY_SKIP_RUNNERS`` is actively set."""
+    from livery.workshop import (
+        SKIP_RUNNERS_VAR,
+        format_duration,
+        parse_degraded_runners,
+    )
+
+    try:
+        raw = repo.variables.get(SKIP_RUNNERS_VAR)
+    except (ForgeError, Unsupported):
+        return
+    if not raw:
+        return
+    active = parse_degraded_runners(raw, warn=lambda _msg: None)
+    for entry in active:
+        remaining = format_duration(entry.remaining())
+        print(
+            f"  DEGRADED: skipping {entry.runner} until"
+            f" {entry.format_expiry()} ({remaining} remaining)"
+        )
+
+
 @queue.task(name="status")
 def status() -> None:
     """List queued pull requests in FIFO order with their current state."""
     _root_dir, repo, cfg, base = _context()
+    _print_degraded_banner(repo)
     entries = queue_status(
         repo,
         label=cfg.label,

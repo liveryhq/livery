@@ -549,6 +549,7 @@ def _build_job_spec(
         isolated_override_command=override_cmd,
         dispatches=job.dispatches,
         credentials=job.credentials,
+        vars=job.vars,
         oidc_audiences=oidc_audiences,
         concurrency=job.concurrency,
         hosts=job.hosts,
