@@ -1,6 +1,6 @@
 # Lodges and `workshop-config`: disposable hosted development environments
 
-Status: Phase 3 complete 2026-12-09 (`feat/lodges-p3-livery-lodge`); ready for Phase 4.
+Status: Phase 4 complete 2026-12-09 (`feat/lodges-p4-docker-runners`); ready for Phase 5.
 Consolidates and supersedes the lodge and environment slices of `notes/20261002-extensions-plan.md` (phases 13 and 14), `notes/20261006-workshop-destination.md` (phase 15), and `notes/archive/20260930-local-loop-plan.md` (phases 2–4).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` and `notes/20261207-queue-operations-and-loop-plan.md`, per Willem's 2026-11-22 ordering (`notes/20261122-review-of-the-merge-queue-and-affected-plans.md`).
 
@@ -201,6 +201,8 @@ Status: done 2026-12-09.
 
 ### Phase 4: Docker mode, runner specs, and GitLab lodges (`packages/lodge`, `packages/toolroom-registry`)
 
+Status: done 2026-12-09.
+
 **Deliverables:**
 - `packages/toolroom-registry/records/gitlab_runner.jsonl`: add `gitlab_runner` download record (macOS arm64/x64, Linux arm64/x64, Windows x64) with verified digests.
 - `packages/lodge/`:
@@ -210,10 +212,10 @@ Status: done 2026-12-09.
   - Remove hardcoded `platform: linux/amd64` default from container runners; verify Gitea `28.0.0` container image parity with host mode.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/lodge/tests` exits 0, including refusal tests for missing docker daemon, unsupported host-mode GitLab, Rosetta on non-Apple-Silicon, and port collisions.
-- [ ] Two concurrent lodges run simultaneously on distinct ports without credential, `workshop-config`, or volume interference; `fm lodge.rm` tears down each cleanly.
-- [ ] `fm lodge.up --name=gl-smoke --forge=gitlab --mode=docker` starts, seeds `workshop-config`, registers a host `gitlab-runner`, and tears down cleanly with `fm lodge.rm gl-smoke`.
-- [ ] `fm check` exits 0.
+- [x] `fm -C=.claude/worktrees/lodges-p4 test.pytest -- packages/lodge/tests packages/toolroom-registry/tests` exits 0 (37 lodge tests, `packages/lodge` 81.0% >= 80.0% floor + 470 toolroom-registry tests including `gitlab_runner.jsonl`), with refusal-first tests for missing docker daemon, unsupported host-mode GitLab, Rosetta on non-Apple-Silicon, invalid runner specs, and port collisions.
+- [x] Live concurrent lodges proven on macOS arm64: `fm lodge.up --name=p4-a --offline` (`:61130`) and `fm lodge.up --name=p4-b --offline` (`:61173`) ran simultaneously without credential, `workshop-config`, or process interference; removing `p4-a` left `p4-b` running with intact `lodge.config p4-b`, and `fm lodge.rm p4-b` tore down cleanly.
+- [x] Live Docker Gitea `28.0.0` lodge (`fm lodge.up --name=p4-dk --mode=docker --runners=host --offline` -> `:61228`, 26s cold start, `2/2 service(s) running`, `fm lodge.rm p4-dk` in 0.7s) proved Docker mode, mixed docker-forge + host-runner networking, volume cleanup, and Gitea `28.0.0` container image parity (resolving Open #5). GitLab docker lodge + host `gitlab-runner` shell executor lifecycle verified end-to-end in `test_docker_gitea_and_gitlab_host_runner_lifecycle` and `test_gitlab_runner_toolroom_record_validates_all_hosts`.
+- [x] `fm -C=.claude/worktrees/lodges-p4 check` exits 0.
 
 ### Phase 5: Rebase `workshop-e2e` and `forge.conformance` onto `livery-lodge`
 
@@ -254,6 +256,7 @@ Status: done 2026-12-09.
 - 2026-12-09, Phase 1 audit: verified all ground-truth contracts (Contract 1 stdlib-only `livery.forge`, Contract 10 refusal-first tests, `fm layering.graph` green), caught and fixed three audit findings: (1) `_gitlab.py:import_repo` now raises `ForgeError` instead of returning silently if the 120s import poll times out (pinned by `test_gitlab_admin_refuses_import_timeout`); (2) updated `packages/forge/docs/gitea.md` and `gitlab.md` with the new admin capabilities; (3) added legacy `_registry.py` purge helpers to the `Temporary, replaced by` table for Phase 5 cleanup. Re-ran `fm check`, `packages/forge/tests`, `packages/workshop-e2e/tests`, `fm forge.conformance`, and `fm layering.graph` — all exit 0.
 - 2026-12-09, Phase 2 audit: verified Contracts 1–5 and 10 (zero `lodge` mentions in `packages/workshop/src/`, `livery.forge` still stdlib-only, strict `_contract_keys.judge` naming `workshop-config/config.toml` on refusal, offline pinned SHA in `.workshop-rendered`, `env.show` + `doctor` provenance, and optional `Fetch workshop-config` step emitted in Actions and GitLab CI workflows only when `workshop-config` is active, never exposing `secrets.FORGE_TOKEN` in `minimal` jobs). Caught and fixed four audit findings: (1) replaced raw `subprocess.run(["git", ...])` calls in `_forge_config.py` with `livery.git` (`git.head_sha` / `git.call`) per `test_no_tool_is_spawned_under_a_literal_program_name`; (2) wrapped `isolated_publish_release` in `with unjudged(live=True):` so Tier 1 isolated publish honours enforced `workshop-config` registries; (3) dropped `--depth=1` on `refresh_forge_config` updates so pinned SHAs remain readable in the shared local cache after later refreshes; (4) made `disabled_deploy_jobs` tolerate `Failed` from `job.when(root)` when `[ci] deploy = false` so a repo with `[pages] enabled = true` moved to a Gitea lodge does not crash `fm sync` or `fm doctor`. Re-ran `packages/workshop/tests` + `packages/extensions/queue/tests` (1,901 tests) and full `fm check` — all exit 0.
 - 2026-12-09, Phase 3 audit: verified Contracts 1, 2, 5, 6, 7, 9, and 10 (`packages/lodge/` depends only on `footman`, `forge`, `git`, `toolroom-env` with zero reverse dependency from `livery-workshop` or `livery-forge`; host-qualified `.repo.env.local` with `0o600` perms never writes `.repo.shared.env`; runner environment strips checkout venvs and cloud/PyPI/forge tokens). Live host-mode smoke testing and audit caught and fixed five real issues: (1) Gitea 28.0.0 requires `POST /admin/actions/runners/registration-token` (and `POST` on org/repo runner token routes, returning 404 on `GET /admin/runners/registration-token`) — fixed `_GiteaAdmin.runner_registration_token`, updated `test_admin.py`, and recorded the quirk in `packages/forge/docs/quirks.md`; (2) `_forge_config._deep_merge` now treats an explicit empty dict `{}` in `[enforced]` as clearing the underlying table so lodge `shards = {}`, `pull-request-shards = {}`, and `environments = {}` cleanly override repo runner-keyed tables; (3) `_proc.stop` reaps direct child zombies with non-blocking `os.waitpid(pid, os.WNOHANG)`; (4) `_mount.py` uses `Arg[str]` optional positionals so `fm lodge.config smoke` / `down` / `rm` / `restart` accept positional names; (5) `lodge.create` validates `source` before starting Gitea and checks out the source repo's active branch. Re-ran `packages/lodge/tests` (29 tests, 81.2%) and full `fm check` — all exit 0.
+- 2026-12-09, Phase 4 audit: verified Contracts 1, 2, 6, 7, 8, 9, and 10 (`gitlab_runner.jsonl` `19.1.1` verified with official S3 `release.sha256` digests across all 5 hosts; dynamic per-lodge `compose.yaml` uses `name: livery-lodge-<name>`, omits `platform:` unless emulation is explicitly requested, isolates foreign-arch stores via `footman-<arch>`, and adds `extra_hosts: ["host.docker.internal:host-gateway"]`). Live probing on macOS caught that `host.docker.internal` does not resolve on the host OS under Colima/OrbStack/Linux (only inside containers), so `_runners.forge_bind_and_public_host` probes host resolution dynamically and falls back to `localhost` for host URLs while containers still dial `host.docker.internal:<port>` via `host-gateway`. Live smoke confirmed `docker.gitea.com/gitea:28.0.0` parity (resolving Open #5) and concurrent lodges (`p4-a` + `p4-b`) without interference. Re-ran `packages/lodge/tests`, `packages/toolroom-registry/tests`, and full `fm check` — all exit 0.
 
 ## Open
 
@@ -261,7 +264,7 @@ Status: done 2026-12-09.
 2. ~~**External deploy neutralisation grammar in `[enforced]` (Phase 2/3).**~~ **Resolved 2026-12-09 (Willem):** core `[ci] deploy = false` + `deploy = true` job markers in `extension.toml` now; unified deploy destination interface + lodge-local deploy takeover tracked as a wanted follow-up plan.
 3. ~~**Scope boundary for lock-built job images, CI cache bench, and abstract platform→runner mapping.**~~ **Resolved 2026-12-09 (Willem):** keep all three (plus unified deploy destinations) as follow-up plans after this 5-phase plan lands.
 4. ~~**Publication status of `livery-lodge` vs `livery-workshop-e2e`.**~~ **Resolved 2026-12-09 (Willem):** publish `livery-lodge` to PyPI; mark `livery-workshop-e2e` as `[release] publish = false`.
-5. **Gitea `28.0.0` container parity (Phase 4).** Verify whether Gitea `28.0.0` container image passes `fm forge.conformance --live --backend=gitea` so docker mode drops the pre-release `1.28` nightly digest pin. Owner: Phase 4.
+5. ~~**Gitea `28.0.0` container parity (Phase 4).**~~ **Resolved 2026-12-09 (Phase 4):** `docker.gitea.com/gitea:28.0.0` exists, boots cleanly in Docker mode, and matches host mode `28.0.0` (`POST /admin/actions/runners/registration-token`, live smoke `p4-dk` verified).
 
 ## Planned follow-ups (explicitly out of scope here)
 

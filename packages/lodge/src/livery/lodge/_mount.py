@@ -27,7 +27,10 @@ def lodge_up(
     name: Annotated[str, doc("lodge name")] = DEFAULT_LODGE,
     forge: Annotated[str, doc("forge kind: gitea or gitlab")] = "gitea",
     mode: Annotated[str, doc("execution mode: host or docker")] = "host",
-    runners: Annotated[str, doc("runner spec: host or host*<n>")] = "host",
+    runners: Annotated[
+        str,
+        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
+    ] = "host",
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
@@ -51,7 +54,10 @@ def lodge_create(
     into: Annotated[str, doc("local checkout directory (defaults to ./<name>)")] = "",
     forge: Annotated[str, doc("forge kind: gitea or gitlab")] = "gitea",
     mode: Annotated[str, doc("execution mode: host or docker")] = "host",
-    runners: Annotated[str, doc("runner spec: host or host*<n>")] = "host",
+    runners: Annotated[
+        str,
+        doc("runner spec: host, host*<n>, host:macos-x64, container[:linux-arm|x64]"),
+    ] = "host",
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,

@@ -11,12 +11,13 @@ from __future__ import annotations
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from livery.lodge._config import render_workshop_config as render_workshop_config
+    from livery.lodge._docker import compose_project as compose_project
+    from livery.lodge._docker import render_compose_yaml as render_compose_yaml
     from livery.lodge._lifecycle import config_text as config_text
     from livery.lodge._lifecycle import create as create
     from livery.lodge._lifecycle import credential_helper as credential_helper
     from livery.lodge._lifecycle import describe as describe
     from livery.lodge._lifecycle import down as down
-    from livery.lodge._lifecycle import parse_runners as parse_runners
     from livery.lodge._lifecycle import remove as remove
     from livery.lodge._lifecycle import restart as restart
     from livery.lodge._lifecycle import up as up
@@ -37,6 +38,8 @@ if TYPE_CHECKING:
     from livery.lodge._proc import purge_cache as purge_cache
     from livery.lodge._proc import removal_blocker as removal_blocker
     from livery.lodge._proc import remove_tree as remove_tree
+    from livery.lodge._runners import RunnerSpec as RunnerSpec
+    from livery.lodge._runners import parse_runners as parse_runners
     from livery.lodge._sweep import report_lodges as report_lodges
 
 __version__ = "0.0.1"
@@ -49,8 +52,10 @@ __all__ = [
     "FORGES",
     "MODES",
     "Lodge",
+    "RunnerSpec",
     "__version__",
     "cache_dir",
+    "compose_project",
     "config_text",
     "create",
     "credential_helper",
@@ -67,6 +72,7 @@ __all__ = [
     "removal_blocker",
     "remove",
     "remove_tree",
+    "render_compose_yaml",
     "render_workshop_config",
     "report_lodges",
     "restart",
@@ -81,7 +87,9 @@ _EXPORTS: dict[str, str] = {
     "FORGES": "livery.lodge._paths",
     "MODES": "livery.lodge._paths",
     "Lodge": "livery.lodge._paths",
+    "RunnerSpec": "livery.lodge._runners",
     "cache_dir": "livery.lodge._paths",
+    "compose_project": "livery.lodge._docker",
     "config_text": "livery.lodge._lifecycle",
     "create": "livery.lodge._lifecycle",
     "credential_helper": "livery.lodge._lifecycle",
@@ -93,11 +101,12 @@ _EXPORTS: dict[str, str] = {
     "lodge": "livery.lodge._paths",
     "lodge_dir": "livery.lodge._paths",
     "lodges": "livery.lodge._paths",
-    "parse_runners": "livery.lodge._lifecycle",
+    "parse_runners": "livery.lodge._runners",
     "purge_cache": "livery.lodge._proc",
     "removal_blocker": "livery.lodge._proc",
     "remove": "livery.lodge._lifecycle",
     "remove_tree": "livery.lodge._proc",
+    "render_compose_yaml": "livery.lodge._docker",
     "render_workshop_config": "livery.lodge._config",
     "report_lodges": "livery.lodge._sweep",
     "restart": "livery.lodge._lifecycle",

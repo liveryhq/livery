@@ -29,6 +29,11 @@ from livery.lodge._proc import (
     port_in_use,
     read_pid,
 )
+from livery.lodge._runners import (
+    RunnerSpec,
+    forge_bind_and_public_host,
+    has_container_runners,
+)
 from livery.lodge._tools import BINARY, this_host
 
 #: Gitea version supplied by the toolroom ``gitea`` record.
@@ -102,7 +107,13 @@ def app_ini(
     )
 
 
-def runner_config(target: Lodge, number: int, *, capacity: int = 4) -> str:
+def runner_config(
+    target: Lodge,
+    number: int,
+    *,
+    capacity: int = 4,
+    cache_suffix: str = "",
+) -> str:
     """Render ``act_runner`` ``config.yaml`` sharing ``lodge/cache/`` across lodges."""
     caches = cache_dir()
     return (
@@ -112,7 +123,7 @@ def runner_config(target: Lodge, number: int, *, capacity: int = 4) -> str:
         "  file: .runner\n"
         f"  capacity: {capacity}\n"
         "  envs:\n"
-        f"    {directory_variable('DATA_DIR')}: {caches / 'footman'}\n"
+        f"    {directory_variable('DATA_DIR')}: {caches / f'footman{cache_suffix}'}\n"
         f"    UV_CACHE_DIR: {caches / 'uv'}\n"
         "  timeout: 3h\n"
         "  fetch_interval: 2s\n"
@@ -293,26 +304,32 @@ def _bootstrap_admin_token(target: Lodge, exe: Path, url: str) -> str:
     return token
 
 
-def _start_runner(
+def start_host_gitea_runner(
     target: Lodge,
     exe: Path,
     number: int,
     url: str,
     registration: str,
     *,
-    host: str,
+    spec: RunnerSpec | None = None,
+    host: str = "",
 ) -> tuple[str, int]:
     """Register runner *number* once and start its daemon unless already alive."""
     home = target.runner_dir(number)
     home.mkdir(parents=True, exist_ok=True)
-    label = runner_label(target.name, host, number)
+    arch = spec.arch if spec is not None else (host or this_host())
+    emulated = spec is not None and spec.emulated
+    cache_suffix = spec.cache_suffix if spec is not None else ""
+    label = runner_label(target.name, arch, number)
     pid_file = home / "runner.pid"
     pid = read_pid(pid_file)
     if pid and ALIVE(pid):
         return label, pid
+    prefix = ["arch", "-x86_64"] if emulated and arch == "macos-x64" else []
     if not (home / ".runner").is_file():
         registered = footman.run(
             [
+                *prefix,
                 str(exe),
                 "register",
                 "--instance",
@@ -334,11 +351,14 @@ def _start_runner(
                 f"runner {label} registration failed:"
                 f"\n{registered.stdout}{registered.stderr}"
             )
-    (home / "config.yaml").write_text(runner_config(target, number), encoding="utf-8")
+    (home / "config.yaml").write_text(
+        runner_config(target, number, cache_suffix=cache_suffix), encoding="utf-8"
+    )
     for name in CACHES:
         (cache_dir() / name).mkdir(parents=True, exist_ok=True)
+    (cache_dir() / f"footman{cache_suffix}").mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
-        [str(exe), "daemon", "--config", str(home / "config.yaml")],
+        [*prefix, str(exe), "daemon", "--config", str(home / "config.yaml")],
         cwd=home,
         log=home / "runner.log",
     )
@@ -348,9 +368,10 @@ def _start_runner(
 
 def up_host(
     target: Lodge,
-    runners: tuple[str, ...],
+    runners: tuple[RunnerSpec, ...],
     *,
     port: int = 0,
+    with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
 ) -> Forge:
@@ -364,9 +385,15 @@ def up_host(
             f"{target.name}: {target.directory} holds leftover files without"
             f" lodge.toml; remove it first: `{footman.prog()} lodge.rm {target.name}`"
         )
+    bind_host, public_host = forge_bind_and_public_host("host", runners)
     gitea_exe = BINARY("gitea", GITEA_VERSION, offline=offline)
-    runner_exe = BINARY("gitea_runner", RUNNER_VERSION, offline=offline)
-    url, chosen_port, _gitea_pid = _start_gitea(target, gitea_exe, port=port)
+    url, chosen_port, _gitea_pid = _start_gitea(
+        target,
+        gitea_exe,
+        port=port,
+        bind_host=bind_host,
+        public_host=public_host,
+    )
     token = _bootstrap_admin_token(target, gitea_exe, url)
     forge = FORGE_FACTORY(url, token)
 
@@ -377,14 +404,35 @@ def up_host(
     except ForgeError as error:
         fail(f"lodge {target.name}: admin seeding failed: {error}")
 
-    host = this_host()
     labels: list[str] = []
-    for number, _shape in enumerate(runners, start=1):
-        label, _pid = _start_runner(
-            target, runner_exe, number, url, registration, host=host
-        )
+    container_entries: list[tuple[int, RunnerSpec, str]] = []
+    for number, spec in enumerate(runners, start=1):
+        label = runner_label(target.name, spec.arch, number)
         labels.append(label)
+        if spec.kind == "container":
+            container_entries.append((number, spec, label))
+        else:
+            runner_exe = BINARY(
+                "gitea_runner", RUNNER_VERSION, host=spec.arch, offline=offline
+            )
+            start_host_gitea_runner(
+                target, runner_exe, number, url, registration, spec=spec
+            )
 
+    if has_container_runners(runners):
+        from livery.lodge._docker import up_container_runners_for_host_forge
+
+        up_container_runners_for_host_forge(
+            target,
+            forge_kind="gitea",
+            port=chosen_port,
+            public_host=public_host,
+            registration=registration,
+            container_runners=container_entries,
+            with_docker=with_docker,
+        )
+
+    hosts = tuple(dict.fromkeys(spec.arch for spec in runners)) or (this_host(),)
     target.write_meta(
         {
             "name": target.name,
@@ -393,8 +441,9 @@ def up_host(
             "port": chosen_port,
             "url": url,
             "org": org,
-            "runners": list(runners),
+            "runners": [spec.raw for spec in runners],
             "labels": labels,
+            "with_docker": with_docker,
         }
     )
 
@@ -404,7 +453,7 @@ def up_host(
         url=url,
         owner=org,
         runners=labels,
-        hosts=(host,),
+        hosts=hosts,
     )
     seed_workshop_config(target, forge, config_toml, push_remote=push_config)
     print(f"  {target.name}: gitea {url}, host mode, {len(labels)} runner(s)")
@@ -463,7 +512,7 @@ def restart_runners_host(
         if pid and ALIVE(pid):
             STOP(pid)
         pid_file.unlink(missing_ok=True)
-        label, new_pid = _start_runner(
+        label, new_pid = start_host_gitea_runner(
             target, runner_exe, number, target.url, "", host=host
         )
         lines.append(f"  {target.name}: runner {label} restarted (pid {new_pid})")

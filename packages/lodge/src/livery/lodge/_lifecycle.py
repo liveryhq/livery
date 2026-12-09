@@ -11,6 +11,14 @@ import livery.footman as footman
 from livery import git
 from livery.footman import fail
 from livery.lodge._config import CONFIG_FILE
+from livery.lodge._docker import (
+    docker_running_summary,
+    down_docker,
+    has_compose_file,
+    remove_docker_resources,
+    restart_runners_docker,
+    up_docker,
+)
 from livery.lodge._host import down_host, restart_runners_host, up_host
 from livery.lodge._paths import (
     ADMIN_USER,
@@ -33,34 +41,33 @@ from livery.lodge._proc import (
     removal_blocker,
     remove_tree,
 )
+from livery.lodge._runners import parse_runners
 
 
-def parse_runners(spec: str) -> tuple[str, ...]:
-    """Parse ``--runners`` specification into an ordered tuple of runner shapes.
-
-    Phase 3 supports host-mode shapes (``host`` and ``host*<n>``); container
-    and cross-arch shapes refuse explicitly until docker/runner-spec support
-    lands in Phase 4.
-    """
-    shapes: list[str] = []
-    for token in (part.strip() for part in spec.split(",")):
-        if not token:
-            continue
-        shape, _, count = token.partition("*")
-        if shape != "host":
-            fail(
-                f"--runners names {shape!r}; host mode supports 'host' or 'host*<n>'"
-                " (container and cross-arch runner specs arrive in Phase 4)"
-            )
-        times = 1
-        if count:
-            if not count.isdigit() or int(count) < 1:
-                fail(f"--runners: {token!r} is not host*<n> with n at least 1")
-            times = int(count)
-        shapes.extend([shape] * times)
-    if not shapes:
-        fail("--runners names no runner; the default is one host runner")
-    return tuple(shapes)
+def _validate_up_options(
+    name: str,
+    *,
+    forge: str,
+    mode: str,
+) -> Lodge:
+    if mode not in MODES:
+        fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
+    if forge not in FORGES:
+        fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
+    if mode == "host" and forge == "gitlab":
+        fail("host mode supports gitea only; gitlab requires --mode=docker")
+    target = lodge(name)
+    if target.mode and target.mode != mode:
+        fail(
+            f"{name} already exists in {target.mode} mode;"
+            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+        )
+    if target.forge_kind and target.forge_kind != forge:
+        fail(
+            f"{name} already exists with forge {target.forge_kind};"
+            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+        )
+    return target
 
 
 def up(
@@ -75,28 +82,27 @@ def up(
     push_config: bool = True,
 ) -> Lodge:
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
-    if mode not in MODES:
-        fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
-    if forge not in FORGES:
-        fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
-    if mode == "host" and forge == "gitlab":
-        fail("host mode supports gitea only; gitlab requires --mode=docker")
-    if mode == "docker" or with_docker:
-        fail("docker mode is not enabled yet (Phase 4); use --mode=host for now")
-
-    target = lodge(name)
-    if target.mode and target.mode != mode:
-        fail(
-            f"{name} already exists in {target.mode} mode;"
-            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+    target = _validate_up_options(name, forge=forge, mode=mode)
+    specs = parse_runners(runners)
+    if mode == "docker":
+        up_docker(
+            target,
+            forge_kind=forge,
+            specs=specs,
+            port=port,
+            with_docker=with_docker,
+            offline=offline,
+            push_config=push_config,
         )
-    if target.forge_kind and target.forge_kind != forge:
-        fail(
-            f"{name} already exists with forge {target.forge_kind};"
-            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+    else:
+        up_host(
+            target,
+            specs,
+            port=port,
+            with_docker=with_docker,
+            offline=offline,
+            push_config=push_config,
         )
-    shapes = parse_runners(runners)
-    up_host(target, shapes, port=port, offline=offline, push_config=push_config)
     return target
 
 
@@ -116,29 +122,33 @@ def create(
     """Bring up a lodge, populate *source*, seed owners/secrets, clone, and sync."""
     inferred = infer_repo_name(source)
     lodge_name = name or inferred
-    target = lodge(lodge_name)
-    if target.mode and target.mode != mode:
-        fail(
-            f"{lodge_name} already exists in {target.mode} mode;"
-            f" `{footman.prog()} lodge.rm {lodge_name}` first, or pick another name"
-        )
-    if mode not in MODES:
-        fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
-    if forge not in FORGES:
-        fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
-    if mode == "host" and forge == "gitlab":
-        fail("host mode supports gitea only; gitlab requires --mode=docker")
-    if mode == "docker" or with_docker:
-        fail("docker mode is not enabled yet (Phase 4); use --mode=host for now")
-    shapes = parse_runners(runners)
+    target = _validate_up_options(lodge_name, forge=forge, mode=mode)
+    specs = parse_runners(runners)
     if not is_url(source):
         src_path = Path(source).expanduser().resolve()
         if not src_path.is_dir():
             fail(f"source path does not exist: {src_path}")
         if not (src_path / ".git").exists():
             fail(f"source path is not a git repository: {src_path}")
-    forge_client = up_host(
-        target, shapes, port=port, offline=offline, push_config=push_remote
+    forge_client = (
+        up_docker(
+            target,
+            forge_kind=forge,
+            specs=specs,
+            port=port,
+            with_docker=with_docker,
+            offline=offline,
+            push_config=push_remote,
+        )
+        if mode == "docker"
+        else up_host(
+            target,
+            specs,
+            port=port,
+            with_docker=with_docker,
+            offline=offline,
+            push_config=push_remote,
+        )
     )
     into_path = Path(into) if into else Path.cwd() / lodge_name
     checkout = populate_repository(
@@ -172,13 +182,18 @@ def config_text(name: str = DEFAULT_LODGE) -> str:
 
 
 def down(name: str = DEFAULT_LODGE) -> list[str]:
-    """Stop *name*'s processes while preserving state and checkout."""
+    """Stop *name*'s processes and containers while preserving state and checkout."""
     target = lodge(name)
     if not target.exists:
         fail(
             f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
         )
-    return down_host(target)
+    if target.mode == "docker":
+        return down_docker(target)
+    lines = down_host(target)
+    if has_compose_file(target):
+        lines.extend(down_docker(target))
+    return lines
 
 
 def _check_checkout_clean(target: Lodge) -> None:
@@ -227,7 +242,12 @@ def remove(
             )
         url = target.url
         org = target.org
-        lines.extend(down_host(target))
+        if target.mode == "docker":
+            lines.extend(remove_docker_resources(target))
+        else:
+            lines.extend(down_host(target))
+            if has_compose_file(target):
+                lines.extend(remove_docker_resources(target))
         if url:
             wc_dir = workshop_config_cache_dir(host_qualifier(url), org)
             if wc_dir.is_dir():
@@ -264,19 +284,25 @@ def restart(
         fail(
             f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
         )
+    if target.mode == "docker" or has_compose_file(target):
+        return restart_runners_docker(target, runner=runner, offline=offline)
     return restart_runners_host(target, runner=runner, offline=offline)
 
 
 def describe(target: Lodge) -> str:
     """Format one summary line for ``fm lodge.ls``."""
-    files = pid_files(target)
-    running = sum(1 for item in files if ALIVE(read_pid(item)))
     labels = ",".join(target.runner_labels)
     checkout = f", checkout {target.checkout}" if target.checkout else ""
     runners_part = f", runners {labels}" if labels else ""
+    if target.mode == "docker":
+        status = docker_running_summary(target)
+    else:
+        files = pid_files(target)
+        running = sum(1 for item in files if ALIVE(read_pid(item)))
+        status = f"{running}/{len(files)} process(es) running"
     return (
         f"  {target.name}: {target.mode}/{target.forge_kind}, {target.url},"
-        f" {running}/{len(files)} process(es) running{runners_part}{checkout}"
+        f" {status}{runners_part}{checkout}"
     )
 
 

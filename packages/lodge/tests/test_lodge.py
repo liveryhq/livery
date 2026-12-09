@@ -30,7 +30,6 @@ from livery.lodge._lifecycle import (
     credential_helper,
     describe,
     down,
-    parse_runners,
     remove,
     restart,
     up,
@@ -47,6 +46,7 @@ from livery.lodge._paths import (
 )
 from livery.lodge._populate import collect_declared_owners, infer_repo_name, is_url
 from livery.lodge._proc import daemon_environment, purge_cache, removal_blocker
+from livery.lodge._runners import parse_runners
 
 
 def _init_git_repo(path: Path, *, files: dict[str, str] | None = None) -> Path:
@@ -123,6 +123,7 @@ def isolated_lodge_env(
     monkeypatch.setattr(host_mod, "TOKEN_WORKS", lambda _url, tok: bool(tok))
     monkeypatch.setattr(host_mod, "FORGE_FACTORY", lambda _url, _tok: fake_forge)
     monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr("livery.lodge._runners.this_host", lambda: "macos-arm")
     monkeypatch.setattr(lifecycle_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(proc_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr("livery.lodge._host.footman.run", _fake_footman_run)
@@ -140,7 +141,7 @@ def test_refuses_bad_lodge_name(bad_name: str) -> None:
 
 @pytest.mark.parametrize(
     "bad_spec",
-    ["", "   ", "container:linux-arm", "host*0", "host*abc", "host:macos-x64"],
+    ["", "   ", "container:windows-x64", "host*0", "host*abc", "bogus"],
 )
 def test_refuses_invalid_runner_spec(bad_spec: str) -> None:
     with pytest.raises(Failed, match="--runners"):
@@ -157,8 +158,6 @@ def test_refuses_invalid_mode_forge_and_mode_conflict(
         up("bad-forge", forge="bitbucket")
     with pytest.raises(Failed, match="host mode supports gitea only"):
         up("gl-host", forge="gitlab", mode="host")
-    with pytest.raises(Failed, match="docker mode is not enabled yet"):
-        up("dk", mode="docker")
 
     # Existing lodge with different mode refuses.
     target = lodge("conflict")
