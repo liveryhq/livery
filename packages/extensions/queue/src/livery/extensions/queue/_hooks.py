@@ -76,6 +76,7 @@ def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | N
         base_branch=pr.base_branch,
         forge_kind=cfg.forge_kind,
         root=root,
+        mode=cfg.mode,
     )
     entry = next((item for item in entries if item.pr_number == pr.number), None)
     if entry is None:

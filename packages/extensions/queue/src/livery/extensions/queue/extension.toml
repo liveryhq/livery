@@ -22,12 +22,16 @@ doc = "the pull request label that marks urgent membership ahead of normal FIFO;
 
 [contract.root.queue.mode]
 types = ["str"]
-values = ["serial", "batched"]
-doc = "the queue execution mode: \"serial\" or \"batched\"; \"serial\" when absent"
+values = ["serial", "batched", "speculative"]
+doc = "the queue execution mode: \"serial\", \"batched\", or \"speculative\"; \"serial\" when absent"
 
 [contract.root.queue.max-batch-size]
 types = ["int"]
-doc = "maximum pull requests combined in one batch in batched mode; 5 when absent (minimum 1)"
+doc = "maximum pull requests combined in one batch in batched or speculative mode; 5 when absent (minimum 1)"
+
+[contract.root.queue.max-speculative]
+types = ["int"]
+doc = "maximum concurrent speculative trains in speculative mode; 2 when absent (minimum 1)"
 
 [contract.root.queue.batch-window-seconds]
 types = ["int"]

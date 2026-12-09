@@ -11,6 +11,7 @@ from typing import Literal, TypeAlias
 from livery.extensions.queue._batch import (
     DEFAULT_BATCH_WINDOW_SECONDS,
     DEFAULT_MAX_BATCH_SIZE,
+    DEFAULT_MAX_SPECULATIVE,
     MAX_BATCH_WINDOW_SECONDS,
     BatchBuilder,
     BatchStateStore,
@@ -142,11 +143,12 @@ class QueueConfig:
         label: Label marking pull requests in the queue.
         urgent_label: Label marking urgent pull requests ordered ahead of
             normal FIFO entries.
-        mode: Execution mode (``"serial"`` or ``"batched"``).
+        mode: Execution mode (``"serial"``, ``"batched"``, or ``"speculative"``).
         poll_seconds: Polling cadence for ``fm queue.watch``.
         required_context: Required check context name (from ``[ci]``).
         forge_kind: Forge backend kind (``github``, ``gitea``, ``gitlab``, or ``""``).
         max_batch_size: Maximum pull requests combined in one batch.
+        max_speculative: Maximum concurrent speculative trains in speculative mode.
         batch_window_seconds: In-runner settle window in seconds (``0..60``).
     """
 
@@ -157,6 +159,7 @@ class QueueConfig:
     required_context: str = DEFAULT_REQUIRED_CONTEXT
     forge_kind: str = ""
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE
+    max_speculative: int = DEFAULT_MAX_SPECULATIVE
     batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS
 
 
@@ -204,8 +207,10 @@ class QueueStatusEntry:
         detail: One concise explanation of ``state``.
         urgent: True when the pull request carries the urgent queue label.
         batch_id: Active synthetic batch id when this PR belongs to a batch.
-        batch_role: Human-readable batch role (e.g. ``batch #1 [3 PRs, running]``).
+        batch_role: Human-readable batch/train role (e.g.
+            ``batch #1 [3 PRs, running]`` or ``train #2 [2 PRs, speculative]``).
         watch_sha: Commit SHA to watch for live CI jobs (batch tip when batched).
+        slot: 1-based active train/batch slot number, or ``0`` when not in a slot.
     """
 
     position: int
@@ -218,6 +223,7 @@ class QueueStatusEntry:
     batch_id: str = ""
     batch_role: str = ""
     watch_sha: str = ""
+    slot: int = 0
 
 
 def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
@@ -235,6 +241,7 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
     mode = DEFAULT_MODE
     poll_seconds = DEFAULT_POLL_SECONDS
     max_batch_size = DEFAULT_MAX_BATCH_SIZE
+    max_speculative = DEFAULT_MAX_SPECULATIVE
     batch_window_seconds = DEFAULT_BATCH_WINDOW_SECONDS
     if isinstance(queue_table, dict):
         raw_label = queue_table.get("label")
@@ -260,6 +267,13 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
             and raw_max_batch >= 1
         ):
             max_batch_size = raw_max_batch
+        raw_max_spec = queue_table.get("max-speculative")
+        if (
+            isinstance(raw_max_spec, int)
+            and not isinstance(raw_max_spec, bool)
+            and raw_max_spec >= 1
+        ):
+            max_speculative = raw_max_spec
         raw_window = queue_table.get("batch-window-seconds")
         if (
             isinstance(raw_window, int)
@@ -285,6 +299,7 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
         required_context=required_context,
         forge_kind=forge_kind,
         max_batch_size=max_batch_size,
+        max_speculative=max_speculative,
         batch_window_seconds=batch_window_seconds,
     )
 
@@ -840,6 +855,7 @@ def queue_tick(
     flaky_lookup: Callable[[str, str], Sequence[str]] | None = None,
     mode: str = DEFAULT_MODE,
     max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+    max_speculative: int = DEFAULT_MAX_SPECULATIVE,
     batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS,
     builder: BatchBuilder | None = None,
     state_store: BatchStateStore | None = None,
@@ -878,25 +894,25 @@ def queue_tick(
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
-        root: Optional workspace root for reading persisted batch slot state.
-        state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
-        root: Optional workspace root for reading proved-store flaky records.
+        root: Optional workspace root for reading proved-store flaky records and
+            persisted batch slot state.
         flaky_lookup: Optional ``(head_sha, branch) -> units`` override returning
             the failing flaky unit ids when every failing unit is flagged flaky.
-        mode: Execution mode (``"serial"`` or ``"batched"``).
-        max_batch_size: Maximum PRs combined in one batch (batched mode).
+        mode: Execution mode (``"serial"``, ``"batched"``, or ``"speculative"``).
+        max_batch_size: Maximum PRs combined in one batch (batched/speculative).
+        max_speculative: Maximum concurrent speculative trains (speculative mode).
         batch_window_seconds: In-runner settle window in seconds (``0..60``).
         builder: Optional [livery.extensions.queue.BatchBuilder][] override.
         state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
         sleep: Optional sleep callable for the settle window.
-        batch_flaky_lookup: Optional ``(tip_sha, branch, member_bases) -> units``
+        batch_flaky_lookup: Optional ``(tip_sha, branch, extra_bases) -> units``
             override for batched red flaky checks.
 
     Returns:
         A [livery.extensions.queue.QueueTickResult][] describing every action
         taken and the remaining queued pull request numbers.
     """
-    if mode == "batched":
+    if mode in ("batched", "speculative"):
         return batched_queue_tick(
             repo,
             label=label,
@@ -906,6 +922,8 @@ def queue_tick(
             forge_kind=forge_kind,
             root=root,
             max_batch_size=max_batch_size,
+            max_speculative=max_speculative,
+            speculative=(mode == "speculative"),
             batch_window_seconds=batch_window_seconds,
             builder=builder,
             state_store=state_store,
@@ -1049,6 +1067,7 @@ def queue_status(
     forge_kind: str = "",
     root: Path | None = None,
     state_store: BatchStateStore | None = None,
+    mode: str = "",
 ) -> tuple[QueueStatusEntry, ...]:
     """Read-only view of queued pull requests in priority/FIFO order and their states.
 
@@ -1061,6 +1080,7 @@ def queue_status(
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
         root: Optional workspace root for reading persisted batch slot state.
         state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
+        mode: Optional queue mode (``"speculative"`` formats slots as trains).
 
     Returns:
         Tuple of [livery.extensions.queue.QueueStatusEntry][] records, urgent
@@ -1070,6 +1090,8 @@ def queue_status(
         repo, label=label, urgent_label=urgent_label, base_branch=base_branch
     )
     active_batches = active_batch_lookup(root=root, state_store=state_store)
+    total_slots = max((idx for idx, _ in active_batches.values()), default=0)
+    speculative_mode = mode == "speculative"
     entries: list[QueueStatusEntry] = []
     for position, pr in enumerate(queued, start=1):
         hold_raw = repo.pr.merge_hold(pr.number)
@@ -1116,10 +1138,17 @@ def queue_status(
         batch_id = ""
         batch_role = ""
         watch_sha = ""
+        slot_num = 0
         if batch_info is not None:
             slot_idx, slot = batch_info
+            slot_num = slot_idx
             batch_id = slot.batch_id
-            batch_role = _format_batch_role(slot_idx, slot)
+            batch_role = _format_batch_role(
+                slot_idx,
+                slot,
+                total_slots=total_slots,
+                speculative_mode=speculative_mode,
+            )
             watch_sha = slot.tip_sha
             if state in ("behind", "ready"):
                 state = "waiting"
@@ -1136,6 +1165,7 @@ def queue_status(
                 batch_id=batch_id,
                 batch_role=batch_role,
                 watch_sha=watch_sha,
+                slot=slot_num,
             )
         )
     return tuple(entries)
