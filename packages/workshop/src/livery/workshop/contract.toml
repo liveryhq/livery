@@ -459,7 +459,11 @@ doc = "a category, by its name, to the paths it takes, as patterns relative to t
 
 [contract.package.ci]
 types = ["table"]
-doc = "the package's own CI: the points it adds"
+doc = "the package's own CI: the points it adds and its runner scope"
+
+[contract.package.ci.platform-neutral]
+types = ["bool"]
+doc = "whether the package's CI checks are platform-neutral, so a pull request affecting only platform-neutral packages runs on the first runner alone; inherits from the package's extensions when absent"
 
 # A point a package contributes. It declares no grant, secret or
 # environment: a scheduled workflow with one on a public repository is
@@ -606,6 +610,10 @@ doc = "per-item test selection mode for this package: off, shadow (default, runs
 [contract.extension.ci]
 types = ["table"]
 doc = "the CI the extension adds to the builtin points"
+
+[contract.extension.ci.platform-neutral]
+types = ["bool"]
+doc = "whether packages holding this extension are platform-neutral in CI by default, so a pull request affecting only platform-neutral packages runs on the first runner alone; false when absent"
 
 [contract.extension.ci.jobs]
 types = ["table"]

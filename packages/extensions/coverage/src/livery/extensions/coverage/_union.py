@@ -33,14 +33,35 @@ if TYPE_CHECKING:
 ABSENT = "absent"
 
 
+def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | None:
+    """Return planned leg labels when ``plan/<run_id>`` narrowed to platform-neutral."""
+    from livery.workshop import head_tree_id, read_narrowed_plan, read_shard_plan
+
+    if not run.run_id:
+        return None
+    narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
+    if (
+        narrowed_why
+        or narrowed is None
+        or narrowed.tier != "platform-neutral"
+        or narrowed.tree != head_tree_id(root)
+    ):
+        return None
+    planned, plan_why = read_shard_plan(root, run.run_id)
+    if plan_why or not planned:
+        return None
+    return set(planned)
+
+
 def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     """The check legs the gate produces, and the ones *run*'s event runs.
 
     A pull request runs the legs ``[ci] pull-request-runners`` names,
     the first runner's alone while that key is absent, unless it
-    carries [livery.workshop.EVERY_RUNNER_LABEL][]; every other event
-    runs them all. Both empty without a root contract, as a test
-    workspace may be.
+    carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan/<run_id>``
+    narrowed the pull request to platform-neutral packages, only the
+    planned single-runner legs are due. Every other event runs them all.
+    Both empty without a root contract, as a test workspace may be.
     """
     from livery.workshop import EVERY_RUNNER_LABEL, check_legs, pull_request_legs
 
@@ -49,6 +70,10 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     every = check_legs(root)
     narrowed = run.event == "pull_request" and EVERY_RUNNER_LABEL not in run.labels
     due = pull_request_legs(root) if narrowed else every
+    if narrowed:
+        planned = _platform_neutral_planned_legs(root, run)
+        if planned is not None:
+            due = [label for label in due if label in planned]
     return every, due
 
 
@@ -130,6 +155,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         ci_run,
         head_tree_id,
         main_check_policy,
+        read_narrowed_plan,
         read_verified_plan,
     )
 
@@ -154,6 +180,16 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         f"  coverage: tree {verified.tree[:12]} proved on run"
                         f" {verified.run} ({verified.branch}); check skipped,"
                         " coverage parts promoted to main"
+                    )
+                    return ()
+            narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
+            if not narrowed_why and narrowed is not None and narrowed.skip_check:
+                current_tree = head_tree_id(root)
+                if current_tree and narrowed.tree == current_tree:
+                    print(
+                        f"  coverage: {narrowed.tier} PR (tree"
+                        f" {narrowed.tree[:12]}); check skipped, coverage"
+                        " unchanged"
                     )
                     return ()
         if (

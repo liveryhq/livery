@@ -260,7 +260,11 @@ def fold_run(
     )
     from livery.workshop._points import main_check_policy, queue_enabled
     from livery.workshop._proved import head_tree_id
-    from livery.workshop._shard import read_shard_plan, read_verified_plan
+    from livery.workshop._shard import (
+        read_narrowed_plan,
+        read_shard_plan,
+        read_verified_plan,
+    )
 
     is_main_push = run.event == "push" and run.ref == "refs/heads/main"
     if is_main_push and main_check_policy(root) == "never":
@@ -288,6 +292,15 @@ def fold_run(
                     f"  fold: tree {verified.tree[:12]} proved on run"
                     f" {verified.run} ({verified.branch}); check skipped,"
                     " nothing to fold"
+                )
+                return
+        narrowed, narrowed_why = read_narrowed_plan(root, run.run_id, store=store)
+        if not narrowed_why and narrowed is not None and narrowed.skip_check:
+            current_tree = head_tree_id(root)
+            if current_tree and narrowed.tree == current_tree:
+                print(
+                    f"  fold: {narrowed.tier} PR (tree {narrowed.tree[:12]});"
+                    " check skipped, nothing to fold"
                 )
                 return
     if is_main_push and queue_enabled(root):

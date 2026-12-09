@@ -2325,3 +2325,169 @@ def test_flagged_flaky_unit_retries_once_then_evicts_on_second_red(
     )
     assert race_entry.action == "waiting"
     assert "test.pytest@packages/demo" in race_entry.detail
+
+
+def test_gate_failure_with_cancelled_shard_reruns_once_without_false_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When gate fails only because a check shard was cancelled, treat as unfinished."""
+    from livery.extensions.queue._engine import _check_verdict
+    from livery.forge import Job, Run
+
+    fake, repo = _setup_repo()
+    pr = _open_pr(fake, repo, "feat/macos-shard-cancelled", outcome="failure")
+    real_run = repo.checks.runs(head_sha=pr.head_sha)[0]
+    failed_run = Run(
+        id=real_run.id,
+        workflow="ci.yml",
+        head_sha=pr.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    shard_jobs = (
+        Job(id=10, name="legs", status="completed", conclusion="success"),
+        Job(
+            id=11,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="success",
+        ),
+        Job(
+            id=12,
+            name="check (macos-latest, 3.14, 3of3)",
+            status="completed",
+            conclusion="cancelled",
+        ),
+        Job(id=13, name="docs", status="completed", conclusion="success"),
+        Job(id=14, name="gate", status="completed", conclusion="failure"),
+    )
+
+    active_runs: list[Run] = [failed_run]
+    active_jobs: tuple[Job, ...] = shard_jobs
+    rerun_calls: list[int] = []
+
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: tuple(active_runs))
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: active_jobs)
+    monkeypatch.setattr(
+        repo.checks,
+        "rerun",
+        lambda rid, **_kw: rerun_calls.append(rid),
+    )
+
+    # 1. Verdict is unfinished (NOT red) and names the cancelled shard.
+    verdict = _check_verdict(
+        repo, pr.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict.state == "unfinished"
+    assert verdict.unfinished_run == failed_run
+    assert verdict.attempts == 1
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in verdict.detail
+
+    status_before = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_before] == [(pr.number, "waiting")]
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in status_before[0].detail
+
+    # Tick 1: triggers one bounded rerun and does NOT evict.
+    res1 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res1.actions] == [(pr.number, "waiting")]
+    assert "re-running unfinished check" in res1.actions[0].detail
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in res1.actions[0].detail
+    assert rerun_calls == [failed_run.id]
+    assert res1.remaining == (pr.number,)
+    got = repo.pr.get(pr.number)
+    assert got is not None and DEFAULT_LABEL in got.labels
+    assert fake.comment_bodies("acme", "demo", pr.number, kind="pr") == ()
+
+    # 2. Second attempt still cancelled -> hits attempt cap -> held, no 2nd rerun.
+    active_runs[0] = Run(
+        id=failed_run.id,
+        workflow="ci.yml",
+        head_sha=pr.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=2,
+    )
+    status_attempt2 = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_attempt2] == [(pr.number, "held")]
+    assert "after rerun" in status_attempt2[0].detail
+    res2 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res2.actions] == [(pr.number, "held")]
+    assert "after rerun" in res2.actions[0].detail
+    assert rerun_calls == [failed_run.id]
+
+    # 3. Real non-gate check job failure alongside a cancelled shard -> red & evicted.
+    pr_mixed = _open_pr(fake, repo, "feat/real-failure-plus-cancel", outcome="failure")
+    repo.pr.remove_label(pr.number, DEFAULT_LABEL)
+    mixed_run = Run(
+        id=2001,
+        workflow="ci.yml",
+        head_sha=pr_mixed.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    active_runs[0] = mixed_run
+    active_jobs = (
+        Job(
+            id=21,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="failure",
+        ),
+        Job(
+            id=22,
+            name="check (macos-latest, 3.14, 3of3)",
+            status="completed",
+            conclusion="cancelled",
+        ),
+        Job(id=23, name="gate", status="completed", conclusion="failure"),
+    )
+    rerun_calls.clear()
+    verdict_mixed = _check_verdict(
+        repo, pr_mixed.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict_mixed.state == "red"
+    assert "check (ubuntu-latest, 3.14, 1of2) (failure)" in verdict_mixed.detail
+    res_mixed = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res_mixed.actions] == [
+        (pr_mixed.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+    got_mixed = repo.pr.get(pr_mixed.number)
+    assert got_mixed is not None and DEFAULT_LABEL not in got_mixed.labels
+
+    # 4. Gate failure alone (zero unfinished jobs, e.g. floor drop) -> red & evicted.
+    pr_gate = _open_pr(fake, repo, "feat/gate-only-red", outcome="failure")
+    gate_run = Run(
+        id=2002,
+        workflow="ci.yml",
+        head_sha=pr_gate.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    active_runs[0] = gate_run
+    active_jobs = (
+        Job(
+            id=31,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="success",
+        ),
+        Job(id=32, name="gate", status="completed", conclusion="failure"),
+    )
+    verdict_gate = _check_verdict(
+        repo, pr_gate.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict_gate.state == "red"
+    assert "gate (failure)" in verdict_gate.detail
+    res_gate = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res_gate.actions] == [
+        (pr_gate.number, "evicted-red")
+    ]
+    assert rerun_calls == []

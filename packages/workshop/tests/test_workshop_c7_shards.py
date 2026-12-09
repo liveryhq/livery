@@ -253,6 +253,7 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     assert jobs["legs"]["outputs"] == {
         "matrix": "${{ steps.legs.outputs.matrix }}",
         "skip_check": "${{ steps.legs.outputs.skip_check }}",
+        "skip_docs": "${{ steps.legs.outputs.skip_docs }}",
     }
     if kind == "github":
         assert jobs["legs"]["permissions"] == {"contents": "write"}
@@ -420,6 +421,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     assert written == [
         f"matrix={json.dumps(matrix, separators=(',', ':'))}",
         "skip_check=false",
+        "skip_docs=false",
     ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 
