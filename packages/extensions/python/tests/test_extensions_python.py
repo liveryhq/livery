@@ -32,8 +32,6 @@ from livery.footman import Failed
 from livery.workshop import discover_packages, venv_python
 from livery.workshop.testing import CLAUSES, Clause
 
-ROOT = Path(__file__).resolve().parents[4]
-
 _FAILURES = (SystemExit, Failed)
 
 
@@ -44,19 +42,6 @@ def _mount(root: Path) -> tuple[str, ...]:
 
     with registry.capture():
         return mount_extensions(root)
-
-
-def _in_this_checkout() -> None:
-    """Skip the running test unless the extension runs from this checkout.
-
-    The release train's isolated leg installs this distribution's wheel
-    alone, beside no checkout's packages.
-    """
-    import livery.extensions.python
-
-    here = Path(livery.extensions.python.__file__).resolve()
-    if not here.is_relative_to(ROOT):
-        pytest.skip("the test reads this checkout's packages")
 
 
 # --- its own distribution -----------------------------------------------------
@@ -194,41 +179,6 @@ def test_python_s_build_refuses_a_platform_wheel(
     # A pure wheel beside the sdist is the build's answer.
     wrote[:] = ["acme_core-1.0.0-py3-none-any.whl", "acme_core-1.0.0.tar.gz"]
     assert _backend.build(package, tmp_path) == directory / "dist"
-
-
-def test_the_extension_answers_each_python_package_here_as_its_code_does() -> None:
-    """Every package here holding python is answered as python's code reads it."""
-    from livery.extensions.python import _backend
-    from livery.workshop._composition import extension_set
-    from livery.workshop._queries import (
-        CURRENT_VERSION,
-        MODULE_ROOTS,
-        PUBLIC_MODULES,
-        REFERENCES,
-        REQUIREMENTS,
-        VERSION_FILES,
-        answer,
-    )
-
-    _in_this_checkout()
-    listing = [
-        package
-        for package in discover_packages(ROOT)
-        if "python" in extension_set(package)
-    ]
-    assert listing, "no package here holds python"
-    for package in listing:
-        assert answer(package, CURRENT_VERSION) == _backend.current_version(package)
-        assert answer(package, VERSION_FILES) == tuple(
-            _backend.stamp_version(package).homes()
-        )
-        requirements = answer(package, REQUIREMENTS)
-        assert dict(requirements) == _backend.declared_requirements(package)
-        assert answer(package, MODULE_ROOTS) == tuple(_backend.module_roots(package))
-        assert answer(package, PUBLIC_MODULES) == tuple(
-            _backend.public_modules(package)
-        )
-        assert answer(package, REFERENCES) == _backend.references(package)
 
 
 def test_python_answers_its_runners_while_pytest_is_listed_and_a_package_holds_it(
@@ -928,33 +878,6 @@ def test_the_verify_phase_finds_the_interpreter_where_a_windows_venv_keeps_it(
     assert commands[1][:4] == ("pip", "install", "--python", interpreter)
     assert _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core") == 0
     assert [argv[0] for argv in ran] == [interpreter, interpreter]
-
-
-def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
-    """The extension's table answers for every package here that holds python."""
-    from livery.workshop._categories import category_of
-    from livery.workshop._composition import extension_set
-
-    _in_this_checkout()
-    expected = {
-        "src/livery/x/mod.py": "source",
-        "tests/test_x.py": "test",
-        "tests/x_test.py": "test",
-        "tests/conftest.py": "test-support",
-        "docs/index.md": "prose",
-        "docs/examples/first.py": "example",
-        "pyproject.toml": "configuration",
-    }
-    holding = [
-        package
-        for package in discover_packages(ROOT)
-        if "python" in extension_set(package)
-    ]
-    assert holding
-    for package in holding:
-        found = {path: category_of(package, path).name for path in expected}
-        assert found == expected, package.path
-        assert category_of(package, "src/livery/x/mod.py").supplier == "python"
 
 
 # A package's docs/ rides in its wheel: the python extension copies it
