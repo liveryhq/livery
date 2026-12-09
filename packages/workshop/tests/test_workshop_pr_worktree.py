@@ -184,11 +184,11 @@ def test_pr_selector_refuses_combination_with_directory_flag(
 ) -> None:
     repo, wt = _init_repo_with_worktree(tmp_path)
 
-    for line in (
-        f"--pr=42 -C={wt} show-cwd",
-        f"-C={wt} --pr=42 show-cwd",
+    for argv in (
+        ["--pr=42", f"-C={wt}", "show-cwd"],
+        [f"-C={wt}", "--pr=42", "show-cwd"],
     ):
-        result = Runner().invoke(line, cwd=repo)
+        result = Runner().invoke(argv, cwd=repo)
         assert not result.ok
         assert "--pr and -C/--directory cannot be used together" in result.stderr
 

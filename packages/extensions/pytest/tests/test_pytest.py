@@ -1631,7 +1631,9 @@ def test_pytest_path_targeting_refuses_outside_repo_and_nonexistent_paths(
     monkeypatch.chdir(root)
     calls = _watch(monkeypatch)
 
-    with pytest.raises(Failed, match=str(outside).replace("\\", r"\\")):
+    import re
+
+    with pytest.raises(Failed, match=re.escape(str(outside))):
         _quality.run_steps(("test.pytest",), (str(outside),))
     assert calls == []
 
