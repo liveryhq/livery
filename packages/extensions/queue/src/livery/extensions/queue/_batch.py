@@ -34,6 +34,9 @@ from livery.workshop import (
 #: Default maximum number of pull requests combined in one batch.
 DEFAULT_MAX_BATCH_SIZE = 5
 
+#: Default maximum concurrent speculative trains in speculative mode.
+DEFAULT_MAX_SPECULATIVE = 2
+
 #: Default settle window (seconds) before launching a partial non-urgent batch.
 DEFAULT_BATCH_WINDOW_SECONDS = 10
 
@@ -126,6 +129,8 @@ class BatchState:
         members: Ordered PRs in this batch.
         priority: ``"urgent"`` or ``"normal"``.
         parent_batch: Previous batch branch when this batch was created by bisect.
+        extra_bases: Additional reusable base branches/slugs (for example
+            earlier speculative train branches and their member branches).
         flaky_retried: Whether a bounded flaky rerun was already triggered.
         created_at: ISO-8601 UTC timestamp when the batch started.
     """
@@ -138,6 +143,7 @@ class BatchState:
     members: tuple[BatchMember, ...]
     priority: BatchPriority = "normal"
     parent_batch: str = ""
+    extra_bases: tuple[str, ...] = ()
     flaky_retried: bool = False
     created_at: str = ""
 
@@ -164,6 +170,7 @@ class BatchState:
             "batch_id": self.batch_id,
             "branch": self.branch,
             "created_at": self.created_at,
+            "extra_bases": list(self.extra_bases),
             "flaky_retried": self.flaky_retried,
             "members": [member.to_dict() for member in self.members],
             "parent_batch": self.parent_batch,
@@ -198,6 +205,12 @@ class BatchState:
             members.append(parsed)
         if not members:
             return None
+        raw_extra = data.get("extra_bases")
+        extra_bases = (
+            tuple(str(item).strip() for item in raw_extra if str(item).strip())
+            if isinstance(raw_extra, list)
+            else ()
+        )
         return cls(
             batch_id=batch_id,
             branch=branch,
@@ -207,6 +220,7 @@ class BatchState:
             members=tuple(members),
             priority=priority,
             parent_batch=str(data.get("parent_batch", "") or "").strip(),
+            extra_bases=extra_bases,
             flaky_retried=bool(data.get("flaky_retried", False)),
             created_at=str(data.get("created_at", "") or "").strip(),
         )
@@ -295,6 +309,7 @@ def batch_provenance_for(batch: BatchState) -> BatchProvenance:
         members=tuple(member.number for member in batch.members),
         member_bases=batch.member_bases,
         parent_batch=batch.parent_batch,
+        extra_bases=batch.extra_bases,
         expected_trees=batch.expected_trees,
         when=batch.created_at or datetime.now(UTC).isoformat(timespec="seconds"),
     )
@@ -330,6 +345,9 @@ class BatchBuilder(Protocol):
         *,
         base_branch: str = "main",
         head_ref: Callable[[int], str] | None = None,
+        main_sha: str = "",
+        main_branch: str = "main",
+        upstream_members: Sequence[int] = (),
     ) -> SynthesizedBatch | ConflictResult:
         """Synthesize *members* onto *base_sha* or classify the first conflict."""
         ...
@@ -646,15 +664,22 @@ class GitBatchBuilder:
         *,
         base_branch: str = "main",
         head_ref: Callable[[int], str] | None = None,
+        main_sha: str = "",
+        main_branch: str = "main",
+        upstream_members: Sequence[int] = (),
     ) -> SynthesizedBatch | ConflictResult:
         """Synthesize *members* onto *base_sha* purely in ``.git/objects``."""
+        del upstream_members
         self._ensure_commit(base_sha, f"refs/heads/{base_branch}")
+        true_main = main_sha or base_sha
+        if main_sha and main_sha != base_sha:
+            self._ensure_commit(main_sha, f"refs/heads/{main_branch}")
         tip = base_sha
         built_members: list[BatchMember] = []
         for member in members:
             ref = head_ref(member.number) if head_ref is not None else ""
             self._ensure_commit(member.head_sha, ref)
-            mb_res = git.call(self._root, "merge-base", base_sha, member.head_sha)
+            mb_res = git.call(self._root, "merge-base", true_main, member.head_sha)
             mb = mb_res.stdout.strip() if mb_res.code == 0 else ""
             tree, reason, conflict_paths = self._merge_step(
                 tip=tip,
@@ -662,7 +687,7 @@ class GitBatchBuilder:
                 merge_base_sha=mb,
             )
             if tree is None:
-                if tip == base_sha:
+                if tip == true_main:
                     return ConflictResult(
                         kind="base-conflict",
                         pr_number=member.number,
@@ -670,7 +695,7 @@ class GitBatchBuilder:
                         conflicting_paths=conflict_paths,
                     )
                 base_tree, base_reason, base_paths = self._merge_step(
-                    tip=base_sha,
+                    tip=true_main,
                     head_sha=member.head_sha,
                     merge_base_sha=mb,
                 )
@@ -755,9 +780,12 @@ class FakeBatchBuilder:
         *,
         base_branch: str = "main",
         head_ref: Callable[[int], str] | None = None,
+        main_sha: str = "",
+        main_branch: str = "main",
+        upstream_members: Sequence[int] = (),
     ) -> SynthesizedBatch | ConflictResult:
         """Deterministically synthesize a batch or return a configured conflict."""
-        del base_branch, head_ref
+        del base_branch, head_ref, main_sha, main_branch
         self.synthesize_calls.append((base_sha, tuple(m.number for m in members)))
         built: list[BatchMember] = []
         seen_numbers: list[int] = []
@@ -768,7 +796,7 @@ class FakeBatchBuilder:
                     pr_number=member.number,
                     reason=f"merge conflict with base in PR #{member.number}",
                 )
-            for earlier in seen_numbers:
+            for earlier in (*upstream_members, *seen_numbers):
                 pair = (min(earlier, member.number), max(earlier, member.number))
                 if pair in self.cross_conflicts:
                     return ConflictResult(

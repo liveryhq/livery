@@ -25,6 +25,9 @@ if TYPE_CHECKING:
         DEFAULT_MAX_BATCH_SIZE as DEFAULT_MAX_BATCH_SIZE,
     )
     from livery.extensions.queue._batch import (
+        DEFAULT_MAX_SPECULATIVE as DEFAULT_MAX_SPECULATIVE,
+    )
+    from livery.extensions.queue._batch import (
         MAX_BATCH_WINDOW_SECONDS as MAX_BATCH_WINDOW_SECONDS,
     )
     from livery.extensions.queue._batch import QUEUE_STATE as QUEUE_STATE
@@ -68,6 +71,7 @@ __all__ = [
     "DEFAULT_BATCH_WINDOW_SECONDS",
     "DEFAULT_LABEL",
     "DEFAULT_MAX_BATCH_SIZE",
+    "DEFAULT_MAX_SPECULATIVE",
     "DEFAULT_MODE",
     "DEFAULT_POLL_SECONDS",
     "DEFAULT_REQUIRED_CONTEXT",
@@ -108,6 +112,7 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_BATCH_WINDOW_SECONDS": "livery.extensions.queue._batch",
     "DEFAULT_LABEL": "livery.extensions.queue._engine",
     "DEFAULT_MAX_BATCH_SIZE": "livery.extensions.queue._batch",
+    "DEFAULT_MAX_SPECULATIVE": "livery.extensions.queue._batch",
     "DEFAULT_MODE": "livery.extensions.queue._engine",
     "DEFAULT_POLL_SECONDS": "livery.extensions.queue._engine",
     "DEFAULT_REQUIRED_CONTEXT": "livery.extensions.queue._engine",

@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: Phase 4 implementation complete 2026-12-09 (gate-green on `feat/batched-queue-p4`; live local-forge container and post-merge `liveryhq/livery` checks pending).
+Status: Phases 1–5 implemented 2026-12-09 (Phases 1–4 merged on `main`, Phase 5 gate-green on `feat/batched-queue-p5`; Phase 4 live local-forge container and post-merge multi-PR wave checks pending).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -598,11 +598,13 @@ single-maintainer queue depth (`livery` may stay on `"batched"` or opt into
     green and cascade-cancel + rebuild on slot-1 failure.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/extensions/queue/tests packages/workshop-e2e/tests`
-  exits 0, including tests written first for slot-1 red cancelling slot-2,
-  slot-1 green immediately landing already-green slot-2, and `max-speculative`
-  cap enforcement.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/extensions/queue/tests packages/workshop-e2e/tests`
+  exits 0 (82 queue tests at 95.9% coverage + 159 workshop-e2e tests at 76.0%
+  coverage, including refusal/failure-mode tests written first for slot-1 red
+  cancelling slot-2, slot-1 green immediately landing already-green slot-2,
+  `max-speculative` cap enforcement, urgent preemption, mid-landing abort, and
+  offline `gitea` + `gitlab` real-git rehearsals).
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
@@ -734,6 +736,22 @@ from Phase 3 with zero migration debt.
     local-forge container (`fm ci.e2e --scenario=queue-batched`) and post-merge
     `liveryhq/livery` acceptance items remain open until Docker container and
     post-merge runs complete.
+- **2026-12-09 (Phase 5 implementation notes):**
+  - Extended `BatchState` with optional `extra_bases: tuple[str, ...] = ()`
+    (persisted in `refs/workshop/queue/state` and propagated into
+    `BatchProvenance.extra_bases`), populating each speculative slot with all
+    upstream slot branches and their `member_bases` so parallel speculative
+    trains immediately reuse both upstream PR proofs and upstream train proofs.
+  - Extended `BatchBuilder.synthesize` with optional `main_sha`, `main_branch`,
+    and `upstream_members` so speculative trains distinguish true `main` base
+    conflicts (evict) from cross-PR conflicts against upstream slots (cut
+    speculative tail without evicting or skipping FIFO order).
+  - Preserved downstream speculative slots across the single bounded flaky
+    rerun on slot 1 (cancelling them immediately if the rerun fails red and
+    triggers bisect or eviction), and preserved single-slot `batched` role
+    formatting (`batch #1 [...]`) while formatting multi-slot or
+    `mode = "speculative"` slots as `train #1 [N PRs, running]` /
+    `train #2 [M PRs, speculative]` with `QueueStatusEntry.slot`.
 
 ## Follow-ups (after this plan)
 
