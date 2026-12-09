@@ -108,6 +108,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/extensions/workflow/src",
                 "packages/forge/src",
                 "packages/git/src",
+                "packages/lodge/src",
                 "packages/strongroom/src",
                 "packages/toolroom/src",
                 "packages/toolroom/docs/_generated/stubs",
