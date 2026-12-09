@@ -610,3 +610,41 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         "ci.run --trigger=pull-request --job=gate" in s.get("run", "")
         for s in q_doc["jobs"]["gate"]["steps"]
     )
+
+
+def test_pull_request_labeled_type_depends_on_runner_narrowing(tmp_path: Path) -> None:
+    full_pr = tmp_path / "full-pr"
+    full_pr.mkdir()
+    (full_pr / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (full_pr / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    full_doc = yaml.safe_load(generate(full_pr)[".github/workflows/ci.yml"])
+    full_on = full_doc.get("on", full_doc.get(True))
+    assert full_on["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
+
+    narrow_pr = tmp_path / "narrow-pr"
+    narrow_pr.mkdir()
+    (narrow_pr / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (narrow_pr / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    narrow_doc = yaml.safe_load(generate(narrow_pr)[".github/workflows/ci.yml"])
+    narrow_on = narrow_doc.get("on", narrow_doc.get(True))
+    assert narrow_on["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "labeled"]
+    }

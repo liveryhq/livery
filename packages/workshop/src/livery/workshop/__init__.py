@@ -431,6 +431,7 @@ if TYPE_CHECKING:
     from livery.workshop._series import mirrored_series as mirrored_series
     from livery.workshop._shard import DURATIONS as DURATIONS
     from livery.workshop._shard import ONE as ONE
+    from livery.workshop._shard import NarrowedPlan as NarrowedPlan
     from livery.workshop._shard import Shard as Shard
     from livery.workshop._shard import ShardMarker as ShardMarker
     from livery.workshop._shard import VerifiedPlan as VerifiedPlan
@@ -440,7 +441,9 @@ if TYPE_CHECKING:
     from livery.workshop._shard import partition as partition
     from livery.workshop._shard import platform_leg as platform_leg
     from livery.workshop._shard import read_durations as read_durations
+    from livery.workshop._shard import read_narrowed_plan as read_narrowed_plan
     from livery.workshop._shard import read_shard as read_shard
+    from livery.workshop._shard import read_shard_plan as read_shard_plan
     from livery.workshop._shard import read_verified_plan as read_verified_plan
     from livery.workshop._shard import shard_of as shard_of
     from livery.workshop._shell import launch_shell as launch_shell
@@ -592,6 +595,7 @@ __all__ = [
     "ItemSelection",
     "JobWatch",
     "LegScope",
+    "NarrowedPlan",
     "Neighbours",
     "Pace",
     "Package",
@@ -735,10 +739,12 @@ __all__ = [
     "read_durations",
     "read_leg_json",
     "read_manifest",
+    "read_narrowed_plan",
     "read_proved_part",
     "read_ran_items",
     "read_rendered",
     "read_shard",
+    "read_shard_plan",
     "read_verified_plan",
     "receipt_member",
     "receipts_from",
@@ -862,6 +868,7 @@ _EXPORTS: dict[str, str] = {
     "NONE": "livery.workshop._steps",
     "NO_RELEASE_NOTES_PROVIDER": "livery.workshop._release_notes",
     "NO_SELECT_VARIABLE": "livery.workshop._proved",
+    "NarrowedPlan": "livery.workshop._shard",
     "Neighbours": "livery.workshop._packages",
     "ONE": "livery.workshop._shard",
     "PACKAGE": "livery.workshop._steps",
@@ -1031,10 +1038,12 @@ _EXPORTS: dict[str, str] = {
     "read_durations": "livery.workshop._shard",
     "read_leg_json": "livery.workshop._metrics",
     "read_manifest": "livery.workshop._publish",
+    "read_narrowed_plan": "livery.workshop._shard",
     "read_proved_part": "livery.workshop._proved",
     "read_ran_items": "livery.workshop._proved",
     "read_rendered": "livery.workshop._fragment_engine",
     "read_shard": "livery.workshop._shard",
+    "read_shard_plan": "livery.workshop._shard",
     "read_verified_plan": "livery.workshop._shard",
     "receipt_member": "livery.workshop._packages",
     "receipts_from": "livery.workshop._fragment_engine",

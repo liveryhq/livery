@@ -23,6 +23,7 @@ from livery.workshop import (  # noqa: F401
     _new_project,
     _provenance,
     _quality,
+    _rebase,
     _run,
     _security,
     _shell,

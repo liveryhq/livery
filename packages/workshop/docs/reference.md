@@ -1636,6 +1636,15 @@ absence.
   Every command makes that check before it runs: the venv follows the
   lock and the manifests, and one that drifted is synced, then the
   command runs again on the installed code.
+- `fm rebase`: rebase the current feature branch onto `origin/<base>`
+  (default `main`), auto-resolving generated-file conflicts
+  (`.workshop-rendered` manifests, kept files managed by any
+  `.workshop-rendered`, emitted CI/governance artifacts, and `uv.lock`)
+  offline and staging them even when authored conflicts exist alongside
+  them. Continues automatically (`GIT_EDITOR=true`) when zero conflicts
+  remain, or pauses cleanly listing only the remaining conflicts. Never
+  auto-pushes or auto-arms; prints the `fm submit --force --armed` next
+  step.
 - `fm submit`: get the branch onto the remote, verified. Its local
   gate is the reflex; when the chain of this machine's green gates
   proves HEAD's tree, back to a full gate here or a tree in HEAD's

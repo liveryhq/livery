@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import subprocess
+import sys
 import threading
 import urllib.parse
 from collections.abc import Iterator
@@ -315,6 +316,69 @@ def test_index_keygen_and_delegate_refusals_and_modes(
     assert seen_programs[-1] == "ssh-keygen"
     op_doc2 = json.loads(op_keys_out2.read_text(encoding="utf-8"))
     assert list(verify_keys_document(op_doc2, op_pub)) == [key_id(ci_pub)]
+
+    # 6. --ssh-agent override, missing socket refusal, and 1Password agent
+    #    auto-discovery (when SSH_AUTH_SOCK is unset or active agent lacks key).
+    fake_op_sock = tmp_path / "1password-agent.sock"
+    fake_op_sock.write_text("", encoding="utf-8")
+    monkeypatch.setattr(_tasks, "_onepassword_agent_sockets", lambda: (fake_op_sock,))
+
+    seen_socks: list[str] = []
+
+    def _fake_agent_sign(
+        cmd: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        sock = (kwargs.get("env") or {}).get("SSH_AUTH_SOCK", "")
+        seen_socks.append(sock)
+        if sock != str(fake_op_sock):
+            return subprocess.CompletedProcess(
+                cmd, 255, stdout="", stderr="Couldn't find key in agent"
+            )
+        return _fake_op_sign(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _fake_agent_sign)
+
+    # 6a. Explicit --ssh-agent works and missing socket refuses cleanly.
+    if sys.platform != "win32":
+        with pytest.raises(Failed, match="SSH agent socket not found"):
+            _tasks.index_delegate(
+                public_key=ci_pub,
+                expires="2099-01-01T00:00:00Z",
+                out=str(tmp_path / "bad-agent.json"),
+                root_ssh_key=op_pub_line,
+                ssh_agent=str(tmp_path / "missing.sock"),
+            )
+    seen_socks.clear()
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(tmp_path / "explicit-agent.json"),
+        root_ssh_key=op_pub_line,
+        ssh_agent=str(fake_op_sock),
+    )
+    assert seen_socks == [str(fake_op_sock)]
+
+    # 6b. Unset SSH_AUTH_SOCK discovers 1Password socket directly on first attempt.
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    seen_socks.clear()
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(tmp_path / "auto-unset.json"),
+        root_ssh_key=op_pub_line,
+    )
+    assert seen_socks == [str(fake_op_sock)]
+
+    # 6c. Active default agent fails -> retries automatically with 1Password socket.
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/launchd-default.sock")
+    seen_socks.clear()
+    _tasks.index_delegate(
+        public_key=ci_pub,
+        expires="2099-01-01T00:00:00Z",
+        out=str(tmp_path / "auto-fallback.json"),
+        root_ssh_key=op_pub_line,
+    )
+    assert seen_socks == ["/tmp/launchd-default.sock", str(fake_op_sock)]
 
 
 def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(

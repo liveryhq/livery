@@ -32,7 +32,7 @@ STEP = "lint.docstrings"
 def assignment_docstrings(src: Path) -> set[str]:
     """The names under *src* documented by a string literal under their assignment."""
     documented: set[str] = set()
-    for module in sorted(src.rglob("*.py")):
+    for module in sorted(src.rglob("*.py"), key=lambda p: p.as_posix()):
         body = ast.parse(module.read_text("utf-8")).body
         for first, second in itertools.pairwise(body):
             if not (

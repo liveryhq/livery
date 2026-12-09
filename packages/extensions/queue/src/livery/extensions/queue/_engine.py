@@ -385,30 +385,45 @@ def _check_verdict(
         unfinished: tuple[Run, str] | None = None
         for run in deciding:
             jobs = repo.checks.jobs(run.id)
-            run_failed = False
-            for job in jobs:
-                if job.conclusion == "failure":
-                    if not first_failure:
-                        first_failure = f"{run.workflow}: {job.name} (failure)"
-                    run_failed = True
-                    break
-            if not run_failed and run.conclusion == "failure":
+            non_gate_failures = [
+                job
+                for job in jobs
+                if job.conclusion == "failure" and job.name != required_context
+            ]
+            gate_failures = [
+                job
+                for job in jobs
+                if job.conclusion == "failure" and job.name == required_context
+            ]
+            unfinished_jobs = [
+                job for job in jobs if job.conclusion in _UNFINISHED_CONCLUSIONS
+            ]
+            if non_gate_failures:
                 if not first_failure:
-                    first_failure = f"{run.workflow} (failure)"
-                run_failed = True
-            if run_failed:
+                    first_failure = (
+                        f"{run.workflow}: {non_gate_failures[0].name} (failure)"
+                    )
                 failed_runs.append(run)
                 continue
-            if unfinished is None:
-                for job in jobs:
-                    if job.conclusion in _UNFINISHED_CONCLUSIONS:
-                        unfinished = (
-                            run,
-                            f"{run.workflow}: {job.name} ({job.conclusion})",
-                        )
-                        break
-                if unfinished is None and run.conclusion in _UNFINISHED_CONCLUSIONS:
-                    unfinished = (run, f"{run.workflow} ({run.conclusion})")
+            if unfinished_jobs:
+                if unfinished is None:
+                    summary = ", ".join(
+                        f"{job.name} ({job.conclusion})" for job in unfinished_jobs
+                    )
+                    unfinished = (run, f"{run.workflow}: {summary}")
+                continue
+            if gate_failures:
+                if not first_failure:
+                    first_failure = f"{run.workflow}: {gate_failures[0].name} (failure)"
+                failed_runs.append(run)
+                continue
+            if run.conclusion == "failure":
+                if not first_failure:
+                    first_failure = f"{run.workflow} (failure)"
+                failed_runs.append(run)
+                continue
+            if unfinished is None and run.conclusion in _UNFINISHED_CONCLUSIONS:
+                unfinished = (run, f"{run.workflow} ({run.conclusion})")
         if failed_runs:
             target_run = failed_runs[0] if len(failed_runs) == 1 else None
             attempts = (
