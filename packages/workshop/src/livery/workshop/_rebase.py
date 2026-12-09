@@ -1,0 +1,700 @@
+"""``fm rebase``: rebase the current feature branch with generated-file auto-heal.
+
+Rebases the current feature branch onto ``origin/<base>`` (default ``main``).
+When any commit hits conflicts, every conflicted path is classified as
+generated (``.workshop-rendered`` manifests, kept files managed by any
+``.workshop-rendered``, emitted workshop artifacts such as CI workflows,
+``CODEOWNERS``, and ``.workshop-governance.toml``, plus ``uv.lock``) or
+authored (everything else). Generated conflicts are regenerated offline and
+staged even when authored conflicts exist alongside them. When zero conflicts
+remain, the rebase continues automatically (with ``GIT_EDITOR=true``); when
+any authored or unregenerable conflict remains, the rebase pauses cleanly with
+the auto-resolved generated files already staged and lists only the remaining
+conflicts. Never auto-pushes or auto-arms.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Literal
+
+import livery.footman as footman
+from livery import git
+from livery.footman import Failed, doc, fail, task
+from livery.workshop._contract import CONTRACT
+from livery.workshop._extensions import workspace_root
+from livery.workshop._shipped_files import PROJECT_FILE
+
+
+@dataclass(frozen=True)
+class ConflictStep:
+    """Result of resolving generated conflicts for one stopped rebase commit.
+
+    Attributes:
+        resolved: Generated paths that were auto-resolved and staged.
+        skipped: Pairs of ``(path, reason)`` for generated paths that could
+            not be regenerated (for example because ``workshop.toml`` or
+            ``pyproject.toml`` has an unresolved conflict).
+        authored: Conflicted paths owned by the author, untouched.
+    """
+
+    resolved: tuple[str, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
+    authored: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RebaseResult:
+    """Outcome of a ``rebase_branch`` run.
+
+    Attributes:
+        status: ``"up_to_date"`` when already current, ``"completed"`` when
+            the rebase finished cleanly, or ``"stopped"`` when paused on
+            remaining conflicts.
+        branch: The feature branch being rebased.
+        onto: The target ref (``origin/<base>``).
+        auto_resolved: Unique generated paths auto-resolved across the rebase.
+        remaining_conflicts: Unmerged paths still waiting on the user when
+            ``status == "stopped"``.
+        skipped_generated: Pairs of ``(path, reason)`` for generated paths
+            skipped during conflict resolution.
+    """
+
+    status: Literal["up_to_date", "completed", "stopped"]
+    branch: str
+    onto: str
+    auto_resolved: tuple[str, ...] = ()
+    remaining_conflicts: tuple[str, ...] = ()
+    skipped_generated: tuple[tuple[str, str], ...] = ()
+
+
+def _git_path(root: Path, name: str) -> Path:
+    """Resolve a git metadata path (worktree-safe via ``rev-parse --git-path``)."""
+    raw = git.run(root, "rev-parse", "--git-path", name).strip()
+    path = Path(raw)
+    return path if path.is_absolute() else root / path
+
+
+def _rebase_in_progress(root: Path) -> bool:
+    """Whether *root* (including a linked worktree) has a rebase in progress."""
+    return (
+        _git_path(root, "rebase-merge").exists()
+        or _git_path(root, "rebase-apply").exists()
+    )
+
+
+def _manifest_paths(root: Path, unmerged: Sequence[str]) -> list[str]:
+    """Every ``.workshop-rendered`` path tracked in *root* or listed in *unmerged*."""
+    from livery.workshop._fragment_engine import RENDERED_MANIFEST
+
+    found: set[str] = set()
+    tracked = git.run(root, "ls-files")
+    for line in tracked.splitlines():
+        if line and PurePosixPath(line).name == RENDERED_MANIFEST:
+            found.add(line)
+    for path in unmerged:
+        if PurePosixPath(path).name == RENDERED_MANIFEST:
+            found.add(path)
+    if (root / RENDERED_MANIFEST).is_file():
+        found.add(RENDERED_MANIFEST)
+    return sorted(found)
+
+
+def _managed_rendered_paths(
+    root: Path, unmerged: Sequence[str]
+) -> tuple[set[str], dict[str, str]]:
+    """Every kept rendered path across all ``.workshop-rendered`` manifests.
+
+    Written-once ``$once`` entries are excluded because they are author-owned
+    after creation. For a conflicted manifest, stages 1, 2, and 3 are unioned
+    so paths added on either side are still recognised as generated.
+
+    Returns:
+        ``(managed_paths, manifest_of)`` mapping each managed repo-relative
+        path to the repo-relative ``.workshop-rendered`` manifest that tracks it.
+    """
+    from livery.workshop._fragment_engine import read_receipts, receipts_book_from
+
+    unmerged_set = set(unmerged)
+    managed: set[str] = set()
+    manifest_of: dict[str, str] = {}
+    for mpath in _manifest_paths(root, unmerged):
+        parent = PurePosixPath(mpath).parent.as_posix()
+        prefix = "" if parent in ("", ".") else f"{parent}/"
+        keys: set[str] = set()
+        if mpath in unmerged_set:
+            for stage in (1, 2, 3):
+                book = receipts_book_from(git.staged_text(root, mpath, stage))
+                keys.update(book.rendered.keys())
+        else:
+            keys.update(read_receipts((root / mpath).parent).rendered.keys())
+        for name in keys:
+            rel = f"{prefix}{name}"
+            managed.add(rel)
+            manifest_of[rel] = mpath
+    return managed, manifest_of
+
+
+def _contract_conflicts(root: Path, unmerged: Sequence[str]) -> list[str]:
+    """Conflicted or unparseable ``workshop.toml`` files in *root*."""
+    broken: set[str] = {p for p in unmerged if PurePosixPath(p).name == CONTRACT}
+    tracked = git.run(root, "ls-files")
+    candidates = {
+        line for line in tracked.splitlines() if PurePosixPath(line).name == CONTRACT
+    }
+    if (root / CONTRACT).is_file():
+        candidates.add(CONTRACT)
+    for rel in sorted(candidates):
+        if rel in broken:
+            continue
+        target = root / rel
+        if not target.is_file():
+            continue
+        try:
+            tomllib.loads(target.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            broken.add(rel)
+    return sorted(broken)
+
+
+def _pyproject_conflicts(root: Path, remaining_unmerged: Sequence[str]) -> list[str]:
+    """Conflicted or unparseable project manifests in *root*."""
+    broken: set[str] = {
+        p for p in remaining_unmerged if PurePosixPath(p).name == PROJECT_FILE
+    }
+    tracked = git.run(root, "ls-files")
+    candidates = {
+        line
+        for line in tracked.splitlines()
+        if PurePosixPath(line).name == PROJECT_FILE
+    }
+    if (root / PROJECT_FILE).is_file():
+        candidates.add(PROJECT_FILE)
+    for rel in sorted(candidates):
+        if rel in broken:
+            continue
+        target = root / rel
+        if not target.is_file():
+            continue
+        try:
+            tomllib.loads(target.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            broken.add(rel)
+    return sorted(broken)
+
+
+def _emitted_generated_paths(
+    root: Path, unmerged: Sequence[str], *, contract_ok: bool
+) -> set[str]:
+    """Emitted workshop paths (CI workflows, CODEOWNERS, governance manifest)."""
+    from livery.workshop._ci_generate import GENERATED_MARK, retired_files
+    from livery.workshop._governance import GOVERNANCE_MANIFEST
+    from livery.workshop._provenance import emitted_paths
+
+    found: set[str] = set()
+    if contract_ok:
+        try:
+            found.update(emitted_paths(root))
+            found.update(p.relative_to(root).as_posix() for p in retired_files(root))
+            return found
+        except Exception:
+            pass
+    for path in unmerged:
+        if path == GOVERNANCE_MANIFEST:
+            found.add(path)
+            continue
+        for stage in (2, 3):
+            text = git.staged_text(root, path, stage)
+            if text.startswith(GENERATED_MARK):
+                found.add(path)
+                break
+    return found
+
+
+def _merge_file_regions(root: Path, path: str) -> tuple[bool, dict[str, str]]:
+    """Three-way merge user-owned ``workshop:region`` blocks in *path*.
+
+    Returns:
+        ``(ok, merged_regions)``. ``ok`` is False when both sides edited the
+        same user-owned region differently, signalling an authored conflict.
+    """
+    from livery.workshop._regions import regions_in
+
+    base_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 1))}
+    ours_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 2))}
+    theirs_r = {r.name: r.content for r in regions_in(git.staged_text(root, path, 3))}
+    names = sorted({*ours_r, *theirs_r})
+    if not names:
+        return True, {}
+    merged: dict[str, str] = {}
+    for name in names:
+        was = base_r.get(name, "")
+        mine = ours_r.get(name, "")
+        yours = theirs_r.get(name, "")
+        if mine == yours or yours == was:
+            merged[name] = mine
+        elif mine == was:
+            merged[name] = yours
+        else:
+            return False, {}
+    return True, merged
+
+
+def _splice_region_contents(text: str, kept: Mapping[str, str]) -> str:
+    """Replace each region's body in *text* with its value from *kept*."""
+    from livery.workshop._regions import regions_in
+
+    if not kept:
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    cursor = 0
+    for region in regions_in(text):
+        out.extend(lines[cursor : region.first])
+        body = kept.get(region.name, region.content)
+        out.extend(body.split("\n")[:-1] if body else [])
+        cursor = region.last - 1
+    out.extend(lines[cursor:])
+    return "\n".join(out)
+
+
+def _checkout_clean_base(root: Path, path: str) -> None:
+    """Place stage 2 (ours) on disk for *path*, falling back to stage 3."""
+    if git.call(root, "cat-file", "-e", f":2:{path}").code == 0:
+        git.run(root, "checkout", "--ours", "--", path)
+    elif git.call(root, "cat-file", "-e", f":3:{path}").code == 0:
+        git.run(root, "checkout", "--theirs", "--", path)
+    else:
+        (root / path).unlink(missing_ok=True)
+
+
+def _restore_conflict(root: Path, path: str) -> None:
+    """Recreate git's conflict markers on disk for an unstaged unmerged *path*."""
+    git.call(root, "checkout", "--merge", "--", path)
+
+
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n")
+
+
+def _compute_emitted(root: Path) -> tuple[dict[str, bytes], set[str]]:
+    """Compute emitted artifact bytes and retired paths without writing to disk."""
+    from livery.workshop._ci_generate import generated_files, retired_files
+    from livery.workshop._governance import (
+        GOVERNANCE_MANIFEST,
+        codeowners_file,
+        governance_manifest_file,
+    )
+    from livery.workshop._provenance import generated_header
+
+    emitted: dict[str, bytes] = {
+        path.relative_to(root).as_posix(): _lf(content.encode())
+        for path, content in generated_files(root).items()
+    }
+    retired: set[str] = {p.relative_to(root).as_posix() for p in retired_files(root)}
+    rendered_owners = codeowners_file(root)
+    if rendered_owners is not None:
+        emitted[rendered_owners.path] = _lf(
+            (generated_header("#") + rendered_owners.content).encode()
+        )
+    rendered_manifest = governance_manifest_file(root)
+    if rendered_manifest is not None:
+        emitted[GOVERNANCE_MANIFEST] = _lf(
+            (generated_header("#") + rendered_manifest).encode()
+        )
+    elif (root / GOVERNANCE_MANIFEST).is_file():
+        retired.add(GOVERNANCE_MANIFEST)
+    return emitted, retired
+
+
+def _write_and_record_generated(
+    root: Path,
+    targets: Sequence[str],
+    manifest_of: Mapping[str, str],
+) -> tuple[list[str], list[tuple[str, str]], set[str]]:
+    """Regenerate only *targets* in *root*, returning resolved/skipped/manifests."""
+    from livery.workshop._fragment_engine import (
+        _owned,  # pyright: ignore[reportPrivateUsage]
+        read_receipts,
+        receipt_of,
+        write_receipts,
+    )
+    from livery.workshop._shipped_files import outputs
+
+    resolved: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    dirty_manifests: set[str] = set()
+    try:
+        emitted, retired = _compute_emitted(root)
+        planned = {
+            output.path: output
+            for output in outputs(root)
+            if not output.local and not output.once
+        }
+    except Exception as error:
+        reason = f"workshop render failed ({error})"
+        for path in targets:
+            _restore_conflict(root, path)
+            skipped.append((path, reason))
+        return resolved, skipped, dirty_manifests
+
+    written_any = False
+    for pass_index in range(2):
+        if pass_index == 1:
+            if not written_any:
+                break
+            try:
+                emitted, retired = _compute_emitted(root)
+                planned = {
+                    output.path: output
+                    for output in outputs(root)
+                    if not output.local and not output.once
+                }
+            except Exception:
+                break
+        written_any = False
+        for path in targets:
+            target = root / path
+            if path in emitted:
+                body = emitted[path]
+                if not target.is_file() or _lf(target.read_bytes()) != body:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(body)
+                    written_any = True
+                if pass_index == 0:
+                    resolved.append(path)
+            elif path in planned:
+                body = _lf(planned[path].body)
+                if not target.is_file() or _lf(target.read_bytes()) != body:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(body)
+                    written_any = True
+                if pass_index == 0:
+                    resolved.append(path)
+            elif path in retired:
+                if target.is_file():
+                    target.unlink()
+                    written_any = True
+                if pass_index == 0:
+                    resolved.append(path)
+            elif pass_index == 0:
+                _restore_conflict(root, path)
+                skipped.append((path, "no current workshop renderer owns this path"))
+
+    for path in resolved:
+        git.add(root, path)
+        mpath = manifest_of.get(path)
+        if mpath is None:
+            continue
+        manifest_dir = (root / mpath).parent
+        prefix = PurePosixPath(mpath).parent.as_posix()
+        key = path if prefix in ("", ".") else path.removeprefix(f"{prefix}/")
+        book = read_receipts(manifest_dir)
+        target = root / path
+        if target.is_file():
+            digest = (
+                _owned(_lf(planned[path].body))
+                if path in planned
+                else receipt_of(target)
+            )
+            if digest is not None and book.rendered.get(key) != digest:
+                book.rendered[key] = digest
+                write_receipts(manifest_dir, book)
+                dirty_manifests.add(mpath)
+        elif key in book.rendered:
+            del book.rendered[key]
+            write_receipts(manifest_dir, book)
+            dirty_manifests.add(mpath)
+    return resolved, skipped, dirty_manifests
+
+
+def resolve_generated_conflicts(
+    root: Path, unmerged: Sequence[str], *, offline: bool = False
+) -> ConflictStep:
+    """Classify *unmerged* paths and auto-resolve every generated conflict.
+
+    Authored conflicts are never modified or staged. When ``workshop.toml``
+    itself has an unresolved conflict, files that depend on parsing it are
+    skipped with an explanation rather than crashing. When ``uv.lock``
+    conflicts, ``uv lock`` runs only if every ``pyproject.toml`` is clean
+    and parseable.
+    """
+    from livery.workshop._fragment_engine import (
+        RENDERED_MANIFEST,
+        Receipts,
+        merge_receipt_books,
+        receipts_book_from,
+        write_receipts,
+    )
+    from livery.workshop._uv import run_uv
+
+    unmerged_set = set(unmerged)
+    contract_bad = _contract_conflicts(root, unmerged)
+    managed_rendered, manifest_of = _managed_rendered_paths(root, unmerged)
+    emitted_set = _emitted_generated_paths(root, unmerged, contract_ok=not contract_bad)
+
+    receipt_conflicts = [
+        path for path in unmerged if PurePosixPath(path).name == RENDERED_MANIFEST
+    ]
+    lock_conflict = "uv.lock" in unmerged_set
+
+    generated_content: list[str] = []
+    merged_regions_by_path: dict[str, dict[str, str]] = {}
+    authored: list[str] = []
+    for path in unmerged:
+        if path in receipt_conflicts or path == "uv.lock":
+            continue
+        if path in managed_rendered or path in emitted_set:
+            ok, regions = _merge_file_regions(root, path)
+            if not ok:
+                authored.append(path)
+            else:
+                generated_content.append(path)
+                if regions:
+                    merged_regions_by_path[path] = regions
+        else:
+            authored.append(path)
+
+    resolved: list[str] = []
+    skipped: list[tuple[str, str]] = []
+
+    if contract_bad:
+        reason = f"{', '.join(contract_bad)} has an unresolved conflict"
+        for path in generated_content:
+            skipped.append((path, reason))
+        skipped_set = {path for path, _ in skipped}
+        for mpath in receipt_conflicts:
+            has_skipped_entry = any(
+                manifest_of.get(path) == mpath for path in skipped_set
+            )
+            if has_skipped_entry:
+                skipped.append((mpath, reason))
+                continue
+            directory = (root / mpath).parent
+            merged = merge_receipt_books(
+                *(
+                    receipts_book_from(git.staged_text(root, mpath, stage))
+                    for stage in (1, 2, 3)
+                ),
+                beside=directory,
+            )
+            write_receipts(directory, merged)
+            git.add(root, mpath)
+            resolved.append(mpath)
+    else:
+        # Read all conflicted receipt stages before staging any files.
+        receipt_stages: dict[str, tuple[Receipts, Receipts, Receipts]] = {
+            mpath: (
+                receipts_book_from(git.staged_text(root, mpath, 1)),
+                receipts_book_from(git.staged_text(root, mpath, 2)),
+                receipts_book_from(git.staged_text(root, mpath, 3)),
+            )
+            for mpath in receipt_conflicts
+        }
+        for path in generated_content:
+            _checkout_clean_base(root, path)
+            path_regions = merged_regions_by_path.get(path)
+            if path_regions and (root / path).is_file():
+                current_text = (root / path).read_text(encoding="utf-8")
+                (root / path).write_text(
+                    _splice_region_contents(current_text, path_regions),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+        for mpath, books in receipt_stages.items():
+            directory = (root / mpath).parent
+            merged = merge_receipt_books(*books, beside=directory)
+            write_receipts(directory, merged)
+
+        gen_resolved, gen_skipped, dirty_manifests = (
+            _write_and_record_generated(root, generated_content, manifest_of)
+            if generated_content
+            else ([], [], set())
+        )
+        resolved.extend(gen_resolved)
+        skipped.extend(gen_skipped)
+        skipped_set = {path for path, _ in gen_skipped}
+
+        for mpath in receipt_conflicts:
+            if any(manifest_of.get(path) == mpath for path in skipped_set):
+                _restore_conflict(root, mpath)
+                skipped.append(
+                    (mpath, "depends on a generated file that could not be regenerated")
+                )
+                continue
+            git.add(root, mpath)
+            resolved.append(mpath)
+        for mpath in sorted(dirty_manifests):
+            if mpath not in receipt_conflicts:
+                git.add(root, mpath)
+
+    if lock_conflict:
+        bad_pyprojects = _pyproject_conflicts(root, git.unmerged_paths(root))
+        if bad_pyprojects:
+            skipped.append(
+                (
+                    "uv.lock",
+                    f"{', '.join(bad_pyprojects)} has an unresolved conflict",
+                )
+            )
+        else:
+            _checkout_clean_base(root, "uv.lock")
+            uv_args = ("lock", "--offline") if offline else ("lock",)
+            try:
+                run_uv(*uv_args, root=root)
+            except Failed as error:
+                _restore_conflict(root, "uv.lock")
+                first_line = (
+                    str(error).splitlines()[0] if str(error) else "uv lock failed"
+                )
+                skipped.append(("uv.lock", first_line))
+            else:
+                git.add(root, "uv.lock")
+                resolved.append("uv.lock")
+
+    return ConflictStep(
+        resolved=tuple(dict.fromkeys(resolved)),
+        skipped=tuple(skipped),
+        authored=tuple(authored),
+    )
+
+
+def rebase_branch(
+    root: Path, *, base: str = "main", offline: bool = False
+) -> RebaseResult:
+    """Rebase the current feature branch onto ``origin/<base>`` with auto-heal.
+
+    Refuses cleanly on a detached HEAD, on ``main`` or *base*, on a reserved
+    ``workflow/`` branch, on a dirty working tree, or when a rebase is already
+    in progress. Never pushes or arms a pull request.
+    """
+    prog = footman.prog()
+    if _rebase_in_progress(root):
+        fail(
+            "a rebase is already in progress: finish it with `git rebase"
+            " --continue` or cancel it with `git rebase --abort`."
+        )
+    branch = git.current_branch(root)
+    if not branch or branch in ("main", base) or branch.startswith("workflow/"):
+        fail(
+            f"rebase moves a feature branch onto origin/{base}, and"
+            f" you are on {branch or '(detached)'!r}."
+        )
+    if not git.is_clean(root):
+        fail(
+            "the working tree has uncommitted changes: commit or stash them"
+            " before rebasing."
+        )
+    if not git.has_remote(root, "origin"):
+        fail(f"no origin remote: cannot rebase {branch} onto origin/{base}.")
+    if not offline:
+        git.fetch(root)
+    onto = f"origin/{base}"
+    if git.call(root, "rev-parse", "--verify", onto).code != 0:
+        fail(f"{onto} does not exist: fetch origin or check --base.")
+    behind = git.run(root, "rev-list", "--count", f"{branch}..{onto}").strip()
+    if behind == "0":
+        print(f"  {branch} is already up to date with {onto}")
+        return RebaseResult("up_to_date", branch, onto)
+
+    all_resolved: list[str] = []
+    stopped: git.GitError | None = None
+    try:
+        git.run(root, "rebase", onto)
+    except git.GitError as error:
+        stopped = error
+
+    while stopped is not None:
+        if not _rebase_in_progress(root):
+            fail(f"the rebase stopped unexpectedly:\n{stopped}")
+        unmerged = git.unmerged_paths(root)
+        if not unmerged:
+            fail(f"the rebase stopped, and not on a conflict:\n{stopped}")
+        step = resolve_generated_conflicts(root, unmerged, offline=offline)
+        if step.resolved:
+            print("  auto-resolved generated conflicts:")
+            for path in step.resolved:
+                print(f"    {path}")
+            all_resolved.extend(step.resolved)
+        for path, reason in step.skipped:
+            print(f"  skipped regenerating {path}: {reason}")
+        remaining = tuple(git.unmerged_paths(root))
+        if remaining:
+            print(
+                f"  rebase paused on {branch} onto {onto}; resolve the"
+                " remaining conflicts:"
+            )
+            for path in remaining:
+                print(f"    {path}")
+            print(
+                "  then stage them (`git add <file>`), run `git rebase --continue`"
+                f" (or `git rebase --abort` to cancel), and submit with"
+                f" `{prog} submit --force --armed`."
+            )
+            return RebaseResult(
+                status="stopped",
+                branch=branch,
+                onto=onto,
+                auto_resolved=tuple(dict.fromkeys(all_resolved)),
+                remaining_conflicts=remaining,
+                skipped_generated=step.skipped,
+            )
+        # Zero conflicts remain: continue (or skip if the commit became empty).
+        empty = git.call(root, "diff", "--cached", "--quiet").code == 0
+        if empty:
+            print("  commit became empty after regenerating generated files; skipped")
+            action = ("rebase", "--skip")
+        else:
+            action = ("rebase", "--continue")
+        try:
+            git.run(
+                root,
+                *action,
+                env={**os.environ, "GIT_EDITOR": "true"},
+            )
+        except git.GitError as error:
+            stopped = error
+            continue
+        stopped = None
+
+    print(f"  rebased {branch} onto {onto}")
+    remote_exists = branch in git.remote_branches(root, "")
+    if remote_exists:
+        print(f"  next: `{prog} submit --force --armed` to update the pull request")
+    else:
+        print(f"  next: `{prog} submit --armed` when ready to open a pull request")
+    return RebaseResult(
+        status="completed",
+        branch=branch,
+        onto=onto,
+        auto_resolved=tuple(dict.fromkeys(all_resolved)),
+    )
+
+
+@task
+def rebase(
+    base: Annotated[str, doc("base branch to rebase onto")] = "main",
+    offline: Annotated[
+        bool, doc("skip fetching origin and run uv lock offline")
+    ] = False,
+) -> None:
+    """Rebase the feature branch onto ``origin/<base>``, healing generated files.
+
+    Generated-file conflicts (``.workshop-rendered``, files managed by any
+    ``.workshop-rendered``, emitted CI/governance artifacts, and ``uv.lock``)
+    are regenerated and staged automatically even when authored conflicts exist
+    alongside them. Continues automatically when zero authored conflicts remain,
+    or pauses cleanly listing only the remaining conflicts. Never auto-pushes
+    or auto-arms.
+    """
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    result = rebase_branch(root, base=base, offline=offline)
+    if result.status == "stopped":
+        listed = ", ".join(result.remaining_conflicts)
+        fail(f"rebase paused on unresolved conflicts: {listed}")
