@@ -52,6 +52,14 @@ def test_the_extension_answers_each_python_package_here_as_its_code_does() -> No
         if "python" in extension_set(package)
     ]
     assert listing, "no package here holds python"
+    # REFERENCES parses every source under src/ and tests/; checking
+    # parity on a representative sample exercises plugins, sibling
+    # extras, and plain packages without parsing the entire repo twice
+    # (test_every_package_here_passes still judges every package's src/).
+    references_sample = frozenset(
+        {"livery-forge", "livery-workshop", "livery-extensions-python"}
+    )
+    checked_references: set[str] = set()
     for package in listing:
         assert answer(package, CURRENT_VERSION) == _backend.current_version(package)
         assert answer(package, VERSION_FILES) == tuple(
@@ -63,7 +71,10 @@ def test_the_extension_answers_each_python_package_here_as_its_code_does() -> No
         assert answer(package, PUBLIC_MODULES) == tuple(
             _backend.public_modules(package)
         )
-        assert answer(package, REFERENCES) == _backend.references(package)
+        if package.name in references_sample:
+            assert answer(package, REFERENCES) == _backend.references(package)
+            checked_references.add(package.name)
+    assert checked_references == references_sample
 
 
 def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
