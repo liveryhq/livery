@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -37,6 +37,7 @@ members = [
     "livery-footman",
     "livery-forge",
     "livery-git",
+    "livery-lodge",
     "livery-strongroom",
     "livery-toolroom",
     "livery-toolroom-env",
@@ -812,6 +813,7 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
+default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -844,6 +846,7 @@ dev = [
     { name = "livery-footman", extra = ["test"] },
     { name = "livery-forge", extra = ["github-secrets"] },
     { name = "livery-git", extra = ["test"] },
+    { name = "livery-lodge" },
     { name = "livery-strongroom" },
     { name = "livery-toolroom", extra = ["test"] },
     { name = "livery-toolroom-env" },
@@ -893,6 +896,7 @@ dev = [
     { name = "livery-footman", extras = ["test"], editable = "packages/footman" },
     { name = "livery-forge", extras = ["github-secrets"], editable = "packages/forge" },
     { name = "livery-git", extras = ["test"], editable = "packages/git" },
+    { name = "livery-lodge", editable = "packages/lodge" },
     { name = "livery-strongroom", editable = "packages/strongroom" },
     { name = "livery-toolroom", extras = ["test"], editable = "packages/toolroom" },
     { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
@@ -1631,6 +1635,25 @@ requires-dist = [
     { name = "livery-toolroom", editable = "packages/toolroom" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-lodge"
+version = "0.0.1"
+source = { editable = "packages/lodge" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-forge" },
+    { name = "livery-git" },
+    { name = "livery-toolroom-env" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-forge", editable = "packages/forge" },
+    { name = "livery-git", editable = "packages/git" },
+    { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
+]
 
 [[package]]
 name = "livery-strongroom"

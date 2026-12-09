@@ -1,0 +1,115 @@
+"""Disposable named local development forge environments (lodges).
+
+Each lodge owns one directory under ``<footman.data_dir()>/lodge/envs/<name>/``,
+runs on its own free port with stripped runner environments and host-qualified
+credentials, and publishes an enforced ``<org>/workshop-config`` repository so
+any livery workspace transfers into a lodge without editing ``workshop.toml``.
+"""
+
+from __future__ import annotations
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from livery.lodge._config import render_workshop_config as render_workshop_config
+    from livery.lodge._lifecycle import config_text as config_text
+    from livery.lodge._lifecycle import create as create
+    from livery.lodge._lifecycle import credential_helper as credential_helper
+    from livery.lodge._lifecycle import describe as describe
+    from livery.lodge._lifecycle import down as down
+    from livery.lodge._lifecycle import parse_runners as parse_runners
+    from livery.lodge._lifecycle import remove as remove
+    from livery.lodge._lifecycle import restart as restart
+    from livery.lodge._lifecycle import up as up
+    from livery.lodge._paths import ADMIN_USER as ADMIN_USER
+    from livery.lodge._paths import CACHES as CACHES
+    from livery.lodge._paths import DEFAULT_LODGE as DEFAULT_LODGE
+    from livery.lodge._paths import DEFAULT_ORG as DEFAULT_ORG
+    from livery.lodge._paths import FORGES as FORGES
+    from livery.lodge._paths import MODES as MODES
+    from livery.lodge._paths import Lodge as Lodge
+    from livery.lodge._paths import cache_dir as cache_dir
+    from livery.lodge._paths import envs_dir as envs_dir
+    from livery.lodge._paths import host_qualifier as host_qualifier
+    from livery.lodge._paths import lodge as lodge
+    from livery.lodge._paths import lodge_dir as lodge_dir
+    from livery.lodge._paths import lodges as lodges
+    from livery.lodge._proc import daemon_environment as daemon_environment
+    from livery.lodge._proc import purge_cache as purge_cache
+    from livery.lodge._proc import removal_blocker as removal_blocker
+    from livery.lodge._proc import remove_tree as remove_tree
+    from livery.lodge._sweep import report_lodges as report_lodges
+
+__version__ = "0.0.1"
+
+__all__ = [
+    "ADMIN_USER",
+    "CACHES",
+    "DEFAULT_LODGE",
+    "DEFAULT_ORG",
+    "FORGES",
+    "MODES",
+    "Lodge",
+    "__version__",
+    "cache_dir",
+    "config_text",
+    "create",
+    "credential_helper",
+    "daemon_environment",
+    "describe",
+    "down",
+    "envs_dir",
+    "host_qualifier",
+    "lodge",
+    "lodge_dir",
+    "lodges",
+    "parse_runners",
+    "purge_cache",
+    "removal_blocker",
+    "remove",
+    "remove_tree",
+    "render_workshop_config",
+    "report_lodges",
+    "restart",
+    "up",
+]
+
+_EXPORTS: dict[str, str] = {
+    "ADMIN_USER": "livery.lodge._paths",
+    "CACHES": "livery.lodge._paths",
+    "DEFAULT_LODGE": "livery.lodge._paths",
+    "DEFAULT_ORG": "livery.lodge._paths",
+    "FORGES": "livery.lodge._paths",
+    "MODES": "livery.lodge._paths",
+    "Lodge": "livery.lodge._paths",
+    "cache_dir": "livery.lodge._paths",
+    "config_text": "livery.lodge._lifecycle",
+    "create": "livery.lodge._lifecycle",
+    "credential_helper": "livery.lodge._lifecycle",
+    "daemon_environment": "livery.lodge._proc",
+    "describe": "livery.lodge._lifecycle",
+    "down": "livery.lodge._lifecycle",
+    "envs_dir": "livery.lodge._paths",
+    "host_qualifier": "livery.lodge._paths",
+    "lodge": "livery.lodge._paths",
+    "lodge_dir": "livery.lodge._paths",
+    "lodges": "livery.lodge._paths",
+    "parse_runners": "livery.lodge._lifecycle",
+    "purge_cache": "livery.lodge._proc",
+    "removal_blocker": "livery.lodge._proc",
+    "remove": "livery.lodge._lifecycle",
+    "remove_tree": "livery.lodge._proc",
+    "render_workshop_config": "livery.lodge._config",
+    "report_lodges": "livery.lodge._sweep",
+    "restart": "livery.lodge._lifecycle",
+    "up": "livery.lodge._lifecycle",
+}
+
+
+def __getattr__(name: str) -> object:
+    """Serve a public name from its module lazily on first read."""
+    import importlib
+
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module 'livery.lodge' has no attribute {name!r}")
+    return getattr(importlib.import_module(module), name)

@@ -538,8 +538,8 @@ class _GiteaAdmin:
         elif owner:
             endpoint = f"/orgs/{quote(owner)}/actions/runners/registration-token"
         else:
-            endpoint = "/admin/runners/registration-token"
-        data = self._client.request(endpoint)
+            endpoint = "/admin/actions/runners/registration-token"
+        data = self._client.request(endpoint, method="POST")
         return str((data or {}).get("token") or "")
 
     def import_repo(

@@ -422,6 +422,7 @@ def _deep_merge(
         if (
             key not in replace_top
             and isinstance(value, dict)
+            and value
             and isinstance(merged.get(key), dict)
         ):
             merged[key] = _deep_merge(merged[key], value)

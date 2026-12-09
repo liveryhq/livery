@@ -180,6 +180,7 @@ def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
             '[forge]\nkind = "github"\nowner = "liveryhq"\n'
             '[forge.identity.automation]\nsource = "app"\napp-id = 42\n'
             '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+            'shards = { "ubuntu-latest" = 2 }\n'
             "automerge = true\n"
         ),
     )
@@ -198,6 +199,7 @@ def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
             'url = "http://localhost:50002"\n'
             "[enforced.ci]\n"
             'runners = ["smoke-macos-arm-01"]\n'
+            "shards = {}\n"
             "deploy = false\n"
         ),
     )
@@ -212,6 +214,7 @@ def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
         "url": "http://localhost:50002",
     }
     assert loaded["ci"]["runners"] == ["smoke-macos-arm-01"]
+    assert loaded["ci"]["shards"] == {}
     assert loaded["ci"]["deploy"] is False
 
 

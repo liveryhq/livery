@@ -1,0 +1,309 @@
+"""High-level lodge lifecycle operations: up, create, config, ls, down, rm, restart."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import TextIO
+from urllib.parse import urlparse
+
+import livery.footman as footman
+from livery import git
+from livery.footman import fail
+from livery.lodge._config import CONFIG_FILE
+from livery.lodge._host import down_host, restart_runners_host, up_host
+from livery.lodge._paths import (
+    ADMIN_USER,
+    DEFAULT_LODGE,
+    FORGES,
+    MODES,
+    Lodge,
+    host_qualifier,
+    lodge,
+    workshop_config_cache_dir,
+)
+from livery.lodge._populate import infer_repo_name, is_url, populate_repository
+from livery.lodge._proc import (
+    ALIVE,
+    format_stayed,
+    hand_back_command,
+    pid_files,
+    purge_cache,
+    read_pid,
+    removal_blocker,
+    remove_tree,
+)
+
+
+def parse_runners(spec: str) -> tuple[str, ...]:
+    """Parse ``--runners`` specification into an ordered tuple of runner shapes.
+
+    Phase 3 supports host-mode shapes (``host`` and ``host*<n>``); container
+    and cross-arch shapes refuse explicitly until docker/runner-spec support
+    lands in Phase 4.
+    """
+    shapes: list[str] = []
+    for token in (part.strip() for part in spec.split(",")):
+        if not token:
+            continue
+        shape, _, count = token.partition("*")
+        if shape != "host":
+            fail(
+                f"--runners names {shape!r}; host mode supports 'host' or 'host*<n>'"
+                " (container and cross-arch runner specs arrive in Phase 4)"
+            )
+        times = 1
+        if count:
+            if not count.isdigit() or int(count) < 1:
+                fail(f"--runners: {token!r} is not host*<n> with n at least 1")
+            times = int(count)
+        shapes.extend([shape] * times)
+    if not shapes:
+        fail("--runners names no runner; the default is one host runner")
+    return tuple(shapes)
+
+
+def up(
+    name: str = DEFAULT_LODGE,
+    *,
+    forge: str = "gitea",
+    mode: str = "host",
+    runners: str = "host",
+    port: int = 0,
+    with_docker: bool = False,
+    offline: bool = False,
+    push_config: bool = True,
+) -> Lodge:
+    """Bring lodge *name* up idempotently; re-running recovers partial failures."""
+    if mode not in MODES:
+        fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
+    if forge not in FORGES:
+        fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
+    if mode == "host" and forge == "gitlab":
+        fail("host mode supports gitea only; gitlab requires --mode=docker")
+    if mode == "docker" or with_docker:
+        fail("docker mode is not enabled yet (Phase 4); use --mode=host for now")
+
+    target = lodge(name)
+    if target.mode and target.mode != mode:
+        fail(
+            f"{name} already exists in {target.mode} mode;"
+            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+        )
+    if target.forge_kind and target.forge_kind != forge:
+        fail(
+            f"{name} already exists with forge {target.forge_kind};"
+            f" `{footman.prog()} lodge.rm {name}` first, or pick another name"
+        )
+    shapes = parse_runners(runners)
+    up_host(target, shapes, port=port, offline=offline, push_config=push_config)
+    return target
+
+
+def create(
+    source: str,
+    *,
+    name: str = "",
+    into: str = "",
+    forge: str = "gitea",
+    mode: str = "host",
+    runners: str = "host",
+    port: int = 0,
+    with_docker: bool = False,
+    offline: bool = False,
+    push_remote: bool = True,
+) -> Path:
+    """Bring up a lodge, populate *source*, seed owners/secrets, clone, and sync."""
+    inferred = infer_repo_name(source)
+    lodge_name = name or inferred
+    target = lodge(lodge_name)
+    if target.mode and target.mode != mode:
+        fail(
+            f"{lodge_name} already exists in {target.mode} mode;"
+            f" `{footman.prog()} lodge.rm {lodge_name}` first, or pick another name"
+        )
+    if mode not in MODES:
+        fail(f"--mode={mode!r} is not one of {', '.join(MODES)}")
+    if forge not in FORGES:
+        fail(f"--forge={forge!r} is not one of {', '.join(FORGES)}")
+    if mode == "host" and forge == "gitlab":
+        fail("host mode supports gitea only; gitlab requires --mode=docker")
+    if mode == "docker" or with_docker:
+        fail("docker mode is not enabled yet (Phase 4); use --mode=host for now")
+    shapes = parse_runners(runners)
+    if not is_url(source):
+        src_path = Path(source).expanduser().resolve()
+        if not src_path.is_dir():
+            fail(f"source path does not exist: {src_path}")
+        if not (src_path / ".git").exists():
+            fail(f"source path is not a git repository: {src_path}")
+    forge_client = up_host(
+        target, shapes, port=port, offline=offline, push_config=push_remote
+    )
+    into_path = Path(into) if into else Path.cwd() / lodge_name
+    checkout = populate_repository(
+        target,
+        forge_client,
+        source,
+        into=into_path,
+        repo_name=inferred,
+        offline=offline,
+        push_remote=push_remote,
+    )
+    print(f"  {lodge_name}: ready at {checkout}")
+    return checkout
+
+
+def config_text(name: str = DEFAULT_LODGE) -> str:
+    """Return the active ``workshop-config/config.toml`` text for lodge *name*."""
+    target = lodge(name)
+    if not target.exists:
+        fail(
+            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
+        )
+    qual = host_qualifier(target.url)
+    cached = workshop_config_cache_dir(qual, target.org) / CONFIG_FILE
+    if not cached.is_file():
+        fail(
+            f"{name}: cached workshop-config not found at {cached};"
+            f" run `{footman.prog()} lodge.up --name={name}`"
+        )
+    return cached.read_text("utf-8")
+
+
+def down(name: str = DEFAULT_LODGE) -> list[str]:
+    """Stop *name*'s processes while preserving state and checkout."""
+    target = lodge(name)
+    if not target.exists:
+        fail(
+            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
+        )
+    return down_host(target)
+
+
+def _check_checkout_clean(target: Lodge) -> None:
+    checkout = target.checkout
+    if checkout is None or not (checkout / ".git").exists():
+        return
+    dirty = [path for path in git.dirty_paths(checkout) if path != ".repo.env.local"]
+    if dirty:
+        sample = ", ".join(dirty[:3])
+        extra = f" (+{len(dirty) - 3} more)" if len(dirty) > 3 else ""
+        fail(
+            f"{target.name}: checkout {checkout} has uncommitted changes"
+            f" ({sample}{extra}); commit/stash them or re-run with --force"
+        )
+    try:
+        ahead = git.unpushed(checkout)
+    except git.GitError:
+        ahead = []
+    if ahead:
+        fail(
+            f"{target.name}: checkout {checkout} has {len(ahead)} unpushed commit(s);"
+            " push them or re-run with --force"
+        )
+
+
+def remove(
+    name: str = DEFAULT_LODGE,
+    *,
+    force: bool = False,
+    purge_caches: bool = False,
+) -> list[str]:
+    """Stop lodge *name* and delete its state and cached ``workshop-config``."""
+    target = lodge(name)
+    lines: list[str] = []
+    if not target.directory.is_dir():
+        lines.append(f"  {name}: no such lodge")
+    else:
+        if not force:
+            _check_checkout_clean(target)
+        blocker = removal_blocker(target.directory)
+        if blocker:
+            fail(
+                f"{name}: {blocker}, so nothing was stopped or removed."
+                " Make it this user's, then remove it again:"
+                f" {hand_back_command(target.directory)}"
+            )
+        url = target.url
+        org = target.org
+        lines.extend(down_host(target))
+        if url:
+            wc_dir = workshop_config_cache_dir(host_qualifier(url), org)
+            if wc_dir.is_dir():
+                remove_tree(wc_dir)
+                # Prune empty parent owner/qualifier directories cleanly.
+                for parent in (wc_dir.parent, wc_dir.parent.parent):
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+        stayed = remove_tree(target.directory)
+        if stayed:
+            fail(
+                f"{name}: {target.directory} is not removed whole;"
+                f" {format_stayed(stayed)}. The processes are stopped and"
+                " everything else is removed. Make what stayed this user's,"
+                f" then remove it again: {hand_back_command(target.directory)}"
+            )
+        lines.append(f"  {name}: removed {target.directory}")
+    if purge_caches:
+        lines.extend(purge_cache())
+    return lines
+
+
+def restart(
+    name: str = DEFAULT_LODGE,
+    *,
+    runner: int | None = None,
+    offline: bool = False,
+) -> list[str]:
+    """Restart runner(s) of lodge *name* without restarting the forge."""
+    target = lodge(name)
+    if not target.exists:
+        fail(
+            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
+        )
+    return restart_runners_host(target, runner=runner, offline=offline)
+
+
+def describe(target: Lodge) -> str:
+    """Format one summary line for ``fm lodge.ls``."""
+    files = pid_files(target)
+    running = sum(1 for item in files if ALIVE(read_pid(item)))
+    labels = ",".join(target.runner_labels)
+    checkout = f", checkout {target.checkout}" if target.checkout else ""
+    runners_part = f", runners {labels}" if labels else ""
+    return (
+        f"  {target.name}: {target.mode}/{target.forge_kind}, {target.url},"
+        f" {running}/{len(files)} process(es) running{runners_part}{checkout}"
+    )
+
+
+def credential_helper(
+    name: str,
+    action: str = "get",
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+) -> None:
+    """Git credential helper reading *name*'s private ``0o600`` ``env`` token file."""
+    if action != "get":
+        return
+    stream_in = sys.stdin if stdin is None else stdin
+    stream_out = sys.stdout if stdout is None else stdout
+    attrs: dict[str, str] = {}
+    for raw in stream_in.read().splitlines():
+        if "=" in raw:
+            key, _, val = raw.partition("=")
+            attrs[key.strip()] = val.strip()
+    target = lodge(name)
+    if not target.exists or not target.token:
+        return
+    parsed = urlparse(target.url)
+    expected_host = parsed.netloc
+    req_host = attrs.get("host", "")
+    if req_host and expected_host and req_host.lower() != expected_host.lower():
+        return
+    stream_out.write(f"username={ADMIN_USER}\npassword={target.token}\n")
+    stream_out.flush()

@@ -348,21 +348,21 @@ def test_gitea_admin_org_user_token_runner_and_import() -> None:
                 {"sha1": "gitea-pat-123"},
                 request_body=json.dumps({"name": "seed", "scopes": ["all"]}),
             ),
-            # runner tokens: instance, org, repo
+            # runner tokens: instance, org, repo (Gitea 28.0.0 uses POST)
             _exchange(
-                "GET",
-                f"{base}/admin/runners/registration-token",
+                "POST",
+                f"{base}/admin/actions/runners/registration-token",
                 200,
                 {"token": "inst-tok"},
             ),
             _exchange(
-                "GET",
+                "POST",
                 f"{base}/orgs/livery/actions/runners/registration-token",
                 200,
                 {"token": "org-tok"},
             ),
             _exchange(
-                "GET",
+                "POST",
                 f"{base}/repos/livery/demo/actions/runners/registration-token",
                 200,
                 {"token": "repo-tok"},

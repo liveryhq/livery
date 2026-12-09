@@ -1,0 +1,45 @@
+"""Package-level checks for ``livery-lodge``."""
+
+from __future__ import annotations
+
+import livery.lodge as package
+
+
+def test_imports_and_carries_a_version() -> None:
+    from importlib.metadata import version
+
+    assert package.__version__ == version("livery-lodge")
+
+
+def test_the_public_surface_is_pinned() -> None:
+    assert set(package.__all__) == {
+        "ADMIN_USER",
+        "CACHES",
+        "DEFAULT_LODGE",
+        "DEFAULT_ORG",
+        "FORGES",
+        "Lodge",
+        "MODES",
+        "__version__",
+        "cache_dir",
+        "config_text",
+        "create",
+        "credential_helper",
+        "daemon_environment",
+        "describe",
+        "down",
+        "envs_dir",
+        "host_qualifier",
+        "lodge",
+        "lodge_dir",
+        "lodges",
+        "parse_runners",
+        "purge_cache",
+        "removal_blocker",
+        "remove",
+        "remove_tree",
+        "render_workshop_config",
+        "report_lodges",
+        "restart",
+        "up",
+    }

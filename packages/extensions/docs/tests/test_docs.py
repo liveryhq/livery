@@ -2137,6 +2137,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "footman": "footman",
         "forge": "forge",
         "git": "git",
+        "lodge": "lodge",
         "strongroom": "strongroom",
         "toolroom": "toolroom.tools",
         "toolroom-registry": "toolroom.registry",
