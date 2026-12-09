@@ -319,6 +319,15 @@ class PullRequests(Protocol):
         """
         ...
 
+    def head_ref(self, number: int) -> str:
+        """The git ref on this forge carrying pull request *number*'s head.
+
+        Pure string building (nothing goes on the wire):
+        ``refs/pull/{number}/head`` on GitHub and Gitea,
+        ``refs/merge-requests/{number}/head`` on GitLab.
+        """
+        ...
+
 
 class Checks(Protocol):
     """One repository's CI: the combined verdict, runs, jobs, and logs.
@@ -736,6 +745,10 @@ class Repository(Protocol):
 
     def branch_exists(self, branch: str) -> bool:
         """Whether *branch* exists on the repository."""
+        ...
+
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
         ...
 
     def protection(self, branch: str) -> Protection | None:

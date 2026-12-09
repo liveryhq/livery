@@ -94,6 +94,10 @@ _EVENT_ORDER: tuple[str, ...] = (
     "workflow_dispatch",
 )
 
+#: Actions expression matching a push to the default branch (never a queue branch).
+_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+_NOT_MAIN_PUSH = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+
 
 def _comment(text: str, indent: str = "") -> str:
     """Wrap *text* as YAML comment lines under *indent*; empty for empty."""
@@ -585,7 +589,7 @@ class _ActionsHostBase:
             "github.event_name == 'pull_request' && !contains("
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
-        push_guard = "    if: github.event_name != 'push'\n" if skip_push else ""
+        push_guard = f"    if: {_NOT_MAIN_PUSH}\n" if skip_push else ""
         return (
             _comment(
                 "The check legs' matrix, two literals: a pull request's runners"
@@ -626,7 +630,7 @@ class _ActionsHostBase:
             "  legs:\n",
         ]
         if skip_push:
-            lines.append("    if: github.event_name != 'push'\n")
+            lines.append(f"    if: {_NOT_MAIN_PUSH}\n")
         if self._kind == "github-actions":
             lines.append("    permissions:\n      contents: write\n")
         lines.extend(
@@ -712,15 +716,40 @@ class _ActionsHostBase:
             )
         return f"        run: {call}\n"
 
-    def _isolated_run_line(self, job: CIJobSpec) -> str:
+    def _isolated_run_line(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
         if job.isolated_override_env and job.isolated_override_command:
             var = job.isolated_override_env
-            return (
-                f'        run: if [ -n "${{{var}:-}}" ]; then '
+            cmd = (
+                f'if [ -n "${{{var}:-}}" ]; then '
                 f"{job.isolated_override_command}; else "
-                f"{job.isolated_command}; fi\n"
+                f"{job.isolated_command}; fi"
             )
-        return f"        run: {job.isolated_command}\n"
+        else:
+            cmd = job.isolated_command
+        if self.supports("action_caches"):
+            return f"        run: {cmd}\n"
+        # Self-hosted / Gitea runners skip setup-uv and Tier-1 isolated jobs
+        # never source setup.sh; bootstrap uv at the locked pin inline so each
+        # job keeps one run step and works on bare runners.
+        pin = spec.uv_pin
+        installer = (
+            f"https://astral.sh/uv/{pin}/install.sh"
+            if pin
+            else "https://astral.sh/uv/install.sh"
+        )
+        uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (pin or "any")
+        return (
+            "        run: |\n"
+            "          if ! command -v uv >/dev/null 2>&1; then\n"
+            f'            _uv_dir="{uv_dir}"\n'
+            '            if [ ! -x "$_uv_dir/uv" ]; then\n'
+            f"              curl -LsSf {installer} |\n"
+            '                env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2\n'
+            "            fi\n"
+            '            export PATH="$_uv_dir:$PATH"\n'
+            "          fi\n"
+            f"          {cmd}\n"
+        )
 
     def _render_job(
         self,
@@ -741,13 +770,13 @@ class _ActionsHostBase:
         if self._needs_due(trigger, spec):
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
         if job.matrix == "legs" and self._skip_main_check(trigger, spec):
-            conditions.append("github.event_name != 'push'")
+            conditions.append(_NOT_MAIN_PUSH)
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
         if job.name == "docs" and self._dynamic_shards(trigger, spec):
             if self._skip_main_check(trigger, spec):
                 conditions.append(
-                    "always() && !cancelled() && (github.event_name == 'push'"
+                    f"always() && !cancelled() && (({_MAIN_PUSH})"
                     " || (needs.legs.result == 'success'"
                     " && needs.legs.outputs.skip_docs != 'true'))"
                 )
@@ -855,7 +884,7 @@ class _ActionsHostBase:
             lines.append(
                 self._env_block(self._credential_env_lines(trigger, job, isolated=True))
             )
-            lines.append(self._isolated_run_line(job))
+            lines.append(self._isolated_run_line(spec, job))
             for host_step in job.host_steps:
                 lines.append(_render_host_step(host_step))
             return "".join(lines)
@@ -905,7 +934,12 @@ class _ActionsHostBase:
                 types = _csv(owners[0].pull_request_types)
                 lines.append(f"  pull_request_target:\n    types: [{types}]\n")
             elif event == "push":
-                lines.append("  push:\n    branches: [main]\n")
+                if spec.queue_batch_branches and any(
+                    trigger.trust == "untrusted" for trigger in owners_all
+                ):
+                    lines.append("  push:\n    branches: [main, 'livery-queue/**']\n")
+                else:
+                    lines.append("  push:\n    branches: [main]\n")
             elif event == "schedule":
                 lines.append(f'  schedule:\n    - cron: "{owners[0].cron}"\n')
             elif event == "workflow_run":

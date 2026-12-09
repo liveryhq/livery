@@ -2059,6 +2059,133 @@ def test_the_birth_runs_from_the_driver_with_an_absolute_folder(
     argv, cwd = seen[-1]
     assert cwd == home
     assert argv[argv.index("new.project") + 1] == "ci-e2e-loop"
+    assert not any(arg.startswith("--toolroom-index") for arg in argv)
+
+    # With local toolroom index overrides: both flags ride into new.project.
+    _e2e._birth(
+        "gitea",
+        "http://localhost:1",
+        driver=driver,
+        toolroom_index="http://127.0.0.1:4242/",
+        toolroom_index_key="ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    argv, _ = seen[-1]
+    assert "--toolroom-index=http://127.0.0.1:4242/" in argv
+    assert (
+        "--toolroom-index-key=ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        in argv
+    )
+
+
+def test_serve_local_toolroom_index_builds_signs_and_verifies_offline(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from livery.toolroom.env import Catalogue, CatalogueError, Home, generate_keypair
+
+    # Missing records directory refuses cleanly.
+    with (
+        pytest.raises(_FAILURES, match="records directory not found"),
+        _e2e.serve_local_toolroom_index(tmp_path / "missing"),
+    ):
+        pass
+
+    # Build a minimal valid tool record directory and serve it locally over HTTP.
+    records_dir = tmp_path / "packages" / "toolroom-registry" / "records"
+    records_dir.mkdir(parents=True)
+    record_lines = [
+        json.dumps(
+            {
+                "name": "demo-tool",
+                "description": "Demo tool",
+                "kind": "system-check",
+                "min_version": "",
+                "hosts": [],
+            }
+        ),
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "date": "2026-01-01",
+                "artifacts": {},
+                "read": {
+                    "platforms": ["Linux", "macOS"],
+                    "extractor": 3,
+                    "help": "Demo tool",
+                },
+            }
+        ),
+    ]
+    (records_dir / "demo-tool.jsonl").write_text(
+        "\n".join(record_lines) + "\n", encoding="utf-8"
+    )
+
+    with _e2e.serve_local_toolroom_index(tmp_path, mode="host") as served:
+        assert served.url.startswith("http://127.0.0.1:")
+        assert served.index_key.startswith("ed25519:")
+        home = Home(tmp_path / "store-home")
+        catalogue = Catalogue.of_index(
+            served.url, home=home, index_key=served.index_key
+        )
+        assert "demo-tool" in catalogue.tools
+        assert list(catalogue.tools["demo-tool"].versions) == ["1.0.0"]
+
+        # A different root key is rejected by signature verification.
+        _, wrong_key = generate_keypair()
+        with pytest.raises(CatalogueError):
+            Catalogue.of_index(served.url, home=home, index_key=wrong_key)
+
+
+def test_e2e_local_toolroom_index_wires_pass_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    from collections.abc import Iterator
+
+    seen_pass: list[_e2e.Pass] = []
+    lifecycle: list[str] = []
+
+    @contextlib.contextmanager
+    def _fake_serve(
+        driver: Path, *, mode: str = "host"
+    ) -> Iterator[_e2e.LocalToolroomIndex]:
+        lifecycle.append(f"enter:{driver.name}:{mode}")
+        try:
+            yield _e2e.LocalToolroomIndex(
+                url="http://127.0.0.1:54321/",
+                index_key="ed25519:TESTKEY==",
+                directory=tmp_path,
+            )
+        finally:
+            lifecycle.append("exit")
+
+    monkeypatch.setattr("livery.workshop.workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(_e2e, "require_dev_branch", lambda root: None)
+    monkeypatch.setattr(_e2e, "enter_environment", lambda *a, **kw: None)
+    monkeypatch.setattr(_e2e, "_require_host_alias", lambda kind: None)
+    monkeypatch.setattr(_e2e, "record_pass", lambda *a, **kw: "  recorded")
+    monkeypatch.setattr(_e2e, "serve_local_toolroom_index", _fake_serve)
+    monkeypatch.setattr(
+        _e2e,
+        "scenarios_for",
+        lambda spec, **kw: (_e2e.Scenario("birth", (), seen_pass.append),),
+    )
+
+    _e2e.e2e(scenario="birth", local_toolroom_index=True)
+    assert len(seen_pass) == 1
+    assert seen_pass[0].toolroom_index == "http://127.0.0.1:54321/"
+    assert seen_pass[0].toolroom_index_key == "ed25519:TESTKEY=="
+    assert lifecycle == [f"enter:{tmp_path.name}:{_e2e.CURRENT.mode}", "exit"]
+
+    # Default (local_toolroom_index=False) leaves Pass toolroom fields empty.
+    seen_pass.clear()
+    lifecycle.clear()
+    _e2e.e2e(scenario="birth")
+    assert len(seen_pass) == 1
+    assert seen_pass[0].toolroom_index == ""
+    assert seen_pass[0].toolroom_index_key == ""
+    assert lifecycle == []
 
 
 def test_the_pass_removes_ci_markers_from_its_children_environment() -> None:
@@ -2264,6 +2391,27 @@ def test_the_wiring_writes_the_tool_lock_after_its_allowance_and_before_its_push
         ("commit",),
         ("push", _SETUP_BRANCH),
     ]
+    contract = (tmp_path / "workshop.toml").read_text("utf-8")
+    assert "[[registries.python]]" in contract
+    assert "\n[registries.python]\n" not in contract
+
+
+def test_the_wiring_upgrades_legacy_python_registry_table_to_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Adopted loop `[registries.python]` upgrades to `[[registries.python]]`."""
+    _wiring_rig(monkeypatch, tmp_path)
+    contract_file = tmp_path / "workshop.toml"
+    contract_file.write_text(
+        contract_file.read_text("utf-8")
+        + '\n[registries.python]\nurl = "http://forge.invalid:3000/api/packages/livery/pypi/simple"\n',
+        "utf-8",
+    )
+    _e2e._eat_dev_wheels(tmp_path, {})  # pyright: ignore[reportPrivateUsage]
+    updated = contract_file.read_text("utf-8")
+    assert "[[registries.python]]" in updated
+    assert "\n[registries.python]\n" not in updated
+    assert 'publish = "http://forge.invalid:3000/api/packages/livery/pypi"' in updated
 
 
 def test_the_plain_pass_lists_the_stock_but_the_site_and_what_members_need() -> None:

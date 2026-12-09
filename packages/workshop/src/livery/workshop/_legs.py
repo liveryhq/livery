@@ -26,7 +26,12 @@ from typing import TYPE_CHECKING, Any
 from livery import git
 from livery.footman import fail
 from livery.workshop._balance import Reading, readings
-from livery.workshop._ci_context import RunContext, run_context, state_store
+from livery.workshop._ci_context import (
+    RunContext,
+    is_main_push,
+    run_context,
+    state_store,
+)
 from livery.workshop._contract import load_contract
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import Package, discover_packages, workspace_suite
@@ -527,8 +532,7 @@ def _try_verified_main_early_out(
     """
     if (
         active_run is None
-        or active_run.event != "push"
-        or active_run.ref != "refs/heads/main"
+        or not is_main_push(active_run)
         or not active_run.run_id
         or not expected_legs
     ):

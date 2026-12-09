@@ -855,6 +855,18 @@ class _GitlabRepository:
             is not None
         )
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/repository/branches/{quote(branch, safe='')}",
+            none_on=(404,),
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("id") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
+
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when the branch is open.
 
@@ -972,6 +984,12 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """
     raw_state = str(data.get("state", ""))
     state: ItemState = "open" if raw_state in ("opened", "locked") else "closed"
+    source_project_id = data.get("source_project_id")
+    target_project_id = data.get("target_project_id")
+    is_fork = target_project_id is not None and (
+        (source_project_id is not None and source_project_id != target_project_id)
+        or (source_project_id is None and "source_project_id" in data)
+    )
     return PullRequest(
         number=int(data["iid"]),
         title=str(data.get("title", "")),
@@ -990,6 +1008,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
         ),
         labels=tuple(str(label) for label in (data.get("labels") or [])),
         created_at=str(data.get("created_at") or ""),
+        is_fork=is_fork,
     )
 
 
@@ -1501,6 +1520,10 @@ class _GitlabPullRequests:
         if not isinstance(data, dict):
             return False
         return bool(data.get("commits"))
+
+    def head_ref(self, number: int) -> str:
+        """GitLab's fetch ref for merge request *number*."""
+        return f"refs/merge-requests/{number}/head"
 
 
 def _matches(pr: PullRequest, wanted: StateFilter) -> bool:

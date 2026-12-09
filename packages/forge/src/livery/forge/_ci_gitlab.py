@@ -39,6 +39,7 @@ def _gitlab_rules_for_events(
     workflow: str,
     *,
     always: bool = False,
+    queue_batch_branches: bool = False,
 ) -> str:
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
     added = 0
@@ -63,6 +64,15 @@ def _gitlab_rules_for_events(
             lines.append(f"    - when: always\n      if: '{condition}'\n")
         else:
             lines.append(f"    - if: '{condition}'\n")
+        added += 1
+    if queue_batch_branches:
+        q_cond = (
+            '$CI_COMMIT_BRANCH =~ /^livery-queue\\// && $CI_PIPELINE_SOURCE == "push"'
+        )
+        if always:
+            lines.append(f"    - when: always\n      if: '{q_cond}'\n")
+        else:
+            lines.append(f"    - if: '{q_cond}'\n")
         added += 1
     if added == 0:
         lines.append(f"    - if: '$FORGE_WORKFLOW == \"{workflow}\"'\n")
@@ -108,6 +118,22 @@ workflow:
 stages: [check, release]
 
 """  # noqa: E501
+
+
+_QUEUE_BRANCH_WORKFLOW_RULE = """    - if: $CI_COMMIT_BRANCH =~ /^livery-queue\\//
+      variables:
+        FORGE_WORKFLOW: ci.yml
+"""
+
+
+def _document_preamble(*, queue_batch_branches: bool) -> str:
+    if not queue_batch_branches:
+        return _DOCUMENT_PREAMBLE
+    return _DOCUMENT_PREAMBLE.replace(
+        "\nstages: [check, release]\n",
+        _QUEUE_BRANCH_WORKFLOW_RULE + "\nstages: [check, release]\n",
+        1,
+    )
 
 
 class GitlabCIHost:
@@ -256,7 +282,12 @@ class GitlabCIHost:
             events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
-                events, trigger.workflow, always=job.always and not job.host_only
+                events,
+                trigger.workflow,
+                always=job.always and not job.host_only,
+                queue_batch_branches=(
+                    spec.queue_batch_branches and trigger.trust == "untrusted"
+                ),
             )
         )
         lines.append("  script:\n")
@@ -288,6 +319,22 @@ class GitlabCIHost:
             )
 
         if job.isolated_command:
+            pin = spec.uv_pin
+            installer = (
+                f"https://astral.sh/uv/{pin}/install.sh"
+                if pin
+                else "https://astral.sh/uv/install.sh"
+            )
+            uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (
+                pin or "any"
+            )
+            lines.append(
+                "    - 'if ! command -v uv >/dev/null 2>&1; then "
+                f'_uv_dir="{uv_dir}"; '
+                f'[ -x "$_uv_dir/uv" ] || '
+                f'curl -LsSf {installer} | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; '
+                'export PATH="$_uv_dir:$PATH"; fi\'\n'
+            )
             lines.append(self._render_isolated_line(job))
             for host_step in job.host_steps:
                 if host_step.run:
@@ -350,7 +397,7 @@ class GitlabCIHost:
     def _render_document(self, spec: CIWorkspaceSpec) -> str:
         python = spec.python_versions[0]
         image = _gitlab_image(spec, python)
-        lines = [_DOCUMENT_PREAMBLE]
+        lines = [_document_preamble(queue_batch_branches=spec.queue_batch_branches)]
         for trigger in spec.triggers:
             for job in trigger.jobs:
                 lines.append(self._render_job(spec, trigger, job, image=image))

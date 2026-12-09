@@ -643,6 +643,17 @@ class _GiteaRepository:
             is not None
         )
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/branches/{quote(branch, safe='')}", none_on=(404,)
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("id") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
+
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when none is configured."""
         data = self._client.request(
@@ -728,6 +739,36 @@ def _label_ids(client: JsonClient, base: str) -> dict[str, int]:
     return {str(label["name"]): int(label["id"]) for label in labels}
 
 
+def _is_fork_pr(head: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
+    """Whether Gitea *head* and *base* pull request descriptors cross repositories."""
+    head_repo_id = head.get("repo_id")
+    base_repo_id = base.get("repo_id")
+    if head_repo_id is not None and base_repo_id is not None:
+        return bool(head_repo_id != base_repo_id)
+    head_repo = head.get("repo")
+    base_repo = base.get("repo")
+    if isinstance(head_repo, Mapping) and isinstance(base_repo, Mapping):
+        head_id = head_repo.get("id")
+        base_id = base_repo.get("id")
+        if head_id is not None and base_id is not None:
+            return bool(head_id != base_id)
+        head_full = str(head_repo.get("full_name") or "").lower()
+        base_full = str(base_repo.get("full_name") or "").lower()
+        if head_full and base_full:
+            return head_full != base_full
+    elif head_repo is None and "repo" in head and isinstance(base_repo, Mapping):
+        return True
+    head_label = str(head.get("label") or "")
+    base_label = str(base.get("label") or "")
+    if ":" in head_label:
+        if ":" not in base_label:
+            return True
+        return (
+            head_label.partition(":")[0].lower() != base_label.partition(":")[0].lower()
+        )
+    return False
+
+
 def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """Gitea's pull request JSON, normalised."""
     state: ItemState = "open" if data.get("state") == "open" else "closed"
@@ -752,6 +793,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
         created_at=_when(data.get("created_at")),
+        is_fork=_is_fork_pr(head, base),
     )
 
 
@@ -1092,6 +1134,10 @@ class _GiteaPullRequests:
         Gitea serves ``POST /repos/{owner}/{repo}/pulls/{index}/update``
         and answers 409 (or 422 naming a conflict) when the branches
         conflict; both normalise to status 409 carrying the server's words.
+        When the head branch is already up to date with base (such as under
+        a concurrent queue tick), Gitea answers HTTP 500 with
+        ``"HeadBranch of PR <n> is up to date"``; absorb that refusal as an
+        idempotent no-op.
         """
         try:
             self._client.request(
@@ -1099,7 +1145,8 @@ class _GiteaPullRequests:
                 method="POST",
             )
         except ForgeError as exc:
-            if exc.status == 422 and "conflict" in exc.detail.lower():
+            lowered = exc.detail.lower()
+            if exc.status == 422 and "conflict" in lowered:
                 raise ForgeError(
                     str(exc),
                     status=409,
@@ -1107,6 +1154,8 @@ class _GiteaPullRequests:
                     endpoint=exc.endpoint,
                     detail=exc.detail,
                 ) from exc
+            if exc.status == 500 and "is up to date" in lowered:
+                return
             raise
 
     def is_behind(self, number: int) -> bool:
@@ -1128,6 +1177,10 @@ class _GiteaPullRequests:
         if not isinstance(data, dict):
             return False
         return int(data.get("total_commits") or len(data.get("commits") or ())) > 0
+
+    def head_ref(self, number: int) -> str:
+        """Gitea's fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
 
 
 class _GiteaChecks:

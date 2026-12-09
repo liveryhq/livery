@@ -223,3 +223,21 @@ def test_graph_helpers_and_edge_branches(
     assert out.tools["ruff"].graph is None
     assert out.tools["ghost"] == bad_kept.tools["ghost"]
     assert any("offline" in n for n in notes)
+
+
+def test_probe_version_passes_explicit_cwd_and_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_probe_version` passes explicit `cwd` and `env` so footman's popen-inject guard allows it."""
+    import subprocess
+
+    seen: dict[str, object] = {}
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, stdout="uv 0.13.12\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert _graph._probe_version(["uv", "--version"]) == "0.13.12"
+    assert isinstance(seen.get("cwd"), Path)
+    assert isinstance(seen.get("env"), dict)

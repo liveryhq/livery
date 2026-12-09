@@ -1194,6 +1194,22 @@ doc = "additional required CI check contexts for the default branch"
 types = ["bool"]
 doc = "whether branch protection requires branches to be up to date with base before merging"
 
+[contract.extension.governance.protection.strict-when]
+types = ["table"]
+doc = "data-only conditional rule resolving strict at sync time from a dotted root workshop.toml key"
+
+[contract.extension.governance.protection.strict-when.default]
+types = ["str"]
+doc = "fallback value when key is absent from root workshop.toml (for example 'serial')"
+
+[contract.extension.governance.protection.strict-when.key]
+types = ["str"]
+doc = "dotted key path in root workshop.toml (for example 'queue.mode')"
+
+[contract.extension.governance.protection.strict-when.values]
+types = ["strs"]
+doc = "contract values for which strict resolves to true; any other value resolves to false"
+
 [contract.extension.governance.squash-only]
 types = ["bool"]
 doc = "whether the repository must enforce squash-only merges; omitted leaves the base setting alone"
