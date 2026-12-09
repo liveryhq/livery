@@ -210,6 +210,7 @@ def run_queue_tick(
             root=root,
             mode=cfg.mode,
             max_batch_size=cfg.max_batch_size,
+            max_speculative=cfg.max_speculative,
             batch_window_seconds=cfg.batch_window_seconds,
             sleep=sleep,
         )

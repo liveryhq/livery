@@ -1728,6 +1728,44 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
             )
 
 
+def test_queue_workflow_emits_full_fetch_and_forge_token_for_batch_pushes(
+    tmp_path: Path,
+) -> None:
+    """`queue.yml` must check out with `fetch-depth: 0` and `FORGE_TOKEN`.
+
+    GitHub Actions suppresses `on: push` workflow triggers for pushes made with
+    `GITHUB_TOKEN`, so batched queue pushes to `livery-queue/**` require
+    `pushes = true` (`token: ${{ secrets.FORGE_TOKEN || github.token }}`), and
+    `git merge-base` for behind-main PRs requires `fetch-depth: 0`.
+    """
+    from livery.workshop._ci_generate import generate
+
+    root = _workspace(
+        tmp_path,
+        '["queue"]',
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n'
+        '[queue]\nmode = "batched"\n',
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+        encoding="utf-8",
+    )
+    (root / "uv.lock").write_text(
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "livery-extensions-queue"\n'
+        'version = "0.0.1"\n'
+        'source = { editable = "packages/extensions/queue" }\n',
+        encoding="utf-8",
+    )
+    with _mounted(root):
+        emitted = generate(root)
+    queue_yml = emitted[".github/workflows/queue.yml"]
+    assert "fetch-depth: 0" in queue_yml
+    assert "token: ${{ secrets.FORGE_TOKEN || github.token }}" in queue_yml
+
+
 # --- Phase 1: urgent priority, label-time FIFO, eviction, and hooks --------
 
 

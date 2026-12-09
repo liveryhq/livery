@@ -113,6 +113,7 @@ def _watch_loop(
                 root=root,
                 mode=cfg.mode,
                 max_batch_size=cfg.max_batch_size,
+                max_speculative=cfg.max_speculative,
                 batch_window_seconds=cfg.batch_window_seconds,
                 sleep=sleep,
             )
@@ -149,6 +150,7 @@ def tick() -> None:
         root=root,
         mode=cfg.mode,
         max_batch_size=cfg.max_batch_size,
+        max_speculative=cfg.max_speculative,
         batch_window_seconds=cfg.batch_window_seconds,
     )
     _print_tick(result)
@@ -203,6 +205,7 @@ def status() -> None:
         base_branch=base,
         forge_kind=cfg.forge_kind,
         root=root_dir,
+        mode=cfg.mode,
     )
     if not entries:
         print("  queue empty")
