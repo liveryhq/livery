@@ -24,6 +24,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
     from livery.footman._registry import Tasks
 
 
@@ -41,6 +44,7 @@ class Invocation:
     __slots__ = (
         "_docs_url",
         "_frozen",
+        "_redirect",
         "cli",
         "config",
         "cwd",
@@ -53,6 +57,7 @@ class Invocation:
 
     _docs_url: str | None
     _frozen: bool
+    _redirect: tuple[str, tuple[str, ...]] | None
     cli: dict[str, Any]
     config: dict[str, Any]
     root: str
@@ -70,6 +75,7 @@ class Invocation:
         docs_url: str | None = None,
     ) -> None:
         object.__setattr__(self, "_frozen", False)
+        object.__setattr__(self, "_redirect", None)
         self.docs_url = docs_url
         self.cli = dict(cli or {})
         """The global options this line carried. Empty in the manifest refresh
@@ -125,6 +131,25 @@ class Invocation:
         ):
             raise ValueError(error)
         object.__setattr__(self, "_docs_url", template)
+
+    def redirect(self, directory: str | Path, *, strip: Sequence[str] = ()) -> None:
+        """Hand this invocation off to *directory*, stripping *strip* globals.
+
+        Editable only at `pre_tasks`, before anything runs. The runner strips
+        any leading global option named in *strip* (such as ``"--pr"``) and
+        re-enters in *directory* as if ``-C=<directory>`` had been passed,
+        including environment handoff into that directory's project when
+        applicable.
+
+        Raises:
+            Frozen: when called after `pre_tasks`.
+        """
+        if getattr(self, "_frozen", False):
+            raise Frozen(
+                "inv.redirect() cannot be called now: the invocation is "
+                "editable only at pre_tasks, before anything runs."
+            )
+        object.__setattr__(self, "_redirect", (str(directory), tuple(strip)))
 
     def freeze(self) -> None:
         """Close the invocation for writes — called once, before tasks run."""

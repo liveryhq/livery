@@ -21,6 +21,7 @@ from livery.workshop import (  # noqa: F401
     _env_tasks,
     _graph,
     _new_project,
+    _pr_worktree,
     _provenance,
     _quality,
     _rebase,

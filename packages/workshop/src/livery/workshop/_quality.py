@@ -663,8 +663,54 @@ def named_files(root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
 
 def _in_workspace(root: Path, path: str) -> bool:
     """Whether *path* is a file or a directory under *root*."""
+    if not path:
+        return False
     target = Path(path).resolve()
     return target.is_relative_to(root.resolve()) and target.exists()
+
+
+def _named_tests(
+    root: Path,
+    packages: tuple[Package, ...],
+    suite: Package | None,
+    files: tuple[str, ...],
+) -> dict[str, tuple[str, ...]]:
+    """Per-unit narrowed test files derived from explicitly named *files*.
+
+    When every named file for a member package (or for the workspace's
+    ``tests/`` suite) belongs to its test tree and at least one is a
+    test file, map that unit's path to those sorted root-relative test
+    files so test steps run only what was named. When a package
+    directory, a source file, or only test-support files (such as
+    ``conftest.py``) are named for a unit, leave that unit unnarrowed so
+    its whole test suite runs.
+    """
+    from livery.workshop._categories import TEST, TEST_SUPPORT, category_of
+    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._provenance import unit_of
+
+    prefix = f"{WORKSPACE_TESTS}/"
+    test_files: dict[str, list[str]] = {}
+    has_non_test: set[str] = set()
+    for name in files:
+        unit, inside = unit_of(root, packages, name)
+        if unit is None:
+            continue
+        if unit == suite:
+            if not name.startswith(prefix):
+                continue
+        elif unit not in packages:
+            continue
+        category = category_of(unit, inside).name
+        if category == TEST:
+            test_files.setdefault(unit.path, []).append(name)
+        elif category != TEST_SUPPORT:
+            has_non_test.add(unit.path)
+    return {
+        key: tuple(sorted(paths))
+        for key, paths in test_files.items()
+        if paths and key not in has_non_test
+    }
 
 
 def _check_files(
@@ -709,6 +755,7 @@ def _check_files(
     if not files:
         print("  nothing to check: no file under the named paths")
         return
+    from livery.workshop import _proved
     from livery.workshop._packages import workspace_suite
     from livery.workshop._provenance import unit_of
 
@@ -721,16 +768,22 @@ def _check_files(
     suite = workspace_suite(root)
     if suite is not None and suite in holders:
         subset.append(suite)
+    tests = _named_tests(root, packages, suite, files)
     ctx = _context(
         subset=tuple(subset),
         fix=fix,
         files=files,
+        tests=tests,
         safe=safe,
         point=point,
         shard=shard,
         arguments=arguments,
     )
-    walk(ctx, judge=judge, only=only, inputs=inputs)
+    if judge:
+        with _proved.without_item_selection():
+            walk(ctx, judge=judge, only=only, inputs=inputs)
+    else:
+        walk(ctx, judge=judge, only=only, inputs=inputs)
 
 
 def run_steps(
