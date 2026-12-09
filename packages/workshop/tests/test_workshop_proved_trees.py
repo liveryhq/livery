@@ -1393,3 +1393,329 @@ def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_
         )
         assert promoted_parts.files is not None
         assert "blobs/facts/batchfact.json" in promoted_parts.files
+
+
+def test_promote_batch_tree_carries_forward_member_extra_bases_rows_and_parts(
+    tmp_path: Path,
+) -> None:
+    """Promoting a queue batch tree carries forward member rows and parts."""
+    work, store = _init_repo_with_remote(tmp_path)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+
+    leg = "check-ubuntu-latest-3.14"
+    leg_slug = git.slug(leg)
+    plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
+
+    member_branch = "feat/pr-a"
+    member_slug = git.slug(member_branch)
+    batch_branch = "livery-queue/batch-abc123"
+    batch_slug = git.slug(batch_branch)
+
+    # Seed member PR branch with item-a (skipped on batch) + older item-both,
+    # plus coverage proved-parts for packages/alpha and packages/shared.
+    rs_a = _proved.ItemReadSet(files={"packages/alpha/tests/test_a.py": "hash-a"})
+    rs_both_old = _proved.ItemReadSet(
+        files={"packages/alpha/tests/test_both.py": "hash-both-old"}
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_a.py::test_item_a",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_a.fingerprint(),
+                    platform=plat,
+                    run="100",
+                    sha=sha,
+                    branch=member_branch,
+                    when="2026-12-09T10:00:00+00:00",
+                    read_set=rs_a,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_both.py::test_item_both",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_both_old.fingerprint(),
+                    platform=plat,
+                    run="100",
+                    sha=sha,
+                    branch=member_branch,
+                    when="2026-12-09T10:00:00+00:00",
+                    read_set=rs_both_old,
+                ),
+            ],
+            base=member_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", member_slug, leg).put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "path": "packages/alpha",
+                    "closure": "closure-pr-a",
+                },
+                "packages-shared.json": {
+                    "path": "packages/shared",
+                    "closure": "closure-shared-old",
+                },
+            },
+            blobs={"blobs/facts/fact-pr-a.json": '{"from":"pr-a"}'},
+            message="seed member PR coverage",
+        )
+        == ""
+    )
+
+    # Seed batch branch with item-b + newer item-both (skipping item-a),
+    # plus coverage proved-parts for packages/beta and newer packages/shared.
+    rs_b = _proved.ItemReadSet(files={"packages/beta/tests/test_b.py": "hash-b"})
+    rs_both_new = _proved.ItemReadSet(
+        files={"packages/alpha/tests/test_both.py": "hash-both-new"}
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta/tests/test_b.py::test_item_b",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_b.fingerprint(),
+                    platform=plat,
+                    run="200",
+                    sha=sha,
+                    branch=batch_branch,
+                    when="2026-12-09T11:00:00+00:00",
+                    read_set=rs_b,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_both.py::test_item_both",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_both_new.fingerprint(),
+                    platform=plat,
+                    run="200",
+                    sha=sha,
+                    branch=batch_branch,
+                    when="2026-12-09T11:00:00+00:00",
+                    read_set=rs_both_new,
+                ),
+            ],
+            base=batch_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", batch_slug, leg).put(
+            store,
+            {
+                "packages-beta.json": {
+                    "path": "packages/beta",
+                    "closure": "closure-batch-b",
+                },
+                "packages-shared.json": {
+                    "path": "packages/shared",
+                    "closure": "closure-shared-new",
+                },
+            },
+            blobs={"blobs/facts/fact-batch.json": '{"from":"batch"}'},
+            message="seed batch coverage",
+        )
+        == ""
+    )
+
+    # Record BatchProvenance and stamp the batch tip tree (stores slugged branch).
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="abc123",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(1,),
+                member_bases=(member_branch,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch=batch_branch,
+            run_id="200",
+            sha=sha,
+            legs=(leg,),
+            store=store,
+        )
+        == ""
+    )
+    proved_tree, read_why = _proved.read_proved_tree(work, tree_id, store=store)
+    assert read_why == "" and proved_tree is not None
+
+    ok, promo_why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is True, promo_why
+    assert promo_why == ""
+
+    # proved/main/<leg> has item-a (with blob), item-b (with blob), and item-both
+    # led by the batch tip's newer row.
+    main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
+    main_raw = git.read(store, main_ref)
+    assert main_raw.files is not None
+    assert _proved.read_set_blob_name(rs_a.fingerprint()) in main_raw.files
+    assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
+    assert _proved.read_set_blob_name(rs_both_new.fingerprint()) in main_raw.files
+
+    main_rows = _proved.FAMILY.series(_proved.MAIN, leg_slug).rows(
+        store, only=lambda name: not name.startswith(_proved.READS_PREFIX)
+    )
+    assert not main_rows.failed
+    by_target = {
+        str(row.data.get("target")): _proved.UnitRow.from_dict(row.data)
+        for row in main_rows.rows
+    }
+    assert "packages/alpha/tests/test_a.py::test_item_a" in by_target
+    assert "packages/beta/tests/test_b.py::test_item_b" in by_target
+    assert "packages/alpha/tests/test_both.py::test_item_both" in by_target
+
+    both_row = by_target["packages/alpha/tests/test_both.py::test_item_both"]
+    assert both_row.entries[0].run == "200"
+    assert both_row.entries[0].branch == batch_branch
+    assert both_row.entries[0].fingerprint == rs_both_new.fingerprint()
+
+    # proved-parts/coverage/main/<leg> has both member PR parts and batch parts,
+    # with batch tip winning on overlapping packages-shared.json.
+    promoted_parts = git.read(
+        store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    )
+    assert promoted_parts.files is not None
+    assert "blobs/facts/fact-pr-a.json" in promoted_parts.files
+    assert "blobs/facts/fact-batch.json" in promoted_parts.files
+    assert (
+        json.loads(promoted_parts.files["packages-alpha.json"])["closure"]
+        == "closure-pr-a"
+    )
+    assert (
+        json.loads(promoted_parts.files["packages-beta.json"])["closure"]
+        == "closure-batch-b"
+    )
+    assert (
+        json.loads(promoted_parts.files["packages-shared.json"])["closure"]
+        == "closure-shared-new"
+    )
+    assert any(
+        name.endswith(".closure-shared-old.packages-shared.json")
+        for name in promoted_parts.files
+    )
+
+
+def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
+    tmp_path: Path,
+) -> None:
+    """Missing or already-pruned member PR refs do not block batch promotion."""
+    work, store = _init_repo_with_remote(tmp_path)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+
+    leg = "check-ubuntu-latest-3.14"
+    leg_slug = git.slug(leg)
+    plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
+
+    batch_branch = "livery-queue/batch-missing1"
+    batch_slug = git.slug(batch_branch)
+
+    # Seed ONLY the batch branch; member branches in provenance have no refs at all.
+    rs_b = _proved.ItemReadSet(files={"packages/beta/tests/test_b.py": "hash-only-b"})
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta/tests/test_b.py::test_only_batch",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_b.fingerprint(),
+                    platform=plat,
+                    run="300",
+                    sha=sha,
+                    branch=batch_branch,
+                    read_set=rs_b,
+                )
+            ],
+            base=batch_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", batch_slug, leg).put(
+            store,
+            {"packages-beta.json": {"path": "packages/beta", "closure": "closure-b"}},
+            blobs={"blobs/facts/only-batch.json": '{"only":"batch"}'},
+            message="seed batch coverage",
+        )
+        == ""
+    )
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="missing1",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(10, 11),
+                member_bases=("feat/already-pruned", "feat/never-existed"),
+            ),
+            store=store,
+        )
+        == ""
+    )
+
+    # Also exercise unslugged ``livery-queue/*`` branch name directly on ProvedTree.
+    proved_tree = _proved.ProvedTree(
+        tree=tree_id,
+        branch=batch_branch,
+        run="300",
+        sha=sha,
+        legs=(leg,),
+    )
+    ok, promo_why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is True, promo_why
+    assert promo_why == ""
+
+    main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
+    main_raw = git.read(store, main_ref)
+    assert main_raw.files is not None
+    assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
+
+    main_rows = _proved.FAMILY.series(_proved.MAIN, leg_slug).rows(
+        store, only=lambda name: not name.startswith(_proved.READS_PREFIX)
+    )
+    assert not main_rows.failed
+    assert any(
+        r.data.get("target") == "packages/beta/tests/test_b.py::test_only_batch"
+        for r in main_rows.rows
+    )
+
+    promoted_parts = git.read(
+        store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    )
+    assert promoted_parts.files is not None
+    assert "blobs/facts/only-batch.json" in promoted_parts.files
+    assert (
+        json.loads(promoted_parts.files["packages-beta.json"])["closure"] == "closure-b"
+    )
