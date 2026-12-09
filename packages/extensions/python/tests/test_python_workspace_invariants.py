@@ -1,0 +1,121 @@
+"""Checkout-wide invariants for python packages in this repository.
+
+Kept separate from the tmp_path unit suites so scanning every package in
+the checkout does not drag unrelated unit tests into every PR's narrowed
+test run.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from livery.extensions.python._declared import manifest, problems
+from livery.extensions.python._parse import RuleContext
+from livery.workshop import discover_packages
+
+ROOT = Path(__file__).resolve().parents[4]
+
+
+def _in_this_checkout() -> None:
+    """Skip the running test unless the extension runs from this checkout.
+
+    The release train's isolated leg installs this distribution's wheel
+    alone, beside no checkout's packages.
+    """
+    import livery.extensions.python
+
+    here = Path(livery.extensions.python.__file__).resolve()
+    if not here.is_relative_to(ROOT):
+        pytest.skip("the test reads this checkout's packages")
+
+
+def test_the_extension_answers_each_python_package_here_as_its_code_does() -> None:
+    """Every package here holding python is answered as python's code reads it."""
+    from livery.extensions.python import _backend
+    from livery.workshop._composition import extension_set
+    from livery.workshop._queries import (
+        CURRENT_VERSION,
+        MODULE_ROOTS,
+        PUBLIC_MODULES,
+        REFERENCES,
+        REQUIREMENTS,
+        VERSION_FILES,
+        answer,
+    )
+
+    _in_this_checkout()
+    listing = [
+        package
+        for package in discover_packages(ROOT)
+        if "python" in extension_set(package)
+    ]
+    assert listing, "no package here holds python"
+    for package in listing:
+        assert answer(package, CURRENT_VERSION) == _backend.current_version(package)
+        assert answer(package, VERSION_FILES) == tuple(
+            _backend.stamp_version(package).homes()
+        )
+        requirements = answer(package, REQUIREMENTS)
+        assert dict(requirements) == _backend.declared_requirements(package)
+        assert answer(package, MODULE_ROOTS) == tuple(_backend.module_roots(package))
+        assert answer(package, PUBLIC_MODULES) == tuple(
+            _backend.public_modules(package)
+        )
+        assert answer(package, REFERENCES) == _backend.references(package)
+
+
+def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
+    """The extension's table answers for every package here that holds python."""
+    from livery.workshop._categories import category_of
+    from livery.workshop._composition import extension_set
+
+    _in_this_checkout()
+    expected = {
+        "src/livery/x/mod.py": "source",
+        "tests/test_x.py": "test",
+        "tests/x_test.py": "test",
+        "tests/conftest.py": "test-support",
+        "docs/index.md": "prose",
+        "docs/examples/first.py": "example",
+        "pyproject.toml": "configuration",
+    }
+    holding = [
+        package
+        for package in discover_packages(ROOT)
+        if "python" in extension_set(package)
+    ]
+    assert holding
+    for package in holding:
+        found = {path: category_of(package, path).name for path in expected}
+        assert found == expected, package.path
+        assert category_of(package, "src/livery/x/mod.py").supplier == "python"
+
+
+def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
+    """Forge's stdlib-only property, held by the general rule alone.
+
+    It declares no runtime dependency, its one optional extra is
+    PyNaCl, which it loads inside the function that seals a secret, and
+    its dev plugin is a module the runner loads.
+    """
+    from livery.extensions.python._backend import RUNNER_DISTRIBUTION
+
+    _in_this_checkout()
+    packages = discover_packages(ROOT)
+    (forge,) = [package for package in packages if package.name == "livery-forge"]
+    declared = manifest(forge)
+    assert declared.dependencies == frozenset()
+    assert declared.extras["github-secrets"] == frozenset({"pynacl"})
+    assert RUNNER_DISTRIBUTION in declared.loaded_by("livery.forge._dev")
+    sources = frozenset(
+        path.relative_to(ROOT).as_posix()
+        for path in (forge.directory / "src").rglob("*.py")
+    )
+    assert problems(RuleContext(ROOT, packages, sources)) == []
+
+
+def test_every_package_here_passes() -> None:
+    _in_this_checkout()
+    assert problems(RuleContext(ROOT, discover_packages(ROOT))) == []
