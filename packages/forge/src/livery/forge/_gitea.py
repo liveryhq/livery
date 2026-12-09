@@ -1092,6 +1092,10 @@ class _GiteaPullRequests:
         Gitea serves ``POST /repos/{owner}/{repo}/pulls/{index}/update``
         and answers 409 (or 422 naming a conflict) when the branches
         conflict; both normalise to status 409 carrying the server's words.
+        When the head branch is already up to date with base (such as under
+        a concurrent queue tick), Gitea answers HTTP 500 with
+        ``"HeadBranch of PR <n> is up to date"``; absorb that refusal as an
+        idempotent no-op.
         """
         try:
             self._client.request(
@@ -1099,7 +1103,8 @@ class _GiteaPullRequests:
                 method="POST",
             )
         except ForgeError as exc:
-            if exc.status == 422 and "conflict" in exc.detail.lower():
+            lowered = exc.detail.lower()
+            if exc.status == 422 and "conflict" in lowered:
                 raise ForgeError(
                     str(exc),
                     status=409,
@@ -1107,6 +1112,8 @@ class _GiteaPullRequests:
                     endpoint=exc.endpoint,
                     detail=exc.detail,
                 ) from exc
+            if exc.status == 500 and "is up to date" in lowered:
+                return
             raise
 
     def is_behind(self, number: int) -> bool:

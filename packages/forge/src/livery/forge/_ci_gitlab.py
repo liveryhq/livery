@@ -288,6 +288,22 @@ class GitlabCIHost:
             )
 
         if job.isolated_command:
+            pin = spec.uv_pin
+            installer = (
+                f"https://astral.sh/uv/{pin}/install.sh"
+                if pin
+                else "https://astral.sh/uv/install.sh"
+            )
+            uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (
+                pin or "any"
+            )
+            lines.append(
+                "    - 'if ! command -v uv >/dev/null 2>&1; then "
+                f'_uv_dir="{uv_dir}"; '
+                f'[ -x "$_uv_dir/uv" ] || '
+                f'curl -LsSf {installer} | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; '
+                'export PATH="$_uv_dir:$PATH"; fi\'\n'
+            )
             lines.append(self._render_isolated_line(job))
             for host_step in job.host_steps:
                 if host_step.run:

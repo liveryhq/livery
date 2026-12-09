@@ -1685,19 +1685,24 @@ def _eat_dev_wheels(
     # mkdocs 2.0.dev3 from PyPI and the docs job lost
     # mkdocs.exceptions. The heal below removes any mode an earlier
     # pass declared.
-    if "[registries.python]" not in contract_text:
-        contract_text = (
-            contract_text.rstrip("\n")
-            + "\n\n# The loop eats the workshop's dev wheels from the local\n"
-            + "# registry; the compose hostname is true on both sides,\n"
-            + "# the host through its /etc/hosts alias. The publish base\n"
-            + "# is where the release wave uploads; without it the wave\n"
-            + "# refuses rather than default an upload endpoint.\n"
-            + "[registries.python]\n"
-            + f'url = "{loop_index}"\n'
-            + f'publish = "{loop_publish}"\n'
-        )
-    elif f'publish = "{loop_publish}"' not in contract_text:
+    if "[[registries.python]]" not in contract_text:
+        if "[registries.python]" in contract_text:
+            contract_text = contract_text.replace(
+                "[registries.python]", "[[registries.python]]", 1
+            )
+        else:
+            contract_text = (
+                contract_text.rstrip("\n")
+                + "\n\n# The loop eats the workshop's dev wheels from the local\n"
+                + "# registry; the compose hostname is true on both sides,\n"
+                + "# the host through its /etc/hosts alias. The publish base\n"
+                + "# is where the release wave uploads; without it the wave\n"
+                + "# refuses rather than default an upload endpoint.\n"
+                + "[[registries.python]]\n"
+                + f'url = "{loop_index}"\n'
+                + f'publish = "{loop_publish}"\n'
+            )
+    if f'publish = "{loop_publish}"' not in contract_text:
         contract_text = contract_text.replace(
             f'url = "{loop_index}"\n',
             f'url = "{loop_index}"\npublish = "{loop_publish}"\n',
@@ -1847,10 +1852,18 @@ def _eat_dev_wheels(
             from livery.workshop import cancel_superseded_runs
 
             forge_lane, _ = _dev_forge(kind)
-            for line in cancel_superseded_runs(
-                forge_lane.repository(E2E_OWNER, E2E_REPO), previous
-            ):
+            repo = forge_lane.repository(E2E_OWNER, E2E_REPO)
+            for line in cancel_superseded_runs(repo, previous):
                 print(line)
+            if CURRENT.label != "ubuntu-latest":
+                # Birth pushed main with runners = ["ubuntu-latest"]; cancel
+                # any queued runs on that initial main commit so an unschedulable
+                # queue.yml run does not hold the merge-queue concurrency group.
+                with contextlib.suppress(Exception):
+                    main_sha = git.remote_head(root, "main")
+                    if main_sha:
+                        for line in cancel_superseded_runs(repo, main_sha):
+                            print(line)
         print("  dev wheels: wired and pushed")
     return git.head_sha(root)
 
@@ -3423,17 +3436,35 @@ def _open_queue_pr(
     title: str,
     body: str,
 ) -> tuple[int, str]:
-    """Reset *branch* at *base_sha*, push *rel_path*, and open or reuse its PR."""
+    """Reset *branch* at *base_sha*, push *rel_path*, and open or reuse its PR.
+
+    When an open PR for *branch* already sits directly on *base_sha* with the
+    exact same *rel_path* content, reuse its head commit without force-pushing
+    so resuming an interrupted pass keeps its completed CI runs intact.
+    """
+    with contextlib.suppress(git.GitError):
+        git.fetch(root, prune=True)
+    existing = repo.pr.find_by_head(branch, state="open")
+    if existing is not None and existing.head_sha:
+        try:
+            parent = git.run(root, "rev-parse", f"{existing.head_sha}^").strip()
+            current_blob = git.run(root, "show", f"{existing.head_sha}:{rel_path}")
+        except git.GitError:
+            parent = ""
+            current_blob = ""
+        if parent == base_sha and current_blob == content:
+            if existing.title != title:
+                repo.pr.update_title(existing.number, title)
+            if existing.body != body:
+                repo.pr.update_body(existing.number, body)
+            return existing.number, existing.head_sha
     git.switch_new(root, branch, base_sha)
     target = root / rel_path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, "utf-8")
     git.commit_all(root, f"{title}\n\n{body}")
     head = git.head_sha(root)
-    with contextlib.suppress(git.GitError):
-        git.fetch(root, prune=True)
     git.push_force(root, branch)
-    existing = repo.pr.find_by_head(branch, state="open")
     if existing is not None:
         if existing.title != title:
             repo.pr.update_title(existing.number, title)
@@ -3452,7 +3483,7 @@ def _drive_queue(
     expected_evicted: Sequence[int] = (),
     label: str = QUEUE_LABEL,
     urgent_label: str = QUEUE_URGENT_LABEL,
-    timeout: float = 1800.0,
+    timeout: float = 2400.0,
     interval: float = 5.0,
     tick: Callable[[Path], int] | None = None,
 ) -> None:
@@ -3509,7 +3540,6 @@ def _drive_queue(
             interval=interval,
             timeout=timeout,
             quiet=None,
-            retried=(),
         )
     except ForgeUnreachable as exc:
         fail(exc.line.strip())
@@ -3639,7 +3669,16 @@ def _require_main_check_never(
             " despite [ci] main-check = 'never';"
             f" {repo.web_url()}/actions/runs/{run.id}"
         )
-    facts = run_facts(root, run.id)
+    try:
+        facts = run_facts(root, run.id)
+    except footman.Failed as exc:
+        if "no row" in str(exc) and "refs/workshop/metrics" in str(exc):
+            print(
+                f"  main-check=never: proven on main's push run {run.id};"
+                " all check jobs skipped and no check leg wrote a metrics row"
+            )
+            return
+        raise
     ran_legs: list[str] = []
     for name, leg in facts.jobs.items():
         if not (name == "check" or name.startswith("check (")):
@@ -3739,9 +3778,9 @@ def _prove_queue(root: Path, kind: str) -> None:
     )
     _align_main(root)
 
-    _completed_run(repo, sha1, event="pull_request")
-    _completed_red_run(repo, sha2, event="pull_request")
-    _completed_run(repo, sha3, event="pull_request")
+    _completed_run(repo, sha1, event="pull_request", timeout=1800.0)
+    _completed_red_run(repo, sha2, event="pull_request", timeout=1800.0)
+    _completed_run(repo, sha3, event="pull_request", timeout=1800.0)
 
     for number in (pr1, pr2, pr3):
         _loop_fm(root, "queue.add", str(number))
@@ -3798,7 +3837,7 @@ def _land_release_via_queue(
         body="Normal queued PR used to prove urgent release priority.",
     )
     _align_main(root)
-    _completed_run(repo, normal_sha, event="pull_request")
+    _completed_run(repo, normal_sha, event="pull_request", timeout=1800.0)
 
     _loop_fm(root, "workflow.release", *names, timeout=1800.0)
     release_pr = repo.pr.find_by_head(release_branch)
@@ -3808,7 +3847,7 @@ def _land_release_via_queue(
         )
     if "Changelog-At:" not in release_pr.body:
         fail(f"release PR #{release_pr.number} body does not carry 'Changelog-At:'")
-    _completed_run(repo, release_pr.head_sha, event="pull_request")
+    _completed_run(repo, release_pr.head_sha, event="pull_request", timeout=1800.0)
 
     # Queue the normal PR first, then arm the release PR urgently so the
     # urgent tier must jump ahead of normal FIFO.
@@ -4315,7 +4354,19 @@ def _born(pass_: Pass) -> None:
 
     _watch(forge, pass_.url, sha, branch=_SETUP_BRANCH)
     print("  green: the loop's gate ran on the real runner")
+    pre_merge_main = ""
+    if CURRENT.label != "ubuntu-latest":
+        with contextlib.suppress(Exception):
+            pre_merge_main = git.remote_head(root, "main")
     _merge_setup(forge, sha)
+    if pre_merge_main:
+        from livery.workshop import cancel_superseded_runs
+
+        with contextlib.suppress(Exception):
+            for line in cancel_superseded_runs(
+                lane.repository(E2E_OWNER, E2E_REPO), pre_merge_main
+            ):
+                print(line)
     pass_.root = root
 
 

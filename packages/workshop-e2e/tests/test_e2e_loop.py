@@ -2391,6 +2391,27 @@ def test_the_wiring_writes_the_tool_lock_after_its_allowance_and_before_its_push
         ("commit",),
         ("push", _SETUP_BRANCH),
     ]
+    contract = (tmp_path / "workshop.toml").read_text("utf-8")
+    assert "[[registries.python]]" in contract
+    assert "\n[registries.python]\n" not in contract
+
+
+def test_the_wiring_upgrades_legacy_python_registry_table_to_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Adopted loop `[registries.python]` upgrades to `[[registries.python]]`."""
+    _wiring_rig(monkeypatch, tmp_path)
+    contract_file = tmp_path / "workshop.toml"
+    contract_file.write_text(
+        contract_file.read_text("utf-8")
+        + '\n[registries.python]\nurl = "http://forge.invalid:3000/api/packages/livery/pypi/simple"\n',
+        "utf-8",
+    )
+    _e2e._eat_dev_wheels(tmp_path, {})  # pyright: ignore[reportPrivateUsage]
+    updated = contract_file.read_text("utf-8")
+    assert "[[registries.python]]" in updated
+    assert "\n[registries.python]\n" not in updated
+    assert 'publish = "http://forge.invalid:3000/api/packages/livery/pypi"' in updated
 
 
 def test_the_plain_pass_lists_the_stock_but_the_site_and_what_members_need() -> None:
