@@ -1225,7 +1225,7 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     require_dev_branch(root)
-    _, token = _dev_forge(kind)
+    lane, token = _dev_forge(kind)
     packages = {package.member: package for package in discover_packages(root)}
     changed, pinned = _dev_split(root, stack)
     released = {packages[member].name: version for member, version in pinned.items()}
@@ -1234,20 +1234,13 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
             f"  {member}: nothing unreleased since {version}; the loop pins the release"
         )
     if released:
-        purged = _purge(
-            kind, os.environ.get(_lane(kind).url_var, ""), token, names=released
-        )
+        purged = _purge(lane, names=released)
         print(
             f"  registry: {len(purged)} stale rehearsal release(s) of the pinned"
             " member(s) dropped"
         )
     if changed and not git.is_clean(root):
-        purged = _purge(
-            kind,
-            os.environ.get(_lane(kind).url_var, ""),
-            token,
-            names={packages[member].name for member in changed},
-        )
+        purged = _purge(lane, names={packages[member].name for member in changed})
         print(
             f"  registry: {len(purged)} dev wheel(s) of the dirty tree dropped,"
             " so this pass installs the tree as it is now"
@@ -1269,23 +1262,33 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     return pins
 
 
+def _normalise_pkg_name(name: str) -> str:
+    """Distribution name normalised per PEP 503 for registry comparisons."""
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
 def _purge(
-    kind: str, url: str, token: str, *, names: Collection[str] | None = None
+    lane: Forge,
+    *,
+    names: Collection[str] | None = None,
 ) -> list[str]:
-    """Drop the loop's packages from the registry at *url*: every one, or *names*.
+    """Drop the loop's packages from *lane*'s registry: every one, or *names*.
 
-    Gitea keeps them under the owner, GitLab under the project.
+    Uses the public ``Forge.admin`` protocol across both owner-scoped
+    (Gitea) and project-scoped (GitLab) registries.
     """
-    from livery.forge._registry import purge_gitlab_packages, purge_packages
-
-    project = f"{E2E_OWNER}/{E2E_REPO}"
-    if names is None:
-        if kind == "gitlab":
-            return purge_gitlab_packages(url, project, token=token)
-        return purge_packages(url, E2E_OWNER, token=token)
-    if kind == "gitlab":
-        return purge_gitlab_packages(url, project, token=token, names=names)
-    return purge_packages(url, E2E_OWNER, token=token, names=names)
+    wanted = (
+        {_normalise_pkg_name(name) for name in names} if names is not None else None
+    )
+    deleted: list[str] = []
+    for pkg in lane.admin.list_packages(E2E_OWNER, kind="python", repo=E2E_REPO):
+        if wanted is not None and _normalise_pkg_name(pkg.name) not in wanted:
+            continue
+        if lane.admin.delete_package_version(
+            E2E_OWNER, "python", pkg.name, pkg.version, repo=E2E_REPO
+        ):
+            deleted.append(f"{pkg.name}=={pkg.version}")
+    return deleted
 
 
 def start_over(
@@ -1330,7 +1333,7 @@ def start_over(
         )
     else:
         lines.append(f"  deleted {E2E_OWNER}/{E2E_REPO} on the dev forge")
-    purged = _purge(kind, url, token)
+    purged = _purge(lane)
     lines.append(
         f"  purged {len(purged)} release(s) from the registry"
         + (f": {', '.join(purged)}" if purged else "")

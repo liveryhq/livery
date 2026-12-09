@@ -314,6 +314,7 @@ def test_conformance_replays_by_default_and_probes_the_forges_when_live(
     assert Path(runs[-1][0][0]).name == "test_gitea_conformance.py"
     assert runs[-1][0][1:] == ("-k", "branches")
     assert "FORGE_LIVE" not in runs[-1][1] and "FORGE_RECORD" not in runs[-1][1]
+    assert runs[-1][1]["LIVERY_PYTEST"] == "1"
     up.update({"gitea", "gitlab"})
     runs.clear()
     dev._run_suites("", "", {"FORGE_LIVE": "1"}, live=True)

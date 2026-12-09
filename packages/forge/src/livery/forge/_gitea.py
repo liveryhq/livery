@@ -28,6 +28,7 @@ from urllib.parse import quote
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
 from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
@@ -52,6 +53,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -277,7 +279,17 @@ class GiteaForge:
             "dismiss_stale_reviews",
             "ci_secrets",
             "schedule_events",
+            "admin_orgs",
+            "admin_users",
+            "runner_tokens",
+            "repo_import",
+            "package_delete",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this Gitea server."""
+        return _GiteaAdmin(self, self._client)
 
     def repository(self, owner: str, name: str) -> Repository:
         """The view onto one repository. Cheap, no network."""
@@ -436,6 +448,168 @@ class GiteaForge:
                 f"this Gitea is {version}, and run cancellation arrives in"
                 f" {CANCEL_FLOOR[0]}.{CANCEL_FLOOR[1]}: upgrade the server"
             )
+
+
+_GITEA_PACKAGE_TYPES: dict[RegistryKind, str] = {
+    "python": "pypi",
+    "conan": "conan",
+    "container": "container",
+    "cargo": "cargo",
+}
+
+
+class _GiteaAdmin:
+    """Administrative operations against Gitea's REST v1 API."""
+
+    def __init__(self, forge: GiteaForge, client: JsonClient) -> None:
+        self._forge = forge
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        existing = self._client.request(f"/orgs/{quote(name)}", none_on=(404,))
+        if existing is None:
+            self._client.request(
+                "/orgs",
+                method="POST",
+                data={"username": name, "visibility": visibility},
+            )
+            return
+        if str(existing.get("visibility") or "") != visibility:
+            self._client.request(
+                f"/orgs/{quote(name)}",
+                method="PATCH",
+                data={"visibility": visibility},
+            )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        existing = self._client.request(f"/users/{quote(username)}", none_on=(404,))
+        if existing is not None:
+            return
+        self._client.request(
+            "/admin/users",
+            method="POST",
+            data={
+                "username": username,
+                "email": email,
+                "password": password,
+                "must_change_password": False,
+                "visibility": "public",
+            },
+        )
+        if admin:
+            self._client.request(
+                f"/admin/users/{quote(username)}",
+                method="PATCH",
+                data={"login_name": username, "source_id": 0, "admin": True},
+            )
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        data = self._client.request(
+            f"/users/{quote(username)}/tokens",
+            method="POST",
+            data={"name": name, "scopes": list(scopes or ("all",))},
+        )
+        return str((data or {}).get("sha1") or "")
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if owner and repo:
+            endpoint = (
+                f"/repos/{quote(owner)}/{quote(repo)}"
+                "/actions/runners/registration-token"
+            )
+        elif owner:
+            endpoint = f"/orgs/{quote(owner)}/actions/runners/registration-token"
+        else:
+            endpoint = "/admin/runners/registration-token"
+        data = self._client.request(endpoint)
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        body: dict[str, Any] = {
+            "clone_addr": source_url,
+            "repo_owner": owner,
+            "repo_name": name,
+            "private": private,
+            "description": description,
+        }
+        if auth_token:
+            body["auth_token"] = auth_token
+        self._client.request("/repos/migrate", method="POST", data=body)
+        return self._forge.repository(owner, name)
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        del repo
+        pkg_type = _GITEA_PACKAGE_TYPES[kind]
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/packages/{quote(owner)}?type={pkg_type}&limit=50&page={page}"
+                ),
+                subject=f"/packages/{owner}",
+            )
+        except ForgeError as error:
+            if error.status == 404:
+                return ()
+            raise
+        return tuple(
+            PackageVersion(
+                kind=kind, name=str(row["name"]), version=str(row["version"])
+            )
+            for row in rows
+            if row.get("name") and row.get("version")
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        del repo
+        pkg_type = _GITEA_PACKAGE_TYPES[kind]
+        result = self._client.request(
+            f"/packages/{quote(owner)}/{pkg_type}"
+            f"/{quote(name, safe='')}/{quote(version, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+        return result is not None
 
 
 class _GiteaRepository:

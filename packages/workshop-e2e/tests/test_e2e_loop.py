@@ -137,25 +137,13 @@ def test_a_refused_mint_names_the_status(monkeypatch: pytest.MonkeyPatch) -> Non
         _e2e._mint_push_token("http://gitlab.example", "t", api)
 
 
-def test_the_purge_addresses_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[str, ...]] = []
-
-    def gitea(base: str, owner: str, **kw: object) -> list[str]:
-        seen.append(("gitea", base, owner))
-        return ["a==1"]
-
-    def gitlab(base: str, project: str, **kw: object) -> list[str]:
-        seen.append(("gitlab", base, project))
-        return ["b==2"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", gitea)
-    monkeypatch.setattr("livery.forge._registry.purge_gitlab_packages", gitlab)
-    assert _e2e._purge("gitea", "http://h", "t") == ["a==1"]
-    assert _e2e._purge("gitlab", "http://h", "t", names=["b"]) == ["b==2"]
-    assert seen == [
-        ("gitea", "http://h", "livery"),
-        ("gitlab", "http://h", "livery/ci-e2e-loop"),
-    ]
+def test_the_purge_addresses_the_lane() -> None:
+    fake = FakeForge()
+    fake.add_package(_e2e.E2E_OWNER, "python", "a", "1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "b_pkg", "2", repo=_e2e.E2E_REPO)
+    assert _e2e._purge(fake, names=["b-pkg"]) == ["b_pkg==2"]
+    assert _e2e._purge(fake) == ["a==1"]
+    assert _e2e._purge(fake) == []
 
 
 def test_missing_credentials_teach_the_dev_up_verb(
@@ -909,7 +897,12 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: tmp_path
     )
-    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (None, "t"))
+    fake = FakeForge()
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-forge", "0.3.0.dev4")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-workshop", "0.12.0.dev1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-toolroom", "0.12.1.dev1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-footman", "0.62.0.dev1")
+    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "t"))
     monkeypatch.setattr(git, "head_sha", lambda root: HEAD)
     monkeypatch.setattr(git, "is_clean", lambda root: clean)
     # The loop runs from a feature branch, where the release verb is
@@ -922,13 +915,6 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     )
     ran: list[list[str]] = []
     monkeypatch.setattr("livery.footman.run", lambda argv, **kwargs: ran.append(argv))
-    purged: list[tuple[str, object]] = []
-
-    def _purge(base: str, owner: str, **kwargs: object) -> list[str]:
-        purged.append((owner, kwargs.get("names")))
-        return ["livery-forge==0.3.0.dev4"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", _purge)
     monkeypatch.setattr(
         _e2e,
         "_dev_pins",
@@ -941,10 +927,14 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     assert ran == [
         ["fm", "--yes", "workflow.release", "workshop", "toolroom", "footman"]
     ]
-    # A dirty tree's dev version never changes, so its earlier wheels
-    # go before the act, and the rebuilt members are the ones dropped.
-    dirty = [("livery", {"livery-workshop", "livery-toolroom", "livery-footman"})]
-    assert purged == [("livery", {"livery-forge": "0.3.0"}), *([] if clean else dirty)]
+    remaining = {
+        pkg.name for pkg in fake.admin.list_packages(_e2e.E2E_OWNER, kind="python")
+    }
+    assert "livery-forge" not in remaining
+    if clean:
+        assert remaining == {"livery-workshop", "livery-toolroom", "livery-footman"}
+    else:
+        assert remaining == set()
     assert pins == {
         "livery-workshop": "dev",
         "livery-toolroom": "dev",
@@ -1270,14 +1260,10 @@ class _SlowDeleteForge(FakeForge):
 
 
 def test_a_delete_that_outruns_the_client_is_waited_for_or_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     from livery.forge import ForgeError
 
-    monkeypatch.setattr(
-        "livery.forge._registry.purge_packages",
-        lambda base, owner, *, token, kind="pypi", api=None: [],
-    )
     root = tmp_path / "never-born"
     # The server never finishes: the reset refuses, naming the wait.
     stuck = _SlowDeleteForge()
@@ -1298,11 +1284,12 @@ def test_a_delete_that_outruns_the_client_is_waited_for_or_refused(
 
 
 def test_starting_over_refuses_unpushed_commits_then_deletes_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     import subprocess
 
     fake, repo = _proof_rig()
+    fake.add_package(_e2e.E2E_OWNER, "python", "loop-echo", "0.1.0")
     root = tmp_path / _e2e.E2E_REPO
     origin = tmp_path / "origin.git"
     subprocess.run(
@@ -1313,25 +1300,17 @@ def test_starting_over_refuses_unpushed_commits_then_deletes_everything(
     (root / "a.txt").write_text("a\n")
     subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True)
     subprocess.run(["git", "-C", str(root), "commit", "-qm", "feat: a"], check=True)
-    purged: list[tuple[str, str]] = []
-
-    def _purge(
-        base: str, owner: str, *, token: str, kind: str = "pypi", api: object = None
-    ) -> list[str]:
-        purged.append((base + "/" + owner, token))
-        return ["loop-echo==0.1.0"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", _purge)
     # Refusal first: a commit origin has not seen would be lost.
     with pytest.raises(_FAILURES, match="holds commits its origin has not seen"):
         _e2e.start_over(fake, "t", root, url="http://gitea")
-    assert repo.pr is not None and purged == []
+    assert repo.pr is not None
+    assert len(fake.admin.list_packages(_e2e.E2E_OWNER, kind="python")) == 1
     subprocess.run(
         ["git", "-C", str(root), "push", "-q", "-u", "origin", "main"], check=True
     )
     lines = _e2e.start_over(fake, "t", root, url="http://gitea")
     assert fake.get_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO) is None
-    assert purged == [("http://gitea/" + _e2e.E2E_OWNER, "t")]
+    assert fake.admin.list_packages(_e2e.E2E_OWNER, kind="python") == ()
     assert not root.exists()
     assert lines == [
         f"  deleted {_e2e.E2E_OWNER}/{_e2e.E2E_REPO} on the dev forge",

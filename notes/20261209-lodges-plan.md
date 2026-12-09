@@ -1,6 +1,6 @@
 # Lodges and `workshop-config`: disposable hosted development environments
 
-Status: approved 2026-12-09 (all design decisions resolved; ready for Phase 1).
+Status: Phase 1 complete 2026-12-09 (`feat/lodges-p1-forge-admin`); ready for Phase 2.
 Consolidates and supersedes the lodge and environment slices of `notes/20261002-extensions-plan.md` (phases 13 and 14), `notes/20261006-workshop-destination.md` (phase 15), and `notes/archive/20260930-local-loop-plan.md` (phases 2–4).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` and `notes/20261207-queue-operations-and-loop-plan.md`, per Willem's 2026-11-22 ordering (`notes/20261122-review-of-the-merge-queue-and-affected-plans.md`).
 
@@ -137,6 +137,8 @@ Each phase lands alone, gate-green, in a day or two.
 
 ### Phase 1: Forge Admin protocol (`packages/forge`)
 
+Status: done 2026-12-09.
+
 **Deliverables:**
 - `packages/forge/src/livery/forge/_types.py`: add `PackageVersion` dataclass and `Capability` literals (`admin_users`, `admin_orgs`, `runner_tokens`, `repo_import`, `package_delete`).
 - `packages/forge/src/livery/forge/_protocol.py`: add `Admin` protocol and `Forge.admin` property.
@@ -145,10 +147,10 @@ Each phase lands alone, gate-green, in a day or two.
 - `packages/workshop-e2e/src/livery/workshop_e2e/_e2e.py`, `packages/workshop-e2e/workshop.toml`, and root `workshop.toml`: replace private `purge_packages`/`purge_gitlab_packages` with `forge.admin`, removing the last two `[[python.private-reaches]]` entries in root `workshop.toml`, and mark `livery-workshop-e2e` as `[release] publish = false`.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/forge/tests` exits 0 (refusal tests for `Unsupported` and 404/conflict handling written first).
-- [ ] `fm forge.conformance` (cassette replay) exits 0 across `gitea`, `gitlab`, and `github`.
-- [ ] `fm test.pytest -- packages/workshop-e2e/tests` exits 0 with zero `[[python.private-reaches]]` in `workshop.toml`.
-- [ ] `fm check` exits 0.
+- [x] `fm -C=.claude/worktrees/lodges-p1 test.pytest -- packages/forge/tests` exits 0 (570 tests, `packages/forge` 90.2% >= 87.0% floor; refusal-first tests in `test_admin.py` covering `Unsupported`, missing `repo`, unsupported package kinds, missing user, failed import, and HTTP 500 propagation).
+- [x] `fm -C=.claude/worktrees/lodges-p1 forge.conformance` (cassette replay) exits 0 across `gitea` (37 passed), `gitlab` (37 passed), and `github` (34 passed).
+- [x] `fm -C=.claude/worktrees/lodges-p1 test.pytest -- packages/workshop-e2e/tests` exits 0 (163 tests, `packages/workshop-e2e` 77.3% >= 70.0% floor) with zero `[[python.private-reaches]]` remaining in `workshop.toml` and `[release] publish = false` set on `packages/workshop-e2e/workshop.toml`.
+- [x] `fm -C=.claude/worktrees/lodges-p1 check` exits 0.
 
 ### Phase 2: `workshop-config` resolution, caching, and provenance (`packages/workshop`, `packages/extensions/queue`)
 
@@ -228,6 +230,7 @@ Each phase lands alone, gate-green, in a day or two.
 | `fm devenv.*` and `packages/workshop-e2e/.../_devenv.py` | Existing (Track 3C) | `packages/lodge/` (`livery-lodge`), removed in Phase 5 |
 | `fm forge.dev.*`, `compose.yaml`, `runner.Dockerfile` in `packages/forge/_dev/` | Existing | `packages/lodge/` docker mode, removed in Phase 5 |
 | Two `[[python.private-reaches]]` entries for `purge_packages` / `purge_gitlab_packages` in `workshop.toml` | Existing | `Forge.admin` (`package_delete`), removed in Phase 1 |
+| Legacy private `purge_packages` / `purge_gitlab_packages` helpers in `packages/forge/src/livery/forge/_registry.py` | Existing | Superseded by `Forge.admin` in Phase 1; delete in Phase 5 cleanup |
 | `.forge-dev.env` and global `GITEA_URL`/`GITEA_TOKEN` writes in `.repo.shared.env` | Existing | Per-lodge records + host-qualified `.repo.env.local`, removed in Phase 5 |
 | Dual existence of `fm lodge.*` alongside `fm devenv.*` / `fm forge.dev.*` | Phases 3–4 | Cutover and deletion in Phase 5 |
 
@@ -242,6 +245,8 @@ Each phase lands alone, gate-green, in a day or two.
 - 2026-12-09, Willem (Open #2): use core `[ci] deploy = false` + `deploy = true` CI job markers in `extension.toml` for extension-agnostic lodge deploy safety in this plan (and allow `workshop-config` to carry validated extension tables applied only to repos listing that extension). Defer a unified deploy destination interface (with lodge-local deploy takeover for end-to-end deploy testing) to a dedicated follow-up plan.
 - 2026-12-09, Willem (Open #3): keep lock-built Docker job images, CI cache bench, abstract platform→runner mapping, and unified deploy destinations out of this plan as follow-up plans.
 - 2026-12-09, Willem (Open #4): `livery-lodge` publishes to PyPI; `livery-workshop-e2e` stays internal (`[release] publish = false`).
+- 2026-12-09, Phase 1 implementation note: `packages/forge/src/livery/forge/_dev/__init__.py:_run_suites` now sets `LIVERY_PYTEST=1` when spawning pytest so `fm forge.conformance` passes the workspace pytest guard cleanly. Live container cassette recording for the new admin conformance scenarios (`admin-runner-token`, `admin-packages`) stays deferred until local forge containers are up; every backend dialect and refusal path is deterministically pinned by `ReplayOpener` cassettes in `packages/forge/tests/test_admin.py` and `FakeForge` conformance runs.
+- 2026-12-09, Phase 1 audit: verified all ground-truth contracts (Contract 1 stdlib-only `livery.forge`, Contract 10 refusal-first tests, `fm layering.graph` green), caught and fixed three audit findings: (1) `_gitlab.py:import_repo` now raises `ForgeError` instead of returning silently if the 120s import poll times out (pinned by `test_gitlab_admin_refuses_import_timeout`); (2) updated `packages/forge/docs/gitea.md` and `gitlab.md` with the new admin capabilities; (3) added legacy `_registry.py` purge helpers to the `Temporary, replaced by` table for Phase 5 cleanup. Re-ran `fm check`, `packages/forge/tests`, `packages/workshop-e2e/tests`, `fm forge.conformance`, and `fm layering.graph` — all exit 0.
 
 ## Open
 

@@ -78,7 +78,7 @@ def _run_suites(
     only = ("-k", scenario) if scenario else ()
     for name in backends:
         suite, workers = _SUITES[name]
-        env = {**os.environ, **switch}
+        env = {**os.environ, "LIVERY_PYTEST": "1", **switch}
         if name == "github":
             env["FORGE_E2E_OWNER"] = "livery-forge-e2e"
         # A child, never in this process: pytest-xdist hands its

@@ -30,6 +30,7 @@ from livery.forge._errors import (
     refuse_unknown_labels,
 )
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
@@ -51,6 +52,7 @@ from livery.forge._types import (
     Issue,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -81,6 +83,11 @@ _ALL_CAPABILITIES: tuple[Capability, ...] = (
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
+    "admin_orgs",
+    "admin_users",
+    "runner_tokens",
+    "repo_import",
+    "package_delete",
 )
 
 
@@ -301,12 +308,37 @@ class FakeForge:
         self._repos: dict[tuple[str, str], _RepoState] = {}
         self._members: dict[str, tuple[str, ...]] = {}
         self._teams: dict[str, tuple[str, ...]] = {}
+        self._orgs: dict[str, str] = {}
+        self._users: dict[str, dict[str, object]] = {}
+        self._issued_tokens: dict[str, list[tuple[str, tuple[str, ...], str]]] = {}
+        self._packages: dict[tuple[str, str, RegistryKind], list[tuple[str, str]]] = {}
+        self._next_token = 1
         self._next_sha = 1
         self._next_run = 1
         self._next_job = 1
         self._next_event = 1
 
     # -- the protocol half -------------------------------------------------
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this in-memory forge."""
+        return _FakeAdmin(self)
+
+    def add_package(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> None:
+        """Test helper: seed one published package version in memory."""
+        bucket = self._packages.setdefault((owner, repo, kind), [])
+        entry = (name, version)
+        if entry not in bucket:
+            bucket.append(entry)
 
     @property
     def token(self) -> str:
@@ -1948,3 +1980,146 @@ class _FakeVariables:
     def delete(self, name: str) -> None:
         """Delete variable *name*; absent is a no-op."""
         self._fake._require_repo(self._owner, self._name).variables.pop(name, None)
+
+
+def _norm_pkg(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+class _FakeAdmin:
+    """In-memory implementation of livery.forge.Admin."""
+
+    def __init__(self, fake: FakeForge) -> None:
+        self._fake = fake
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        if not self._fake.supports("admin_orgs"):
+            raise Unsupported("fake declines admin_orgs")
+        self._fake._orgs[name] = visibility
+        self._fake._members.setdefault(name, (self._fake._user,))
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username not in self._fake._users:
+            self._fake._users[username] = {
+                "email": email,
+                "password": password,
+                "admin": admin,
+            }
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username != self._fake._user and username not in self._fake._users:
+            raise ForgeError(
+                f"no user {username!r} on this forge",
+                status=404,
+                method="POST",
+                endpoint=f"/users/{username}/tokens",
+            )
+        seq = self._fake._next_token
+        self._fake._next_token += 1
+        secret = f"fake-pat-{username}-{seq}"
+        self._fake._issued_tokens.setdefault(username, []).append(
+            (name, scopes, secret)
+        )
+        return secret
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if not self._fake.supports("runner_tokens"):
+            raise Unsupported("fake declines runner_tokens")
+        seq = self._fake._next_token
+        self._fake._next_token += 1
+        scope = f"{owner}/{repo}" if owner and repo else (owner or "instance")
+        return f"fake-runner-token-{scope}-{seq}"
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        if not self._fake.supports("repo_import"):
+            raise Unsupported("fake declines repo_import")
+        if not source_url:
+            raise ForgeError(
+                "import_repo requires a non-empty source_url",
+                status=422,
+                method="POST",
+                endpoint="/repos/migrate",
+            )
+        return self._fake.create_repo(
+            owner, name, private=private, description=description
+        )
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        if not self._fake.supports("package_delete"):
+            raise Unsupported("fake declines package_delete")
+        items = list(self._fake._packages.get((owner, repo, kind), ()))
+        if repo:
+            for entry in self._fake._packages.get((owner, "", kind), ()):
+                if entry not in items:
+                    items.append(entry)
+        return tuple(
+            PackageVersion(kind=kind, name=name, version=version)
+            for name, version in items
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        if not self._fake.supports("package_delete"):
+            raise Unsupported("fake declines package_delete")
+        target = _norm_pkg(name)
+        keys: list[tuple[str, str, RegistryKind]] = [(owner, repo, kind)]
+        if repo:
+            keys.append((owner, "", kind))
+        deleted = False
+        for key in keys:
+            bucket = self._fake._packages.get(key)
+            if not bucket:
+                continue
+            kept = [
+                entry
+                for entry in bucket
+                if not (_norm_pkg(entry[0]) == target and entry[1] == version)
+            ]
+            if len(kept) < len(bucket):
+                self._fake._packages[key] = kept
+                deleted = True
+        return deleted
