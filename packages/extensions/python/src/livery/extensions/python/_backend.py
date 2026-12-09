@@ -884,26 +884,32 @@ def _extra_distributions(package: Package) -> frozenset[str]:
     return frozenset(found)
 
 
-def references(package: Package) -> tuple[SourceReferences, ...]:
+def references(
+    package: Package,
+    *,
+    areas: tuple[str, ...] = ("src", "tests"),
+    around: Neighbours | None = None,
+) -> tuple[SourceReferences, ...]:
     """What each python source of *package* references, one record per file.
 
-    Every ``.py`` file under ``src``, then under ``tests``, in path
-    order, read through the layering phase's one parse, so a file
-    another rule also reads is parsed once per gate; a file that does
-    not parse is left out, since the syntax gate names it. A source
-    under ``src`` is referenced by its dotted path, and a test by
-    nothing. Two of python's conventions account for a name: each
-    name a module the package declares as a footman task entry point
-    references, since the runner that loads the module brings what it
-    imports, and each name of a sibling one of its optional extras
-    names, since an extra is a declaration of its own.
+    Every ``.py`` file under *areas* (``src``, then ``tests`` by
+    default), in path order, read through the layering phase's one
+    parse, so a file another rule also reads is parsed once per gate; a
+    file that does not parse is left out, since the syntax gate names
+    it. A source under ``src`` is referenced by its dotted path, and a
+    test by nothing. Two of python's conventions account for a name:
+    each name a module the package declares as a footman task entry
+    point references, since the runner that loads the module brings what
+    it imports, and each name of a sibling one of its optional extras
+    names, since an extra is a declaration of its own. *around* reuses
+    an already-computed workspace neighbour map when given.
     """
     from livery.extensions.python._parse import dotted_name, parsed_source
 
     plugins = plugin_modules(package)
-    around, named = _extra_siblings(package)
+    resolved, named = _extra_siblings(package, around=around)
     records: list[SourceReferences] = []
-    for area in ("src", "tests"):
+    for area in areas:
         base = package.directory / area
         if not base.is_dir():
             continue
@@ -918,7 +924,7 @@ def references(package: Package) -> tuple[SourceReferences, ...]:
                 for plugin in plugins
             )
             accounted = tuple(
-                name for name in names if loaded or around.owner_of(name) in named
+                name for name in names if loaded or resolved.owner_of(name) in named
             )
             relative = source.relative_to(package.directory).as_posix()
             records.append(
@@ -932,26 +938,30 @@ def references(package: Package) -> tuple[SourceReferences, ...]:
     return tuple(records)
 
 
-def _extra_siblings(package: Package) -> tuple[Neighbours, frozenset[str]]:
+def _extra_siblings(
+    package: Package, *, around: Neighbours | None = None
+) -> tuple[Neighbours, frozenset[str]]:
     """Who owns each name in the workspace, and the siblings *package*'s extras name.
 
     The siblings are the other members whose distribution an optional
     extra of the package names, by path; a name is theirs when the
     longest member prefix it matches is one of their roots. Empty for a
     package that declares no extra, which then reads no other member.
+    *around* avoids rediscovering the workspace when the caller already
+    computed its neighbour map.
     """
     from livery.workshop import discover_packages, neighbours
 
     extras = _extra_distributions(package)
     if not extras:
         return Neighbours(owners={}, by_path={}), frozenset()
-    around = neighbours(discover_packages(package.root))
+    resolved = neighbours(discover_packages(package.root)) if around is None else around
     named = frozenset(
         path
-        for path, member in around.by_path.items()
+        for path, member in resolved.by_path.items()
         if member.name in extras and path != package.path
     )
-    return around, named
+    return resolved, named
 
 
 def declared_requirements(package: Package) -> dict[str, str]:

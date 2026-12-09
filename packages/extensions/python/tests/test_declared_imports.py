@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from livery.extensions.python import _installed
 from livery.extensions.python._declared import manifest, problems
 from livery.extensions.python._installed import (
+    Installed,
     _modules_under,
     read_installed,
     requirement_name,
@@ -41,8 +43,31 @@ def _source(root: Path, name: str, relative: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+# Synthetic environment metadata so the unit tests do not walk every
+# editable .pth directory in .venv. Real .venv metadata resolution is
+# exercised end-to-end by test_python_workspace_invariants.py.
+_INSTALLED = Installed(
+    modules={
+        "pygments": frozenset({"pygments"}),
+        "livery": frozenset({"livery-footman", "livery-workshop"}),
+        "livery.footman": frozenset({"livery-footman"}),
+        "livery.workshop": frozenset({"livery-workshop"}),
+        "pytest": frozenset({"pytest"}),
+        "_pytest": frozenset({"pytest"}),
+        "pluggy": frozenset({"pluggy"}),
+    },
+    requires={
+        "pygments": frozenset(),
+        "livery-footman": frozenset(),
+        "livery-workshop": frozenset({"livery-footman"}),
+        "pytest": frozenset({"pluggy"}),
+        "pluggy": frozenset(),
+    },
+)
+
+
 def _judged(root: Path, files: frozenset[str] | None = None) -> list[str]:
-    return problems(RuleContext(root, discover_packages(root), files))
+    return problems(RuleContext(root, discover_packages(root), files), env=_INSTALLED)
 
 
 # The refusals first.
@@ -51,8 +76,6 @@ def _judged(root: Path, files: frozenset[str] | None = None) -> list[str]:
 def test_an_undeclared_distribution_at_import_time_refuses_naming_it(
     tmp_path: Path,
 ) -> None:
-    # pygments is a dependency of the workshop's own, so every
-    # environment this suite runs in installs it.
     _member(tmp_path, "core", {"acme/core/__init__.py": "import pygments\n"})
     assert _judged(tmp_path) == [
         f"{SOURCE} imports pygments at import time, and pygments provides it,"
@@ -279,7 +302,7 @@ def test_a_member_without_a_manifest_declares_nothing(tmp_path: Path) -> None:
 
 
 def test_the_layering_step_refuses_over_the_files_a_run_reaches(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from dataclasses import replace
 
@@ -287,6 +310,8 @@ def test_the_layering_step_refuses_over_the_files_a_run_reaches(
     from livery.workshop import Changes, PhaseContext, _steps
     from livery.workshop._extensions import installed_declaration, register_declared
     from livery.workshop._steps import step_for
+
+    monkeypatch.setattr(_installed, "installed", lambda: _INSTALLED)
 
     _member(
         tmp_path,
