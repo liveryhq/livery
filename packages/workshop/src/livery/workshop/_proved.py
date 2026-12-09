@@ -3649,10 +3649,35 @@ def proved_unit_keys(
     return result
 
 
+def _tree_proved_for_legs(
+    root: Path,
+    sha: str,
+    legs: Sequence[str],
+    *,
+    store: git.StateStore,
+    fetch_on_miss: bool,
+) -> bool:
+    """Whether `TREES` records *sha*'s git tree as proved across every leg in *legs*."""
+    try:
+        tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
+    except git.GitError:
+        return False
+    if not tree_id:
+        return False
+    stamped, _ = read_proved_tree(root, tree_id, store=store)
+    if stamped is None and fetch_on_miss:
+        with (
+            contextlib.suppress(git.GitError),
+            git.remote_snapshot(store, fetch=(TREES.name,)),
+        ):
+            stamped, _ = read_proved_tree(root, tree_id, store=store)
+    return stamped is not None and set(legs).issubset(set(stamped.legs))
+
+
 def base_proved(
     root: Path, base: str, *, store: git.StateStore | None = None
 ) -> tuple[bool, str]:
-    """Whether ``proved/main/*`` already has green rows for ``origin/<base>``'s tip."""
+    """Whether ``proved/main/*`` or ``proved/trees`` vouches for ``origin/<base>``."""
     from livery.workshop._ci_context import state_store
     from livery.workshop._points import check_legs
 
@@ -3666,6 +3691,10 @@ def base_proved(
     legs = check_legs(root)
     if not legs:
         return False, ""
+    if _tree_proved_for_legs(
+        root, sha, legs, store=target_store, fetch_on_miss=store is None
+    ):
+        return True, ""
     for leg in legs:
         found = FAMILY.series(MAIN, git.slug(leg)).rows(target_store)
         if found.failed:

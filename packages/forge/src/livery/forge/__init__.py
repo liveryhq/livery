@@ -55,12 +55,22 @@ if TYPE_CHECKING:
     from livery.forge._gitea import gitea_configured_host as gitea_configured_host
     from livery.forge._gitea import gitea_is_configured_host as gitea_is_configured_host
     from livery.forge._github import GithubForge as GithubForge
+    from livery.forge._github_app import MANIFEST_PERMISSIONS as MANIFEST_PERMISSIONS
     from livery.forge._github_app import ROLE_PERMISSIONS as ROLE_PERMISSIONS
     from livery.forge._github_app import AppToken as AppToken
+    from livery.forge._github_app import CreatedGitHubApp as CreatedGitHubApp
     from livery.forge._github_app import GithubAppAuth as GithubAppAuth
     from livery.forge._github_app import IdentityRole as IdentityRole
+    from livery.forge._github_app import build_app_manifest as build_app_manifest
+    from livery.forge._github_app import (
+        exchange_manifest_code as exchange_manifest_code,
+    )
+    from livery.forge._github_app import manifest_form_url as manifest_form_url
     from livery.forge._github_app import (
         parse_rsa_private_key_pem as parse_rsa_private_key_pem,
+    )
+    from livery.forge._github_app import (
+        render_manifest_redirect_html as render_manifest_redirect_html,
     )
     from livery.forge._github_app import sign_app_jwt as sign_app_jwt
     from livery.forge._gitlab import GitlabForge as GitlabForge
@@ -133,6 +143,7 @@ __all__ = [
     "DEFAULT_CI_HOSTS",
     "GITEA_ACTIONS_PINS",
     "GITHUB_ACTIONS_PINS",
+    "MANIFEST_PERMISSIONS",
     "ROLE_PERMISSIONS",
     "AccessLevel",
     "Annotation",
@@ -156,6 +167,7 @@ __all__ = [
     "Comment",
     "Conclusion",
     "ConcurrencySpec",
+    "CreatedGitHubApp",
     "CredentialSpec",
     "EnvironmentConfig",
     "EnvironmentInfo",
@@ -208,18 +220,22 @@ __all__ = [
     "WorkflowInputSpec",
     "WorkflowRunFilter",
     "__version__",
+    "build_app_manifest",
     "ci_host",
     "classify_gitea_merge_refusal",
     "classify_github_mergeable_state",
     "classify_gitlab_detailed_status",
     "classify_merge_refusal",
     "default_ci_host",
+    "exchange_manifest_code",
     "gitea_configured_host",
     "gitea_is_configured_host",
     "gitlab_configured_host",
     "gitlab_is_configured_host",
+    "manifest_form_url",
     "merge_state",
     "parse_rsa_private_key_pem",
+    "render_manifest_redirect_html",
     "sign_app_jwt",
     "testing",
 ]
@@ -249,6 +265,7 @@ _EXPORTS: dict[str, str] = {
     "Comment": "livery.forge._types",
     "Conclusion": "livery.forge._types",
     "ConcurrencySpec": "livery.forge._ci_types",
+    "CreatedGitHubApp": "livery.forge._github_app",
     "CredentialSpec": "livery.forge._ci_types",
     "DEFAULT_CI_HOSTS": "livery.forge._ci_hosts",
     "EnvironmentConfig": "livery.forge._types",
@@ -270,6 +287,7 @@ _EXPORTS: dict[str, str] = {
     "Issues": "livery.forge._protocol",
     "Job": "livery.forge._types",
     "Label": "livery.forge._types",
+    "MANIFEST_PERMISSIONS": "livery.forge._github_app",
     "MergeCategory": "livery.forge._merge_state",
     "MergeState": "livery.forge._merge_state",
     "OidcAudience": "livery.forge._ci_types",
@@ -304,18 +322,22 @@ _EXPORTS: dict[str, str] = {
     "Variables": "livery.forge._protocol",
     "WorkflowInputSpec": "livery.forge._ci_types",
     "WorkflowRunFilter": "livery.forge._ci_types",
+    "build_app_manifest": "livery.forge._github_app",
     "ci_host": "livery.forge._ci_hosts",
     "classify_gitea_merge_refusal": "livery.forge._merge_state",
     "classify_github_mergeable_state": "livery.forge._merge_state",
     "classify_gitlab_detailed_status": "livery.forge._merge_state",
     "classify_merge_refusal": "livery.forge._merge_state",
     "default_ci_host": "livery.forge._ci_hosts",
+    "exchange_manifest_code": "livery.forge._github_app",
     "gitea_configured_host": "livery.forge._gitea",
     "gitea_is_configured_host": "livery.forge._gitea",
     "gitlab_configured_host": "livery.forge._gitlab",
     "gitlab_is_configured_host": "livery.forge._gitlab",
+    "manifest_form_url": "livery.forge._github_app",
     "merge_state": "livery.forge._merge_state",
     "parse_rsa_private_key_pem": "livery.forge._github_app",
+    "render_manifest_redirect_html": "livery.forge._github_app",
     "sign_app_jwt": "livery.forge._github_app",
 }
 

@@ -976,3 +976,47 @@ def test_an_install_that_leaves_every_extension_where_it_was_hands_nothing_over(
     assert handed == []
     assert steps.index("uv") < steps.index("deliver")
     assert (root / "relocating.txt").read_text() == f"shipped from {delivered}\n"
+
+
+def test_sync_enters_tool_environment_before_prepare_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sync_checkout` enters `.toolenv/` before `prepare install`."""
+    from livery.workshop import _env_tasks, _sync
+
+    order: list[str] = []
+
+    def _step(name: str) -> object:
+        def _factory(*_a: object, **_k: object) -> object:
+            def _run() -> None:
+                order.append(name)
+
+            return _run
+
+        return _factory
+
+    def _apply_entry(_root: Path, _env: object) -> tuple[str, ...]:
+        order.append("apply_entry")
+        return ()
+
+    def _uv_factory(*_a: object, **_k: object) -> object:
+        def _run() -> tuple[str, ...]:
+            order.append("uv")
+            return ()
+
+        return _run
+
+    monkeypatch.setattr(_sync, "sync_workspace_files", _step("workspace"))
+    monkeypatch.setattr(_sync, "sync_locked_tools", _step("tools"))
+    monkeypatch.setattr(_env_tasks, "apply_entry", _apply_entry)
+    monkeypatch.setattr(_sync, "prepare_installs", _step("prepare"))
+    monkeypatch.setattr(_sync, "uv_sync", _uv_factory)
+    monkeypatch.setattr(_sync, "continue_on_moved_extensions", lambda *a, **k: None)
+    monkeypatch.setattr(_sync, "deliver_files", _step("deliver"))
+    monkeypatch.setattr(_sync, "write_generated", _step("generated"))
+    monkeypatch.setattr(
+        "livery.workshop._reconcile.record_receipt", lambda *a, **k: None
+    )
+
+    assert _sync.sync_checkout(tmp_path, offline=True) is True
+    assert order.index("tools") < order.index("apply_entry") < order.index("prepare")

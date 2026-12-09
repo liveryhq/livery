@@ -93,7 +93,7 @@ Status: done 2026-12-07.
 
 ### Phase 3: Local-forge e2e loop (`fm ci.e2e --scenario=queue`)
 
-Status: implemented 2026-12-07 (offline `FakeForge` + real-git + real `queue_tick` rehearsals green for Gitea and GitLab; live container pass pending running local forge containers).
+Status: partial live pass 2026-12-08 (live host-mode Gitea 28.0.0 `--scenario=queue` passed end to end in 11m33s, surfacing and fixing 7 real forge/CI/workshop bugs including Gitea HTTP 500 `update_branch` and Gitea/GitLab Tier-1 isolated `uv` bootstrap; Docker Gitea/GitLab container completion blocked by host disk at 95% / 1.0 GiB free causing Docker Desktop I/O errors, and macOS `--scenario=release --with-queue` blocked by missing `/Library/Frameworks/Python.framework/Versions/3.14` for `cibuildwheel`).
 
 **Deliverables:**
 - `packages/workshop` (or the extracted e2e loop package from Track 3C):
@@ -107,8 +107,11 @@ Status: implemented 2026-12-07 (offline `FakeForge` + real-git + real `queue_tic
     lands as an urgent queued entry.
 
 **Acceptance:**
-- [ ] `fm ci.e2e --scenario=queue` exits 0 on live Gitea and GitLab containers (not run: `docker ps` showed 0 running forge containers and `fm devenv.ls` showed stopped host devenvs; offline `FakeForge` + real-git + real `queue_tick` rehearsal passes on both `gitea` and `gitlab`).
-- [ ] `fm ci.e2e --scenario=release --with-queue` exits 0 on live containers with `queue` enabled (not run: local forge containers stopped; offline `FakeForge` + real-git + real `queue_tick` urgent release rehearsal passes on both `gitea` and `gitlab`).
+- [ ] `fm ci.e2e --scenario=queue` exits 0 on live Gitea and GitLab containers:
+  - **Live host-mode Gitea 28.0.0 PASSED 2026-12-08:** `fm -C=.claude/worktrees/queue-e2e-live ci.e2e --scenario=queue --forge=gitea --env=e2e --fresh` exited 0 (`11m33s`: `birth 67.8s`, `members 194.4s`, `queue 427.2s`, 6 runs; verified `ci:queued`/`ci:urgent` labels, PR #3 & #5 FIFO linear squashes, PR #4 red eviction + comment, and `main-check = "never"` skipping check units on push run 40).
+  - **Docker Gitea (`--env=dev`) & Docker GitLab pending host disk space:** Docker Gitea passed `birth`, `govern`, isolated `queue.yml` runs, and `members` via queue, surfacing Gitea's HTTP 500 `update_branch` quirk (fixed + cassette + `quirks.md`) and Gitea/GitLab Tier-1 `uv` bootstrap (fixed + tests + `quirks.md`), before Docker Desktop's 60 GiB `Docker.raw` hit containerd `input/output error` with macOS `/` at 95% capacity (`1.0 GiB` free). Re-run `--env=dev` and `--forge=gitlab` once disk space is freed and Docker Desktop is restarted.
+- [ ] `fm ci.e2e --scenario=release --with-queue` exits 0 on live containers with `queue` enabled:
+  - **Blocked on macOS host by `cibuildwheel` prerequisite:** `fm ci.e2e --scenario=release --with-queue --forge=gitea --env=e2e` proved `base_proved` via `ProvedTree` and reached `build.nanobind` on `loop-native`, which failed locally because `/Library/Frameworks/Python.framework/Versions/3.14` (official python.org installer) is not installed on this Mac (same host requirement as `packages/extensions/nanobind/tests/test_nanobind_kind.py`). Run on a Linux CI host with Docker or after installing Framework CPython 3.14 on macOS.
 - [x] `fm -C=.claude/worktrees/queue-ops-p3 test.pytest -- packages/workshop-e2e/tests` exits 0 (155 tests, `packages/workshop-e2e` 76.0% >= 70.0% floor).
 - [x] `fm -C=.claude/worktrees/queue-ops-p3 check` exits 0.
 

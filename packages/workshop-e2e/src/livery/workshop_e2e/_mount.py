@@ -27,6 +27,13 @@ if _WORKSHOP_TESTS.is_dir():
         extension: str = "",
         from_main: bool = False,
         with_queue: bool = False,
+        local_toolroom_index: Annotated[
+            bool,
+            doc(
+                "build, sign, and serve this checkout's toolroom records"
+                " locally for offline/unreleased record testing"
+            ),
+        ] = False,
     ) -> None:
         """Exercise the CI and release story on a local environment, by scenario."""
         _e2e_impl(
@@ -38,6 +45,7 @@ if _WORKSHOP_TESTS.is_dir():
             extension=extension,
             from_main=from_main,
             with_queue=with_queue,
+            local_toolroom_index=local_toolroom_index,
         )
 
 

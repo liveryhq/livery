@@ -1109,3 +1109,33 @@ def test_ensure_members_with_queue_submits_no_follow_and_drives_queue(
     _e2e._ensure_members(tmp_path, ("loop-echo",), kind="gitea", with_queue=True)  # pyright: ignore[reportPrivateUsage]
     assert ("fm", "submit", "--force", "--armed", "--no-follow") in calls
     assert driven == [(1,)]
+
+
+def test_require_main_check_never_accepts_absent_metrics_row_when_checks_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under `main-check = 'never'`, skipped check jobs write no metrics row."""
+    from livery.forge import Job, Run
+    from livery.forge.testing import FakeForge
+
+    fake = FakeForge()
+    fake.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO)
+    repo = fake.repository(_e2e.E2E_OWNER, _e2e.E2E_REPO)
+    sha = "b" * 40
+    run = Run(39, "ci.yml", sha, "push", "completed", "success")
+    jobs = (
+        Job(1, "check (1of2)", "completed", "skipped"),
+        Job(2, "check (2of2)", "completed", "skipped"),
+        Job(3, "gate", "completed", "success"),
+    )
+    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **k: (run, jobs))
+
+    def missing_row(_root: Path, run_id: int | str) -> object:
+        raise Failed(
+            f"run {run_id}: no row 00000000000000000039.json on refs/workshop/metrics;"
+            " the gate job's collect did not write the run's row"
+        )
+
+    monkeypatch.setattr(_e2e, "run_facts", missing_row)
+    _e2e._require_main_check_never(repo, tmp_path, sha)  # pyright: ignore[reportPrivateUsage]
+    assert "all check jobs skipped" in capsys.readouterr().out

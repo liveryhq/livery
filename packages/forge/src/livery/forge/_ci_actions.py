@@ -717,15 +717,40 @@ class _ActionsHostBase:
             )
         return f"        run: {call}\n"
 
-    def _isolated_run_line(self, job: CIJobSpec) -> str:
+    def _isolated_run_line(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
         if job.isolated_override_env and job.isolated_override_command:
             var = job.isolated_override_env
-            return (
-                f'        run: if [ -n "${{{var}:-}}" ]; then '
+            cmd = (
+                f'if [ -n "${{{var}:-}}" ]; then '
                 f"{job.isolated_override_command}; else "
-                f"{job.isolated_command}; fi\n"
+                f"{job.isolated_command}; fi"
             )
-        return f"        run: {job.isolated_command}\n"
+        else:
+            cmd = job.isolated_command
+        if self.supports("action_caches"):
+            return f"        run: {cmd}\n"
+        # Self-hosted / Gitea runners skip setup-uv and Tier-1 isolated jobs
+        # never source setup.sh; bootstrap uv at the locked pin inline so each
+        # job keeps one run step and works on bare runners.
+        pin = spec.uv_pin
+        installer = (
+            f"https://astral.sh/uv/{pin}/install.sh"
+            if pin
+            else "https://astral.sh/uv/install.sh"
+        )
+        uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (pin or "any")
+        return (
+            "        run: |\n"
+            "          if ! command -v uv >/dev/null 2>&1; then\n"
+            f'            _uv_dir="{uv_dir}"\n'
+            '            if [ ! -x "$_uv_dir/uv" ]; then\n'
+            f"              curl -LsSf {installer} |\n"
+            '                env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2\n'
+            "            fi\n"
+            '            export PATH="$_uv_dir:$PATH"\n'
+            "          fi\n"
+            f"          {cmd}\n"
+        )
 
     def _render_job(
         self,
@@ -860,7 +885,7 @@ class _ActionsHostBase:
             lines.append(
                 self._env_block(self._credential_env_lines(trigger, job, isolated=True))
             )
-            lines.append(self._isolated_run_line(job))
+            lines.append(self._isolated_run_line(spec, job))
             for host_step in job.host_steps:
                 lines.append(_render_host_step(host_step))
             return "".join(lines)
