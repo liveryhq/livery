@@ -89,6 +89,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     """What the spec builder reads: contract CI facts and derived matrices."""
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
+    from livery.workshop._forge_config import CONFIG_REPO, active_forge_config
     from livery.workshop._governance import ci_environments
     from livery.workshop._packages import discover_packages
     from livery.workshop._points import queue_enabled, schedule
@@ -121,10 +122,15 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     except ValueError:
         packages = ()
     selection_enabled = any(pkg.test_selection == "on" for pkg in packages)
+    forge_cfg = active_forge_config(root)
+    workshop_config_repo = (
+        f"{forge_cfg.owner}/{CONFIG_REPO}" if forge_cfg is not None else ""
+    )
     return {
         "root": root,
         "forge_kind": forge_kind,
         "ci_host": resolved_host,
+        "workshop_config_repo": workshop_config_repo,
         "checkout_inputs": dict(answer(root, CHECKOUT_INPUTS)),
         "runners": runners,
         "pull_request_runners": narrowed,
@@ -260,10 +266,46 @@ def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
     return tuple(str(label) for label in found)
 
 
+def _ci_deploy_enabled(root: Path | None) -> bool:
+    """Whether ``[ci] deploy`` allows deploy jobs (default True)."""
+    if root is None or not (root / "workshop.toml").is_file():
+        return True
+    from livery.workshop._contract import load_contract
+
+    ci = load_contract(root / "workshop.toml").get("ci") or {}
+    return bool(ci.get("deploy", True))
+
+
 def _job_enabled(job: Job, root: Path | None) -> bool:
+    if job.deploy and not _ci_deploy_enabled(root):
+        return False
     if job.when is None or root is None:
         return True
     return job.when(root)
+
+
+def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
+    """Names of deploy jobs skipped because ``[ci] deploy = false``."""
+    if _ci_deploy_enabled(root):
+        return ()
+    from livery.footman import Failed
+    from livery.workshop._points import points as all_points
+
+    skipped: list[str] = []
+    for point in all_points(root):
+        for job in point.jobs:
+            if not job.deploy:
+                continue
+            if job.when is not None:
+                try:
+                    if not job.when(root):
+                        continue
+                except Failed:
+                    pass
+            label = f"{point.name}.{job.name}"
+            if label not in skipped:
+                skipped.append(label)
+    return tuple(skipped)
 
 
 def _renders(point: Point, job: Job, answers: dict[str, Any]) -> bool:
@@ -650,6 +692,7 @@ def build_workspace_spec(
         queue_batch_branches=bool(answers.get("queue_batch_branches", False)),
         every_runner_label=EVERY_RUNNER_LABEL,
         rung_prefix=RUNG_PREFIX,
+        workshop_config_repo=str(answers.get("workshop_config_repo", "")),
         header=header,
     )
 

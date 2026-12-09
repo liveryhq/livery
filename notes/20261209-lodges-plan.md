@@ -1,6 +1,6 @@
 # Lodges and `workshop-config`: disposable hosted development environments
 
-Status: Phase 1 complete 2026-12-09 (`feat/lodges-p1-forge-admin`); ready for Phase 2.
+Status: Phase 2 complete 2026-12-09 (`feat/lodges-p2-workshop-config`); ready for Phase 3.
 Consolidates and supersedes the lodge and environment slices of `notes/20261002-extensions-plan.md` (phases 13 and 14), `notes/20261006-workshop-destination.md` (phase 15), and `notes/archive/20260930-local-loop-plan.md` (phases 2–4).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` and `notes/20261207-queue-operations-and-loop-plan.md`, per Willem's 2026-11-22 ordering (`notes/20261122-review-of-the-merge-queue-and-affected-plans.md`).
 
@@ -154,6 +154,8 @@ Status: done 2026-12-09.
 
 ### Phase 2: `workshop-config` resolution, caching, and provenance (`packages/workshop`, `packages/extensions/queue`)
 
+Status: done 2026-12-09.
+
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/_forge_config.py` (new) and `_contract.py`:
   - Resolve `<owner>/workshop-config` from `origin` (with `upstream` fallback for forks and upward group walk for nested GitLab paths), cached under `<footman.data_dir()>/workshop-config/<host-qualifier>/<owner>/`.
@@ -166,17 +168,18 @@ Status: done 2026-12-09.
 - `packages/workshop/src/livery/workshop/_env_tasks.py` (`env_show`) and `_doctor.py`: report the active `workshop-config` repo/revision and every defaulted or enforced key beside the repo's committed value.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/workshop/tests packages/extensions/queue/tests` exits 0, including refusal-first tests:
+- [x] `fm -C=.claude/worktrees/lodges-p2 test.pytest -- packages/workshop/tests packages/extensions/queue/tests` exits 0 (1,832 workshop tests + 69 queue tests, `packages/extensions/queue` 95.4% >= 95.0% floor), including refusal-first and contract tests:
   - `test_workshop_config_unknown_key_refuses_naming_config_toml`
   - `test_workshop_config_defaults_yield_to_repo_and_enforced_wins`
   - `test_missing_workshop_config_is_a_silent_noop`
   - `test_fork_origin_falls_back_to_upstream_workshop_config`
   - `test_env_show_and_doctor_name_active_workshop_config_values`
-  - `test_isolated_govern_and_queue_honour_workshop_config`
+  - `test_isolated_govern_and_publish_honour_workshop_config` + `test_isolated_queue_honours_workshop_config` (split across `packages/workshop/tests` and `packages/extensions/queue/tests` per `layering.declared-imports`)
   - `test_pinned_workshop_config_sha_keeps_drift_check_deterministic`
   - `test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice`
   - `test_unlisted_extension_table_in_workshop_config_is_skipped_not_refused`
-- [ ] `fm check` exits 0 (including `test_workshop_vocabulary.py` confirming base names no `lodge`).
+  - `test_ci_workflows_emit_optional_workshop_config_fetch`
+- [x] `fm -C=.claude/worktrees/lodges-p2 check` exits 0 (including `test_workshop_vocabulary.py`, `layering.graph`, `layering.declared-imports`, `layering.base-imports-no-extension`, `drift.check`, all typecheckers, and zero `lodge` references in `packages/workshop/src/`).
 
 ### Phase 3: `livery-lodge` host mode and repository population (`packages/lodge`)
 
@@ -247,6 +250,7 @@ Status: done 2026-12-09.
 - 2026-12-09, Willem (Open #4): `livery-lodge` publishes to PyPI; `livery-workshop-e2e` stays internal (`[release] publish = false`).
 - 2026-12-09, Phase 1 implementation note: `packages/forge/src/livery/forge/_dev/__init__.py:_run_suites` now sets `LIVERY_PYTEST=1` when spawning pytest so `fm forge.conformance` passes the workspace pytest guard cleanly. Live container cassette recording for the new admin conformance scenarios (`admin-runner-token`, `admin-packages`) stays deferred until local forge containers are up; every backend dialect and refusal path is deterministically pinned by `ReplayOpener` cassettes in `packages/forge/tests/test_admin.py` and `FakeForge` conformance runs.
 - 2026-12-09, Phase 1 audit: verified all ground-truth contracts (Contract 1 stdlib-only `livery.forge`, Contract 10 refusal-first tests, `fm layering.graph` green), caught and fixed three audit findings: (1) `_gitlab.py:import_repo` now raises `ForgeError` instead of returning silently if the 120s import poll times out (pinned by `test_gitlab_admin_refuses_import_timeout`); (2) updated `packages/forge/docs/gitea.md` and `gitlab.md` with the new admin capabilities; (3) added legacy `_registry.py` purge helpers to the `Temporary, replaced by` table for Phase 5 cleanup. Re-ran `fm check`, `packages/forge/tests`, `packages/workshop-e2e/tests`, `fm forge.conformance`, and `fm layering.graph` — all exit 0.
+- 2026-12-09, Phase 2 audit: verified Contracts 1–5 and 10 (zero `lodge` mentions in `packages/workshop/src/`, `livery.forge` still stdlib-only, strict `_contract_keys.judge` naming `workshop-config/config.toml` on refusal, offline pinned SHA in `.workshop-rendered`, `env.show` + `doctor` provenance, and optional `Fetch workshop-config` step emitted in Actions and GitLab CI workflows only when `workshop-config` is active, never exposing `secrets.FORGE_TOKEN` in `minimal` jobs). Caught and fixed four audit findings: (1) replaced raw `subprocess.run(["git", ...])` calls in `_forge_config.py` with `livery.git` (`git.head_sha` / `git.call`) per `test_no_tool_is_spawned_under_a_literal_program_name`; (2) wrapped `isolated_publish_release` in `with unjudged(live=True):` so Tier 1 isolated publish honours enforced `workshop-config` registries; (3) dropped `--depth=1` on `refresh_forge_config` updates so pinned SHAs remain readable in the shared local cache after later refreshes; (4) made `disabled_deploy_jobs` tolerate `Failed` from `job.when(root)` when `[ci] deploy = false` so a repo with `[pages] enabled = true` moved to a Gitea lodge does not crash `fm sync` or `fm doctor`. Re-ran `packages/workshop/tests` + `packages/extensions/queue/tests` (1,901 tests) and full `fm check` — all exit 0.
 
 ## Open
 

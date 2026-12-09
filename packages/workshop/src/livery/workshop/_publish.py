@@ -745,31 +745,35 @@ def isolated_publish_release(
     receipt tags in dependency order.
     """
     from livery.forge import SimpleRegistry
+    from livery.workshop._contract import unjudged
     from livery.workshop._registries import resolve_registries
 
-    resolved_ref = ref or git.head_sha(root)
-    discovered = discover_release(root, resolved_ref)
-    ordered = tuple(package for package, _version in discovered)
-    manifest = {package.name: version for package, version in discovered}
-    verify_release_dists(root, resolved_ref)
+    with unjudged(live=True):
+        resolved_ref = ref or git.head_sha(root)
+        discovered = discover_release(root, resolved_ref)
+        ordered = tuple(package for package, _version in discovered)
+        manifest = {package.name: version for package, version in discovered}
+        verify_release_dists(root, resolved_ref)
 
-    resolved_publish_url = index_url
-    resolved_token = token
-    resolved_read_url = ""
-    resolved_oidc = False
-    if not resolved_publish_url or registry_for is None:
-        writable = [
-            t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
-        ]
-        target = (
-            writable[0] if writable else resolve_registries(root, _PYTHON_REGISTRY)[0]
-        )
-        if not resolved_publish_url:
-            resolved_publish_url = target.publish_url
-        if not resolved_token:
-            resolved_token = target.token
-        resolved_read_url = target.url
-        resolved_oidc = target.oidc
+        resolved_publish_url = index_url
+        resolved_token = token
+        resolved_read_url = ""
+        resolved_oidc = False
+        if not resolved_publish_url or registry_for is None:
+            writable = [
+                t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
+            ]
+            target = (
+                writable[0]
+                if writable
+                else resolve_registries(root, _PYTHON_REGISTRY)[0]
+            )
+            if not resolved_publish_url:
+                resolved_publish_url = target.publish_url
+            if not resolved_token:
+                resolved_token = target.token
+            resolved_read_url = target.url
+            resolved_oidc = target.oidc
 
     if not resolved_publish_url and any(p.publish for p in ordered):
         fail(

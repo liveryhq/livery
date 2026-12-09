@@ -36,6 +36,10 @@ doc = "whether ci.balance --submit arms auto-merge on the pull request it opens;
 types = ["bool"]
 doc = "whether fm submit arms auto-merge when neither --armed nor WORKSHOP_AUTOMERGE decides; false when absent"
 
+[contract.root.ci.deploy]
+types = ["bool"]
+doc = "whether CI deploy jobs (jobs marked deploy = true) render and run; true when absent"
+
 [contract.root.ci.environments]
 types = ["table"]
 doc = "optional overrides for the protected deployment environment names used by privileged CI jobs (defaults: govern, automation, pypi)"
@@ -663,6 +667,10 @@ doc = "whether newer runs cancel in-progress runs; false when absent"
 [contract.extension.ci.jobs."*"."*".entries]
 types = ["strs"]
 doc = "the tasks the job runs, in order, each by its dotted name and each one the extension defines"
+
+[contract.extension.ci.jobs."*"."*".deploy]
+types = ["bool"]
+doc = "whether this job deploys to an external destination and is skipped when [ci] deploy = false; false when absent"
 
 [contract.extension.ci.jobs."*"."*".environment]
 types = ["str"]

@@ -860,6 +860,14 @@ def sync_checkout(
     continue_on_moved_extensions(root, shifted)
     deliver_files(root, local_only=local_only)()
     if not local_only:
+        from livery.workshop._forge_config import refresh_forge_config
+
+        pin = refresh_forge_config(root, offline=offline)
+        if pin is not None:
+            print(
+                f"  workshop-config: {pin['forge']}/{pin['owner']}/workshop-config"
+                f" @ {pin['sha'][:12]}"
+            )
         write_generated(root)()
     # The receipt records this sync, so the next command's sync
     # compares instead of syncing again.
@@ -1107,8 +1115,14 @@ def _deliver_files(root: Path, *, local_only: bool) -> None:
 
 
 def _write_generated(root: Path) -> None:
+    from livery.workshop._ci_generate import disabled_deploy_jobs
     from livery.workshop._templates import apply_generated
 
+    skipped = disabled_deploy_jobs(root)
+    if skipped:
+        print(
+            f"  ci: skipping deploy job(s) {', '.join(skipped)} ([ci] deploy = false)"
+        )
     for path in apply_generated(root):
         print(f"  generated: {path}")
 

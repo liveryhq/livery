@@ -803,6 +803,22 @@ def env_show(
     for index, entry in enumerate(environ.get("PATH", "").split(os.pathsep), 1):
         marker = "" if Path(entry).is_dir() else "  (missing)"
         print(f"    {index:>2}  {entry}{marker}")
+    from livery.workshop._forge_config import active_forge_config
+
+    forge_cfg = active_forge_config(root)
+    if forge_cfg is not None:
+        pin_note = "pinned" if forge_cfg.pinned else "live"
+        print(
+            f"  Workshop config: {forge_cfg.repo_url}"
+            f" ({forge_cfg.sha[:12]}, {pin_note})"
+        )
+        for item in forge_cfg.entries:
+            replaced = (
+                f" (replaces committed {item.committed!r})"
+                if item.committed is not None and item.committed != item.value
+                else ""
+            )
+            print(f"    {item.path} = {item.value!r}  ({item.layer}){replaced}")
 
 
 @env.task(name="set", interactive=True)

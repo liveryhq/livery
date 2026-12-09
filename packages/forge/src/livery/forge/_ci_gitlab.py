@@ -193,6 +193,27 @@ class GitlabCIHost:
                         f" ({', '.join(job.hosts)}) for job {job.name!r}"
                     )
 
+    def _workshop_config_script(self, spec: CIWorkspaceSpec) -> str:
+        if not spec.workshop_config_repo:
+            return ""
+        repo = spec.workshop_config_repo
+        return (
+            "    - 'export WORKSHOP_CONFIG_CACHE_DIR="
+            '"${WORKSHOP_CONFIG_CACHE_DIR:-/tmp/workshop-config-$CI_JOB_ID}"; '
+            '_qual=$(printf "%s" "$CI_SERVER_URL"'
+            ' | sed -E "s|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g"'
+            ' | tr "[:lower:]" "[:upper:]"); '
+            f'_dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"; '
+            'mkdir -p "$(dirname "$_dest")"; '
+            f'_url="${{CI_SERVER_URL%/}}/{repo}.git"; '
+            'if [ -n "${CI_JOB_TOKEN:-}" ]; then '
+            '_url=$(printf "%s" "$_url"'
+            ' | sed -E "s|^(https?://)|\\1gitlab-ci-token:${CI_JOB_TOKEN}@|"); '
+            "fi; "
+            '[ -d "$_dest/.git" ] || '
+            'git -c credential.helper= clone --depth=1 "$_url" "$_dest" || true\'\n'
+        )
+
     def _render_isolated_line(self, job: CIJobSpec) -> str:
         if job.isolated_override_env and job.isolated_override_command:
             var = job.isolated_override_env
@@ -318,6 +339,9 @@ class GitlabCIHost:
                 '${CI_PROJECT_PATH}.git"\n'
             )
 
+        wc_script = self._workshop_config_script(spec)
+        if wc_script:
+            lines.append(wc_script)
         if job.isolated_command:
             pin = spec.uv_pin
             installer = (

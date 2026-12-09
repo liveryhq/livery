@@ -114,6 +114,7 @@ create = "https://dash.cloudflare.com/profile/api-tokens"
 needs = ["gate"]
 access = "write"
 always = true
+deploy = true
 if = "needs.gate.result == 'success'"
 environment = "cloudflare"
 concurrency = { group = "cloudflare", cancel-in-progress = false }

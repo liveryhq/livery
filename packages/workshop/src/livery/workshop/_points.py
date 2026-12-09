@@ -270,6 +270,7 @@ class Job:
     environment_url: str = ""
     if_condition: str = ""
     host_only: bool = False
+    deploy: bool = False
     when: Callable[[Path], bool] | None = None
     per_host: tuple[HostContribution, ...] = ()
     isolated: str = ""
