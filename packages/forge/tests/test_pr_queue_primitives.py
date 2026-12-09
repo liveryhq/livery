@@ -243,6 +243,30 @@ def test_gitea_update_branch_happy_and_conflict() -> None:
     opener.verify_exhausted()
 
 
+def test_gitea_update_branch_absorbs_500_already_up_to_date() -> None:
+    """Gitea 500 naming 'is up to date' absorbs as no-op; other 500s raise."""
+    url = f"{_GT}/repos/acme/ws/pulls/10/update"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    url,
+                    500,
+                    '{"message":"HeadBranch of PR 10 is up to date","url":"http://gitea:3000/api/swagger"}',
+                ),
+                _exchange("POST", url, 500, '{"message":"internal database failure"}'),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.update_branch(10)
+    with pytest.raises(ForgeError, match="internal database failure") as real_500:
+        pulls.update_branch(10)
+    assert real_500.value.status == 500
+    opener.verify_exhausted()
+
+
 # --- FakeForge ------------------------------------------------------------
 
 

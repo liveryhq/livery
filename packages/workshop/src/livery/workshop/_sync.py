@@ -847,6 +847,12 @@ def sync_checkout(
         print(f"  {why}; syncing from what the machine holds")
     sync_workspace_files(root, local_only=local_only)()
     sync_locked_tools(root, frozen=frozen or locked, offline=offline)()
+    # Enter the newly materialised toolenv into this task's environment before
+    # prepare_installs (e.g. sync.conan) and uv_sync (native builds) spawn tools.
+    from livery.workshop._env_tasks import apply_entry
+
+    ctx = footman.current()
+    apply_entry(root, ctx.env if ctx.in_task else os.environ)
     prepare_installs(root)()
     shifted = uv_sync(root, _uv_flags(frozen=frozen, locked=locked, offline=offline))()
     # Before anything reads an extension again: one the install moved is

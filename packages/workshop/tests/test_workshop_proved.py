@@ -850,3 +850,63 @@ def test_flaky_failing_units_fails_closed_before_matching_flagged_flaky(
             )
             == ()
         )
+
+
+def test_base_proved_accepts_proved_tree_covering_all_check_legs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`base_proved` returns True when `TREES` proves `origin/<base>:` across legs."""
+    from livery.workshop._proved import base_proved, stamp_proved_tree
+
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    git.run(origin, "init", "--bare")
+    root = tmp_path / "repo"
+    root.mkdir()
+    git.run(root, "init", "-b", "main")
+    git.run(root, "config", "user.name", "Test")
+    git.run(root, "config", "user.email", "test@example.com")
+    git.run(root, "remote", "add", "origin", str(origin))
+    (root / "file.txt").write_text("v1\n", encoding="utf-8")
+    git.run(root, "add", "file.txt")
+    git.run(root, "commit", "-m", "init")
+    git.run(root, "push", "-u", "origin", "main")
+    sha = git.head_sha(root)
+    tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
+
+    store = _ci_store(root)
+    legs = ("check (ubuntu-latest, 3.14)", "check (macos-latest, 3.14)")
+    monkeypatch.setattr("livery.workshop._points.check_legs", lambda _r: legs)
+
+    # Unproved tree -> False.
+    assert base_proved(root, "main", store=store) == (False, "")
+
+    # Partially proved tree (only one of two legs) -> False.
+    assert (
+        stamp_proved_tree(
+            root,
+            tree_id=tree_id,
+            branch="feat-pr",
+            run_id="10",
+            sha=sha,
+            legs=(legs[0],),
+            store=store,
+        )
+        == ""
+    )
+    assert base_proved(root, "main", store=store) == (False, "")
+
+    # Fully proved tree across every check leg -> True (main-check = "never" contract).
+    assert (
+        stamp_proved_tree(
+            root,
+            tree_id=tree_id,
+            branch="feat-pr",
+            run_id="11",
+            sha=sha,
+            legs=legs,
+            store=store,
+        )
+        == ""
+    )
+    assert base_proved(root, "main", store=store) == (True, "")
