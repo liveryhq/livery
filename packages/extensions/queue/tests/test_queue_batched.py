@@ -630,6 +630,71 @@ def test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits() -> No
     )
     assert not _pr(repo2, b.number).merged
 
+    # Part C: 3-PR odd batch [ok1, ok2, culprit] where culprit fails with ok1 ->
+    # bisect launches ceil(3/2)=2 prefix [ok1, ok2] together so both innocent PRs
+    # land in one 2-PR batch before isolating and evicting [culprit].
+    fake3, repo3 = _setup_batched_repo()
+    ok1 = _open_pr(fake3, repo3, "feat/ok1")
+    ok2 = _open_pr(fake3, repo3, "feat/ok2")
+    culprit = _open_pr(fake3, repo3, "feat/culprit")
+    ok1_landed = False
+
+    def _odd_outcome(ids: tuple[int, ...]) -> Literal["success", "failure"]:
+        if culprit.number in ids and (ok1.number in ids or ok1_landed):
+            return "failure"
+        return "success"
+
+    builder3 = FakeBatchBuilder(
+        behind_prs=(culprit.number,),
+        on_push=_push_batch_to_fake(fake3, outcome_for=_odd_outcome, settle=True),
+    )
+    store3 = MemoryBatchStateStore()
+    queue_tick(
+        repo3,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=builder3,
+        state_store=store3,
+    )
+    assert [m.number for m in store3.state.slots[0].members] == [
+        ok1.number,
+        ok2.number,
+        culprit.number,
+    ]
+    queue_tick(
+        repo3,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=builder3,
+        state_store=store3,
+    )
+    assert [m.number for m in store3.state.slots[0].members] == [ok1.number, ok2.number]
+    ok1_landed = True
+    res_ok = queue_tick(
+        repo3,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=builder3,
+        state_store=store3,
+    )
+    assert [a.pr_number for a in res_ok.actions if a.action == "merged"] == [
+        ok1.number,
+        ok2.number,
+    ]
+    assert [m.number for m in store3.state.slots[0].members] == [culprit.number]
+    res_ev = queue_tick(
+        repo3,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=builder3,
+        state_store=store3,
+    )
+    assert any(
+        a.pr_number == culprit.number and a.action == "evicted-red"
+        for a in res_ev.actions
+    )
+    assert not _pr(repo3, culprit.number).merged
+
 
 def test_batched_urgent_preempts_running_batch_but_not_landing_batch() -> None:
     """Urgent PR cancels & preempts a running normal batch, never a landing batch."""

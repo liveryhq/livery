@@ -88,6 +88,7 @@ SHARDS = 2
 
 #: The merge queue extension and the labels its governance declares.
 QUEUE_EXTENSION = "queue"
+QUEUE_BATCHED_SCENARIO = "queue-batched"
 QUEUE_LABEL = "ci:queued"
 QUEUE_URGENT_LABEL = "ci:urgent"
 
@@ -96,6 +97,10 @@ QUEUE_FIRST_BRANCH = "chore/queue-first"
 QUEUE_RED_BRANCH = "chore/queue-red"
 QUEUE_SECOND_BRANCH = "chore/queue-second"
 QUEUE_BEHIND_RELEASE_BRANCH = "chore/queue-behind-release"
+QUEUE_BATCHED_FIRST_BRANCH = "chore/queue-batched-first"
+QUEUE_BATCHED_SECOND_BRANCH = "chore/queue-batched-second"
+QUEUE_BATCHED_CULPRIT_BRANCH = "chore/queue-batched-culprit"
+QUEUE_BATCHED_URGENT_BRANCH = "chore/queue-batched-urgent"
 
 
 @dataclass
@@ -1636,6 +1641,7 @@ def _eat_dev_wheels(
     *,
     enabled: tuple[str, ...] = (),
     with_queue: bool = False,
+    queue_mode: str = "",
 ) -> str:
     """Point the workspace at this pass's dev wheels; the pushed head sha.
 
@@ -1764,6 +1770,36 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
         )
+    if queue_mode == "batched":
+        if "\n[queue]\n" not in contract_text and not contract_text.startswith(
+            "[queue]\n"
+        ):
+            contract_text = (
+                contract_text.rstrip("\n")
+                + "\n\n[queue]\n"
+                + 'mode = "batched"\n'
+                + "batch-window-seconds = 0\n"
+            )
+        else:
+            if re.search(r'^mode *= *"[^"]*"', contract_text, re.MULTILINE):
+                contract_text = re.sub(
+                    r'^mode *= *"[^"]*"',
+                    'mode = "batched"',
+                    contract_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+            else:
+                contract_text = contract_text.replace(
+                    "[queue]\n", '[queue]\nmode = "batched"\n', 1
+                )
+            if (
+                re.search(r"^batch-window-seconds *=", contract_text, re.MULTILINE)
+                is None
+            ):
+                contract_text = contract_text.replace(
+                    "[queue]\n", "[queue]\nbatch-window-seconds = 0\n", 1
+                )
     if "host-allowed" not in contract_text:
         # The allowance for the build tools: a runner with cmake and
         # ninja on PATH serves them from the host, one without takes
@@ -3331,9 +3367,9 @@ def _prove_contributed_point(root: Path, kind: str) -> None:
     )
 
 
-def _require_queue_contract(root: Path) -> None:
+def _require_queue_contract(root: Path, *, expected_mode: str = "") -> None:
     """Fail unless *root* lists ``queue`` and sets ``main-check = 'never'``."""
-    from livery.workshop import main_check_policy
+    from livery.workshop import main_check_policy, read_contract
 
     if QUEUE_EXTENSION not in _listed_extensions(root):
         fail(
@@ -3346,6 +3382,16 @@ def _require_queue_contract(root: Path) -> None:
             f"{root}: [ci] main-check resolved to {policy!r}, expected 'never'"
             " for a queue pass"
         )
+    if expected_mode:
+        contract = read_contract(root)
+        queue_table = contract.get("queue")
+        raw_mode = queue_table.get("mode") if isinstance(queue_table, dict) else None
+        mode = raw_mode if isinstance(raw_mode, str) and raw_mode else "serial"
+        if mode != expected_mode:
+            fail(
+                f"{root}: [queue] mode resolved to {mode!r}, expected"
+                f" {expected_mode!r} for a {expected_mode} queue pass"
+            )
 
 
 def _require_queue_labels(
@@ -3806,6 +3852,250 @@ def _prove_queue(root: Path, kind: str) -> None:
     )
 
 
+def _require_no_queue_branches(root: Path) -> None:
+    """Fail if any ``livery-queue/*`` synthetic branch lingers on ``origin``."""
+    from livery.workshop import QUEUE_BRANCH_PREFIX
+
+    leaked = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if leaked:
+        fail(
+            "livery-queue/* branch(es) leaked on origin after settlement:"
+            f" {', '.join(leaked)}"
+        )
+    print("  queue branches: all livery-queue/* branches deleted on remote")
+
+
+def _require_merged_prs(kind: str, repo: Repository, numbers: Sequence[int]) -> None:
+    """Fail unless every pull request in *numbers* reads Merged on *kind*."""
+    for number in numbers:
+        pr = repo.pr.get(number)
+        if pr is None:
+            fail(f"PR #{number} does not exist on {kind}")
+        if not pr.merged:
+            fail(
+                f"PR #{number} was expected to read Merged on {kind},"
+                f" got state={pr.state!r}"
+            )
+
+
+def _require_skip_ci_batch_commits(
+    member_commit: tuple[str, str, str], tip_commit: tuple[str, str, str]
+) -> None:
+    """Fail unless intermediate batch commit carries ``[skip ci]`` and tip does not."""
+    if "[skip ci]" not in member_commit[2].lower():
+        fail(
+            f"intermediate batch squash {member_commit[0][:12]}"
+            f" ({member_commit[1]!r}) is missing '[skip ci]' in its commit message"
+        )
+    if "[skip ci]" in tip_commit[2].lower():
+        fail(
+            f"batch tip squash {tip_commit[0][:12]} ({tip_commit[1]!r})"
+            " unexpectedly carries '[skip ci]' in its commit message"
+        )
+
+
+def _require_batch_proved_trees(root: Path, *, member_sha: str, tip_sha: str) -> None:
+    """Fail unless ``proved/trees`` holds ``direct`` tip + ``batch-member`` stamps."""
+    from livery.workshop import read_proved_tree
+
+    member_tree = git.run(root, "rev-parse", f"{member_sha}:").strip()
+    tip_tree = git.run(root, "rev-parse", f"{tip_sha}:").strip()
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        tip_record, tip_why = read_proved_tree(root, tip_tree, store=store)
+        if tip_why or tip_record is None:
+            fail(
+                f"batch tip commit {tip_sha[:12]} (tree {tip_tree[:12]}) is"
+                f" missing from proved/trees ({tip_why or 'not stamped'})"
+            )
+        if tip_record.kind != "direct":
+            fail(
+                f"batch tip tree {tip_tree[:12]} has kind={tip_record.kind!r},"
+                " expected 'direct'"
+            )
+        member_record, member_why = read_proved_tree(root, member_tree, store=store)
+        if member_why or member_record is None:
+            fail(
+                f"batch intermediate commit {member_sha[:12]}"
+                f" (tree {member_tree[:12]}) is missing from proved/trees"
+                f" ({member_why or 'not stamped'})"
+            )
+        if member_record.kind != "batch-member":
+            fail(
+                f"batch intermediate tree {member_tree[:12]} has"
+                f" kind={member_record.kind!r}, expected 'batch-member'"
+            )
+        if member_record.batch_tree != tip_tree:
+            fail(
+                f"batch intermediate tree {member_tree[:12]} references"
+                f" batch_tree={member_record.batch_tree[:12]!r},"
+                f" expected {tip_tree[:12]!r}"
+            )
+    print(
+        f"  proved/trees: direct tip {tip_tree[:12]} and batch-member"
+        f" {member_tree[:12]} verified"
+    )
+
+
+def _prove_queue_batched(root: Path, kind: str) -> None:
+    """Prove the batched merge queue end to end on the local forge.
+
+    Opens four pull requests (two disjoint healthy PRs, one PR with a cross-PR
+    semantic failure when combined with PR 1, and one ``ci:urgent`` PR queued
+    mid-flight while the normal batch is running), drives ``fm queue.tick``
+    until settlement, and asserts:
+
+    - the ``ci:urgent`` PR preempts the in-flight normal batch and lands first,
+    - the normal batch bisects cleanly, evicting only the semantic culprit with
+      stripped queue labels and an explanatory comment, and lands both innocent
+      PRs together as linear squashes reading Merged (with ``[skip ci]`` on the
+      intermediate commit only),
+    - every ``livery-queue/*`` synthetic branch is deleted after settlement,
+    - ``proved/trees`` carries ``direct`` and ``batch-member`` stamps, and
+    - ``main``'s post-merge push runs execute zero check legs.
+    """
+    from livery.workshop import QUEUE_BRANCH_PREFIX
+
+    _require_queue_contract(root, expected_mode="batched")
+    _require_queue_labels(kind)
+    _align_main(root)
+    base_sha = git.head_sha(root)
+    forge, _ = _dev_forge(kind)
+    repo = forge.repository(E2E_OWNER, E2E_REPO)
+
+    title1 = "chore(loop-echo): queue batched probe first"
+    title2 = "chore(loop-echo): queue batched probe second"
+    title3 = "chore(loop-echo): queue batched probe culprit"
+    title4 = "chore(loop-echo): queue batched probe urgent"
+
+    pr1, sha1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_FIRST_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_first.py",
+        content=(
+            '"""First disjoint healthy PR for the batched merge queue proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_first_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title1,
+        body="First healthy PR in the batched merge queue e2e proof.",
+    )
+    pr2, sha2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_SECOND_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_second.py",
+        content=(
+            '"""Second disjoint healthy PR for the batched merge queue proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_second_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title2,
+        body="Second healthy PR in the batched merge queue e2e proof.",
+    )
+    pr3, sha3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_CULPRIT_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_culprit.py",
+        content=(
+            '"""Semantic-conflict PR for the batched merge queue bisect proof."""\n\n'
+            "from pathlib import Path\n\n"
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_semantic_conflict() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+            '    sibling = Path(__file__).with_name("test_queue_batched_first.py")\n'
+            "    assert not sibling.exists(), (\n"
+            '        "intentional cross-PR semantic failure when combined with PR 1"\n'
+            "    )\n"
+        ),
+        title=title3,
+        body=(
+            "Cross-PR semantic culprit: passes alone on its own branch,"
+            " fails when combined with PR 1 while merging cleanly in git."
+        ),
+    )
+    pr4, sha4 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_URGENT_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_urgent.py",
+        content=(
+            '"""Urgent PR queued mid-flight for batched preemption proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_urgent_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title4,
+        body="Urgent PR queued mid-flight to prove batched queue preemption.",
+    )
+    _align_main(root)
+
+    # Every PR passes its own PR gate (including PR 3 on its own branch).
+    for sha in (sha1, sha2, sha3, sha4):
+        _completed_run(repo, sha, event="pull_request")
+
+    # Queue the 3 normal PRs and start their batch in-flight.
+    for number in (pr1, pr2, pr3):
+        _loop_fm(root, "queue.add", str(number))
+    _loop_fm(root, "queue.tick")
+    in_flight = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if not in_flight:
+        fail(
+            "expected an active livery-queue/* batch branch after initial"
+            " batched queue.tick before urgent preemption"
+        )
+
+    # Queue PR 4 mid-flight as ci:urgent to preempt the running normal batch.
+    _loop_fm(root, "queue.add", str(pr4), "--urgent")
+    _require_urgent_label(repo, pr4)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr4, pr1, pr2),
+        expected_evicted=(pr3,),
+    )
+    _require_evicted(kind, repo, pr3)
+    with contextlib.suppress(ForgeError):
+        repo.pr.close(pr3)
+    with contextlib.suppress(ForgeError):
+        repo.delete_branch(QUEUE_BATCHED_CULPRIT_BRANCH)
+
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr4, pr1, pr2))
+
+    _align_main(root)
+    commits = _require_linear_squashes(
+        root,
+        base_sha,
+        expected_titles=(title4, title1, title2),
+        forbidden_titles=(title3,),
+    )
+    urgent_commit = next(c for c in commits if title4 in c[1])
+    member_commit = next(c for c in commits if title1 in c[1])
+    tip_commit = next(c for c in commits if title2 in c[1])
+    _require_skip_ci_batch_commits(member_commit, tip_commit)
+    _require_batch_proved_trees(
+        root, member_sha=member_commit[0], tip_sha=tip_commit[0]
+    )
+    _require_main_check_never(repo, root, urgent_commit[0])
+    _require_main_check_never(repo, root, tip_commit[0])
+    print(
+        f"  queue-batched: proven on {kind} (urgent PR #{pr4} preempted and"
+        f" landed first; batch bisected, evicted semantic culprit PR #{pr3},"
+        f" and landed PR #{pr1} + PR #{pr2} with direct/batch-member stamps"
+        " and zero main check legs)"
+    )
+
+
 def _land_release_via_queue(
     root: Path,
     kind: str,
@@ -4229,8 +4519,14 @@ class Pass:
             under test's; empty for the stock list.
         members: The members the members scenario lands, by name; empty
             for all.
-        with_queue: Whether this pass enables the serial merge queue
+        with_queue: Whether this pass enables the merge queue
             extension and ``[ci] main-check = "never"``.
+        queue_mode: Queue mode (``"serial"`` or ``"batched"``) when
+            *with_queue* is true; empty otherwise.
+        toolroom_index: Optional local toolroom index URL served for the
+            pass; empty when using the default index.
+        toolroom_index_key: Public key corresponding to *toolroom_index*;
+            empty when using the default index.
     """
 
     forge: str
@@ -4244,6 +4540,7 @@ class Pass:
     with_queue: bool = False
     toolroom_index: str = ""
     toolroom_index_key: str = ""
+    queue_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -4347,7 +4644,12 @@ def _born(pass_: Pass) -> None:
     pins = _publish_dev_wheels(forge, pass_.stack)
     enabled = steps_declared_off(pass_.extension) if pass_.extension else ()
     sha = _eat_dev_wheels(
-        root, pins, forge, enabled=enabled, with_queue=pass_.with_queue
+        root,
+        pins,
+        forge,
+        enabled=enabled,
+        with_queue=pass_.with_queue,
+        queue_mode=pass_.queue_mode,
     )
     print(f"  watching {sha[:12]} on the runner")
     from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
@@ -4482,6 +4784,11 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("tests-leg", ("members",), lambda p: _prove_tests_leg(_at(p), p.forge)),
     Scenario("queue", ("members",), lambda p: _prove_queue(_at(p), p.forge)),
     Scenario(
+        QUEUE_BATCHED_SCENARIO,
+        ("members",),
+        lambda p: _prove_queue_batched(_at(p), p.forge),
+    ),
+    Scenario(
         "release",
         ("members",),
         lambda p: _release_act(_at(p), p.forge, with_queue=p.with_queue),
@@ -4506,6 +4813,10 @@ _MAIN_CHECK_SCENARIOS = frozenset(
     {"verified-skip", "scoped-leg", "unproven-push", "prose-leg", "tests-leg"}
 )
 
+#: Queue-specific scenario names excluded from ``all`` (they enforce
+#: ``[ci] main-check = "never"``).
+_QUEUE_SCENARIOS = frozenset({QUEUE_EXTENSION, QUEUE_BATCHED_SCENARIO})
+
 #: The named sets ``--scenario`` takes beside the scenarios' own names.
 SETS: dict[str, tuple[str, ...]] = {
     "develop": ("birth", "verified-skip", "members", "scoped-leg", "unproven-push"),
@@ -4520,7 +4831,7 @@ SETS: dict[str, tuple[str, ...]] = {
     "points": ("scheduled", "dispatched-gate", "contributed-point"),
     "extension": ("birth", "members"),
     "all": tuple(
-        scenario.name for scenario in SCENARIOS if scenario.name != QUEUE_EXTENSION
+        scenario.name for scenario in SCENARIOS if scenario.name not in _QUEUE_SCENARIOS
     ),
 }
 
@@ -4531,14 +4842,19 @@ def scenarios_for(spec: str, *, with_queue: bool = False) -> tuple[Scenario, ...
     *spec* is comma-separated set names and scenario names. A name
     that is neither refuses naming both lists; an empty *spec*
     refuses too. A need is run once however many names reach it.
-    When *with_queue* is true or ``queue`` is named, the ``release``
-    set expands without the ``main-check``-dependent scenarios, and
-    explicitly naming a scenario that requires ``check`` on ``main``
-    refuses cleanly.
+    When *with_queue* is true or a queue scenario (``queue`` or
+    ``queue-batched``) is named, the ``release`` set expands without
+    the ``main-check``-dependent scenarios, and explicitly naming a
+    scenario that requires ``check`` on ``main`` refuses cleanly.
     """
     by_name = {scenario.name: scenario for scenario in SCENARIOS}
     tokens = [part.strip() for part in spec.split(",") if part.strip()]
-    queue_mode = with_queue or QUEUE_EXTENSION in tokens
+    if QUEUE_EXTENSION in tokens and QUEUE_BATCHED_SCENARIO in tokens:
+        fail(
+            "scenarios 'queue' (serial) and 'queue-batched' (batched) cannot"
+            " run in the same pass; run each separately"
+        )
+    queue_mode = with_queue or bool(_QUEUE_SCENARIOS & set(tokens))
     wanted: set[str] = set()
     for token in tokens:
         if queue_mode and token == "release":
@@ -4685,7 +5001,13 @@ def e2e(
     needs run first, once. ``--scenario=queue`` enables the ``queue``
     extension and ``[ci] main-check = "never"``, opens three queued PRs
     (two valid and one red), drives queue ticks, and verifies FIFO linear
-    squashes, red eviction, and skipped main checks; ``--with-queue``
+    squashes, red eviction, and skipped main checks;
+    ``--scenario=queue-batched`` enables ``[queue] mode = "batched"``,
+    opens four PRs (two disjoint healthy, one cross-PR semantic culprit,
+    and one ``ci:urgent`` queued mid-flight), and verifies urgent
+    preemption, bisect eviction, ``livery-queue/*`` cleanup,
+    ``direct``/``batch-member`` ``proved/trees`` stamps, and zero main
+    check legs; ``--with-queue``
     enables the queue for ``--scenario=release`` so the release PR lands
     urgently ahead of normal queued PRs. ``--extension`` tests one
     extension in isolation, ``extension`` the default set: the birth
@@ -4724,9 +5046,11 @@ def e2e(
             require_dev_branch(driver)
         asked = scenario or ("extension" if extension else "develop")
         chosen = scenarios_for(asked, with_queue=with_queue)
+        queue_batched = any(item.name == QUEUE_BATCHED_SCENARIO for item in chosen)
         queue_active = with_queue or any(
-            item.name == QUEUE_EXTENSION for item in chosen
+            item.name in _QUEUE_SCENARIOS for item in chosen
         )
+        queue_mode = "batched" if queue_batched else ("serial" if queue_active else "")
         stack, members = (
             extension_under_test(extension) if extension else (loop_stack(), ())
         )
@@ -4774,6 +5098,7 @@ def e2e(
                 stack=stack,
                 members=members,
                 with_queue=queue_active,
+                queue_mode=queue_mode,
                 toolroom_index=toolroom_index_url,
                 toolroom_index_key=toolroom_index_key,
             )
