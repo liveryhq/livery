@@ -452,6 +452,7 @@ def _explain_availability(record: StepRecord, root: Path) -> list[str]:
     from livery.workshop._extensions import installed_declaration
     from livery.workshop._packages import discover_packages
     from livery.workshop._phases import (
+        base_phases,
         declared_phases,
         missing_inputs,
         phase_steps,
@@ -459,7 +460,9 @@ def _explain_availability(record: StepRecord, root: Path) -> list[str]:
     )
     from livery.workshop._steps import PACKAGE, judges_unit, steps_by_name
 
-    spec = declared_phases().get(record.phase)
+    spec = base_phases().get(record.phase)
+    if spec is None:
+        spec = declared_phases().get(record.phase)
     engine = spec.keys if spec is not None else {}
     lines: list[str] = []
     if record.scope == PACKAGE:

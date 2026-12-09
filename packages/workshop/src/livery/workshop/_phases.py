@@ -139,14 +139,17 @@ def base_phases() -> dict[str, PhaseSpec]:
 
 
 @functools.cache
-def declared_phases() -> dict[str, PhaseSpec]:
+def declared_phases(
+    within: frozenset[str] | None = None,
+) -> dict[str, PhaseSpec]:
     """Every declared phase by name: the base's, then each installed extension's.
 
-    An installed extension's declaration is read whether the workspace
-    lists it or not, so a step into its phase reads the same anywhere;
-    the mount refuses the step while the declarer is not listed. Each
-    phase's ``after`` names declared phases, and the order they give
-    has a start.
+    When *within* is given, only installed extensions whose names appear in
+    *within* are read. When ``None`` (the default), every installed
+    extension's declaration is read whether the workspace lists it or not, so
+    a step into its phase reads the same anywhere; the mount refuses the step
+    while the declarer is not listed. Each phase's ``after`` names declared
+    phases, and the order they give has a start.
 
     Raises:
         DeclarationError: when two extensions declare one phase, a
@@ -158,6 +161,8 @@ def declared_phases() -> dict[str, PhaseSpec]:
 
     found = dict(base_phases())
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         for spec in phase_declarations(entry.name, entry.value.partition(":")[0]):
             held = found.get(spec.name)
             if held is not None and held.extension != spec.extension:
@@ -206,12 +211,19 @@ def _judge_after(specs: Mapping[str, PhaseSpec]) -> None:
         visit(name)
 
 
-def phase_spec(name: str) -> PhaseSpec:
+def phase_spec(name: str, *, within: frozenset[str] | None = None) -> PhaseSpec:
     """The declared phase *name*; refuses naming the declared ones.
 
     Raises:
         PhaseError: when no extension declares *name*.
     """
+    base = base_phases()
+    if name in base:
+        return base[name]
+    if within is not None:
+        scoped = declared_phases(within)
+        if name in scoped:
+            return scoped[name]
     specs = declared_phases()
     found = specs.get(name)
     if found is None:
@@ -221,10 +233,12 @@ def phase_spec(name: str) -> PhaseSpec:
     return found
 
 
-def lifecycle_phases() -> tuple[str, ...]:
+def lifecycle_phases(*, within: frozenset[str] | None = None) -> tuple[str, ...]:
     """The package-level phases, in declaration order: a package's lifecycle."""
     return tuple(
-        name for name, spec in declared_phases().items() if spec.level == PACKAGE_LEVEL
+        name
+        for name, spec in declared_phases(within).items()
+        if spec.level == PACKAGE_LEVEL
     )
 
 
@@ -730,6 +744,7 @@ def phase_problems(
     *,
     lookup: Lookup | None = None,
     known_provides: Iterable[str] | None = None,
+    within: frozenset[str] | None = None,
 ) -> list[str]:
     """Why *steps* cannot run as *phase*; empty when they can.
 
@@ -749,7 +764,7 @@ def phase_problems(
     resolver = installed_declaration if lookup is None else lookup
     records, _superseded = resolve_providers(tuple(steps), resolver)
     problems: list[str] = []
-    engine = phase_spec(phase).keys
+    engine = phase_spec(phase, within=within).keys
     owners: dict[str, list[str]] = {}
     for record in records:
         owners.setdefault(record.name, []).append(record.extension)
@@ -779,19 +794,29 @@ def phase_problems(
             for record in records
             if record.isolated is not None
         ]
+    has_reads = any(record.reads for record in records)
     providable = (
         set(known_provides)
         if known_provides is not None
-        else set(installed_provides().get(phase, ()))
+        else (
+            set(installed_provides(within=within).get(phase, ()))
+            if has_reads
+            else set()
+        )
     )
     providable.update(providers)
+    unscoped_checked = known_provides is not None or within is None
     for record in records:
         for key in record.reads:
             if key not in providable and key not in engine:
-                problems.append(
-                    f"the {phase} phase: {record.name} reads {key}, which no"
-                    " extension provides"
-                )
+                if not unscoped_checked:
+                    providable.update(installed_provides().get(phase, ()))
+                    unscoped_checked = True
+                if key not in providable:
+                    problems.append(
+                        f"the {phase} phase: {record.name} reads {key}, which no"
+                        " extension provides"
+                    )
     try:
         phase_order(records)
     except OrderCycle as error:
