@@ -485,52 +485,60 @@ def test_github_app_manifest_loopback_flow_end_to_end(
     )
 
     observed: dict[str, Any] = {}
+    workers: list[threading.Thread] = []
+    worker_errors: list[BaseException] = []
 
     def _drive_browser(start_url: str) -> None:
         def _worker() -> None:
-            # 1. GET /start returns self-submitting form with org URL & CSRF state.
-            with urllib.request.urlopen(start_url, timeout=10) as resp:
-                observed["start_status"] = resp.status
-                body = resp.read().decode("utf-8")
-            action_match = re.search(r'action="([^"]+)"', body)
-            assert action_match is not None
-            action_url = html_lib.unescape(action_match.group(1))
-            observed["action_url"] = action_url
-            state = parse_qs(urlsplit(action_url).query)["state"][0]
-            manifest_match = re.search(r'name="manifest" value="([^"]+)"', body)
-            assert manifest_match is not None
-            observed["manifest"] = json.loads(
-                html_lib.unescape(manifest_match.group(1))
-            )
-
-            base = start_url.rsplit("/start", 1)[0]
-
-            # 2. Bad state on /callback is rejected with HTTP 400 (CSRF protection).
             try:
-                urllib.request.urlopen(
-                    f"{base}/callback?code=gh-code-123&state=forged-state", timeout=10
+                # 1. GET /start returns self-submitting form with org URL & CSRF state.
+                with urllib.request.urlopen(start_url, timeout=10) as resp:
+                    observed["start_status"] = resp.status
+                    body = resp.read().decode("utf-8")
+                action_match = re.search(r'action="([^"]+)"', body)
+                assert action_match is not None
+                action_url = html_lib.unescape(action_match.group(1))
+                observed["action_url"] = action_url
+                state = parse_qs(urlsplit(action_url).query)["state"][0]
+                manifest_match = re.search(r'name="manifest" value="([^"]+)"', body)
+                assert manifest_match is not None
+                observed["manifest"] = json.loads(
+                    html_lib.unescape(manifest_match.group(1))
                 )
-            except urllib.error.HTTPError as exc:
-                observed["bad_state_status"] = exc.code
-            else:
-                observed["bad_state_status"] = 200
 
-            # 3. Missing code on /callback is rejected with HTTP 400.
-            try:
-                urllib.request.urlopen(f"{base}/callback?state={state}", timeout=10)
-            except urllib.error.HTTPError as exc:
-                observed["missing_code_status"] = exc.code
-            else:
-                observed["missing_code_status"] = 200
+                base = start_url.rsplit("/start", 1)[0]
 
-            # 4. Valid code + state completes exchange and shuts server down.
-            with urllib.request.urlopen(
-                f"{base}/callback?code=gh-code-123&state={state}", timeout=10
-            ) as cb_resp:
-                observed["callback_status"] = cb_resp.status
-                observed["callback_body"] = cb_resp.read().decode("utf-8")
+                # 2. Bad state on /callback is rejected with HTTP 400 (CSRF protection).
+                try:
+                    urllib.request.urlopen(
+                        f"{base}/callback?code=gh-code-123&state=forged-state",
+                        timeout=10,
+                    )
+                except urllib.error.HTTPError as exc:
+                    observed["bad_state_status"] = exc.code
+                else:
+                    observed["bad_state_status"] = 200
 
-        threading.Thread(target=_worker, daemon=True).start()
+                # 3. Missing code on /callback is rejected with HTTP 400.
+                try:
+                    urllib.request.urlopen(f"{base}/callback?state={state}", timeout=10)
+                except urllib.error.HTTPError as exc:
+                    observed["missing_code_status"] = exc.code
+                else:
+                    observed["missing_code_status"] = 200
+
+                # 4. Valid code + state completes exchange and shuts server down.
+                with urllib.request.urlopen(
+                    f"{base}/callback?code=gh-code-123&state={state}", timeout=10
+                ) as cb_resp:
+                    observed["callback_status"] = cb_resp.status
+                    observed["callback_body"] = cb_resp.read().decode("utf-8")
+            except BaseException as exc:
+                worker_errors.append(exc)
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        workers.append(thread)
+        thread.start()
 
     opened_urls: list[str] = []
     summary = setup_credential(
@@ -543,6 +551,11 @@ def test_github_app_manifest_loopback_flow_end_to_end(
         open_browser=opened_urls.append,
         on_server_ready=_drive_browser,
     )
+    for worker in workers:
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+    if worker_errors:
+        raise worker_errors[0]
     out = capsys.readouterr().out
 
     assert observed["start_status"] == 200
@@ -629,22 +642,32 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
         }
     )
 
+    personal_workers: list[threading.Thread] = []
+    personal_errors: list[BaseException] = []
+
     def _drive_personal(start_url: str) -> None:
         def _worker() -> None:
-            with urllib.request.urlopen(start_url, timeout=10) as resp:
-                body = resp.read().decode("utf-8")
-            action_match = re.search(r'action="([^"]+)"', body)
-            assert action_match is not None
-            action_url = html_lib.unescape(action_match.group(1))
-            assert action_url.startswith("https://github.com/settings/apps/new?state=")
-            state = parse_qs(urlsplit(action_url).query)["state"][0]
-            base = start_url.rsplit("/start", 1)[0]
-            with urllib.request.urlopen(
-                f"{base}/callback?code=admin-code&state={state}", timeout=10
-            ) as cb_resp:
-                assert cb_resp.status == 200
+            try:
+                with urllib.request.urlopen(start_url, timeout=10) as resp:
+                    body = resp.read().decode("utf-8")
+                action_match = re.search(r'action="([^"]+)"', body)
+                assert action_match is not None
+                action_url = html_lib.unescape(action_match.group(1))
+                assert action_url.startswith(
+                    "https://github.com/settings/apps/new?state="
+                )
+                state = parse_qs(urlsplit(action_url).query)["state"][0]
+                base = start_url.rsplit("/start", 1)[0]
+                with urllib.request.urlopen(
+                    f"{base}/callback?code=admin-code&state={state}", timeout=10
+                ) as cb_resp:
+                    assert cb_resp.status == 200
+            except BaseException as exc:
+                personal_errors.append(exc)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        thread = threading.Thread(target=_worker, daemon=True)
+        personal_workers.append(thread)
+        thread.start()
 
     summary = setup_credential(
         root,
@@ -656,6 +679,11 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
         opener=opener,
         on_server_ready=_drive_personal,
     )
+    for worker in personal_workers:
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+    if personal_errors:
+        raise personal_errors[0]
     out = capsys.readouterr().out
     assert pem not in out and pem not in summary
     pem_file = out_dir / "demo-admin.private-key.pem"
