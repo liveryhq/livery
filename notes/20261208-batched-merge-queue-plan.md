@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: Phase 1 complete 2026-12-09 (gate-green on `feat/batched-queue-p1`); ready for Phase 2.
+Status: Phase 2 complete 2026-12-09 (gate-green on `feat/batched-queue-p2`); ready for Phase 3.
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -415,14 +415,15 @@ are written before happy-path tests in every phase.
 - Creating, landing, or bisecting batches in `packages/extensions/queue/`.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/workshop/tests/test_workshop_proved.py packages/workshop/tests/test_workshop_proved_trees.py packages/workshop/tests/test_workshop_legs.py` exits 0, including refusal tests written first:
-  - [ ] `test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly`
-  - [ ] `test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run`
-  - [ ] `test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only`
-  - [ ] `test_overlapping_member_branches_reselect_affected_items_on_batch_run`
-  - [ ] `test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes`
-  - [ ] `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes`
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/workshop/tests/test_workshop_proved.py packages/workshop/tests/test_workshop_proved_trees.py packages/workshop/tests/test_workshop_legs.py packages/workshop/tests/test_workshop_ci_diagnostics.py packages/extensions/coverage/tests` exits 0 (359 tests: 36 workshop + 323 coverage; `packages/extensions/docs/tests/test_docs.py` also 84/84 green), including refusal tests written first:
+  - [x] `test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly` (`packages/workshop/tests/test_workshop_proved_trees.py`)
+  - [x] `test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run` (`packages/workshop/tests/test_workshop_proved.py`)
+  - [x] `test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only` (`packages/workshop/tests/test_workshop_legs.py`)
+  - [x] `test_overlapping_member_branches_reselect_affected_items_on_batch_run` (`packages/workshop/tests/test_workshop_legs.py`)
+  - [x] `test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes` (`packages/workshop/tests/test_workshop_proved_trees.py`)
+  - [x] `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes` (`packages/workshop/tests/test_workshop_ci_diagnostics.py`)
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0 (`sync` 2.4s, `drift.check` 1.4s, `security.check --offline` 0.2s).
+- [x] `fm check` exits 0 (verified after plan update).
 
 ---
 
@@ -676,6 +677,28 @@ from Phase 3 with zero migration debt.
   - The Actions non-main-push guard is spelled
     `(github.event_name != 'push' || github.ref != 'refs/heads/main')`
     (De Morgan equivalent of `!(...)`) because a leading `!` starts a YAML tag.
+- **2026-12-09 (Phase 2 implementation notes):**
+  - `fm ci.flaky` (`collect_flaky_records` / `flaky_flow` / `ci_flaky`) already
+    landed ahead of Phase 2 in PR #2096 (`c585c1985c`); Phase 2 verified its
+    contract against the plan and added the named acceptance test
+    `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes`
+    covering both item-level and unit-level clearing.
+  - `BatchProvenance` stores `parent_batch` (with a normalized `parent_base`
+    property) alongside `member_bases`, `extra_bases` (ready for Phase 5
+    speculative trains), and `expected_trees` on `QUEUE_BATCHES`
+    (`refs/workshop/queue/batches`, `window=200`, registered in `_series.BASE`),
+    exported publicly from `livery.workshop`.
+  - Coverage (`_record.py`, `_leg.py`, `_union.py`, `_tasks.py`) also resolves
+    `BatchProvenance` on `livery-queue/**` pushes so disjoint batch runs carry
+    member coverage parts without re-measuring or writing to `main`, and
+    fast-exits on `batch-member` main pushes.
+  - Superseded `batch-member` commits on `main` (`is_superseded_on_main`,
+    failing closed on shallow clones) emit `skip_check=true` and
+    `skip_docs=true`, skip promotion in both `promote_main_from_proved_tree`
+    and defensively inside `promote_proved_tree_to_main`, and fast-exit
+    `docs.build`, `docs.publish`, `coverage.union`, and merge-only `gate`
+    entries (`docs.publish`, `workflow.release.dispatch`, `janitor`) via
+    `run_point`.
 
 ## Follow-ups (after this plan)
 

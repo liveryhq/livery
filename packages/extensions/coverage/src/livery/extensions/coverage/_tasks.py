@@ -68,13 +68,19 @@ def coverage_union() -> None:
     are left as the coverage section of the run's row, which the
     collect after it folds into the run's file.
     """
-    from contextlib import nullcontext
+    from contextlib import AbstractContextManager, nullcontext
 
     from livery.extensions.coverage._floors import enforce_coverage
     from livery.extensions.coverage._record import record_prefixes
     from livery.extensions.coverage._union import combine_union
     from livery.git import remote_snapshot
-    from livery.workshop import ci_run, leave_section, state_store
+    from livery.workshop import (
+        QUEUE_BATCHES,
+        ci_run,
+        is_queue_branch,
+        leave_section,
+        state_store,
+    )
 
     root = _root()
     run = ci_run()
@@ -84,17 +90,22 @@ def coverage_union() -> None:
     # that row is read; its first read brings the record, every leg of
     # it, in one more fetch (`remote_snapshot` brings a ref's whole key
     # group), so it is not missing from the prefixes here.
-    scope = (
-        remote_snapshot(
-            state_store(root),
-            fetch=(
+    scope: AbstractContextManager[object]
+    if run is not None:
+        if run.is_fork_pr:
+            fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(""))
+        elif run.event == "push" and is_queue_branch(run.ref):
+            queue_branch = run.ref.removeprefix("refs/heads/")
+            fetch_prefixes = (
                 f"run/{run.run_id}/",
-                *record_prefixes("" if run.is_fork_pr else run.head_ref),
-            ),
-        )
-        if run is not None
-        else nullcontext()
-    )
+                QUEUE_BATCHES.name,
+                *record_prefixes(queue_branch),
+            )
+        else:
+            fetch_prefixes = (f"run/{run.run_id}/", *record_prefixes(run.head_ref))
+        scope = remote_snapshot(state_store(root), fetch=fetch_prefixes)
+    else:
+        scope = nullcontext()
     with scope:
         judged = combine_union(root, discover_packages(root))
     if judged:

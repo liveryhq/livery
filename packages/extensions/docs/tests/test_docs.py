@@ -2208,3 +2208,42 @@ def test_the_landing_page_lists_the_tree_with_each_description(tmp_path: Path) -
     # A later mount keeps the landing page: it is no stale mount.
     mount_package_docs(root)
     assert page.is_file()
+
+
+def test_docs_build_and_publish_fast_exit_on_superseded_batch_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Superseded batch-member pushes on main fast-exit docs.build and docs.publish."""
+    from livery.extensions.docs._site import docs_build, docs_publish
+    from livery.workshop import ProvedTree, RunContext
+
+    root = _workspace(tmp_path)
+    monkeypatch.chdir(root)
+    run = RunContext(
+        forge="github",
+        run_id="777",
+        event="push",
+        ref="refs/heads/main",
+        head_sha="a" * 40,
+    )
+    member = ProvedTree(
+        tree="1" * 40,
+        branch="livery-queue-batch-x",
+        run="776",
+        sha="a" * 40,
+        legs=("check-ubuntu-latest-3.14",),
+        kind="batch-member",
+        batch_tree="2" * 40,
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda _e=None: run)
+    monkeypatch.setattr(
+        "livery.workshop._proved.is_superseded_batch_member",
+        lambda _root, **_kw: (member, True),
+    )
+
+    # Even without docs/ or site/index.html, both fast-exit cleanly.
+    docs_build()
+    docs_publish()
+    out = capsys.readouterr().out
+    assert "fast-exiting build" in out
+    assert "fast-exiting publish" in out

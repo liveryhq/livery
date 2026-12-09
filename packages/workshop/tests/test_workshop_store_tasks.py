@@ -104,6 +104,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/differences",
         "proved/escapes",
         "proved/trees",
+        "queue/batches",
         "speed/marks",
     )
     for item in declared(work):
@@ -121,6 +122,7 @@ def test_the_sync_mirrors_the_remote_row_series_and_no_family_or_local_series(
         "proved/differences",
         "proved/escapes",
         "proved/trees",
+        "queue/batches",
         "speed/marks",
     )
 

@@ -1274,20 +1274,27 @@ def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:
     return f"cancelled, superseded by run {found.run.id} {where}"
 
 
-def _verified_skip(root: Path | None, run_id: str) -> bool:
-    """Whether *run_id*'s plan verified HEAD's tree and skipped check legs."""
+def _verified_plan(root: Path | None, run_id: str) -> object | None:
+    """Return the `VerifiedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
     if root is None or not run_id:
-        return False
+        return None
     from livery.git import remote_snapshot
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import read_verified_plan
 
     tree_id = head_tree_id(root)
     if not tree_id:
-        return False
+        return None
     with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
         verified, why = read_verified_plan(root, run_id)
-    return not why and verified is not None and verified.tree == tree_id
+    if why or verified is None or verified.tree != tree_id:
+        return None
+    return verified
+
+
+def _verified_skip(root: Path | None, run_id: str) -> bool:
+    """Whether *run_id*'s plan verified HEAD's tree and skipped check legs."""
+    return _verified_plan(root, run_id) is not None
 
 
 def _narrowed_plan(root: Path | None, run_id: str) -> object | None:
@@ -1317,7 +1324,7 @@ def _evaluate_verdict(
 ) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
     """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
     from livery.workshop._ci_context import run_context
-    from livery.workshop._shard import NarrowedPlan
+    from livery.workshop._shard import NarrowedPlan, VerifiedPlan
 
     run = run_context()
     if run is None:
@@ -1343,11 +1350,17 @@ def _evaluate_verdict(
     main_check_never = (
         root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
-    verified_skip = main_check_never or _verified_skip(root, run.run_id)
+    raw_verified = _verified_plan(root, run.run_id)
+    verified_plan = raw_verified if isinstance(raw_verified, VerifiedPlan) else None
+    verified_skip = main_check_never or verified_plan is not None
     raw_narrowed = None if verified_skip else _narrowed_plan(root, run.run_id)
     narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
     check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
-    docs_skipped = narrowed is not None and narrowed.skip_docs
+    docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
+        verified_plan is not None
+        and verified_plan.kind == "batch-member"
+        and verified_plan.superseded
+    )
     require_legs = (verified_skip and not main_check_never) or (
         narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
     )
@@ -1422,7 +1435,16 @@ def _stamp_green_tree(
     """Stamp ``proved/trees/<head_tree>.json`` after a green verdict; fails open."""
     from livery.workshop._ci_context import run_context
     from livery.workshop._legs import main_expected_legs
-    from livery.workshop._proved import head_tree_id, leg_base, stamp_proved_tree
+    from livery.workshop._proved import (
+        QUEUE_BATCHES,
+        TREES,
+        head_tree_id,
+        is_queue_branch,
+        leg_base,
+        read_batch_provenance,
+        stamp_batch_proved_trees,
+        stamp_proved_tree,
+    )
     from livery.workshop._shard import NarrowedPlan, platform_leg
     from livery.workshop._speed import leg_label
 
@@ -1487,12 +1509,42 @@ def _stamp_green_tree(
             if non_degraded_main.issubset(set(proved_legs)):
                 stamp_legs = sorted(set(proved_legs) | set(all_main))
     branch = leg_base(run)
+    sha = run.head_sha or git.head_sha(root)
+    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    if is_queue_branch(raw_branch):
+        target_store = state_store(root)
+        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name, TREES.name)):
+            prov, prov_why = read_batch_provenance(root, raw_branch, store=target_store)
+            if not prov_why and prov is not None and prov.expected_trees:
+                member_trees = tuple(
+                    t for t in prov.expected_trees if t and t != tree_id
+                )
+                why = stamp_batch_proved_trees(
+                    root,
+                    tip_tree=tree_id,
+                    member_trees=member_trees,
+                    branch=branch,
+                    run_id=run.run_id,
+                    sha=sha,
+                    legs=stamp_legs,
+                    degraded=degraded_runners,
+                    store=target_store,
+                )
+                if why:
+                    print(f"  proved: batch tree {tree_id[:12]} not stamped ({why})")
+                else:
+                    print(
+                        f"  proved: stamped batch tree {tree_id[:12]}"
+                        f" (+{len(member_trees)} member tree(s), {branch},"
+                        f" {len(stamp_legs)} leg(s))"
+                    )
+                return
     why = stamp_proved_tree(
         root,
         tree_id=tree_id,
         branch=branch,
         run_id=run.run_id,
-        sha=run.head_sha or git.head_sha(root),
+        sha=sha,
         legs=stamp_legs,
         degraded=degraded_runners,
     )

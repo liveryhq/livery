@@ -1800,6 +1800,19 @@ def docs_build(
     docs did not move keeps its mount; ``--full`` rebuilds them all.
     """
     root = _root()
+    if not package:
+        from livery.workshop import ci_run, is_superseded_batch_member
+
+        active = ci_run()
+        if active is not None:
+            member_tree, superseded = is_superseded_batch_member(root, run=active)
+            if superseded and member_tree is not None:
+                print(
+                    f"  docs: tree {member_tree.tree[:12]} is a superseded"
+                    f" batch-member of {member_tree.batch_tree[:12]} on"
+                    " origin/main; fast-exiting build"
+                )
+                return
     require_sources(root)
     _generate_all(root, full=full)
     if package:
@@ -1915,6 +1928,18 @@ def docs_publish() -> None:
     declaration.
     """
     root = _root()
+    from livery.workshop import ci_run, is_superseded_batch_member
+
+    active = ci_run()
+    if active is not None:
+        member_tree, superseded = is_superseded_batch_member(root, run=active)
+        if superseded and member_tree is not None:
+            print(
+                f"  docs: tree {member_tree.tree[:12]} is a superseded"
+                f" batch-member of {member_tree.batch_tree[:12]} on"
+                " origin/main; fast-exiting publish"
+            )
+            return
     if not (root / "site" / "index.html").is_file():
         fail(f"no built site at {root / 'site'}: run `docs.build` first")
     run_site_phase(root, DEPLOY_PHASE)

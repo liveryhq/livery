@@ -553,6 +553,8 @@ class VerifiedPlan:
     tree: str
     branch: str
     run: str
+    kind: str = "direct"
+    superseded: bool = False
 
 
 @dataclass(frozen=True)
@@ -581,6 +583,8 @@ def write_shard_plan(
     verified_tree: str = "",
     verified_branch: str = "",
     verified_run: str = "",
+    verified_kind: str = "",
+    verified_superseded: bool = False,
     scopes: Mapping[str, Mapping[str, Any]] | None = None,
     narrowed_tier: str = "",
     narrowed_tree: str = "",
@@ -599,6 +603,10 @@ def write_shard_plan(
         payload["verified_tree"] = verified_tree
         payload["verified_branch"] = verified_branch
         payload["verified_run"] = verified_run
+        if verified_kind and verified_kind != "direct":
+            payload["verified_kind"] = verified_kind
+        if verified_superseded:
+            payload["verified_superseded"] = True
     if scopes:
         payload["scopes"] = {leg: dict(entry) for leg, entry in sorted(scopes.items())}
     if narrowed_tier:
@@ -702,6 +710,8 @@ def read_verified_plan(
             tree=tree,
             branch=str(found.data.get("verified_branch", "") or ""),
             run=str(found.data.get("verified_run", "") or ""),
+            kind=str(found.data.get("verified_kind", "") or "direct"),
+            superseded=bool(found.data.get("verified_superseded", False)),
         ),
         "",
     )

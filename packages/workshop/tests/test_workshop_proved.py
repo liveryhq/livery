@@ -910,3 +910,350 @@ def test_base_proved_accepts_proved_tree_covering_all_check_legs(
         == ""
     )
     assert base_proved(root, "main", store=store) == (True, "")
+
+
+def test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run(
+    tmp_path: Path,
+) -> None:
+    """Flaky units/items on any member branch are never skipped on a batch run."""
+    import hashlib
+
+    from livery.workshop import (
+        BatchProvenance,
+        ItemReadSet,
+        flaky_failing_units,
+        shadow_select_items,
+        write_batch_provenance,
+    )
+    from livery.workshop._ci_context import RunContext
+
+    _, clones = _bare_and_clones(tmp_path, 1)
+    clone = clones[0]
+    store = _ci_store(clone)
+    leg = "check-ubuntu-latest-3-14"
+    plat = _proved.Platform(
+        os="ubuntu-latest", image="ubuntu24:20261201", python="3.14.6"
+    )
+    other_image = _proved.Platform(
+        os="ubuntu-latest", image="ubuntu24:20261209", python="3.14.6"
+    )
+
+    test_file = clone / "packages/alpha/tests/test_flaky.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_flaky(): assert True\n", encoding="utf-8")
+    rel = "packages/alpha/tests/test_flaky.py"
+    rs = ItemReadSet(files={rel: hashlib.sha256(test_file.read_bytes()).hexdigest()})
+    item_fp = rs.fingerprint()
+    unit_fp = "a" * 64
+    cross_fp = "b" * 64
+    img_fp = "c" * 64
+
+    batch_branch = "livery-queue/batch-flaky01"
+    prov = BatchProvenance(
+        batch_id="flaky01",
+        branch=batch_branch,
+        base_sha="1" * 40,
+        members=(10, 11),
+        member_bases=("feat/pr-a", "feat/pr-b"),
+    )
+    assert write_batch_provenance(clone, prov, store=store) == ""
+
+    # Member A: unit_fp green+red (flaky), img_fp green on other image, item green.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/alpha",
+                    verdict=_proved.GREEN,
+                    fingerprint=unit_fp,
+                    platform=plat,
+                    run="101",
+                    sha="2" * 40,
+                    branch="feat/pr-a",
+                    when="2026-12-08T10:00:00Z",
+                ),
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/alpha",
+                    verdict=_proved.RED,
+                    fingerprint=unit_fp,
+                    platform=plat,
+                    run="102",
+                    sha="2" * 40,
+                    branch="feat/pr-a",
+                    when="2026-12-08T10:05:00Z",
+                ),
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/gamma",
+                    verdict=_proved.GREEN,
+                    fingerprint=img_fp,
+                    platform=other_image,
+                    run="101",
+                    sha="2" * 40,
+                    branch="feat/pr-a",
+                    when="2026-12-08T10:00:00Z",
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=item_fp,
+                    platform=plat,
+                    run="101",
+                    sha="2" * 40,
+                    branch="feat/pr-a",
+                    when="2026-12-08T10:00:00Z",
+                    read_set=rs,
+                ),
+            ],
+            base="feat/pr-a",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    # Main: cross_fp green. Member B: cross_fp red, item red (cross-branch flake!).
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/beta",
+                    verdict=_proved.GREEN,
+                    fingerprint=cross_fp,
+                    platform=plat,
+                    run="100",
+                    sha="1" * 40,
+                    branch="main",
+                    when="2026-12-08T09:00:00Z",
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="lint.ruff",
+                    target="packages/beta",
+                    verdict=_proved.RED,
+                    fingerprint=cross_fp,
+                    platform=plat,
+                    run="103",
+                    sha="3" * 40,
+                    branch="feat/pr-b",
+                    when="2026-12-08T10:10:00Z",
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.RED,
+                    fingerprint=item_fp,
+                    platform=plat,
+                    run="103",
+                    sha="3" * 40,
+                    branch="feat/pr-b",
+                    when="2026-12-08T10:10:00Z",
+                    read_set=rs,
+                ),
+            ],
+            base="feat/pr-b",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    batch_sha = "4" * 40
+    batch_run = RunContext(
+        forge="github",
+        run_id="200",
+        event="push",
+        ref=f"refs/heads/{batch_branch}",
+        head_sha=batch_sha,
+        leg="check-ubuntu-latest-3.14",
+    )
+
+    # Step-level lookup auto-resolves member_bases from BatchProvenance.
+    rows, why = _proved.lookup_proved_rows(
+        clone, run=batch_run, platform=plat, store=store
+    )
+    assert why == ""
+    ok_flaky, reason_flaky = _proved.is_proved_from_rows(
+        rows.get("lint.ruff@packages/alpha", ()), unit_fp, plat, exact_image=True
+    )
+    assert (ok_flaky, reason_flaky) == (False, "flaky")
+
+    ok_cross, reason_cross = _proved.is_proved_from_rows(
+        rows.get("lint.ruff@packages/beta", ()), cross_fp, plat, exact_image=True
+    )
+    assert (ok_cross, reason_cross) == (False, "flaky")
+
+    # Exact platform matching still holds across loaded member bases.
+    ok_img, reason_img = _proved.is_proved_from_rows(
+        rows.get("lint.ruff@packages/gamma", ()), img_fp, plat, exact_image=True
+    )
+    assert (ok_img, reason_img) == (False, "platform differs")
+
+    # Item-level lookup refuses to skip an item that was green on PR A and red on PR B.
+    selection, sel_why = shadow_select_items(
+        clone,
+        [rel],
+        step="test.pytest",
+        run=batch_run,
+        store=store,
+        exact_image=True,
+        platform=plat,
+    )
+    assert sel_why == ""
+    assert selection.selected == (rel,)
+    assert selection.skipped == ()
+    assert selection.reasons[rel] == "flaky"
+
+    # flaky_failing_units counts member PR proofs toward flaky detection on the batch.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.RED,
+                    fingerprint=item_fp,
+                    platform=plat,
+                    run="200",
+                    sha=batch_sha,
+                    branch=batch_branch,
+                    when="2026-12-08T10:20:00Z",
+                    read_set=rs,
+                ),
+            ],
+            base=batch_branch,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert flaky_failing_units(clone, batch_sha, branch=batch_branch, store=store) == (
+        f"test.pytest@{rel}",
+    )
+    # Explicit extra_bases works too even without BatchProvenance lookup.
+    assert (
+        flaky_failing_units(
+            clone,
+            batch_sha,
+            branch="livery-queue/batch-other",
+            extra_bases=("feat/pr-a",),
+            store=store,
+        )
+        == ()
+    )
+    assert flaky_failing_units(
+        clone,
+        batch_sha,
+        branch=batch_branch,
+        extra_bases=("feat/pr-a",),
+        store=store,
+    ) == (f"test.pytest@{rel}",)
+
+
+def test_batch_provenance_and_proved_tree_backwards_compatibility(
+    tmp_path: Path,
+) -> None:
+    """BatchProvenance round-trips and legacy ProvedTree rows default to direct."""
+    from livery.workshop import (
+        BatchProvenance,
+        ProvedTree,
+        read_batch_provenance,
+        write_batch_provenance,
+    )
+
+    _, clones = _bare_and_clones(tmp_path, 1)
+    clone = clones[0]
+    store = _ci_store(clone)
+
+    # Refusal on missing required fields.
+    assert write_batch_provenance(
+        clone,
+        BatchProvenance(batch_id="", branch="livery-queue/batch-x", base_sha="a" * 40),
+        store=store,
+    )
+    assert write_batch_provenance(
+        clone, BatchProvenance(batch_id="x", branch="", base_sha="a" * 40), store=store
+    )
+
+    prov = BatchProvenance(
+        batch_id="deadbeef1234",
+        branch="livery-queue/batch-deadbeef1234",
+        base_sha="a" * 40,
+        members=(101, 102),
+        member_bases=("feat/one", "feat/two"),
+        parent_batch="livery-queue/batch-parent00",
+        extra_bases=("livery-queue/train-0",),
+        expected_trees=("1" * 40, "2" * 40),
+    )
+    assert write_batch_provenance(clone, prov, store=store) == ""
+    assert prov.parent_base == "livery-queue-batch-parent00"
+    assert prov.lookup_bases() == (
+        "feat-one",
+        "feat-two",
+        "livery-queue-batch-parent00",
+        "livery-queue-train-0",
+    )
+
+    # Lookup works via full ref, short branch, or slugged branch.
+    for query in (
+        "refs/heads/livery-queue/batch-deadbeef1234",
+        "livery-queue/batch-deadbeef1234",
+        "livery-queue-batch-deadbeef1234",
+    ):
+        found, why = read_batch_provenance(clone, query, store=store)
+        assert why == ""
+        assert found is not None
+        assert found.batch_id == prov.batch_id
+        assert found.members == (101, 102)
+        assert found.expected_trees == ("1" * 40, "2" * 40)
+
+    missing, missing_why = read_batch_provenance(
+        clone, "livery-queue/batch-absent", store=store
+    )
+    assert (missing, missing_why) == (None, "")
+
+    # Legacy ProvedTree row without kind/batch_tree parses as direct.
+    legacy = ProvedTree.from_dict(
+        {
+            "tree": "9" * 40,
+            "branch": "feat-old",
+            "run": "10",
+            "sha": "8" * 40,
+            "legs": ["check-ubuntu-latest-3.14"],
+        }
+    )
+    assert legacy is not None
+    assert legacy.kind == "direct"
+    assert legacy.batch_tree == ""
+
+    # Malformed kind is rejected cleanly.
+    assert (
+        ProvedTree.from_dict(
+            {
+                "tree": "9" * 40,
+                "branch": "feat-old",
+                "run": "10",
+                "sha": "8" * 40,
+                "legs": ["check-ubuntu-latest-3.14"],
+                "kind": "unknown-kind",
+            }
+        )
+        is None
+    )

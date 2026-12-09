@@ -7,6 +7,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from livery import git
 from livery.workshop import _ci_tasks, _narrowing_report, _proved, _shard
 from livery.workshop._packages import Edge, Package
@@ -149,6 +151,148 @@ def test_ci_flaky_reports_active_flake_and_clears_after_edit(tmp_path: Path) -> 
     assert f"test.pytest@{rel}" in all_lines
     assert "resolved" in all_lines
     assert rel in all_lines
+
+
+def test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``fm ci.flaky`` shows only active flakes matching disk and clears on edit."""
+    from livery.workshop import _steps
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._steps import PACKAGE, StepRecord, register_step
+
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+    _write_pkg(clone, "packages/delta", "delta")
+    src_file = clone / "packages/delta/src/delta.py"
+    src_file.parent.mkdir(parents=True)
+    src_file.write_text("X = 1\n", encoding="utf-8")
+    test_file = clone / "packages/delta/tests/test_delta.py"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text("def test_d() -> None: assert True\n", encoding="utf-8")
+
+    # Register a unit-level step so both item- and unit-level clearing are verified.
+    monkeypatch.setattr(_steps, "_STEPS", dict(_steps._STEPS))
+    unit_step = StepRecord(
+        "flaky-check",
+        "lint",
+        lambda _ctx: None,
+        scope=PACKAGE,
+        extensions=("python",),
+    )
+    register_step(unit_step)
+
+    packages = discover_packages(clone)
+    ctx = PhaseContext(root=clone, packages=packages)
+    unit_fp = _proved.step_fingerprint(unit_step, ctx, "packages/delta")
+    item_rel = "packages/delta/tests/test_delta.py"
+    item_rs = _proved.ItemReadSet(
+        files={
+            "packages/delta/src/delta.py": _sha(src_file),
+            item_rel: _sha(test_file),
+        }
+    )
+    item_fp = item_rs.fingerprint()
+    leg = "check-ubuntu-latest-3-14"
+
+    # Cross-branch flake: green on main, red on a feature branch at same fingerprints.
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=item_fp,
+                    platform=_platform(),
+                    run="501",
+                    branch="main",
+                    when="2026-12-08T10:00:00+00:00",
+                    read_set=item_rs,
+                ),
+                _proved.Observation(
+                    step=unit_step.name,
+                    target="packages/delta",
+                    verdict=_proved.GREEN,
+                    fingerprint=unit_fp,
+                    platform=_platform(),
+                    run="501",
+                    branch="main",
+                    when="2026-12-08T10:00:00+00:00",
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=item_rel,
+                    verdict=_proved.RED,
+                    fingerprint=item_fp,
+                    platform=_platform(),
+                    run="502",
+                    branch="feat/delta",
+                    when="2026-12-08T11:00:00+00:00",
+                    read_set=item_rs,
+                ),
+                _proved.Observation(
+                    step=unit_step.name,
+                    target="packages/delta",
+                    verdict=_proved.RED,
+                    fingerprint=unit_fp,
+                    platform=_platform(),
+                    run="502",
+                    branch="feat/delta",
+                    when="2026-12-08T11:00:00+00:00",
+                ),
+            ],
+            base="feat-delta",
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    # Both flakes are active on the current checkout.
+    active_json = json.loads(
+        "\n".join(_ci_tasks.flaky_flow(clone, as_json=True, store=store))
+    )
+    assert {rec["unit"] for rec in active_json} == {
+        f"test.pytest@{item_rel}",
+        f"{unit_step.name}@packages/delta",
+    }
+    assert all(rec["active"] is True for rec in active_json)
+
+    # Editing delta.py changes both item read-set and unit fingerprint -> both clear!
+    src_file.write_text("X = 2\n", encoding="utf-8")
+    after_default = "\n".join(_ci_tasks.flaky_flow(clone, store=store))
+    assert "no active flaky tests" in after_default
+    assert "2 resolved" in after_default
+
+    after_json = json.loads(
+        "\n".join(_ci_tasks.flaky_flow(clone, as_json=True, store=store))
+    )
+    assert after_json == []
+
+    # --all retains both historical flakes marked resolved.
+    all_json = json.loads(
+        "\n".join(
+            _ci_tasks.flaky_flow(clone, include_all=True, as_json=True, store=store)
+        )
+    )
+    assert len(all_json) == 2
+    assert all(
+        rec["status"] == "resolved" and rec["active"] is False for rec in all_json
+    )
 
 
 def test_ci_flaky_aggregates_across_refs_and_prefers_item_precision(

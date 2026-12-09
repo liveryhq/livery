@@ -2859,8 +2859,39 @@ def run_point(
             if needs_head
             else ("", "", "")
         )
+        superseded_batch_tree = None
+        if (
+            resolved == "merge"
+            and job in ("docs", "gate")
+            and run is not None
+            and run.event != "workflow_dispatch"
+        ):
+            from livery.workshop._proved import is_superseded_batch_member
+
+            candidate_tree, is_superseded = is_superseded_batch_member(root, run=run)
+            if is_superseded and candidate_tree is not None:
+                superseded_batch_tree = candidate_tree
+        if superseded_batch_tree is not None and job == "docs":
+            print(
+                f"  {resolved}/{job}: tree {superseded_batch_tree.tree[:12]} is a"
+                f" superseded batch-member of"
+                f" {superseded_batch_tree.batch_tree[:12]} on origin/main;"
+                " fast-exiting"
+            )
+            return
         try:
             for entry in entries:
+                if (
+                    superseded_batch_tree is not None
+                    and job == "gate"
+                    and entry.point == "merge"
+                ):
+                    print(
+                        f"  {resolved}/{job}: {entry.task} ({entry.source}) skipped"
+                        f" (superseded batch-member of"
+                        f" {superseded_batch_tree.batch_tree[:12]} on origin/main)"
+                    )
+                    continue
                 if asked and entry.task not in asked:
                     print(
                         f"  {resolved}/{job}: {entry.task} ({entry.source}) is not"

@@ -158,3 +158,132 @@ def test_expected_legs_narrows_to_single_runner_for_platform_neutral_pr(
     stale_run = dataclasses.replace(pr_run, run_id="903")
     _every_stale, due_stale = coverage_union.expected_legs(work, stale_run)
     assert due_stale == every
+
+
+def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Queue batch pushes reuse member bases; batch-member main pushes fast-exit."""
+    from livery.extensions.coverage import _leg as coverage_leg
+    from livery.extensions.coverage import _record as coverage_record
+    from livery.workshop import (
+        BatchProvenance,
+        stamp_batch_proved_trees,
+        write_batch_provenance,
+    )
+
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
+
+    # record_bases / record_prefixes support deduplicated extra_bases.
+    assert coverage_record.record_bases(
+        "livery-queue/batch-1",
+        extra_bases=("feat/a", "feat/b", "feat/a", "main"),
+    ) == ("livery-queue/batch-1", "feat/a", "feat/b", "main")
+    prefixes = coverage_record.record_prefixes(
+        "livery-queue/batch-1", extra_bases=("feat/a",)
+    )
+    assert any("feat-a" in p for p in prefixes)
+
+    sha = git.head_sha(work)
+    batch_branch = "livery-queue/batch-cov01"
+    assert (
+        write_batch_provenance(
+            work,
+            BatchProvenance(
+                batch_id="cov01",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(1, 2),
+                member_bases=("feat/pr-a", "feat/pr-b"),
+            ),
+            store=store,
+        )
+        == ""
+    )
+
+    batch_run = RunContext(
+        forge="github",
+        run_id="904",
+        event="push",
+        ref=f"refs/heads/{batch_branch}",
+        head_sha=sha,
+    )
+    bases, target = coverage_union._record_bases(work, batch_run)
+    assert target == batch_branch
+    assert bases == (batch_branch, "feat-pr-a", "feat-pr-b", "main")
+    assert coverage_leg._batch_extra_bases(work, batch_run) == (
+        "feat-pr-a",
+        "feat-pr-b",
+    )
+    fork_batch_run = dataclasses.replace(batch_run, is_fork_pr=True)
+    assert coverage_leg._batch_extra_bases(work, fork_batch_run) == ()
+
+    # coverage_union prefetches queue/batches on queue pushes and skips fork PRs.
+    from livery.extensions.coverage import _tasks as coverage_tasks
+
+    with monkeypatch.context() as mp:
+        mp.setattr(coverage_tasks, "_root", lambda: work)
+        mp.setattr("livery.extensions.coverage._union.combine_union", lambda _r, _p: ())
+        mp.setattr(
+            "livery.workshop._ci_context.run_context", lambda _env=None: batch_run
+        )
+        coverage_tasks.coverage_union()
+        mp.setattr(
+            "livery.workshop._ci_context.run_context", lambda _env=None: fork_batch_run
+        )
+        coverage_tasks.coverage_union()
+
+    # Batch-member push to main with VerifiedPlan(kind="batch-member") fast-exits.
+    tree_id = head_tree_id(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="905",
+        event="push",
+        ref="refs/heads/main",
+        head_sha=sha,
+    )
+    assert (
+        write_shard_plan(
+            work,
+            "905",
+            {},
+            store=store,
+            verified_tree=tree_id,
+            verified_branch=git.slug(batch_branch),
+            verified_run="904",
+            verified_kind="batch-member",
+            verified_superseded=True,
+        )
+        == ""
+    )
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.run_context", lambda _env=None: main_run
+    )
+    assert coverage_union.combine_union(work, discover_packages(work)) == ()
+    assert "batch-member" in capsys.readouterr().out
+
+    # Batch-member push to main without plan/<run_id> (main-check=never) fast-exits.
+    tip_tree = "e" * 40
+    assert (
+        stamp_batch_proved_trees(
+            work,
+            tip_tree=tip_tree,
+            member_trees=(tree_id,),
+            branch=batch_branch,
+            run_id="904",
+            sha=sha,
+            legs=("check-ubuntu-latest-3.14",),
+            store=store,
+        )
+        == ""
+    )
+    main_run_no_plan = dataclasses.replace(main_run, run_id="906")
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.run_context", lambda _env=None: main_run_no_plan
+    )
+    assert coverage_union.combine_union(work, discover_packages(work)) == ()
+    assert "batch-member" in capsys.readouterr().out

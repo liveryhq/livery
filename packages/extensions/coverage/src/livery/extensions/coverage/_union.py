@@ -183,6 +183,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         LegScope,
         ci_run,
         head_tree_id,
+        is_main_push,
+        is_superseded_batch_member,
         main_check_policy,
         read_narrowed_plan,
         read_verified_plan,
@@ -205,11 +207,22 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             if not verified_why and verified is not None:
                 current_tree = head_tree_id(root)
                 if current_tree and verified.tree == current_tree:
-                    print(
-                        f"  coverage: tree {verified.tree[:12]} proved on run"
-                        f" {verified.run} ({verified.branch}); check skipped,"
-                        " coverage parts promoted to main"
-                    )
+                    if verified.kind == "batch-member":
+                        note = (
+                            "; superseded on origin/main" if verified.superseded else ""
+                        )
+                        print(
+                            f"  coverage: tree {verified.tree[:12]} is a"
+                            f" batch-member (run {verified.run},"
+                            f" {verified.branch}); check skipped, coverage"
+                            f" unchanged{note}"
+                        )
+                    else:
+                        print(
+                            f"  coverage: tree {verified.tree[:12]} proved on run"
+                            f" {verified.run} ({verified.branch}); check skipped,"
+                            " coverage parts promoted to main"
+                        )
                     return ()
             narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
             if not narrowed_why and narrowed is not None and narrowed.skip_check:
@@ -221,13 +234,19 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                         " unchanged"
                     )
                     return ()
-        if (
-            run.event == "push"
-            and run.ref == "refs/heads/main"
-            and main_check_policy(root) == "never"
-        ):
-            print("  coverage: main-check=never; check skipped on main")
-            return ()
+        if is_main_push(run):
+            member_tree, superseded = is_superseded_batch_member(root, run=run)
+            if member_tree is not None:
+                note = "; superseded on origin/main" if superseded else ""
+                print(
+                    f"  coverage: tree {member_tree.tree[:12]} is a batch-member"
+                    f" of {member_tree.batch_tree[:12]}; check skipped, coverage"
+                    f" unchanged{note}"
+                )
+                return ()
+            if main_check_policy(root) == "never":
+                print("  coverage: main-check=never; check skipped on main")
+                return ()
         fail(
             f"no check leg left its parts on run {run.run_id}'s refs: every leg"
             f" puts its scope and its parts there ({RUN_FILE}) at its end, and"
@@ -705,8 +724,20 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     alone, and its full gate measured everything anyway.
     """
     from livery.extensions.coverage._record import MAIN, record_bases
-    from livery.workshop import verified_branch
+    from livery.workshop import (
+        QUEUE_BATCHES,
+        is_queue_branch,
+        read_batch_provenance,
+        state_store,
+        verified_branch,
+    )
 
+    if run.event == "push" and is_queue_branch(run.ref) and not run.is_fork_pr:
+        branch = run.ref.removeprefix("refs/heads/")
+        with git.remote_snapshot(state_store(root), fetch=(QUEUE_BATCHES.name,)):
+            prov, prov_why = read_batch_provenance(root, branch)
+        extra = prov.lookup_bases() if not prov_why and prov is not None else ()
+        return record_bases(branch, extra_bases=extra), branch
     if run.event == "push":
         proving = verified_branch(root)
         if proving.reason:

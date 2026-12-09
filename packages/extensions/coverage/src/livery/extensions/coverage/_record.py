@@ -365,22 +365,33 @@ def record_ref(leg: str, base: str = MAIN) -> str:
     return record_series(leg, base).ref
 
 
-def record_bases(branch: str) -> tuple[str, ...]:
-    """The records a leg reads, in order: the branch's own if any, then main's."""
-    return (branch, MAIN) if branch and branch != MAIN else (MAIN,)
+def record_bases(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, ...]:
+    """The records a leg reads, in order: *branch*, *extra_bases*, then main's."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in (branch, *extra_bases):
+        clean = candidate.strip().removeprefix("refs/heads/")
+        if not clean or clean == MAIN or clean in seen:
+            continue
+        seen.add(clean)
+        ordered.append(clean)
+    ordered.append(MAIN)
+    return tuple(ordered)
 
 
-def record_prefixes(branch: str) -> tuple[str, ...]:
-    """The refs of the records a run reads, as prefixes: *branch*'s if any, then main's.
+def record_prefixes(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, ...]:
+    """The refs of the records a run reads: *branch*, *extra_bases*, then main's.
 
     A check leg and the gate job hand them to
     [livery.git.remote_snapshot][] as the refs to bring when the block
     opens: one prefix per base `record_bases` names, spelled in full
-    under ``proved-parts/coverage/<branch>/``, so a run fetches the two
-    records it reads and no other branch's, while a leg asking what is
+    under ``proved-parts/coverage/<branch>/``, so a run fetches the records
+    it reads and no other branch's, while a leg asking what is
     proved fetches ``proved/`` alone and never fetches coverage parts.
     """
-    return proved_parts_prefixes(EXTENSION, record_bases(branch))
+    return proved_parts_prefixes(
+        EXTENSION, record_bases(branch, extra_bases=extra_bases)
+    )
 
 
 def series(root: Path) -> tuple[git.Series | git.Keyed, ...]:

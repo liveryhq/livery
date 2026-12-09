@@ -303,11 +303,19 @@ def fold_run(
         if not verified_why and verified is not None:
             current_tree = head_tree_id(root)
             if current_tree and verified.tree == current_tree:
-                print(
-                    f"  fold: tree {verified.tree[:12]} proved on run"
-                    f" {verified.run} ({verified.branch}); check skipped,"
-                    " nothing to fold"
-                )
+                if verified.kind == "batch-member":
+                    note = "; superseded on origin/main" if verified.superseded else ""
+                    print(
+                        f"  fold: tree {verified.tree[:12]} is a batch-member"
+                        f" (run {verified.run}, {verified.branch}); check"
+                        f" skipped, nothing to fold{note}"
+                    )
+                else:
+                    print(
+                        f"  fold: tree {verified.tree[:12]} proved on run"
+                        f" {verified.run} ({verified.branch}); check skipped,"
+                        " nothing to fold"
+                    )
                 return
         narrowed, narrowed_why = read_narrowed_plan(root, run.run_id, store=store)
         if not narrowed_why and narrowed is not None and narrowed.skip_check:

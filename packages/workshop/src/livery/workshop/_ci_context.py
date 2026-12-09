@@ -366,7 +366,7 @@ def ci_run(environ: dict[str, str] | None = None) -> RunContext | None:
     variables, GitLab's ``CI_*``. An extension that behaves
     differently in CI asks this, never a variable of one forge.
     """
-    return run_context(environ)
+    return run_context() if environ is None else run_context(environ)
 
 
 def is_main_push(run: RunContext | None, *, default_branch: str = "main") -> bool:
@@ -376,6 +376,6 @@ def is_main_push(run: RunContext | None, *, default_branch: str = "main") -> boo
     GitLab's short ref name (``<branch>``). Returns False when *run* is None,
     not a ``push`` event, or targets any other branch such as ``livery-queue/**``.
     """
-    if run is None or run.event != "push":
+    if run is None or getattr(run, "event", "") != "push":
         return False
-    return run.ref in (f"refs/heads/{default_branch}", default_branch)
+    return getattr(run, "ref", "") in (f"refs/heads/{default_branch}", default_branch)
