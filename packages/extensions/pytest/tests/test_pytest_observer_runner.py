@@ -162,6 +162,26 @@ def test_observer_and_runner_internals_cover_edge_cases(
     pytest_probe = pytest_ns["scandir"]
     assert callable(pytest_probe) and pytest_probe() is True
 
+    # Windows backslash paths for importlib.metadata, _pytest.pathlib, and
+    # coverage.files.actual_path (which walks ancestor dirs via os.listdir).
+    for fn_name, win_path in (
+        ("children", r"C:\Python314\Lib\importlib\metadata\__init__.py"),
+        ("scandir", r"C:\venv\Lib\site-packages\_pytest\pathlib.py"),
+        ("actual_path", r"C:\venv\Lib\site-packages\coverage\files.py"),
+    ):
+        win_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+        exec(
+            compile(
+                f"def _inner():\n    return check()\n"
+                f"def {fn_name}():\n    return _inner()\n",
+                win_path,
+                "exec",
+            ),
+            win_ns,
+        )
+        win_probe = win_ns[fn_name]
+        assert callable(win_probe) and win_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)
