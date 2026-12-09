@@ -1337,13 +1337,11 @@ def _evaluate_verdict(
             None,
         )
     jobs = tuple(repo.checks.jobs(forge_run.id))
+    from livery.workshop._ci_context import is_main_push
     from livery.workshop._points import main_check_policy
 
     main_check_never = (
-        root is not None
-        and run.event == "push"
-        and run.ref == "refs/heads/main"
-        and main_check_policy(root) == "never"
+        root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
     verified_skip = main_check_never or _verified_skip(root, run.run_id)
     raw_narrowed = None if verified_skip else _narrowed_plan(root, run.run_id)
@@ -1594,7 +1592,7 @@ def ci_leg(
 def fold_flow(root: Path) -> None:
     """Fold each platform's shards on the run's refs into one leg; print every line."""
     from livery.git import remote_snapshot
-    from livery.workshop._ci_context import run_context
+    from livery.workshop._ci_context import is_main_push, run_context
     from livery.workshop._fold import fold_run
 
     run = run_context()
@@ -1603,7 +1601,7 @@ def fold_flow(root: Path) -> None:
         return
     fetch = (
         (f"run/{run.run_id}/", f"plan/{run.run_id}", "proved/trees")
-        if run.event == "push" and run.ref == "refs/heads/main"
+        if is_main_push(run)
         else (f"run/{run.run_id}/", f"plan/{run.run_id}")
     )
     with remote_snapshot(state_store(root), fetch=fetch):

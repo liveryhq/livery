@@ -49,6 +49,7 @@ from livery.footman import Tasks, fail
 from livery.workshop._ci_context import (
     LEG_VARIABLE,
     TRIGGER_VARIABLE,
+    is_main_push,
     run_context,
     state_store,
 )
@@ -2680,14 +2681,15 @@ def sharded_legs(root: Path) -> list[str]:
 
 
 def effective_point(point: str) -> str:
-    """The trigger a shell's ``pull-request`` means on a push: the merge trigger.
+    """The trigger a shell's ``pull-request`` means on a main push: the merge trigger.
 
     The shared jobs spell ``--trigger=pull-request``; inside CI, a push
-    event is the merge trigger, so the promotion happens here and never
-    in the YAML. Outside CI, and on every other event, the trigger stands.
+    to the default branch (never a ``livery-queue/**`` branch) is the merge
+    trigger, so the promotion happens here and never in the YAML. Outside
+    CI, and on every other event or branch, the trigger stands.
     """
     run = run_context()
-    if point == "pull-request" and run is not None and run.event == "push":
+    if point == "pull-request" and is_main_push(run):
         return "merge"
     return point
 

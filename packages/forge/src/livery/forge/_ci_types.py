@@ -301,6 +301,7 @@ class CIWorkspaceSpec:
     selection_enabled: bool = False
     due_triggers: tuple[str, ...] = ()
     main_check: Literal["always", "if-unproved", "never"] = "if-unproved"
+    queue_batch_branches: bool = False
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
     header: str = ""

@@ -1683,16 +1683,40 @@ def scoped_suite(ctx: PhaseContext, name: str) -> Package | None:
 
     The unit ([livery.workshop.workspace_suite][]) holds the root's
     set, so the step judges it while that set holds an extension the
-    step names. Its tests reach any package, so every run of the step
-    runs them then. None when the workspace has no ``tests``
-    directory. None as well when the step does not judge the unit, and
-    then a line says why.
+    step names. Its tests reach any package, so every whole or
+    package-scoped run of the step runs them then; a run over named
+    files (``ctx.files``) runs them only when a named file under
+    ``tests/`` is claimed by the step. None when the workspace has no
+    ``tests`` directory. None as well when the step does not judge the
+    unit, and then a line says why.
     """
-    from livery.workshop._packages import workspace_suite
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
 
     record = step_for(name)
     unit = workspace_suite(ctx.root)
-    if unit is None or judges_unit(record, unit):
+    if unit is None:
+        return None
+    if ctx.files:
+        prefix = f"{WORKSPACE_TESTS}/"
+        if ctx.catalogue is not None:
+            entries = record.category_reads
+            root_files = ctx.catalogue.get(ROOT_UNIT, ())
+            has_claimed = any(
+                relative.startswith(prefix)
+                and (
+                    not entries
+                    or any(
+                        e.category == category and _reaches(e, relative)
+                        for e in entries
+                    )
+                )
+                for relative, category in root_files
+            )
+            if not has_claimed:
+                return None
+        elif not any(path.startswith(prefix) for path in ctx.files):
+            return None
+    if judges_unit(record, unit):
         return unit
     wanted = " or ".join(record.extensions)
     which = "it" if len(record.extensions) == 1 else "one"

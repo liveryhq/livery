@@ -188,12 +188,49 @@ def test_the_attachment_hint_is_said_once_when_a_task_option_shadows_a_global():
     assert "--jobs takes its value attached — did you mean --jobs=4?" in message
     assert message.count("did you mean") == 1
 
-    # An option shadowing nothing still gets its one hint, appended as before.
+    # An option shadowing nothing leads cleanly with the attachment hint
+    # without dumping the full `(know: ...)` task listing.
     with pytest.raises(ChainError) as excinfo:
         split_chain(tree, ["ship", "--mode", "quick"])
     message = str(excinfo.value)
-    assert message.endswith("did you mean --mode=quick?")
+    assert message == (
+        "--mode takes its value attached — did you mean --mode=quick? "
+        "(or 'quick' is not a known task)"
+    )
+    assert "(know:" not in message
     assert message.count("did you mean") == 1
+
+
+def test_bare_option_followed_by_detached_value_leads_with_attachment_hint():
+    # `fm submit --title "some title"` (or with dots like `"docs(plan): ..."`)
+    # must lead cleanly with the `=`-attachment hint and never dump a long
+    # `(know: ...)` listing ahead of it.
+    def tasks(reg):
+        @reg.task
+        def submit(title: str = ""): ...
+
+        for index in range(20):
+
+            @reg.task(name=f"extra_{index}")
+            def _extra(): ...
+
+    _, tree = build_tree(tasks)
+
+    for value in ("some title", "docs(plan): ..."):
+        with pytest.raises(ChainError) as excinfo:
+            split_chain(tree, ["submit", "--title", value])
+        message = str(excinfo.value)
+        assert message.startswith(
+            f"--title takes its value attached — did you mean --title={value}?"
+        )
+        assert f"(or {value!r} is not a known task)" in message
+        assert "(know:" not in message
+        assert "extra_0" not in message
+
+    # Bare presence with no trailing unknown word still works (grammar intact).
+    (seg,) = split_chain(tree, ["submit", "--title"])[1]
+    assert seg.task == "submit"
+    assert seg.bare == {"title"}
 
 
 def test_dash_leading_value_attaches(tree):

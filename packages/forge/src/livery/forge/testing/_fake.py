@@ -918,6 +918,11 @@ class _FakeRepository:
         state = self._fake._require_repo(self._owner, self._name)
         return branch in state.branches
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        state = self._fake._require_repo(self._owner, self._name)
+        return state.branches.get(branch)
+
     def protection(self, branch: str) -> Protection | None:
         """The protection set through FakeForge.set_protection, or None."""
         state = self._fake._require_repo(self._owner, self._name)
@@ -1009,6 +1014,7 @@ class _FakePullRequests:
             merged_sha=pr.merged_sha,
             labels=tuple(pr.labels),
             created_at=pr.created_at,
+            is_fork=bool(pr.head_repo),
         )
 
     def open(
@@ -1359,6 +1365,10 @@ class _FakePullRequests:
             return False
         current_base = state.branches.get(pr.base_branch, "")
         return bool(pr.base_sha and current_base and current_base != pr.base_sha)
+
+    def head_ref(self, number: int) -> str:
+        """The fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
 
 
 class _FakeChecks:

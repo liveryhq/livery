@@ -747,3 +747,50 @@ def test_global_help_without_plugin_globals_has_no_plugin_heading():
     result = Runner().invoke("--help", tasks=reg)
     assert result.ok, result.stderr
     assert "plugin globals" not in result.stdout
+
+
+def test_pre_tasks_redirect_hands_off_into_target_directory_and_strips_global(
+    tmp_path: Path,
+):
+    from livery.footman._invocation import Frozen, Invocation
+
+    inv = Invocation(cwd=str(tmp_path))
+    inv.freeze()
+    with pytest.raises(Frozen, match=r"editable only at pre_tasks"):
+        inv.redirect(tmp_path)
+
+    source = tmp_path / "main"
+    target = tmp_path / "worktree"
+    source.mkdir()
+    target.mkdir()
+    tasks_code = textwrap.dedent(
+        f"""
+        from pathlib import Path
+        from livery.footman import GlobalOption, Invocation, pre_tasks, task
+
+        TARGET = GlobalOption("target", str, default="", help="target tree")
+
+        @pre_tasks
+        def route(inv: Invocation) -> None:
+            if inv.cli.get("target") == "wt":
+                inv.redirect({str(target)!r}, strip=("--target",))
+
+        @task
+        def where(*args: str) -> None:
+            print(f"cwd={{Path.cwd().resolve()}} args={{list(args)}}")
+        """
+    )
+    (source / "tasks.py").write_text(tasks_code)
+    (target / "tasks.py").write_text(tasks_code)
+
+    # Redirecting runs inside target, strips leading --target, and preserves
+    # tokens after -- untouched.
+    result = Runner().invoke("--target=wt where -- --target=kept", cwd=source)
+    assert result.ok, result.stderr
+    assert f"cwd={target.resolve()}" in result.stdout
+    assert "args=['--target=kept']" in result.stdout
+
+    # Without --target, stays in source.
+    plain = Runner().invoke("where", cwd=source)
+    assert plain.ok, plain.stderr
+    assert f"cwd={source.resolve()}" in plain.stdout

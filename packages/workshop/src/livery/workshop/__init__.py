@@ -203,6 +203,7 @@ if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext as RunContext
     from livery.workshop._ci_context import ci_run as ci_run
     from livery.workshop._ci_context import event_payload as event_payload
+    from livery.workshop._ci_context import is_main_push as is_main_push
     from livery.workshop._ci_context import state_store as state_store
     from livery.workshop._ci_generate import DRIVER_DIST as DRIVER_DIST
     from livery.workshop._ci_tasks import RECENT_RUNS as RECENT_RUNS
@@ -718,6 +719,7 @@ __all__ = [
     "installed_declaration",
     "installed_extensions",
     "is_example",
+    "is_main_push",
     "isolated_test",
     "item_read_set_matches",
     "item_selection_disabled",
@@ -1026,6 +1028,7 @@ _EXPORTS: dict[str, str] = {
     "installed_declaration": "livery.workshop._extensions",
     "installed_extensions": "livery.workshop._extensions",
     "is_example": "livery.workshop._examples",
+    "is_main_push": "livery.workshop._ci_context",
     "isolated_test": "livery.workshop._lifecycle",
     "item_read_set_matches": "livery.workshop._proved",
     "item_selection_disabled": "livery.workshop._proved",

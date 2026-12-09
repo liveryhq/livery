@@ -57,7 +57,7 @@ from typing import Any
 import livery.footman as footman
 from livery import git
 from livery.footman import fail
-from livery.workshop._ci_context import RunContext, state_store
+from livery.workshop._ci_context import RunContext, is_main_push, state_store
 from livery.workshop._metrics import (
     ROW_FILE,
     RUN_LEGS,
@@ -281,8 +281,8 @@ def fold_run(
         read_verified_plan,
     )
 
-    is_main_push = run.event == "push" and run.ref == "refs/heads/main"
-    if is_main_push and main_check_policy(root) == "never":
+    main_push = is_main_push(run)
+    if main_push and main_check_policy(root) == "never":
         proved_tree = (
             verify_queue_main_narrowing(
                 root,
@@ -318,7 +318,7 @@ def fold_run(
                     " check skipped, nothing to fold"
                 )
                 return
-    if is_main_push and queue_enabled(root):
+    if main_push and queue_enabled(root):
         verify_queue_main_narrowing(
             root,
             active_run=run,

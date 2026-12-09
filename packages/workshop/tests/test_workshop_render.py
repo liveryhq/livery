@@ -132,15 +132,16 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "govern": [],
         **{name: ["gate"] for name in pages},
     }
+    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert {name: job.get("if", "") for name, job in jobs.items()} == {
         "legs": "",
         "check": "",
         "docs": "",
         "gate": "always()",
-        "govern": "github.event_name == 'push'",
+        "govern": main_push,
         **dict.fromkeys(
             pages,
-            "always() && needs.gate.result == 'success' && github.event_name == 'push'",
+            f"always() && needs.gate.result == 'success' && {main_push}",
         ),
     }
     # The matrix: the legs job's pick, read from its output; the legs
@@ -199,7 +200,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
             "run-legs-${{ matrix.os }}-${{ matrix.python }}",
             ".workshop/run-legs\n",
         ),
-        ("docs", "github.event_name == 'push'", "site", "site\n"),
+        ("docs", main_push, "site", "site\n"),
     ]
     assert uploads[0][1]["with"]["retention-days"] == 1
     assert uploads[0][1]["with"]["include-hidden-files"] is True
@@ -214,7 +215,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         for n, s in downloads
     ] == [
         ("gate", "", "run-legs*", ".workshop/run-legs"),
-        ("gate", "github.event_name == 'push'", "site*", "site"),
+        ("gate", main_push, "site*", "site"),
     ]
     # Both downloads tolerate missing artifacts so the verdict still runs.
     assert downloads[0][1]["continue-on-error"] is True
@@ -241,7 +242,9 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
         for step in jobs["gate"]["steps"]
         if str(step.get("uses", "")).startswith("actions/upload-pages-artifact")
     )
-    assert upload["if"] == "github.event_name == 'push'"
+    assert (
+        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     assert upload["with"] == {"path": "site"}
     assert jobs["pages"]["permissions"] == {
         "contents": "read",

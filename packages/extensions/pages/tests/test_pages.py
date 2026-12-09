@@ -180,14 +180,16 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
         for step in gate_steps
         if str(step.get("uses", "")).startswith("actions/upload-pages-artifact@")
     )
-    assert upload["if"] == "github.event_name == 'push'"
+    assert (
+        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     assert upload["with"] == {"path": "site"}
 
     pages_job = gh_ci["jobs"]["pages"]
     assert pages_job["needs"] == ["gate"]
     assert (
-        pages_job["if"]
-        == "always() && needs.gate.result == 'success' && github.event_name == 'push'"
+        pages_job["if"] == "always() && needs.gate.result == 'success'"
+        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
     assert pages_job["permissions"] == {
         "contents": "read",

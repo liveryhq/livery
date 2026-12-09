@@ -94,6 +94,10 @@ _EVENT_ORDER: tuple[str, ...] = (
     "workflow_dispatch",
 )
 
+#: Actions expression matching a push to the default branch (never a queue branch).
+_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+_NOT_MAIN_PUSH = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+
 
 def _comment(text: str, indent: str = "") -> str:
     """Wrap *text* as YAML comment lines under *indent*; empty for empty."""
@@ -588,7 +592,7 @@ class _ActionsHostBase:
             "github.event_name == 'pull_request' && !contains("
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
-        push_guard = "    if: github.event_name != 'push'\n" if skip_push else ""
+        push_guard = f"    if: {_NOT_MAIN_PUSH}\n" if skip_push else ""
         return (
             _comment(
                 "The check legs' matrix, two literals: a pull request's runners"
@@ -629,7 +633,7 @@ class _ActionsHostBase:
             "  legs:\n",
         ]
         if skip_push:
-            lines.append("    if: github.event_name != 'push'\n")
+            lines.append(f"    if: {_NOT_MAIN_PUSH}\n")
         if self._kind == "github-actions":
             lines.append("    permissions:\n      contents: write\n")
         lines.extend(
@@ -771,13 +775,13 @@ class _ActionsHostBase:
         if self._needs_due(trigger, spec):
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
         if job.matrix == "legs" and self._skip_main_check(trigger, spec):
-            conditions.append("github.event_name != 'push'")
+            conditions.append(_NOT_MAIN_PUSH)
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
         if job.name == "docs" and self._dynamic_shards(trigger, spec):
             if self._skip_main_check(trigger, spec):
                 conditions.append(
-                    "always() && !cancelled() && (github.event_name == 'push'"
+                    f"always() && !cancelled() && (({_MAIN_PUSH})"
                     " || (needs.legs.result == 'success'"
                     " && needs.legs.outputs.skip_docs != 'true'))"
                 )
@@ -935,7 +939,12 @@ class _ActionsHostBase:
                 types = _csv(owners[0].pull_request_types)
                 lines.append(f"  pull_request_target:\n    types: [{types}]\n")
             elif event == "push":
-                lines.append("  push:\n    branches: [main]\n")
+                if spec.queue_batch_branches and any(
+                    trigger.trust == "untrusted" for trigger in owners_all
+                ):
+                    lines.append("  push:\n    branches: [main, 'livery-queue/**']\n")
+                else:
+                    lines.append("  push:\n    branches: [main]\n")
             elif event == "schedule":
                 lines.append(f'  schedule:\n    - cron: "{owners[0].cron}"\n')
             elif event == "workflow_run":

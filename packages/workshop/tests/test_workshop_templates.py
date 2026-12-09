@@ -332,7 +332,10 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
         # push a merge-point join adds its plumbing on.
         for step in job["steps"]:
             if "if" in step:
-                assert step["if"] in ("always()", "github.event_name == 'push'"), (
+                assert step["if"] in (
+                    "always()",
+                    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                ), (
                     name,
                     step,
                 )
@@ -340,7 +343,10 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
     assert "fm ci.run --trigger=pull-request --job=check" in check_step["run"]
     assert jobs["gate"]["if"] == "always()"
     assert jobs["gate"]["steps"][0]["with"]["fetch-depth"] == 0
-    assert jobs["govern"]["if"] == "github.event_name == 'push'"
+    assert (
+        jobs["govern"]["if"]
+        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     assert "if" not in jobs["check"] and "if" not in jobs["docs"]
     assert "needs" not in jobs["check"] and "needs" not in jobs["docs"]
     assert jobs["govern"]["steps"][0]["with"]["fetch-depth"] == 2
@@ -422,13 +428,17 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
                 name == "pages"
                 and job["if"]
                 == "always() && needs.gate.result == 'success'"
-                " && github.event_name == 'push'"
+                " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
             )
-            or job["if"] == "github.event_name == 'push'"
+            or job["if"]
+            == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
         ), name
         for step in job["steps"]:
             if "if" in step:
-                assert step["if"] in ("always()", "github.event_name == 'push'"), (
+                assert step["if"] in (
+                    "always()",
+                    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                ), (
                     name,
                     step,
                 )
@@ -467,7 +477,10 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     assert len(carried) == 3
     assert carried[0]["with"]["pattern"] == "run-legs*"
     assert carried[0]["continue-on-error"] is True
-    assert all(s["if"] == "github.event_name == 'push'" for s in carried[1:])
+    assert all(
+        s["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        for s in carried[1:]
+    )
     verdict = gate["steps"][names.index("Verdict")]
     assert verdict["run"] == "fm ci.run --trigger=pull-request --job=gate"
     assert verdict["env"] == {
@@ -484,10 +497,13 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
     # has them: the admin secret in govern and nowhere else, the
     # pages grant and environment on the pages deploy and nowhere
     # else, which deploys the site the gate job uploaded.
-    assert jobs["govern"]["if"] == "github.event_name == 'push'"
     assert (
-        jobs["pages"]["if"]
-        == "always() && needs.gate.result == 'success' && github.event_name == 'push'"
+        jobs["govern"]["if"]
+        == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+    assert (
+        jobs["pages"]["if"] == "always() && needs.gate.result == 'success'"
+        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
     assert jobs["pages"]["needs"] == ["gate"]
     assert jobs["govern"]["steps"][0]["with"]["fetch-depth"] == 2
@@ -989,7 +1005,7 @@ def test_the_gitea_lane_meters_its_legs_and_unions_them_in_the_gate_job(
     carried = [step for step in gate if "artifact" in step.get("uses", "")]
     assert [(s.get("if", ""), s["with"]["pattern"]) for s in carried] == [
         ("", "run-legs*"),
-        ("github.event_name == 'push'", "site*"),
+        ("github.event_name == 'push' && github.ref == 'refs/heads/main'", "site*"),
     ]
     # The union is a gate entry, never a YAML line: the shell stays plumbing.
     assert "coverage combine" not in generate(root)[".gitea/workflows/ci.yml"]

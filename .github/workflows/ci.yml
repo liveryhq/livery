@@ -19,7 +19,7 @@ jobs:
   # only the shards it needs; the planned counts are written on the run's
   # plan ref for the gate job's fold.
   legs:
-    if: github.event_name != 'push'
+    if: (github.event_name != 'push' || github.ref != 'refs/heads/main')
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
   # commits among them, or from the merge base with the pull request's
   # base branch; each needs history a shallow clone lacks.
   check:
-    if: github.event_name != 'push' && needs.legs.outputs.skip_check != 'true'
+    if: (github.event_name != 'push' || github.ref != 'refs/heads/main') && needs.legs.outputs.skip_check != 'true'
     needs: [legs]
     strategy:
       fail-fast: false
@@ -96,7 +96,7 @@ jobs:
   # push the built site is kept for the gate job, which adds this run's
   # coverage trees and publishes it.
   docs:
-    if: always() && !cancelled() && (github.event_name == 'push' || (needs.legs.result == 'success' && needs.legs.outputs.skip_docs != 'true'))
+    if: always() && !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.legs.result == 'success' && needs.legs.outputs.skip_docs != 'true'))
     needs: [legs]
     runs-on: ubuntu-latest
     steps:
@@ -122,7 +122,7 @@ jobs:
       - name: Docs
         run: fm ci.run --trigger=pull-request --job=docs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: site
           path: |
@@ -159,7 +159,7 @@ jobs:
           path: .workshop/run-legs
           merge-multiple: true
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
           pattern: site*
@@ -178,14 +178,14 @@ jobs:
           LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.run --trigger=pull-request --job=gate
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           path: site
   # The repository settings reconciled when the merge changed a contract
   # or the owners file. The commit's own file list decides whether
   # anything is governed; a depth of one would read a squash as a root.
   govern:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: govern
     runs-on: ubuntu-latest
     steps:
@@ -203,7 +203,7 @@ jobs:
   # The forge's pages deploy of the site the gate job uploaded: no
   # checkout and no entry, the pages environment alone.
   pages:
-    if: always() && needs.gate.result == 'success' && github.event_name == 'push'
+    if: always() && needs.gate.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [gate]
     permissions:
       contents: read
