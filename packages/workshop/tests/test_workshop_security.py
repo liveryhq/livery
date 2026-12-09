@@ -441,3 +441,120 @@ def test_queue_workflow_isolation_checked_offline_on_github_and_gitlab(
         f.found and "queue job" in f.found and "isolated under python3 -I" in f.found
         for f in offline_security_findings(gl_root)
     )
+
+
+def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
+    tmp_path: Path,
+) -> None:
+    """Offline security.check refuses privileged jobs reachable on livery-queue/**."""
+    from livery.workshop._contract import unjudged
+
+    # 1. GitHub Actions: ci.yml admitting livery-queue/** with tightened refs passes.
+    gh_root = _make_workspace(tmp_path, kind="github", approvals=1)
+    ci_path = gh_root / ".github" / "workflows" / "ci.yml"
+    clean_ci = ci_path.read_text("utf-8").replace(
+        "    branches: [main]\n",
+        "    branches: [main, 'livery-queue/**']\n",
+    )
+    ci_path.write_text(clean_ci, encoding="utf-8")
+    assert [f for f in offline_security_findings(gh_root) if f.found] == []
+
+    # 1a. Weakening govern's if: to bare push makes environment: govern /
+    # FORGE_ADMIN_TOKEN reachable from livery-queue/** -> MUST FAIL.
+    weak_govern = clean_ci.replace(
+        "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n",
+        "    if: github.event_name == 'push'\n",
+        1,
+    )
+    ci_path.write_text(weak_govern, encoding="utf-8")
+    govern_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any("livery-queue/**" in msg and "govern" in msg for msg in govern_findings)
+
+    # 1b. A pages deploy job without github.ref == 'refs/heads/main' -> MUST FAIL.
+    weak_pages = (
+        clean_ci
+        + "  pages:\n"
+        + "    if: always() && needs.gate.result == 'success'"
+        + " && github.event_name == 'push'\n"
+        + "    permissions:\n"
+        + "      pages: write\n"
+        + "    environment:\n"
+        + "      name: github-pages\n"
+        + "    runs-on: ubuntu-latest\n"
+        + "    steps:\n"
+        + "      - uses: actions/deploy-pages@"
+        + "d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e\n"
+    )
+    ci_path.write_text(weak_pages, encoding="utf-8")
+    pages_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any("livery-queue/**" in msg and "pages" in msg for msg in pages_findings)
+
+    # 1c. A step uploading pages artifact inside gate without main-ref guard -> FAIL.
+    weak_gate_pages = clean_ci.replace(
+        "  govern:\n",
+        "      - uses: actions/upload-pages-artifact@"
+        "7b1f4a764d45c48632c6b24a0339c27f5614fb0b\n"
+        "        if: github.event_name == 'push'\n"
+        "  govern:\n",
+    )
+    ci_path.write_text(weak_gate_pages, encoding="utf-8")
+    gate_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any("livery-queue/**" in msg and "gate" in msg for msg in gate_findings)
+
+    # 1d. Any workflow exposing FORGE_TOKEN or PYPI_TOKEN on livery-queue/** -> FAIL.
+    ci_path.write_text(clean_ci, encoding="utf-8")
+    leaked_wf = gh_root / ".github" / "workflows" / "leaked.yml"
+    leaked_wf.write_text(
+        "name: leaked\n"
+        "on:\n"
+        "  push:\n"
+        "    branches: [main, 'livery-queue/**']\n"
+        "jobs:\n"
+        "  publish_oops:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - env:\n"
+        "          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}\n"
+        "          FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}\n"
+        "        run: echo oops\n",
+        encoding="utf-8",
+    )
+    leaked_findings = [f.found for f in offline_security_findings(gh_root) if f.found]
+    assert any(
+        "livery-queue/**" in msg and "publish_oops" in msg for msg in leaked_findings
+    )
+    leaked_wf.unlink()
+
+    # 2. GitLab CI: batched .gitlab-ci.yml passes cleanly, while a privileged job
+    # matching livery-queue/ or unguarded push -> MUST FAIL.
+    gl_root = _make_workspace(tmp_path, kind="gitlab", approvals=1)
+    ws_toml = gl_root / "workshop.toml"
+    ws_toml.write_text(
+        ws_toml.read_text("utf-8").replace("extensions = []", 'extensions = ["queue"]')
+        + '\n[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    with unjudged():
+        gl_files = generate(gl_root)
+    gl_path = gl_root / ".gitlab-ci.yml"
+    gl_path.write_text(gl_files[".gitlab-ci.yml"], encoding="utf-8")
+    with unjudged():
+        assert [f for f in offline_security_findings(gl_root) if f.found] == []
+
+    # Mutate govern in .gitlab-ci.yml to also trigger on livery-queue/.
+    bad_rule = (
+        "    - if: '$CI_COMMIT_BRANCH =~ /^livery-queue\\//"
+        ' && $CI_PIPELINE_SOURCE == "push"\'\n'
+    )
+    bad_gl = gl_files[".gitlab-ci.yml"].replace(
+        "  rules:\n"
+        "    - if: $CI_COMMIT_TAG\n"
+        "      when: never\n"
+        '    - if: \'$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"\'\n',
+        "  rules:\n    - if: $CI_COMMIT_TAG\n      when: never\n" + bad_rule,
+        1,
+    )
+    gl_path.write_text(bad_gl, encoding="utf-8")
+    with unjudged():
+        gl_findings = [f.found for f in offline_security_findings(gl_root) if f.found]
+    assert any("livery-queue/**" in msg and "govern" in msg for msg in gl_findings)

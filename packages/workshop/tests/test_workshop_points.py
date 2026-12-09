@@ -1163,6 +1163,7 @@ def test_a_push_promotes_the_gate_to_the_merge_point(
     )
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     assert _points.effective_point("pull-request") == "merge"
     assert _points.effective_point("scheduled") == "scheduled"
     seen: list[list[str]] = []

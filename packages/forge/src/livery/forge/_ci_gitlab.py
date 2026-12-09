@@ -39,6 +39,7 @@ def _gitlab_rules_for_events(
     workflow: str,
     *,
     always: bool = False,
+    queue_batch_branches: bool = False,
 ) -> str:
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
     added = 0
@@ -63,6 +64,15 @@ def _gitlab_rules_for_events(
             lines.append(f"    - when: always\n      if: '{condition}'\n")
         else:
             lines.append(f"    - if: '{condition}'\n")
+        added += 1
+    if queue_batch_branches:
+        q_cond = (
+            '$CI_COMMIT_BRANCH =~ /^livery-queue\\// && $CI_PIPELINE_SOURCE == "push"'
+        )
+        if always:
+            lines.append(f"    - when: always\n      if: '{q_cond}'\n")
+        else:
+            lines.append(f"    - if: '{q_cond}'\n")
         added += 1
     if added == 0:
         lines.append(f"    - if: '$FORGE_WORKFLOW == \"{workflow}\"'\n")
@@ -108,6 +118,22 @@ workflow:
 stages: [check, release]
 
 """  # noqa: E501
+
+
+_QUEUE_BRANCH_WORKFLOW_RULE = """    - if: $CI_COMMIT_BRANCH =~ /^livery-queue\\//
+      variables:
+        FORGE_WORKFLOW: ci.yml
+"""
+
+
+def _document_preamble(*, queue_batch_branches: bool) -> str:
+    if not queue_batch_branches:
+        return _DOCUMENT_PREAMBLE
+    return _DOCUMENT_PREAMBLE.replace(
+        "\nstages: [check, release]\n",
+        _QUEUE_BRANCH_WORKFLOW_RULE + "\nstages: [check, release]\n",
+        1,
+    )
 
 
 class GitlabCIHost:
@@ -256,7 +282,12 @@ class GitlabCIHost:
             events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
-                events, trigger.workflow, always=job.always and not job.host_only
+                events,
+                trigger.workflow,
+                always=job.always and not job.host_only,
+                queue_batch_branches=(
+                    spec.queue_batch_branches and trigger.trust == "untrusted"
+                ),
             )
         )
         lines.append("  script:\n")
@@ -366,7 +397,7 @@ class GitlabCIHost:
     def _render_document(self, spec: CIWorkspaceSpec) -> str:
         python = spec.python_versions[0]
         image = _gitlab_image(spec, python)
-        lines = [_DOCUMENT_PREAMBLE]
+        lines = [_document_preamble(queue_batch_branches=spec.queue_batch_branches)]
         for trigger in spec.triggers:
             for job in trigger.jobs:
                 lines.append(self._render_job(spec, trigger, job, image=image))

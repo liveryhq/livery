@@ -537,9 +537,10 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
+    not_main_push = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
     gh_doc = yaml.safe_load(generate(gh_dyn)[".github/workflows/ci.yml"])
-    assert gh_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
-    assert "github.event_name != 'push'" in gh_doc["jobs"]["check"]["if"]
+    assert gh_doc["jobs"]["legs"]["if"] == not_main_push
+    assert not_main_push in gh_doc["jobs"]["check"]["if"]
     assert gh_doc["jobs"]["gate"]["if"] == "always()"
     gate_checkout = next(
         s for s in gh_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
@@ -566,14 +567,14 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
     gh_static_doc = yaml.safe_load(generate(gh_static)[".github/workflows/ci.yml"])
-    assert gh_static_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
-    assert gh_static_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert gh_static_doc["jobs"]["legs"]["if"] == not_main_push
+    assert gh_static_doc["jobs"]["check"]["if"] == not_main_push
 
     # 3. Gitea Actions without legs job (single runner) still guards check job.
     gt_root = _workspace(tmp_path / "gitea", 'main-check = "never"\n', kind="gitea")
     gt_doc = yaml.safe_load(generate(gt_root)[".gitea/workflows/ci.yml"])
     assert "legs" not in gt_doc["jobs"]
-    assert gt_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert gt_doc["jobs"]["check"]["if"] == not_main_push
     assert gt_doc["jobs"]["gate"]["if"] == "always()"
 
     # 4. GitLab CI excludes push-to-main from check and marks gate's need optional.
@@ -600,7 +601,7 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
     q_doc = yaml.safe_load(generate(q_root)[".github/workflows/ci.yml"])
-    assert q_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert q_doc["jobs"]["check"]["if"] == not_main_push
     assert q_doc["jobs"]["gate"]["if"] == "always()"
     q_gate_checkout = next(
         s for s in q_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
@@ -648,3 +649,160 @@ def test_pull_request_labeled_type_depends_on_runner_narrowing(tmp_path: Path) -
     assert narrow_on["pull_request"] == {
         "types": ["opened", "synchronize", "reopened", "labeled"]
     }
+
+
+def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push to livery-queue/** stays on pull-request and never fires merge jobs."""
+    from livery.workshop._ci_context import is_main_push, run_context
+    from livery.workshop._contract import unjudged
+
+    # 1. Runtime promotion refusals FIRST: queue branch pushes on GitHub, Gitea,
+    # and GitLab must NEVER promote pull-request -> merge or read as main push.
+    for env in (
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/livery-queue/batch-abc123",
+        },
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITEA_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/livery-queue/batch-abc123",
+        },
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_SOURCE": "push",
+            "CI_COMMIT_REF_NAME": "livery-queue/batch-abc123",
+        },
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "",
+        },
+    ):
+        for key in (
+            "GITHUB_ACTIONS",
+            "GITEA_ACTIONS",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_REF",
+            "GITLAB_CI",
+            "CI_PIPELINE_SOURCE",
+            "CI_COMMIT_REF_NAME",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        ctx = run_context()
+        assert is_main_push(ctx) is False
+        assert _points.effective_point("pull-request") == "pull-request"
+
+    # Real main pushes DO promote pull-request -> merge on GitHub and GitLab.
+    for env in (
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/main",
+        },
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_SOURCE": "push",
+            "CI_COMMIT_REF_NAME": "main",
+        },
+    ):
+        for key in (
+            "GITHUB_ACTIONS",
+            "GITEA_ACTIONS",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_REF",
+            "GITLAB_CI",
+            "CI_PIPELINE_SOURCE",
+            "CI_COMMIT_REF_NAME",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        ctx = run_context()
+        assert is_main_push(ctx) is True
+        assert _points.effective_point("pull-request") == "merge"
+
+    # 2. Rendered workflows in batched mode admit livery-queue/** ONLY on ci.yml
+    # (never queue.yml), tighten govern/pages/check/legs/docs conditions to
+    # refs/heads/main, and bump govern fetch-depth to max(max_batch_size + 2, 20).
+    for kind, wf_dir in (
+        ("github", ".github/workflows"),
+        ("gitea", ".gitea/workflows"),
+    ):
+        root = tmp_path / f"batched-{kind}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["queue"]\n\n'
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+            '[queue]\nmode = "batched"\nmax-batch-size = 25\n',
+            encoding="utf-8",
+        )
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+        )
+        with unjudged():
+            files = generate(root)
+        ci_doc = yaml.safe_load(files[f"{wf_dir}/ci.yml"])
+        ci_on = ci_doc.get("on", ci_doc.get(True))
+        assert ci_on["push"]["branches"] == ["main", "livery-queue/**"]
+
+        # Check job runs on livery-queue/** (skips only on push to refs/heads/main).
+        assert (
+            ci_doc["jobs"]["check"]["if"]
+            == "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+        )
+        # Govern job fires ONLY on push to refs/heads/main and has bumped fetch-depth.
+        assert (
+            ci_doc["jobs"]["govern"]["if"]
+            == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        )
+        gov_checkout = next(
+            s
+            for s in ci_doc["jobs"]["govern"]["steps"]
+            if "checkout" in s.get("uses", "")
+        )
+        assert gov_checkout["with"]["fetch-depth"] == 27
+
+        # queue.yml NEVER triggers on push to livery-queue/**!
+        if f"{wf_dir}/queue.yml" in files:
+            q_doc = yaml.safe_load(files[f"{wf_dir}/queue.yml"])
+            q_on = q_doc.get("on", q_doc.get(True))
+            assert q_on["push"]["branches"] == ["main"]
+
+    # 3. GitLab CI batched rendering admits livery-queue/ on workflow rules and
+    # pull-request jobs (check, gate) while keeping govern strictly on main.
+    gl_root = tmp_path / "batched-gitlab"
+    gl_root.mkdir()
+    (gl_root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+        '[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    (gl_root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    with unjudged():
+        gl_text = generate(gl_root)[".gitlab-ci.yml"]
+    gl_doc = yaml.safe_load(gl_text)
+    wf_rules = gl_doc["workflow"]["rules"]
+    assert any(
+        r.get("if") == "$CI_COMMIT_BRANCH =~ /^livery-queue\\//"
+        and r.get("variables") == {"FORGE_WORKFLOW": "ci.yml"}
+        for r in wf_rules
+    )
+    assert "livery-queue" in str(gl_doc["check"]["rules"])
+    assert "livery-queue" in str(gl_doc["gate"]["rules"])
+    assert "livery-queue" not in str(gl_doc["govern"]["rules"])
+    assert '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"' in str(
+        gl_doc["govern"]["rules"]
+    )
+    assert gl_doc["govern"]["variables"]["GIT_DEPTH"] == "20"

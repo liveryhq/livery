@@ -367,3 +367,15 @@ def ci_run(environ: dict[str, str] | None = None) -> RunContext | None:
     differently in CI asks this, never a variable of one forge.
     """
     return run_context(environ)
+
+
+def is_main_push(run: RunContext | None, *, default_branch: str = "main") -> bool:
+    """Whether *run* is a push to *default_branch* (never a queue or feature branch).
+
+    Matches both Actions' full ref spelling (``refs/heads/<branch>``) and
+    GitLab's short ref name (``<branch>``). Returns False when *run* is None,
+    not a ``push`` event, or targets any other branch such as ``livery-queue/**``.
+    """
+    if run is None or run.event != "push":
+        return False
+    return run.ref in (f"refs/heads/{default_branch}", default_branch)
