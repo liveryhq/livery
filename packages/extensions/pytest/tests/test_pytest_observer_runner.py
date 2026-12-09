@@ -150,6 +150,18 @@ def test_observer_and_runner_internals_cover_edge_cases(
     meta_probe = meta_ns["children"]
     assert callable(meta_probe) and meta_probe() is True
 
+    pytest_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+    exec(
+        compile(
+            "def _inner():\n    return check()\ndef scandir():\n    return _inner()\n",
+            "/venv/lib/python3.14/site-packages/_pytest/pathlib.py",
+            "exec",
+        ),
+        pytest_ns,
+    )
+    pytest_probe = pytest_ns["scandir"]
+    assert callable(pytest_probe) and pytest_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)

@@ -255,16 +255,18 @@ def _is_pytest_config_search() -> bool:
 
 
 def _is_importlib_path_cache() -> bool:
-    """Whether the current call stack is an importlib ``sys.path`` scan.
+    """Whether the current call stack is an importlib or pytest collection scan.
 
     Python's import machinery lists every ``sys.path`` / ``pythonpath`` entry
     when populating ``FileFinder._fill_cache`` and when ``importlib.metadata``
-    scans for entry points (``FastPath.children``). Recording those probes
-    would place every workspace ``src/`` and ``tests/`` directory in every test
-    item's ``dirs`` read-set so adding or deleting any file anywhere
-    invalidates all items. Actual imported files are still recorded by
-    ``_on_open`` and ``flush()``, and explicit ``os.listdir`` / ``os.scandir``
-    calls from test or production code are still recorded.
+    scans for entry points (``FastPath.children``), and pytest descends the
+    repository tree via ``_pytest.pathlib.scandir`` while collecting a test
+    file. Recording those probes would place ``.``, ``packages``, and every
+    workspace ``src/`` and ``tests/`` directory in every test item's ``dirs``
+    read-set so adding or deleting any file anywhere invalidates all items.
+    Actual imported files are still recorded by ``_on_open`` and ``flush()``,
+    and explicit ``os.listdir`` / ``os.scandir`` calls from test or
+    production code are still recorded.
     """
     frame: FrameType | None = sys._getframe(2)
     depth = 0
@@ -273,8 +275,10 @@ def _is_importlib_path_cache() -> bool:
         filename = code.co_filename.replace("\\", "/")
         if code.co_name == "_fill_cache" and "importlib._bootstrap" in filename:
             return True
-        if code.co_name == "children" and filename.endswith(
-            "/importlib/metadata/__init__.py"
+        if "/importlib/metadata/" in filename or "/importlib_metadata/" in filename:
+            return True
+        if code.co_name == "scandir" and (
+            filename.endswith("/_pytest/pathlib.py") or filename == "_pytest/pathlib.py"
         ):
             return True
         frame = frame.f_back

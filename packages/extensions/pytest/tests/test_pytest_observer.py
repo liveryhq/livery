@@ -311,3 +311,71 @@ def test_item_read_set_round_trip_and_dist_invalidation(tmp_path: Path) -> None:
         False,
         "dist:pytest",
     )
+
+
+def test_importlib_metadata_and_pytest_collection_do_not_record_repo_dirs(
+    tmp_path: Path,
+) -> None:
+    """Pytest collection descent and importlib.metadata scans skip repo dirs."""
+    root = tmp_path / "repo"
+    test_dir = root / "packages" / "sample" / "tests"
+    test_dir.mkdir(parents=True)
+    (root / "packages" / "sample" / "workshop.toml").write_text("", encoding="utf-8")
+    (test_dir / "test_nested.py").write_text(
+        "import importlib.metadata, sys\n"
+        "def test_metadata_scan() -> None:\n"
+        '    sys.path.insert(0, "")\n'
+        f"    sys.path.insert(0, {str(root)!r})\n"
+        "    list(importlib.metadata.distributions())\n"
+        "    list(importlib.metadata.entry_points())\n",
+        encoding="utf-8",
+    )
+
+    (outcome,) = _runner.run_items(
+        root,
+        ["packages/sample/tests/test_nested.py"],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+    assert outcome.read_set is not None
+    assert "." not in outcome.read_set.dirs
+    assert "packages" not in outcome.read_set.dirs
+    assert "packages/sample" not in outcome.read_set.dirs
+
+
+def test_direct_listdir_and_scandir_of_repo_root_still_record_dot(
+    tmp_path: Path,
+) -> None:
+    """Explicit os.listdir / os.scandir on repo root from user code records '.'."""
+    root = tmp_path / "repo"
+    test_dir = root / "packages" / "sample" / "tests"
+    test_dir.mkdir(parents=True)
+    (test_dir / "test_listdir_root.py").write_text(
+        "import os\n"
+        "def test_listdir() -> None:\n"
+        '    assert "packages" in os.listdir(".")\n',
+        encoding="utf-8",
+    )
+    (test_dir / "test_scandir_root.py").write_text(
+        "import os\n"
+        "def test_scandir() -> None:\n"
+        '    with os.scandir(".") as it:\n'
+        '        assert any(entry.name == "packages" for entry in it)\n',
+        encoding="utf-8",
+    )
+
+    outcomes = _runner.run_items(
+        root,
+        [
+            "packages/sample/tests/test_listdir_root.py",
+            "packages/sample/tests/test_scandir_root.py",
+        ],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+    )
+    assert len(outcomes) == 2
+    for outcome in outcomes:
+        assert outcome.verdict == "green", outcome.stdout + outcome.stderr
+        assert outcome.read_set is not None
+        assert "." in outcome.read_set.dirs

@@ -601,12 +601,16 @@ def base_queries() -> dict[str, QuerySpec]:
 
 
 @functools.cache
-def declared_queries() -> dict[str, QuerySpec]:
+def declared_queries(
+    within: frozenset[str] | None = None,
+) -> dict[str, QuerySpec]:
     """Every declared query by name: the base's, then each installed extension's.
 
-    An installed extension's declaration is read whether the workspace
-    lists it or not, so an answer to its query reads the same anywhere;
-    a query nobody listed declares is asked by nobody.
+    When *within* is given, only installed extensions whose names appear in
+    *within* are read. When ``None`` (the default), every installed
+    extension's declaration is read whether the workspace lists it or not, so
+    an answer to its query reads the same anywhere; a query nobody listed
+    declares is asked by nobody.
 
     Raises:
         DeclarationError: when two extensions declare one query.
@@ -616,6 +620,8 @@ def declared_queries() -> dict[str, QuerySpec]:
 
     found = dict(base_queries())
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         for spec in query_declarations(entry.name, entry.value.partition(":")[0]):
             held = found.get(spec.name)
             if held is not None and held.extension != spec.extension:
@@ -628,12 +634,19 @@ def declared_queries() -> dict[str, QuerySpec]:
     return found
 
 
-def query_spec(name: str) -> QuerySpec:
+def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
     """The declared query *name*; refuses naming the declared ones.
 
     Raises:
         QueryError: when no extension declares *name*.
     """
+    base = base_queries()
+    if name in base:
+        return base[name]
+    if within is not None:
+        scoped = declared_queries(within)
+        if name in scoped:
+            return scoped[name]
     specs = declared_queries()
     found = specs.get(name)
     if found is None:
@@ -771,6 +784,17 @@ def _one_answer(
     return tuple(items)
 
 
+def _subject_scope(subject: Package | Path, lookup: Lookup) -> frozenset[str]:
+    """The extensions in play for *subject*, used to scope query lookup."""
+    if isinstance(subject, Path):
+        from livery.workshop._extensions import extension_names
+
+        return frozenset(extension_names(subject))
+    from livery.workshop._composition import closure
+
+    return frozenset(closure(subject.extensions, lookup))
+
+
 def answers(
     subject: Package | Path, query: Query[T], *, lookup: Lookup | None = None
 ) -> dict[str, T]:
@@ -795,7 +819,11 @@ def answers(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
-    spec = query_spec(query.name)
+    spec = (
+        base_queries()[query.name]
+        if query.name in base_queries()
+        else query_spec(query.name, within=_subject_scope(subject, lookup))
+    )
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
         declared = lookup(name)
@@ -829,7 +857,11 @@ def answer(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
-    spec = query_spec(query.name)
+    spec = (
+        base_queries()[query.name]
+        if query.name in base_queries()
+        else query_spec(query.name, within=_subject_scope(subject, lookup))
+    )
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:
         return cast("T", spec.default)
@@ -849,8 +881,11 @@ def workspace_answers(root: Path, *, lookup: Lookup | None = None) -> dict[str, 
     A rendered template reads ``queries["python.dev-group"]`` through
     it; a name no extension declares at the workspace level is absent.
     """
+    from livery.workshop._extensions import extension_names
+
+    scope = frozenset(extension_names(root))
     return {
         name: answer(root, Query(name), lookup=lookup)
-        for name, spec in declared_queries().items()
+        for name, spec in declared_queries(scope).items()
         if spec.level == WORKSPACE_LEVEL
     }
