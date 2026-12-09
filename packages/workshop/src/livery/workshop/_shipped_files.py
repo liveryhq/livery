@@ -30,7 +30,7 @@ more ([livery.workshop._shipped_files.delivery_order][]).
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, cast
@@ -328,7 +328,10 @@ def _data(root: Path) -> dict[str, Any]:
 
 
 def package_option_answers(
-    directory: Path, held_extensions: tuple[str, ...]
+    directory: Path,
+    held_extensions: tuple[str, ...],
+    *,
+    within: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Option answers for *directory*, combining defaults, file traces and receipts.
 
@@ -346,7 +349,7 @@ def package_option_answers(
     answers: dict[str, Any] = {}
     held = set(held_extensions)
     try:
-        available = available_templates()
+        available = available_templates(within=within)
     except Exception:
         available = {}
     for name, preset in available.items():
@@ -426,7 +429,7 @@ def _packaged(
     # extension's package fragments cleanly even when another package
     # still lists it.
     workspace_wide = tuple(
-        ext for ext in root_set(root) if not composes_per_package(ext)
+        ext for ext in root_set(root) if not composes_per_package(ext, within=order)
     )
     paths: dict[str, tuple[str, ...]] = {
         package.path: tuple(
@@ -444,7 +447,11 @@ def _packaged(
             "release_exclude": _release_exclude(package.directory),
         }
         facts.update(derived(facts))
-        facts.update(package_option_answers(package.directory, extension_set(package)))
+        facts.update(
+            package_option_answers(
+                package.directory, extension_set(package), within=order
+            )
+        )
         data[package.path] = facts
     return fragments, paths, data
 
