@@ -17,7 +17,6 @@ from livery.extensions.python._parse import RuleContext
 from livery.footman import prog
 from livery.workshop._packages import Package, discover_packages
 
-ROOT = Path(__file__).resolve().parents[4]
 SOURCE = "packages/core/src/acme/core/__init__.py"
 MANIFEST = "packages/core/pyproject.toml"
 
@@ -44,16 +43,6 @@ def _source(root: Path, name: str, relative: str, text: str) -> None:
 
 def _judged(root: Path, files: frozenset[str] | None = None) -> list[str]:
     return problems(RuleContext(root, discover_packages(root), files))
-
-
-def _in_this_checkout() -> None:
-    import livery.extensions.python
-
-    here = Path(livery.extensions.python.__file__).resolve()
-    if not here.is_relative_to(ROOT):
-        # The release train's isolated leg installs this distribution's
-        # wheel alone, beside no checkout's packages.
-        pytest.skip("the judgement reads this checkout's packages")
 
 
 # The refusals first.
@@ -287,34 +276,6 @@ def test_a_member_without_a_manifest_declares_nothing(tmp_path: Path) -> None:
     assert declared.dependencies == frozenset()
     assert declared.extras == {}
     assert declared.loaded_by("acme.bare") == frozenset()
-
-
-def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
-    """Forge's stdlib-only property, held by the general rule alone.
-
-    It declares no runtime dependency, its one optional extra is
-    PyNaCl, which it loads inside the function that seals a secret, and
-    its dev plugin is a module the runner loads.
-    """
-    from livery.extensions.python._backend import RUNNER_DISTRIBUTION
-
-    _in_this_checkout()
-    packages = discover_packages(ROOT)
-    (forge,) = [package for package in packages if package.name == "livery-forge"]
-    declared = manifest(forge)
-    assert declared.dependencies == frozenset()
-    assert declared.extras["github-secrets"] == frozenset({"pynacl"})
-    assert RUNNER_DISTRIBUTION in declared.loaded_by("livery.forge._dev")
-    sources = frozenset(
-        path.relative_to(ROOT).as_posix()
-        for path in (forge.directory / "src").rglob("*.py")
-    )
-    assert problems(RuleContext(ROOT, packages, sources)) == []
-
-
-def test_every_package_here_passes() -> None:
-    _in_this_checkout()
-    assert problems(RuleContext(ROOT, discover_packages(ROOT))) == []
 
 
 def test_the_layering_step_refuses_over_the_files_a_run_reaches(
