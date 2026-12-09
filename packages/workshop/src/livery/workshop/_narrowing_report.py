@@ -1,0 +1,915 @@
+"""Test narrowing diagnostics: blast-radius, undeclared coupling, and diff explanation.
+
+What ``fm ci.narrowing`` prints. Reads per-item read-sets recorded on
+``proved/main/<leg>`` ([livery.workshop._proved.FAMILY][]) alongside
+item durations ([livery.workshop._shard.DURATIONS][]) and each package's
+declared transitive closure ([livery.workshop._graph.dependencies_closure][]).
+
+Three analyses answer why a change selects the test items it does:
+
+1. Summary: leg analyzed, items with recorded read-sets, summed test
+   seconds, median and maximum files read per item, and share of reads
+   outside declared package closures.
+2. Blast-radius index: inverted map from each opened file or listed
+   directory to how many test items and test seconds it invalidates, and
+   how many packages read it outside their declared dependency closure.
+3. Widest tests: individual test items ranked by undeclared reads,
+   files read, and duration.
+
+With ``--diff``, evaluates the current branch's changed paths against
+the recorded read-sets to show which test items narrowing would select
+and the exact triggering files or directories for each.
+"""
+
+from __future__ import annotations
+
+import json
+import statistics
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from livery import git
+from livery.workshop._ci_context import state_store
+from livery.workshop._graph import dependencies_closure
+from livery.workshop._packages import WORKSPACE_TESTS, Package, discover_packages
+from livery.workshop._proved import (
+    FAMILY,
+    GREEN,
+    LOCAL,
+    MAIN,
+    ItemReadSet,
+    ReadSetEntry,
+    UnitRow,
+    read_set_blob_name,
+)
+from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
+
+
+@dataclass(frozen=True)
+class RecordedItem:
+    """One test item's newest green read-set and recorded duration."""
+
+    item: str
+    unit: str
+    step: str
+    owner: str
+    duration: float
+    read_set: ItemReadSet
+
+
+@dataclass(frozen=True)
+class BlastEntry:
+    """One file or directory in the inverted blast-radius index."""
+
+    kind: str
+    path: str
+    items_hit: int
+    pct_of_items: float
+    total_seconds: float
+    undeclared_items_hit: int
+    undeclared_seconds: float
+    undeclared_packages: tuple[str, ...]
+
+    @property
+    def undeclared_packages_hit(self) -> int:
+        """Distinct packages reading this path outside their declared closure."""
+        return len(self.undeclared_packages)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "items_hit": self.items_hit,
+            "kind": self.kind,
+            "path": self.path,
+            "pct_of_items": round(self.pct_of_items, 2),
+            "total_seconds": round(self.total_seconds, 2),
+            "undeclared_items_hit": self.undeclared_items_hit,
+            "undeclared_packages": list(self.undeclared_packages),
+            "undeclared_packages_hit": self.undeclared_packages_hit,
+            "undeclared_seconds": round(self.undeclared_seconds, 2),
+        }
+
+
+@dataclass(frozen=True)
+class WidestTest:
+    """One test item ranked by its read-set width and out-of-closure coupling."""
+
+    item: str
+    owner: str
+    duration: float
+    files_read: int
+    dirs_read: int
+    undeclared_reads: int
+    undeclared_packages_touched: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "dirs_read": self.dirs_read,
+            "duration": round(self.duration, 2),
+            "files_read": self.files_read,
+            "item": self.item,
+            "owner": self.owner,
+            "undeclared_packages_touched": self.undeclared_packages_touched,
+            "undeclared_reads": self.undeclared_reads,
+        }
+
+
+@dataclass(frozen=True)
+class NarrowingSummary:
+    """High-level summary metrics for one leg's recorded read-sets."""
+
+    leg: str
+    items: int
+    total_seconds: float
+    durations_available: bool
+    median_files: float
+    max_files: int
+    total_reads: int
+    undeclared_reads: int
+    undeclared_read_pct: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "durations_available": self.durations_available,
+            "items": self.items,
+            "leg": self.leg,
+            "max_files": self.max_files,
+            "median_files": round(self.median_files, 1),
+            "total_reads": self.total_reads,
+            "total_seconds": round(self.total_seconds, 2),
+            "undeclared_read_pct": round(self.undeclared_read_pct, 2),
+            "undeclared_reads": self.undeclared_reads,
+        }
+
+
+@dataclass(frozen=True)
+class NarrowingReport:
+    """Full narrowing blast-radius and widest-test report for one leg."""
+
+    summary: NarrowingSummary
+    blast_radius: tuple[BlastEntry, ...]
+    widest_tests: tuple[WidestTest, ...]
+    undeclared_only: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "blast_radius": [entry.to_dict() for entry in self.blast_radius],
+            "summary": self.summary.to_dict(),
+            "undeclared_only": self.undeclared_only,
+            "widest_tests": [entry.to_dict() for entry in self.widest_tests],
+        }
+
+
+@dataclass(frozen=True)
+class DiffSelectionItem:
+    """One test item triggered by the current branch's diff."""
+
+    item: str
+    owner: str
+    duration: float
+    triggers: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "duration": round(self.duration, 2),
+            "item": self.item,
+            "owner": self.owner,
+            "triggers": list(self.triggers),
+        }
+
+
+@dataclass(frozen=True)
+class DiffReport:
+    """Branch diff narrowing explanation against recorded read-sets."""
+
+    leg: str
+    base: str
+    changed_paths: tuple[str, ...]
+    total_items: int
+    total_seconds: float
+    selected_items: int
+    selected_seconds: float
+    durations_available: bool
+    selected: tuple[DiffSelectionItem, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "base": self.base,
+            "changed_paths": list(self.changed_paths),
+            "durations_available": self.durations_available,
+            "leg": self.leg,
+            "selected": [entry.to_dict() for entry in self.selected],
+            "selected_items": self.selected_items,
+            "selected_seconds": round(self.selected_seconds, 2),
+            "total_items": self.total_items,
+            "total_seconds": round(self.total_seconds, 2),
+        }
+
+
+def _normalize(path: str) -> str:
+    """Normalize *path* to forward slashes without leading ``./`` or ``/``."""
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    return norm or "."
+
+
+def owner_of_path(path: str, packages: Sequence[Package]) -> str:
+    """Longest matching package path for *path*, ``tests``, or ``.``."""
+    norm = _normalize(path)
+    best = ""
+    for pkg in packages:
+        if (norm == pkg.path or norm.startswith(pkg.path + "/")) and len(
+            pkg.path
+        ) > len(best):
+            best = pkg.path
+    if best:
+        return best
+    if norm == WORKSPACE_TESTS or norm.startswith(WORKSPACE_TESTS + "/"):
+        return WORKSPACE_TESTS
+    return "."
+
+
+def package_closures(packages: tuple[Package, ...]) -> dict[str, frozenset[str]]:
+    """Map each package path to its declared transitive dependency closure paths."""
+    return {
+        pkg.path: frozenset(p.path for p in dependencies_closure(packages, {pkg.path}))
+        for pkg in packages
+    }
+
+
+def _is_file_in_closure(
+    file_path: str,
+    owner: str,
+    packages: Sequence[Package],
+    closures: Mapping[str, frozenset[str]],
+) -> bool:
+    """Whether *file_path* lies inside *owner*'s declared closure or root pins."""
+    if owner in (".", WORKSPACE_TESTS):
+        return True
+    file_owner = owner_of_path(file_path, packages)
+    if file_owner == ".":
+        # Single-segment root files (root configs and lock pins) are in closure;
+        # files inside non-package subdirectories (docs/, notes/, etc.) are not.
+        return "/" not in _normalize(file_path)
+    return file_owner in closures.get(owner, frozenset({owner}))
+
+
+def _is_dir_in_closure(
+    dir_path: str,
+    owner: str,
+    packages: Sequence[Package],
+    closures: Mapping[str, frozenset[str]],
+) -> bool:
+    """Whether directory listing *dir_path* lies inside *owner*'s declared closure."""
+    if owner in (".", WORKSPACE_TESTS):
+        return True
+    dir_owner = owner_of_path(dir_path, packages)
+    if dir_owner == ".":
+        return False
+    return dir_owner in closures.get(owner, frozenset({owner}))
+
+
+def pick_default_leg(legs: Sequence[str]) -> str:
+    """Pick the default main leg: Linux/Ubuntu check leg first, then any check leg."""
+    if not legs:
+        return ""
+    ordered = sorted(dict.fromkeys(legs))
+
+    def _rank(name: str) -> tuple[int, str]:
+        low = name.lower()
+        is_check = low.startswith("check-")
+        is_linux = "ubuntu" in low or "linux" in low
+        if is_check and is_linux:
+            return (0, name)
+        if is_check:
+            return (1, name)
+        if is_linux:
+            return (2, name)
+        return (3, name)
+
+    return min(ordered, key=_rank)
+
+
+def _read_leg_durations(store: git.StateStore, leg: str) -> dict[str, float]:
+    """Read median item durations for *leg* from `DURATIONS`; empty when unavailable."""
+    base_leg = platform_leg(leg)
+    candidates = [DURATIONS.at(base_leg)]
+    slugged = DURATIONS.series(base_leg)
+    if slugged.ref != candidates[0].ref:
+        candidates.append(slugged)
+
+    for series in candidates:
+        found = series.rows(store)
+        if found.failed or not found.rows:
+            continue
+        seen: dict[str, list[float]] = defaultdict(list)
+        for row in found.rows[:LOOKBACK]:
+            held: Any = row.data.get("items")
+            if not isinstance(held, dict):
+                continue
+            for name, seconds in held.items():
+                if isinstance(seconds, int | float) and not isinstance(seconds, bool):
+                    values = seen[_normalize(str(name))]
+                    if len(values) < NEWEST:
+                        values.append(max(0.0, float(seconds)))
+        if seen:
+            return {
+                name: round(statistics.median(values), 2)
+                for name, values in sorted(seen.items())
+            }
+    return {}
+
+
+def _extract_recorded_items(
+    found: git.Rows,
+    *,
+    packages: Sequence[Package],
+    durations: Mapping[str, float],
+) -> tuple[RecordedItem, ...]:
+    """Decode each item row's newest green `ItemReadSet` from *found*."""
+    by_item: dict[str, tuple[str, RecordedItem]] = {}
+    blob_cache: dict[str, ItemReadSet | None] = {}
+
+    for raw in found.rows:
+        row = UnitRow.from_dict(raw.data)
+        best: ReadSetEntry | None = None
+        for entry in row.entries:
+            if not entry.read_set or entry.counts.get(GREEN, 0) <= 0:
+                continue
+            if best is None or entry.when > best.when:
+                best = entry
+        if best is None:
+            continue
+        digest = best.read_set
+        if digest not in blob_cache:
+            text = found.blobs.get(read_set_blob_name(digest))
+            decoded: ItemReadSet | None = None
+            if text is not None:
+                try:
+                    blob_data = json.loads(text)
+                except ValueError:
+                    blob_data = None
+                if isinstance(blob_data, Mapping):
+                    decoded = ItemReadSet.from_dict(blob_data)
+            blob_cache[digest] = decoded
+        read_set = blob_cache[digest]
+        if read_set is None:
+            continue
+        item_path = _normalize(row.target)
+        prev = by_item.get(item_path)
+        if prev is not None and prev[0] >= best.when:
+            continue
+        by_item[item_path] = (
+            best.when,
+            RecordedItem(
+                item=item_path,
+                unit=row.unit,
+                step=row.step,
+                owner=owner_of_path(item_path, packages),
+                duration=float(durations.get(item_path, 0.0)),
+                read_set=read_set,
+            ),
+        )
+    return tuple(entry[1] for _, entry in sorted(by_item.items()))
+
+
+def load_leg_items(
+    root: Path,
+    *,
+    leg: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[str, tuple[RecordedItem, ...], bool, str]:
+    """Load recorded items and durations for *leg* (or default main leg).
+
+    Tries a live `remote_snapshot` first (fetching only ``proved/main/`` and
+    ``durations/`` so durations are available), and falls back cleanly to the
+    offline mirror (`fetched_snapshot`) and finally `LOCAL` when origin is
+    unreachable.
+
+    Returns ``(chosen_leg, items, durations_available, error_reason)``.
+    """
+    target_store = state_store(root) if store is None else store
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        packages = ()
+
+    leg_filter = leg.strip()
+    leg_slug = git.slug(leg_filter) if leg_filter else ""
+
+    def _resolve_leg(available: Sequence[str]) -> tuple[str, str]:
+        if not available:
+            return "", ""
+        if not leg_filter:
+            return pick_default_leg(available), ""
+        for candidate in available:
+            if candidate == leg_filter or git.slug(candidate) == leg_slug:
+                return candidate, ""
+        choices = ", ".join(sorted(available))
+        return "", f"no proved rows for leg {leg_filter!r}; available: {choices}"
+
+    # 1. Online / bare-origin snapshot: gets proved/main/<leg> + durations/<leg>.
+    fetch_prefixes = (
+        (f"{FAMILY.name}/{MAIN}/{leg_slug}", f"{DURATIONS.name}/{leg_slug}")
+        if leg_slug
+        else (f"{FAMILY.name}/{MAIN}/", f"{DURATIONS.name}/")
+    )
+    with git.remote_snapshot(target_store, fetch=fetch_prefixes):
+        listed = FAMILY.listed(target_store, MAIN)
+        if listed is not None:
+            available = [leg_name for _base, leg_name in listed]
+            chosen, why = _resolve_leg(available)
+            if why:
+                return "", (), False, why
+            if chosen:
+                found = FAMILY.at(MAIN, chosen).rows(target_store)
+                if found.failed:
+                    return chosen, (), False, found.reason
+                durations = _read_leg_durations(target_store, chosen)
+                items = _extract_recorded_items(
+                    found, packages=packages, durations=durations
+                )
+                return chosen, items, bool(durations), ""
+
+    # 2. Offline mirror fallback: reads mirrored refs/workshop-origin/proved/main/*.
+    if listed is None:
+        with git.fetched_snapshot(target_store):
+            mirrored = FAMILY.listed(target_store, MAIN)
+            if mirrored is not None:
+                available = [leg_name for _base, leg_name in mirrored]
+                chosen, why = _resolve_leg(available)
+                if why:
+                    return "", (), False, why
+                if chosen:
+                    found = FAMILY.at(MAIN, chosen).rows(target_store)
+                    if found.failed:
+                        return chosen, (), False, found.reason
+                    items = _extract_recorded_items(
+                        found, packages=packages, durations={}
+                    )
+                    return chosen, items, False, ""
+
+    # 3. Local proved-local fallback when no main rows exist yet.
+    if not leg_filter or leg_filter == "local":
+        local_found = LOCAL.rows(target_store)
+        if not local_found.failed and local_found.rows:
+            items = _extract_recorded_items(
+                local_found, packages=packages, durations={}
+            )
+            if items:
+                return "local", items, False, ""
+
+    return leg_filter, (), False, ""
+
+
+def analyze_narrowing(
+    items: Sequence[RecordedItem],
+    packages: tuple[Package, ...],
+    *,
+    leg: str,
+    top: int = 20,
+    undeclared_only: bool = False,
+    durations_available: bool = True,
+) -> NarrowingReport:
+    """Build blast-radius and widest-test analytics from *items* and *packages*."""
+    closures = package_closures(packages)
+    pkg_paths = frozenset(pkg.path for pkg in packages)
+    total_items = len(items)
+    total_seconds = sum(rec.duration for rec in items)
+    file_counts = [len(rec.read_set.files) for rec in items]
+    median_files = float(statistics.median(file_counts)) if file_counts else 0.0
+    max_files = max(file_counts) if file_counts else 0
+
+    all_items_by_key: dict[tuple[str, str], list[RecordedItem]] = defaultdict(list)
+    undecl_items_by_key: dict[tuple[str, str], list[RecordedItem]] = defaultdict(list)
+    undecl_pkgs_by_key: dict[tuple[str, str], set[str]] = defaultdict(set)
+
+    total_reads = 0
+    total_undeclared_reads = 0
+    widest_list: list[WidestTest] = []
+
+    for rec in items:
+        item_undeclared = 0
+        touched_out_pkgs: set[str] = set()
+
+        for raw_file in rec.read_set.files:
+            path = _normalize(raw_file)
+            key = ("file", path)
+            all_items_by_key[key].append(rec)
+            total_reads += 1
+            if not _is_file_in_closure(path, rec.owner, packages, closures):
+                total_undeclared_reads += 1
+                item_undeclared += 1
+                undecl_items_by_key[key].append(rec)
+                undecl_pkgs_by_key[key].add(rec.owner)
+                f_owner = owner_of_path(path, packages)
+                if f_owner in pkg_paths or f_owner == WORKSPACE_TESTS:
+                    touched_out_pkgs.add(f_owner)
+
+        for raw_dir in rec.read_set.dirs:
+            path = _normalize(raw_dir)
+            key = ("dir", path)
+            all_items_by_key[key].append(rec)
+            total_reads += 1
+            if not _is_dir_in_closure(path, rec.owner, packages, closures):
+                total_undeclared_reads += 1
+                item_undeclared += 1
+                undecl_items_by_key[key].append(rec)
+                undecl_pkgs_by_key[key].add(rec.owner)
+                d_owner = owner_of_path(path, packages)
+                if d_owner in pkg_paths or d_owner == WORKSPACE_TESTS:
+                    touched_out_pkgs.add(d_owner)
+
+        widest_list.append(
+            WidestTest(
+                item=rec.item,
+                owner=rec.owner,
+                duration=rec.duration,
+                files_read=len(rec.read_set.files),
+                dirs_read=len(rec.read_set.dirs),
+                undeclared_reads=item_undeclared,
+                undeclared_packages_touched=len(touched_out_pkgs),
+            )
+        )
+
+    blast_entries: list[BlastEntry] = []
+    for (kind, path), hit_recs in all_items_by_key.items():
+        undecl_recs = undecl_items_by_key.get((kind, path), [])
+        undecl_pkgs = tuple(sorted(undecl_pkgs_by_key.get((kind, path), set())))
+        if undeclared_only and not undecl_recs:
+            continue
+        active_recs = undecl_recs if undeclared_only else hit_recs
+        hits = len(active_recs)
+        secs = sum(r.duration for r in active_recs)
+        pct = (hits / total_items * 100.0) if total_items else 0.0
+        blast_entries.append(
+            BlastEntry(
+                kind=kind,
+                path=path,
+                items_hit=hits,
+                pct_of_items=pct,
+                total_seconds=secs,
+                undeclared_items_hit=len(undecl_recs),
+                undeclared_seconds=sum(r.duration for r in undecl_recs),
+                undeclared_packages=undecl_pkgs,
+            )
+        )
+
+    blast_entries.sort(key=lambda e: (-e.items_hit, -e.total_seconds, e.kind, e.path))
+    if undeclared_only:
+        widest_list = [w for w in widest_list if w.undeclared_reads > 0]
+    widest_list.sort(
+        key=lambda w: (-w.undeclared_reads, -w.files_read, -w.duration, w.item)
+    )
+
+    cap = top if top > 0 else None
+    undeclared_pct = (
+        (total_undeclared_reads / total_reads * 100.0) if total_reads else 0.0
+    )
+    summary = NarrowingSummary(
+        leg=leg,
+        items=total_items,
+        total_seconds=total_seconds,
+        durations_available=durations_available,
+        median_files=median_files,
+        max_files=max_files,
+        total_reads=total_reads,
+        undeclared_reads=total_undeclared_reads,
+        undeclared_read_pct=undeclared_pct,
+    )
+    return NarrowingReport(
+        summary=summary,
+        blast_radius=tuple(blast_entries[:cap]),
+        widest_tests=tuple(widest_list[:cap]),
+        undeclared_only=undeclared_only,
+    )
+
+
+def structural_changed_dirs(
+    root: Path, changed_paths: Sequence[str], *, base: str
+) -> dict[str, tuple[str, ...]]:
+    """Map directories whose direct child list changed to the triggering paths.
+
+    Only paths added (including untracked) or deleted relative to *base* alter a
+    directory listing; in-place edits of existing files leave directory listings
+    untouched.
+    """
+    if not changed_paths:
+        return {}
+    base_files: set[str] | None = None
+    base_dirs: set[str] = {"."}
+    try:
+        since = git.merge_base(root, base)
+    except git.GitError:
+        since = ""
+    if since:
+        listed = git.call(root, "ls-tree", "-r", "--name-only", since)
+        if listed.code == 0:
+            base_files = set()
+            for raw in listed.stdout.splitlines():
+                norm = _normalize(raw.strip())
+                if not norm or norm == ".":
+                    continue
+                base_files.add(norm)
+                parent = norm.rpartition("/")[0]
+                while parent:
+                    base_dirs.add(parent)
+                    parent = parent.rpartition("/")[0]
+
+    changed_dirs: dict[str, set[str]] = defaultdict(set)
+    for raw_path in changed_paths:
+        path = _normalize(raw_path)
+        if path == ".":
+            continue
+        exists_now = (root / path).exists()
+        if base_files is not None:
+            existed_then = path in base_files
+            if exists_now == existed_then:
+                continue
+        else:
+            # Without a merge-base tree, only deletions are provably structural.
+            if exists_now:
+                continue
+        parent = path.rpartition("/")[0] or "."
+        changed_dirs[parent].add(path)
+        if exists_now and base_files is not None:
+            cur = parent
+            while cur != "." and cur not in base_dirs:
+                anc = cur.rpartition("/")[0] or "."
+                changed_dirs[anc].add(path)
+                cur = anc
+        elif not exists_now:
+            cur = parent
+            while cur != "." and not (root / cur).is_dir():
+                anc = cur.rpartition("/")[0] or "."
+                changed_dirs[anc].add(path)
+                cur = anc
+    return {d: tuple(sorted(paths)) for d, paths in sorted(changed_dirs.items())}
+
+
+def explain_diff(
+    items: Sequence[RecordedItem],
+    *,
+    leg: str,
+    base: str,
+    changed_paths: Sequence[str],
+    changed_dirs: Mapping[str, Sequence[str]],
+    durations_available: bool = True,
+) -> DiffReport:
+    """Compute which recorded *items* would be selected by *changed_paths* and why."""
+    norm_changed = tuple(sorted({_normalize(p) for p in changed_paths if p}))
+    changed_set = set(norm_changed)
+    dir_map = {
+        _normalize(d): tuple(sorted({_normalize(p) for p in paths if p}))
+        for d, paths in changed_dirs.items()
+    }
+
+    selected: list[DiffSelectionItem] = []
+    for rec in items:
+        triggers: list[str] = []
+        if rec.read_set.unrecorded:
+            triggers.append("unrecorded")
+        for raw_file in sorted(rec.read_set.files):
+            path = _normalize(raw_file)
+            if path in changed_set:
+                triggers.append(path)
+        for raw_absent in sorted(rec.read_set.absent):
+            path = _normalize(raw_absent)
+            if path in changed_set:
+                triggers.append(f"absent:{path}")
+        for raw_dir in sorted(rec.read_set.dirs):
+            dir_path = _normalize(raw_dir)
+            if dir_path in dir_map:
+                children = dir_map[dir_path]
+                if children:
+                    sample = ", ".join(children[:3])
+                    if len(children) > 3:
+                        sample += f", +{len(children) - 3} more"
+                    triggers.append(f"[dir] {dir_path} ({sample})")
+                else:
+                    triggers.append(f"[dir] {dir_path}")
+        if triggers:
+            selected.append(
+                DiffSelectionItem(
+                    item=rec.item,
+                    owner=rec.owner,
+                    duration=rec.duration,
+                    triggers=tuple(triggers),
+                )
+            )
+
+    selected.sort(key=lambda s: (-s.duration, s.item))
+    total_seconds = sum(rec.duration for rec in items)
+    selected_seconds = sum(s.duration for s in selected)
+    return DiffReport(
+        leg=leg,
+        base=base,
+        changed_paths=norm_changed,
+        total_items=len(items),
+        total_seconds=total_seconds,
+        selected_items=len(selected),
+        selected_seconds=selected_seconds,
+        durations_available=durations_available,
+        selected=tuple(selected),
+    )
+
+
+def render_narrowing_report(report: NarrowingReport) -> list[str]:
+    """Render *report* into crisp human-readable lines."""
+    s = report.summary
+    secs_text = (
+        f"{s.total_seconds:.1f}s"
+        if s.durations_available
+        else f"{s.total_seconds:.1f}s (durations unavailable)"
+    )
+    lines = [
+        f"  narrowing ({s.leg}): {s.items} item(s), {secs_text}",
+        (
+            f"  files/item: median {s.median_files:.0f}, max {s.max_files};"
+            f" undeclared reads: {s.undeclared_reads}/{s.total_reads}"
+            f" ({s.undeclared_read_pct:.1f}%)"
+        ),
+    ]
+
+    heading = (
+        "  top undeclared blast-radius files & directories:"
+        if report.undeclared_only
+        else "  top blast-radius files & directories:"
+    )
+    lines.append("")
+    lines.append(heading)
+    if not report.blast_radius:
+        lines.append("    (none)")
+    else:
+        for entry in report.blast_radius:
+            label = f"[dir] {entry.path}" if entry.kind == "dir" else entry.path
+            pkgs = entry.undeclared_packages_hit
+            tag = ""
+            if pkgs:
+                unit_word = "pkg" if pkgs == 1 else "pkgs"
+                tag = f"  [undeclared: {pkgs} {unit_word}]"
+            secs = f"{entry.total_seconds:6.1f}s" if s.durations_available else ""
+            secs_col = f"  {secs}" if secs else ""
+            lines.append(
+                f"    {entry.items_hit:4d} ({entry.pct_of_items:5.1f}%)"
+                f"{secs_col}  {label}{tag}"
+            )
+
+    lines.append("")
+    lines.append("  top widest tests:")
+    if not report.widest_tests:
+        lines.append("    (none)")
+    else:
+        for test in report.widest_tests:
+            dur = f"{test.duration:.1f}s, " if s.durations_available else ""
+            pkg_word = "pkg" if test.undeclared_packages_touched == 1 else "pkgs"
+            lines.append(
+                f"    {test.item}"
+                f"  ({dur}{test.files_read} files, {test.dirs_read} dirs,"
+                f" {test.undeclared_reads} undeclared,"
+                f" {test.undeclared_packages_touched} out-of-closure {pkg_word})"
+            )
+    return lines
+
+
+def render_diff_report(report: DiffReport, *, top: int = 0) -> list[str]:
+    """Render *report* into crisp human-readable lines."""
+    pct = (
+        (report.selected_items / report.total_items * 100.0)
+        if report.total_items
+        else 0.0
+    )
+    if report.durations_available and report.total_seconds > 0.0:
+        sec_pct = report.selected_seconds / report.total_seconds * 100.0
+        secs_summary = (
+            f", {report.selected_seconds:.1f}/{report.total_seconds:.1f}s"
+            f" ({sec_pct:.1f}%)"
+        )
+    else:
+        secs_summary = ""
+    lines = [
+        (
+            f"  narrowing diff ({report.leg} vs {report.base}):"
+            f" {len(report.changed_paths)} changed path(s)"
+        ),
+        (
+            f"  selected: {report.selected_items}/{report.total_items} item(s)"
+            f" ({pct:.1f}%){secs_summary}"
+        ),
+    ]
+    if not report.changed_paths:
+        lines.append("  no changed paths vs base")
+        return lines
+    if not report.selected:
+        lines.append("  no recorded test items triggered by these changes")
+        return lines
+    shown = report.selected[:top] if top > 0 else report.selected
+    for entry in shown:
+        dur = f" ({entry.duration:.1f}s)" if report.durations_available else ""
+        causes = ", ".join(entry.triggers[:4])
+        if len(entry.triggers) > 4:
+            causes += f", +{len(entry.triggers) - 4} more"
+        lines.append(f"    {entry.item}{dur} <- {causes}")
+    extra = len(report.selected) - len(shown)
+    if extra > 0:
+        lines.append(f"    ... and {extra} more item(s)")
+    return lines
+
+
+def narrowing_flow(
+    root: Path,
+    *,
+    leg: str = "",
+    top: int = 20,
+    undeclared: bool = False,
+    diff: bool = False,
+    base: str = "main",
+    as_json: bool = False,
+    store: git.StateStore | None = None,
+) -> tuple[list[str], str]:
+    """Run the narrowing diagnostic and return ``(output_lines, error_reason)``."""
+    if top < 0:
+        return [], "top must be non-negative"
+    chosen_leg, items, durations_available, why = load_leg_items(
+        root, leg=leg, store=store
+    )
+    if why:
+        return [], why
+    if not items:
+        if as_json:
+            empty_payload: dict[str, Any] = (
+                {
+                    "base": base,
+                    "changed_paths": [],
+                    "durations_available": False,
+                    "leg": chosen_leg,
+                    "selected": [],
+                    "selected_items": 0,
+                    "selected_seconds": 0.0,
+                    "total_items": 0,
+                    "total_seconds": 0.0,
+                }
+                if diff
+                else {
+                    "blast_radius": [],
+                    "summary": {
+                        "durations_available": False,
+                        "items": 0,
+                        "leg": chosen_leg,
+                        "max_files": 0,
+                        "median_files": 0.0,
+                        "total_reads": 0,
+                        "total_seconds": 0.0,
+                        "undeclared_read_pct": 0.0,
+                        "undeclared_reads": 0,
+                    },
+                    "undeclared_only": undeclared,
+                    "widest_tests": [],
+                }
+            )
+            return [json.dumps(empty_payload, indent=1, sort_keys=True)], ""
+        return ["  narrowing: no proved item rows recorded"], ""
+
+    if diff:
+        try:
+            changed = git.changed_paths(root, base)
+        except git.GitError as error:
+            return [], f"cannot diff against {base!r}: {error}"
+        changed_dirs = structural_changed_dirs(root, changed, base=base)
+        diff_report = explain_diff(
+            items,
+            leg=chosen_leg,
+            base=base,
+            changed_paths=changed,
+            changed_dirs=changed_dirs,
+            durations_available=durations_available,
+        )
+        if as_json:
+            return [json.dumps(diff_report.to_dict(), indent=1, sort_keys=True)], ""
+        return render_diff_report(diff_report, top=top), ""
+
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        packages = ()
+    report = analyze_narrowing(
+        items,
+        packages,
+        leg=chosen_leg,
+        top=top,
+        undeclared_only=undeclared,
+        durations_available=durations_available,
+    )
+    if as_json:
+        return [json.dumps(report.to_dict(), indent=1, sort_keys=True)], ""
+    return render_narrowing_report(report), ""
