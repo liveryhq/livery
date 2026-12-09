@@ -349,12 +349,16 @@ class Verdict:
             ``no-pr``).
         detail: One sentence for a person, naming the evidence.
         pr_number: The pull request, when one exists.
+        watch_sha: Optional commit SHA for `follow_pull_request` to stream CI
+            jobs from instead of ``pr.head_sha`` (for example an active
+            synthetic batch branch tip ``livery-queue/batch-<id>``).
     """
 
     state: str
     exit_code: int
     detail: str
     pr_number: int = 0
+    watch_sha: str = ""
 
 
 _GREEN_CONCLUSIONS = ("", "success", "skipped", "neutral")

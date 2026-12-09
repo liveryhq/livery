@@ -411,7 +411,7 @@ def follow_pull_request(
         verdict = classify(
             repo, active_branch, root, grace_spent=grace_spent, pr=current_pr
         )
-        head_sha = (
+        head_sha = verdict.watch_sha or (
             current_pr.head_sha
             if current_pr is not None
             else _head_of(repo, active_branch, pr_number=pr_number, head_repo=head_repo)

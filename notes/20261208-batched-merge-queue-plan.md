@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: Phase 2 complete 2026-12-09 (gate-green on `feat/batched-queue-p2`); ready for Phase 3.
+Status: Phase 3 complete 2026-12-09 (gate-green on `feat/batched-queue-p3`); ready for Phase 4.
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -506,19 +506,19 @@ are written before happy-path tests in every phase.
 - Speculative parallel trains (Phase 5) or live-container e2e rehearsal (Phase 4).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/extensions/queue/tests` exits 0 with coverage >= 90%, including refusal/fallback tests written first:
-  - [ ] `test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr`
-  - [ ] `test_batched_base_conflict_evicts_conflicting_pr_and_continues`
-  - [ ] `test_batched_mid_landing_main_move_stops_dispatches_main_ci_and_rebatches`
-  - [ ] `test_batched_landing_appends_skip_ci_to_intermediates_only`
-  - [ ] `test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent`
-  - [ ] `test_batched_red_checks_flaky_units_once_before_bisecting`
-  - [ ] `test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits`
-  - [ ] `test_batched_urgent_preempts_running_batch_but_not_landing_batch`
-  - [ ] `test_batched_fork_pr_always_falls_back_to_serial_on_all_forges`
-  - [ ] `test_batched_tick_is_idempotent_across_restarts`
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/extensions/queue/tests` exits 0 with coverage >= 90% (67 passed, 95.4% coverage on `packages/extensions/queue`), including refusal/fallback tests written first:
+  - [x] `test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr`
+  - [x] `test_batched_base_conflict_evicts_conflicting_pr_and_continues`
+  - [x] `test_batched_mid_landing_main_move_stops_dispatches_main_ci_and_rebatches`
+  - [x] `test_batched_landing_appends_skip_ci_to_intermediates_only`
+  - [x] `test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent`
+  - [x] `test_batched_red_checks_flaky_units_once_before_bisecting`
+  - [x] `test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits`
+  - [x] `test_batched_urgent_preempts_running_batch_but_not_landing_batch`
+  - [x] `test_batched_fork_pr_always_falls_back_to_serial_on_all_forges`
+  - [x] `test_batched_tick_is_idempotent_across_restarts`
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
+- [x] `fm check` exits 0.
 
 ---
 
@@ -699,6 +699,20 @@ from Phase 3 with zero migration debt.
     `docs.build`, `docs.publish`, `coverage.union`, and merge-only `gate`
     entries (`docs.publish`, `workflow.release.dispatch`, `janitor`) via
     `run_point`.
+- **2026-12-09 (Phase 3 implementation notes):**
+  - Named the persistent multi-slot state dataclass `BatchQueueState(slots: tuple[BatchState, ...])`
+    in `_batch.py` (serialized as `{"slots": [...]}` on `QUEUE_STATE` /
+    `refs/workshop/queue/state`, registered via `store.series` query) to avoid
+    colliding with the existing public `QueueState: TypeAlias` in `_engine.py`.
+  - Consumer-repo Tier 1 `.workshop-rendered` conflict healing operates purely
+    on `.git/objects` JSON blobs via key-level 3-way JSON merge + scratch
+    `GIT_INDEX_FILE` (`git hash-object -w` + `read-tree` / `update-index` /
+    `write-tree`), never executing PR code or touching the working tree, and
+    refuses on editable-workshop repos, non-`.workshop-rendered` paths, or
+    same-key conflicts.
+  - Added `Verdict.watch_sha: str = ""` in `livery.workshop._verdict` and wired
+    `follow_pull_request` (`packages/extensions/workflow/_verdict.py`) to stream
+    live CI jobs from `verdict.watch_sha or pr.head_sha`.
 
 ## Follow-ups (after this plan)
 
