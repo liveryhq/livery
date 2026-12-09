@@ -273,7 +273,8 @@ def register_step(record: StepRecord) -> None:
                 f"step {record.name!r}: a phase and a step's name are one word"
                 f" each, not {part!r}; the step answers to <phase>.<step>"
             )
-    declared = _phases.declared_phases()
+    base = _phases.base_phases()
+    declared = base if record.phase in base else _phases.declared_phases()
     if record.phase not in declared:
         fail(
             f"step {record.name!r}: {record.phase} is not a declared phase; the"
@@ -759,7 +760,9 @@ def _makes_verb(phase: str) -> bool:
     """Whether *phase* gets a verb: it declares one."""
     from livery.workshop import _phases
 
-    spec = _phases.declared_phases().get(phase)
+    spec = _phases.base_phases().get(phase)
+    if spec is None:
+        spec = _phases.declared_phases().get(phase)
     return spec is None or spec.verb
 
 
@@ -1489,7 +1492,9 @@ def _gated(record: StepRecord) -> bool:
     """Whether the gate runs *record*: its phase declares itself gated."""
     from livery.workshop import _phases
 
-    spec = _phases.declared_phases().get(record.phase)
+    spec = _phases.base_phases().get(record.phase)
+    if spec is None:
+        spec = _phases.declared_phases().get(record.phase)
     return spec is None or spec.gated
 
 

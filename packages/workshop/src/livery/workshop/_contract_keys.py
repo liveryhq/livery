@@ -196,15 +196,18 @@ class _Owned:
 
 
 @functools.cache
-def declarations() -> dict[tuple[ContractKind, str], _Owned]:
+def declarations(
+    within: frozenset[str] | None = None,
+) -> dict[tuple[ContractKind, str], _Owned]:
     """Every installed owner's declarations, by contract and path.
 
     The base's come from this module and the readers it names, the
-    tool store's from its fragment; every
-    extension's from the ``[contract]`` tables of its declaration file,
-    installed or not listed alike, so a key of an unlisted extension is
-    named as that extension's. Two owners declaring one path refuse,
-    naming both.
+    tool store's from its fragment; when *within* is given, only
+    installed extensions whose names appear in *within* are read.
+    When ``None`` (the default), every installed extension's
+    ``[contract]`` tables are read, listed or not, so a key of an
+    unlisted extension is named as that extension's. Two owners
+    declaring one path refuse, naming both.
     """
     from livery.footman import installed_entry_points
     from livery.workshop._declaration import contract_keys
@@ -224,6 +227,8 @@ def declarations() -> dict[tuple[ContractKind, str], _Owned]:
     take(BASE, base_keys())
     take(TOOLROOM, toolroom_keys())
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         take(entry.name, contract_keys(entry.value))
     return found
 
@@ -270,6 +275,10 @@ def judge(
     del where
     if listed is not None and _not_installed(listed):
         listed = None
+    if contract != "extension" and listed is not None:
+        found = problems(composed(contract, listed, within=listed), data)
+        if not any(" has no key " in line for line in found):
+            return found
     return problems(composed(contract, listed), data)
 
 
