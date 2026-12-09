@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: Phases 1–5 implemented 2026-12-09 (Phases 1–4 merged on `main`, Phase 5 gate-green on `feat/batched-queue-p5`; Phase 4 live local-forge container and post-merge multi-PR wave checks pending).
+Status: Phases 1–5 merged on `main` 2026-12-09 (live multi-PR batched wave verified on `liveryhq/livery` via `#2106`/`#2107`/`#2108`; only live Docker container `queue-batched` rehearsal remains pending).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -562,10 +562,13 @@ are written before happy-path tests in every phase.
 - [x] `fm docs.build` exits 0 with zero broken links or orphan pages (`No issues found`, 1038 pages).
 - [x] `fm sync --offline && fm drift.check && fm security.check --offline && fm check`
   exits 0.
-- [ ] Post-merge live verification on `liveryhq/livery`: a multi-PR wave lands
-  in 1 narrowed batch run with zero HTTP 403s, zero wasted `main` check legs,
-  and all `livery-queue/*` branches cleaned up *(pending Phase 3 & Phase 4
-  merge to `main`)*.
+- [x] Post-merge live verification on `liveryhq/livery`: 3-PR wave (`#2106`,
+  `#2107`, `#2108`) landed in 1 narrowed batch run (`48423346910` on
+  `livery-queue/batch-0cfef079097a`: Ubuntu `3m19s`, Windows `3m27s`, macOS
+  `7m25s`, `gate` `2m33s`) with zero HTTP 403s, `[skip ci]` on intermediates
+  `5519b41805`/`c9caf96078`, 1 `main` push run (`48425378092`) executing zero
+  check legs (`check` and `legs` skipped), and `livery-queue/*` deleted on
+  `origin`.
 
 ---
 
@@ -752,6 +755,21 @@ from Phase 3 with zero migration debt.
     formatting (`batch #1 [...]`) while formatting multi-slot or
     `mode = "speculative"` slots as `train #1 [N PRs, running]` /
     `train #2 [M PRs, speculative]` with `QueueStatusEntry.slot`.
+- **2026-12-09 (Live `liveryhq/livery` hardening & 3-PR wave verification):**
+  - First live `mode = "batched"` ticks (`48392838395`, `48397761602`) caught
+    three production issues fixed in PR `#2105` (`086e5fb34f`): `[ci.jobs.queue.queue]`
+    declares `pushes = true` (so `actions/checkout` uses `FORGE_TOKEN` and
+    GitHub Actions triggers `ci.yml` on `livery-queue/**` pushes) and
+    `fetch = "full"` (`fetch-depth: 0` for exact `git merge-base` on behind-base
+    PRs), `GitBatchBuilder.is_up_to_date` fetches missing PR heads on
+    single-branch checkouts, and `_collect_ready_prefix` evaluates
+    `_check_verdict` before `_review_hold` so GitHub's `mergeable_state = "blocked"`
+    does not block pending/cancelled/red handling.
+  - Verified live multi-PR wave (`#2106`, `#2107`, `#2108`) end-to-end on
+    `liveryhq/livery` (`queue.yml` `48423216761` → `ci.yml` `48423346910` on
+    `livery-queue/batch-0cfef079097a` → landing `48425276836` → `main`
+    `48425378092` with zero check legs and zero leftover `livery-queue/*`
+    branches).
 
 ## Follow-ups (after this plan)
 
