@@ -451,7 +451,13 @@ def _within(part: Part, packages: tuple[Package, ...], unit: Package) -> Part:
 
 
 def _stored_unit(
-    parts: Sequence[Part], path: str, closure: str, run: str, sha: str
+    parts: Sequence[Part],
+    path: str,
+    closure: str,
+    run: str,
+    sha: str,
+    *,
+    owner_closure: str = "",
 ) -> Unit:
     """The unit at *path* holding *parts* in the stored form, with their facts."""
     from livery.extensions.coverage._record import Unit
@@ -462,7 +468,9 @@ def _stored_unit(
         kept, named = stored(part)
         held.append(kept)
         facts.update(named)
-    return Unit(path, closure, run, sha, tuple(held), facts)
+    return Unit(
+        path, closure, run, sha, tuple(held), facts, owner_closure=owner_closure
+    )
 
 
 def gather_leg(
@@ -573,6 +581,7 @@ def gather_leg(
     keys = (
         unit_keys(root, packages, pkg_units) if (run is not None and pkg_units) else {}
     )
+    owner_closures: dict[str, str] = {}
     for unit in ran:
         parts = by_unit.get(unit.path)
         if not parts:
@@ -589,13 +598,23 @@ def gather_leg(
                 f" {shown_sizes(found)}); outside CI nothing is stored"
             )
             continue
+        owner_key = ""
         if unit.item:
-            key = ran_state.ran.get(unit.path) or closure_id(root, packages, unit.owner)
+            owner_path = unit.owner.path
+            if owner_path not in owner_closures:
+                owner_closures[owner_path] = closure_id(root, packages, unit.owner)
+            owner_key = owner_closures[owner_path]
+            key = ran_state.ran.get(unit.path) or owner_key
             item_keys[unit.path] = key
         else:
             key = keys[unit.path]
         measured[unit.path] = _stored_unit(
-            held, unit.path, key, run.run_id, git.head_sha(root)
+            held,
+            unit.path,
+            key,
+            run.run_id,
+            git.head_sha(root),
+            owner_closure=owner_key,
         )
     if run is not None:
         _leave_leg(root, marker, measured, item_keys=item_keys)
@@ -645,6 +664,35 @@ def _missing_states(
     return states
 
 
+def _match_owner_closure(
+    held: Mapping[str, Record],
+    bases: tuple[str, ...],
+    path: str,
+    owner_closure: str,
+) -> tuple[str | None, list[str]]:
+    """Return ``(row.closure, [])`` when a base matches *owner_closure*, else states."""
+    states: list[str] = []
+    for base in bases:
+        record = held[base]
+        if record.failed:
+            states.append(f"{base}'s record could not be read ({record.reason})")
+            continue
+        row = record.units.get(path)
+        if row is not None and (
+            row.owner_closure == owner_closure or row.closure == owner_closure
+        ):
+            return row.closure, []
+        if row is not None:
+            found = row.owner_closure or row.closure
+            states.append(
+                f"{base}'s record holds it at closure {found[:12]}, not"
+                f" {owner_closure[:12]}"
+            )
+        else:
+            states.append(f"{base}'s record holds no measurement of it")
+    return None, states
+
+
 def _unrecorded_items(
     root: Path,
     run: RunContext,
@@ -675,27 +723,35 @@ def _unrecorded_items(
     carried: dict[str, str] = {}
     for unit in items:
         key = resolved.get(unit.path, "")
-        if not key and unit.owner.path in proved_owners:
+        states: list[str] | None = None
+        if key:
+            states = _missing_states(held, bases, unit.path, key)
+            if states is None:
+                carried[unit.path] = key
+                continue
+        if unit.owner.path in proved_owners:
             owner_path = unit.owner.path
             if owner_path not in owner_closures:
                 owner_closures[owner_path] = closure_id(root, packages, unit.owner)
-            key = owner_closures[owner_path]
-        if not key:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse"
-                " (item is not proved)"
+            owner_key = owner_closures[owner_path]
+            matched, owner_states = _match_owner_closure(
+                held, bases, unit.path, owner_key
             )
-            missing.append(unit)
-            continue
-        states = _missing_states(held, bases, unit.path, key)
-        if states is None:
-            carried[unit.path] = key
-        else:
+            if matched is not None:
+                carried[unit.path] = matched
+                continue
+            states = owner_states
+        if states is not None:
             print(
                 f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
                 f" {', '.join(states)})"
             )
-            missing.append(unit)
+        else:
+            print(
+                f"  coverage store: {unit.path} runs, nothing to reuse"
+                " (item is not proved)"
+            )
+        missing.append(unit)
     return missing, carried
 
 

@@ -555,6 +555,23 @@ class VerifiedPlan:
     run: str
 
 
+@dataclass(frozen=True)
+class NarrowedPlan:
+    """PR narrowing metadata recorded on ``plan/<run_id>`` by ``fm ci.legs``.
+
+    Attributes:
+        tier: Narrowing tier (``notes-only``, ``docs-only``, or ``platform-neutral``).
+        tree: Git tree object id (``HEAD:``) the narrowing decision was made on.
+        skip_check: Whether the ``check`` matrix was skipped on this run.
+        skip_docs: Whether the ``docs`` job was skipped on this run.
+    """
+
+    tier: str
+    tree: str
+    skip_check: bool = False
+    skip_docs: bool = False
+
+
 def write_shard_plan(
     root: Path,
     run_id: str,
@@ -565,6 +582,10 @@ def write_shard_plan(
     verified_branch: str = "",
     verified_run: str = "",
     scopes: Mapping[str, Mapping[str, Any]] | None = None,
+    narrowed_tier: str = "",
+    narrowed_tree: str = "",
+    skip_check: bool = False,
+    skip_docs: bool = False,
 ) -> str:
     """Write planned shard counts (and optional scopes) onto ``plan/<run_id>``."""
     target_store = state_store(root) if store is None else store
@@ -578,10 +599,45 @@ def write_shard_plan(
         payload["verified_run"] = verified_run
     if scopes:
         payload["scopes"] = {leg: dict(entry) for leg, entry in sorted(scopes.items())}
+    if narrowed_tier:
+        payload["narrowed_tier"] = narrowed_tier
+        payload["narrowed_tree"] = narrowed_tree
+        payload["skip_check"] = skip_check
+        payload["skip_docs"] = skip_docs
     return PLANS.series(run_id).put(
         target_store,
         {PLAN_FILE: payload},
         message=f"plan: run {run_id}, {len(counts)} leg(s)",
+    )
+
+
+def read_narrowed_plan(
+    root: Path,
+    run_id: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[NarrowedPlan | None, str]:
+    """Read PR narrowing metadata from ``plan/<run_id>``; ``(None, "")`` if absent."""
+    if not run_id:
+        return None, ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    tier = str(found.data.get("narrowed_tier", "") or "")
+    tree = str(found.data.get("narrowed_tree", "") or "")
+    if not tier or not tree:
+        return None, ""
+    return (
+        NarrowedPlan(
+            tier=tier,
+            tree=tree,
+            skip_check=bool(found.data.get("skip_check", False)),
+            skip_docs=bool(found.data.get("skip_docs", False)),
+        ),
+        "",
     )
 
 

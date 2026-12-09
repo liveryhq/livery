@@ -1275,15 +1275,34 @@ def _verified_skip(root: Path | None, run_id: str) -> bool:
     return not why and verified is not None and verified.tree == tree_id
 
 
+def _narrowed_plan(root: Path | None, run_id: str) -> object | None:
+    """Return the `NarrowedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
+    if root is None or not run_id:
+        return None
+    from livery.git import remote_snapshot
+    from livery.workshop._proved import head_tree_id
+    from livery.workshop._shard import read_narrowed_plan
+
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
+        narrowed, why = read_narrowed_plan(root, run_id)
+    if why or narrowed is None or narrowed.tree != tree_id:
+        return None
+    return narrowed
+
+
 def _evaluate_verdict(
     repo: Repository,
     *,
     needs: tuple[str, ...],
     job: str,
     root: Path | None = None,
-) -> tuple[list[str], tuple[Job, ...], bool]:
-    """Evaluate the run's verdict; returns ``(red_lines, jobs, verified_skip)``."""
+) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
+    """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
     from livery.workshop._ci_context import run_context
+    from livery.workshop._shard import NarrowedPlan
 
     run = run_context()
     if run is None:
@@ -1291,6 +1310,7 @@ def _evaluate_verdict(
             ["not a CI run: the verdict reads the run's jobs from the forge"],
             (),
             False,
+            None,
         )
     runs = repo.checks.runs(head_sha=run.head_sha) if run.head_sha else ()
     forge_run = next((r for r in runs if str(r.id) == run.run_id), None)
@@ -1299,6 +1319,7 @@ def _evaluate_verdict(
             [f"the forge lists no run {run.run_id} for {run.head_sha[:12]}"],
             (),
             False,
+            None,
         )
     jobs = tuple(repo.checks.jobs(forge_run.id))
     from livery.workshop._points import main_check_policy
@@ -1310,8 +1331,15 @@ def _evaluate_verdict(
         and main_check_policy(root) == "never"
     )
     verified_skip = main_check_never or _verified_skip(root, run.run_id)
+    raw_narrowed = None if verified_skip else _narrowed_plan(root, run.run_id)
+    narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
+    check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
+    docs_skipped = narrowed is not None and narrowed.skip_docs
+    require_legs = (verified_skip and not main_check_never) or (
+        narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
+    )
     red: list[str] = []
-    if verified_skip and not main_check_never:
+    if require_legs:
         legs_jobs = [j for j in jobs if j.name == "legs"]
         if not legs_jobs:
             red.append("legs: not among the run's jobs")
@@ -1322,7 +1350,7 @@ def _evaluate_verdict(
         matching = [
             j for j in jobs if j.name == needed or j.name.startswith(f"{needed} (")
         ]
-        if verified_skip and needed == "check":
+        if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
             for found in matching:
                 if found.status != "completed" or found.conclusion not in (
                     "success",
@@ -1345,7 +1373,7 @@ def _evaluate_verdict(
             "skipped",
         ):
             red.append(f"{found.name}: {found.conclusion}")
-    return red, jobs, verified_skip
+    return red, jobs, verified_skip, narrowed
 
 
 def verdict_flow(
@@ -1361,18 +1389,28 @@ def verdict_flow(
     display name's prefix (``check (ubuntu-latest, 3.14)`` answers to
     ``check``). A needed job the forge does not list at all counts as
     red: the verdict never passes on a job it could not see. When
-    ``plan/<run_id>`` carries a verified-tree early-out matching HEAD's
-    tree, ``legs`` must have succeeded and ``check`` may be skipped.
+    ``plan/<run_id>`` carries a verified-tree early-out or PR narrowing
+    plan matching HEAD's tree, ``legs`` must have succeeded and the
+    narrowed jobs (``check`` and, for ``notes-only`` PRs, ``docs``) may
+    be skipped.
     """
-    red, _jobs, _verified = _evaluate_verdict(repo, needs=needs, job=job, root=root)
+    red, _jobs, _verified, _narrowed = _evaluate_verdict(
+        repo, needs=needs, job=job, root=root
+    )
     return red
 
 
-def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
+def _stamp_green_tree(
+    root: Path,
+    jobs: tuple[Job, ...],
+    *,
+    narrowed: object | None = None,
+) -> None:
     """Stamp ``proved/trees/<head_tree>.json`` after a green verdict; fails open."""
     from livery.workshop._ci_context import run_context
+    from livery.workshop._legs import main_expected_legs
     from livery.workshop._proved import head_tree_id, leg_base, stamp_proved_tree
-    from livery.workshop._shard import platform_leg
+    from livery.workshop._shard import NarrowedPlan, platform_leg
     from livery.workshop._speed import leg_label
 
     run = run_context()
@@ -1384,15 +1422,25 @@ def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
     tree_id = head_tree_id(root)
     if not tree_id:
         return
-    proved_legs = sorted(
-        {
-            platform_leg(leg_label(j.name))
-            for j in jobs
-            if (j.name == "check" or j.name.startswith("check ("))
-            and j.status == "completed"
-            and j.conclusion == "success"
-        }
-    )
+    narrowed_plan = narrowed if isinstance(narrowed, NarrowedPlan) else None
+    if narrowed_plan is not None and narrowed_plan.skip_check:
+        proved_legs = list(main_expected_legs(root))
+    else:
+        proved_legs = sorted(
+            {
+                platform_leg(leg_label(j.name))
+                for j in jobs
+                if (j.name == "check" or j.name.startswith("check ("))
+                and j.status == "completed"
+                and j.conclusion == "success"
+            }
+        )
+        if (
+            proved_legs
+            and narrowed_plan is not None
+            and narrowed_plan.tier == "platform-neutral"
+        ):
+            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
     if not proved_legs:
         return
     branch = leg_base(run)
@@ -1423,15 +1471,16 @@ def ci_verdict(
     Runs in the gate job, the one required context, after the jobs
     it needs have completed. It asks the forge for the run's jobs, so
     the YAML carries no expression over them; a job it cannot see is
-    red, never assumed. On a green verdict whose check legs ran, stamps
-    HEAD's git tree id on ``proved/trees`` so an up-to-date merge to
-    ``main`` can early-out its check matrix.
+    red, never assumed. On a green verdict whose check legs ran (or
+    were legitimately narrowed on a PR), stamps HEAD's git tree id on
+    ``proved/trees`` so an up-to-date merge to ``main`` can early-out
+    its check matrix.
     """
     import os as _os
 
     repo, root = _resolved()
     names = tuple(name.strip() for name in needs.split(",") if name.strip())
-    red, jobs, verified_skip = _evaluate_verdict(
+    red, jobs, verified_skip, narrowed = _evaluate_verdict(
         repo,
         needs=names,
         job=_os.environ.get("GITHUB_JOB", "gate"),
@@ -1441,7 +1490,7 @@ def ci_verdict(
         fail("the run is red:\n  " + "\n  ".join(red))
     print(f"  green: {', '.join(names) or 'every job'} succeeded")
     if not verified_skip:
-        _stamp_green_tree(root, jobs)
+        _stamp_green_tree(root, jobs, narrowed=narrowed)
 
 
 def leg_flow(root: Path, *, job: str, trace: Path) -> None:

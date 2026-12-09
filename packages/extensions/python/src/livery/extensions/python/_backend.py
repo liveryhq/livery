@@ -231,7 +231,10 @@ def examples_of(package: Package) -> list[Path]:
     base = package.directory / "docs" / "examples"
     if not base.is_dir():
         return []
-    return sorted(path for path in base.rglob("*.py") if path.name != "conftest.py")
+    return sorted(
+        (path for path in base.rglob("*.py") if path.name != "conftest.py"),
+        key=lambda p: p.as_posix(),
+    )
 
 
 def run_examples(
@@ -904,7 +907,7 @@ def references(package: Package) -> tuple[SourceReferences, ...]:
         base = package.directory / area
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*.py")):
+        for source in sorted(base.rglob("*.py"), key=lambda p: p.as_posix()):
             parsed = parsed_source(source)
             if parsed is None:
                 continue

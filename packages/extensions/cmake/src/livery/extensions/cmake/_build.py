@@ -474,7 +474,7 @@ def _measure_gcov(package: Package, compiler: str) -> dict[str, Reading]:
     directory is made absolute there.
     """
     build_dir = package.directory / GATE_BUILD_DIR
-    data = sorted(build_dir.rglob("*.gcda"))
+    data = sorted(build_dir.rglob("*.gcda"), key=lambda p: p.as_posix())
     if not data:
         fail(
             f"{package.name}: the test run left no .gcda counter under"
@@ -845,7 +845,9 @@ def _test_objects(package: Package) -> list[str]:
     for suffix in (".so", ".dylib", ".dll"):
         objects += [
             str(path)
-            for path in sorted(build_dir.rglob(f"*{suffix}"))
+            for path in sorted(
+                build_dir.rglob(f"*{suffix}"), key=lambda p: p.as_posix()
+            )
             if str(path) not in objects and not ENGINE_RUNTIME.fullmatch(path.name)
         ]
     return objects

@@ -161,6 +161,18 @@ reads = [
 ]
 widens = [{ set = "graph" }]
 
+# Recursive path walks must pass key= (e.g. key=lambda p: p.as_posix()) or
+# sort POSIX strings so Windows case-insensitive Path ordering cannot diverge.
+[phases.lint.path-sort]
+main = "livery.extensions.python._path_sort:path_sort"
+
+[phases.lint.path-sort.inputs]
+reads = [
+    { category = "source", suffixes = [".py"] },
+    { set = "tasks" },
+]
+widens = [{ set = "graph" }]
+
 # The root contract's [python] table.
 [contract.root.python]
 types = ["table"]
