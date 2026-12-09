@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: Phase 3 complete 2026-12-09 (gate-green on `feat/batched-queue-p3`); ready for Phase 4.
+Status: Phase 4 implementation complete 2026-12-09 (gate-green on `feat/batched-queue-p4`; live local-forge container and post-merge `liveryhq/livery` checks pending).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -555,16 +555,17 @@ are written before happy-path tests in every phase.
     boundary).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/workshop-e2e/tests` exits 0 (including offline
-  `queue-batched` rehearsals on `gitea` and `gitlab`).
+- [x] `fm test.pytest -- packages/workshop-e2e/tests` exits 0 (159 passed, 76.8% coverage on `packages/workshop-e2e`, including offline `queue-batched` rehearsals on `gitea` and `gitlab`).
 - [ ] `fm ci.e2e --scenario=queue-batched` exits 0 on live local Gitea and
-  GitLab containers (`fm forge.dev.up --with-docker`).
-- [ ] `fm docs.build` exits 0 with zero broken links or orphan pages.
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline && fm check`
+  GitLab containers (`fm forge.dev.up --with-docker`) *(pending live Docker
+  container verification)*.
+- [x] `fm docs.build` exits 0 with zero broken links or orphan pages (`No issues found`, 1038 pages).
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline && fm check`
   exits 0.
 - [ ] Post-merge live verification on `liveryhq/livery`: a multi-PR wave lands
   in 1 narrowed batch run with zero HTTP 403s, zero wasted `main` check legs,
-  and all `livery-queue/*` branches cleaned up.
+  and all `livery-queue/*` branches cleaned up *(pending Phase 3 & Phase 4
+  merge to `main`)*.
 
 ---
 
@@ -713,6 +714,26 @@ from Phase 3 with zero migration debt.
   - Added `Verdict.watch_sha: str = ""` in `livery.workshop._verdict` and wired
     `follow_pull_request` (`packages/extensions/workflow/_verdict.py`) to stream
     live CI jobs from `verdict.watch_sha or pr.head_sha`.
+- **2026-12-09 (Phase 4 implementation notes):**
+  - Updated prefix-first binary bisect midpoint in `_batched.py` from
+    `len(members) // 2` to `(len(members) + 1) // 2` (`ceil(n/2)`): keeps
+    `n=2 -> 1` and `n=4 -> 2` identical and preserves strict `O(log n)`
+    reduction while allowing odd-sized batches such as `[ok1, ok2, culprit]`
+    (`n=3`) to bisect to `[ok1, ok2]` and land both innocent PRs together in
+    one 2-PR green batch (`direct` + `batch-member` stamps in `proved/trees`,
+    `[skip ci]` on `M_1`) before isolating and evicting `[culprit]`.
+  - Implemented `--scenario=queue-batched` in `packages/workshop-e2e/_e2e.py`
+    wiring `[queue] mode = "batched"` and `batch-window-seconds = 0` for the
+    loop contract, using a cross-PR file-existence assertion in PR 3 so it
+    passes alone and merges cleanly in git while failing semantically when
+    combined with PR 1, and excluding `queue-batched` from `SETS["all"]` and
+    combined serial+batched passes.
+  - Dogfooded `[queue] mode = "batched"` in `workshop.toml`, regenerating
+    `.github/workflows/ci.yml` (`branches: [main, 'livery-queue/**']`, `govern`
+    `fetch-depth: 20`) and `.workshop-governance.toml` (`strict = false`). Live
+    local-forge container (`fm ci.e2e --scenario=queue-batched`) and post-merge
+    `liveryhq/livery` acceptance items remain open until Docker container and
+    post-merge runs complete.
 
 ## Follow-ups (after this plan)
 

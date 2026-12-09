@@ -139,6 +139,54 @@ other package indices) follow the same split: build artifacts in an
 unprivileged job, pass them as a short-lived artifact with digests, and
 upload from an isolated job.
 
+### Synthetic `livery-queue/**` minimal-access boundary
+
+When `[queue] mode = "batched"` is enabled, `queue.yml` pushes synthetic
+batch commits to `refs/heads/livery-queue/batch-<id>` so `ci.yml` can
+verify combined pull-request trees before landing. Those branches are
+strictly untrusted:
+
+- **Minimal verification access only.** A push to `refs/heads/livery-queue/**`
+  runs only the unprivileged verification jobs (`legs`, `check`, `docs`,
+  `gate`) — identical in privilege to a `pull_request` run.
+- **Hard `main`-only gate on every privileged job.** Every merge-only or
+  credential-bearing job (`govern`, `pages`, `docs` site publish,
+  `release` dispatch, `main` proof promotion, `janitor`, and any job
+  declaring `environment:` or referencing `FORGE_ADMIN_TOKEN`,
+  `FORGE_TOKEN`, or `PYPI_TOKEN`) requires an exact push to the default
+  branch (`github.event_name == 'push' && github.ref == 'refs/heads/main'`
+  on GitHub/Gitea Actions;
+  `$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"` on
+  GitLab). `fm security.check --offline` enforces this invariant
+  statically on every rendered workflow and fails if any privileged job
+  is reachable from `livery-queue/**`.
+- **Fork PRs never touch upstream branches.** Pull requests from forks
+  (`pr.is_fork`) always fall back to serial landing on every forge and
+  are never pushed onto `livery-queue/**`, guaranteeing zero upstream
+  secret or cache exposure (including on Gitea, where Actions has no
+  branch-scoped secrets).
+
+### Tier 1 batch synthesis and consumer `.workshop-rendered` healing
+
+The `queue.yml` workflow runs on the default branch in Tier 1 isolation
+(`uv run --isolated --no-project` + `python3 -I` under
+`environment: automation`) and synthesizes batch commits strictly inside
+`.git/objects` via `git merge-tree --write-tree` and `git commit-tree`.
+It never checks out pull-request files into a working tree, never runs
+`setup.sh` or `tasks.py`, and never executes git hooks on untrusted
+commits.
+
+On consumer repositories (where `livery-workshop` is installed as a
+pinned wheel rather than an editable checkout), if `git merge-tree`
+reports a conflict strictly confined to `.workshop-rendered` JSON
+receipt files (with `workshop.toml` merged cleanly), Tier 1 batch
+synthesis may heal those files purely from their three JSON blobs in
+`.git/objects` via key-level 3-way merge and a scratch `GIT_INDEX_FILE`
+— executing zero pull-request code. Conflicts touching any other path
+(such as `uv.lock`), same-key `.workshop-rendered` conflicts, and
+editable-workshop repositories refuse Tier 1 healing and remain
+desk-side via `fm rebase`.
+
 ## Consumer repositories and self-hosting
 
 Consumer repositories depend on `livery-workshop` as a versioned package

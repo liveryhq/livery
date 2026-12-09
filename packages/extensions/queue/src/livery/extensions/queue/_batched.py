@@ -843,8 +843,12 @@ def batched_queue_tick(
                                 base_branch=base_branch,
                             )
                         else:
-                            # Prefix-first binary bisect: launch left half immediately.
-                            mid = len(active.members) // 2
+                            # Prefix-first binary bisect: launch ceil(n/2) left
+                            # prefix immediately (n=2 -> 1, n=3 -> 2, n=4 -> 2,
+                            # n=5 -> 3; always strictly smaller than n) so an
+                            # odd batch like [ok1, ok2, bad] lands [ok1, ok2]
+                            # together in one 2-PR batch before evicting [bad].
+                            mid = (len(active.members) + 1) // 2
                             left_prs = [
                                 queued_by_num[m.number]
                                 for m in active.members[:mid]
