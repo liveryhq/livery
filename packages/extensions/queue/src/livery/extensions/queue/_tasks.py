@@ -111,6 +111,10 @@ def _watch_loop(
                 base_branch=base_branch,
                 forge_kind=cfg.forge_kind,
                 root=root,
+                mode=cfg.mode,
+                max_batch_size=cfg.max_batch_size,
+                batch_window_seconds=cfg.batch_window_seconds,
+                sleep=sleep,
             )
             summary = (
                 "empty"
@@ -143,6 +147,9 @@ def tick() -> None:
         base_branch=base,
         forge_kind=cfg.forge_kind,
         root=root,
+        mode=cfg.mode,
+        max_batch_size=cfg.max_batch_size,
+        batch_window_seconds=cfg.batch_window_seconds,
     )
     _print_tick(result)
 
@@ -186,7 +193,7 @@ def _print_degraded_banner(repo: Repository) -> None:
 @queue.task(name="status")
 def status() -> None:
     """List queued pull requests in FIFO order with their current state."""
-    _root_dir, repo, cfg, base = _context()
+    root_dir, repo, cfg, base = _context()
     _print_degraded_banner(repo)
     entries = queue_status(
         repo,
@@ -195,12 +202,18 @@ def status() -> None:
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
+        root=root_dir,
     )
     if not entries:
         print("  queue empty")
         return
     for entry in entries:
-        badge = f"{entry.state}, urgent" if entry.urgent else entry.state
+        parts: list[str] = [entry.state]
+        if entry.urgent:
+            parts.append("urgent")
+        if entry.batch_role:
+            parts.append(entry.batch_role)
+        badge = ", ".join(parts)
         print(
             f"  {entry.position}. PR #{entry.pr_number} [{badge}]"
             f" {entry.title} — {entry.detail}"

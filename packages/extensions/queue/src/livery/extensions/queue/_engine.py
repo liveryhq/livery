@@ -8,6 +8,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypeAlias
 
+from livery.extensions.queue._batch import (
+    DEFAULT_BATCH_WINDOW_SECONDS,
+    DEFAULT_MAX_BATCH_SIZE,
+    MAX_BATCH_WINDOW_SECONDS,
+    BatchBuilder,
+    BatchStateStore,
+)
+from livery.extensions.queue._batched import (
+    BatchFlakyLookup,
+    _format_batch_role,
+    active_batch_lookup,
+    batched_queue_tick,
+)
 from livery.forge import (
     ForgeError,
     PullRequest,
@@ -129,10 +142,12 @@ class QueueConfig:
         label: Label marking pull requests in the queue.
         urgent_label: Label marking urgent pull requests ordered ahead of
             normal FIFO entries.
-        mode: Execution mode (currently ``"serial"``).
+        mode: Execution mode (``"serial"`` or ``"batched"``).
         poll_seconds: Polling cadence for ``fm queue.watch``.
         required_context: Required check context name (from ``[ci]``).
         forge_kind: Forge backend kind (``github``, ``gitea``, ``gitlab``, or ``""``).
+        max_batch_size: Maximum pull requests combined in one batch.
+        batch_window_seconds: In-runner settle window in seconds (``0..60``).
     """
 
     label: str = DEFAULT_LABEL
@@ -141,6 +156,8 @@ class QueueConfig:
     poll_seconds: int = DEFAULT_POLL_SECONDS
     required_context: str = DEFAULT_REQUIRED_CONTEXT
     forge_kind: str = ""
+    max_batch_size: int = DEFAULT_MAX_BATCH_SIZE
+    batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS
 
 
 @dataclass(frozen=True)
@@ -186,6 +203,9 @@ class QueueStatusEntry:
         state: Current classified queue state.
         detail: One concise explanation of ``state``.
         urgent: True when the pull request carries the urgent queue label.
+        batch_id: Active synthetic batch id when this PR belongs to a batch.
+        batch_role: Human-readable batch role (e.g. ``batch #1 [3 PRs, running]``).
+        watch_sha: Commit SHA to watch for live CI jobs (batch tip when batched).
     """
 
     position: int
@@ -195,6 +215,9 @@ class QueueStatusEntry:
     state: QueueState
     detail: str
     urgent: bool = False
+    batch_id: str = ""
+    batch_role: str = ""
+    watch_sha: str = ""
 
 
 def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
@@ -211,6 +234,8 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
     urgent_label = DEFAULT_URGENT_LABEL
     mode = DEFAULT_MODE
     poll_seconds = DEFAULT_POLL_SECONDS
+    max_batch_size = DEFAULT_MAX_BATCH_SIZE
+    batch_window_seconds = DEFAULT_BATCH_WINDOW_SECONDS
     if isinstance(queue_table, dict):
         raw_label = queue_table.get("label")
         if isinstance(raw_label, str) and raw_label:
@@ -228,6 +253,20 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
             and raw_poll > 0
         ):
             poll_seconds = raw_poll
+        raw_max_batch = queue_table.get("max-batch-size")
+        if (
+            isinstance(raw_max_batch, int)
+            and not isinstance(raw_max_batch, bool)
+            and raw_max_batch >= 1
+        ):
+            max_batch_size = raw_max_batch
+        raw_window = queue_table.get("batch-window-seconds")
+        if (
+            isinstance(raw_window, int)
+            and not isinstance(raw_window, bool)
+            and 0 <= raw_window <= MAX_BATCH_WINDOW_SECONDS
+        ):
+            batch_window_seconds = raw_window
     required_context = DEFAULT_REQUIRED_CONTEXT
     if isinstance(ci_table, dict):
         raw_context = ci_table.get("required-context")
@@ -245,6 +284,8 @@ def parse_queue_config(contract: dict[str, object]) -> QueueConfig:
         poll_seconds=poll_seconds,
         required_context=required_context,
         forge_kind=forge_kind,
+        max_batch_size=max_batch_size,
+        batch_window_seconds=batch_window_seconds,
     )
 
 
@@ -644,6 +685,149 @@ def _flaky_retry_entry(
     )
 
 
+def _evaluate_serial_pr(
+    repo: Repository,
+    pr: PullRequest,
+    *,
+    label: str,
+    urgent_label: str,
+    required_context: str,
+    forge_kind: str,
+    root: Path | None,
+    flaky_lookup: Callable[[str, str], Sequence[str]] | None,
+) -> tuple[QueueEntry, bool]:
+    """Evaluate one queued PR under serial rules; return ``(entry, continue_next)``."""
+    hold_raw = repo.pr.merge_hold(pr.number)
+    hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
+
+    if hold_state == "conflict":
+        reason = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
+        return (
+            _evict_conflict(
+                repo, pr, label=label, urgent_label=urgent_label, reason=reason
+            ),
+            True,
+        )
+
+    if hold_state in _COMPUTING_STATES:
+        return (
+            QueueEntry(
+                pr_number=pr.number,
+                action="waiting",
+                detail=f"forge computing mergeability ({hold_raw})",
+                head_sha=pr.head_sha,
+            ),
+            False,
+        )
+
+    if hold_state == "behind" or repo.pr.is_behind(pr.number):
+        entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
+        return entry, entry.action == "evicted-conflict"
+
+    verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
+    if verdict.state == "red":
+        retried = _flaky_retry_entry(
+            repo,
+            pr,
+            verdict,
+            root=root,
+            flaky_lookup=flaky_lookup,
+        )
+        if retried is not None:
+            return retried, False
+        return (
+            _evict_red(
+                repo,
+                pr,
+                label=label,
+                urgent_label=urgent_label,
+                failing=verdict.detail,
+            ),
+            True,
+        )
+
+    if verdict.state == "unfinished":
+        if verdict.unfinished_run is not None and verdict.attempts <= 1:
+            try:
+                repo.checks.rerun(verdict.unfinished_run.id)
+            except ForgeError:
+                detail = f"unfinished check ({verdict.detail}); waiting"
+            else:
+                detail = f"re-running unfinished check ({verdict.detail})"
+            return (
+                QueueEntry(
+                    pr_number=pr.number,
+                    action="waiting",
+                    detail=detail,
+                    head_sha=pr.head_sha,
+                ),
+                False,
+            )
+        return (
+            QueueEntry(
+                pr_number=pr.number,
+                action="held",
+                detail=f"check unfinished after rerun ({verdict.detail})",
+                head_sha=pr.head_sha,
+            ),
+            False,
+        )
+
+    if verdict.state == "pending" or hold_state == "ci-running":
+        return (
+            QueueEntry(
+                pr_number=pr.number,
+                action="waiting",
+                detail=verdict.detail or f"waiting for {required_context}",
+                head_sha=pr.head_sha,
+            ),
+            False,
+        )
+
+    hold_reason = _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
+    if hold_reason:
+        return (
+            QueueEntry(
+                pr_number=pr.number,
+                action="held",
+                detail=hold_reason,
+                head_sha=pr.head_sha,
+            ),
+            False,
+        )
+
+    try:
+        repo.pr.merge_now(
+            pr.number,
+            title=pr.title,
+            message=pr.body,
+            expected_head=pr.head_sha,
+        )
+    except ForgeError as exc:
+        outcome = _handle_merge_refusal(
+            repo,
+            pr,
+            exc,
+            label=label,
+            urgent_label=urgent_label,
+            required_context=required_context,
+            forge_kind=forge_kind,
+            root=root,
+            flaky_lookup=flaky_lookup,
+        )
+        return outcome, outcome.action in ("merged", "evicted-conflict", "evicted-red")
+
+    return (
+        QueueEntry(
+            pr_number=pr.number,
+            action="merged",
+            detail=f"merged into {pr.base_branch}",
+            head_sha=pr.head_sha,
+        ),
+        True,
+    )
+
+
 def queue_tick(
     repo: Repository,
     *,
@@ -654,6 +838,13 @@ def queue_tick(
     forge_kind: str = "",
     root: Path | None = None,
     flaky_lookup: Callable[[str, str], Sequence[str]] | None = None,
+    mode: str = DEFAULT_MODE,
+    max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
+    batch_window_seconds: int = DEFAULT_BATCH_WINDOW_SECONDS,
+    builder: BatchBuilder | None = None,
+    state_store: BatchStateStore | None = None,
+    sleep: Callable[[float], None] | None = None,
+    batch_flaky_lookup: BatchFlakyLookup | None = None,
 ) -> QueueTickResult:
     """Advance the serial merge queue by one deterministic tick.
 
@@ -687,14 +878,42 @@ def queue_tick(
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
+        root: Optional workspace root for reading persisted batch slot state.
+        state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
         root: Optional workspace root for reading proved-store flaky records.
         flaky_lookup: Optional ``(head_sha, branch) -> units`` override returning
             the failing flaky unit ids when every failing unit is flagged flaky.
+        mode: Execution mode (``"serial"`` or ``"batched"``).
+        max_batch_size: Maximum PRs combined in one batch (batched mode).
+        batch_window_seconds: In-runner settle window in seconds (``0..60``).
+        builder: Optional [livery.extensions.queue.BatchBuilder][] override.
+        state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
+        sleep: Optional sleep callable for the settle window.
+        batch_flaky_lookup: Optional ``(tip_sha, branch, member_bases) -> units``
+            override for batched red flaky checks.
 
     Returns:
         A [livery.extensions.queue.QueueTickResult][] describing every action
         taken and the remaining queued pull request numbers.
     """
+    if mode == "batched":
+        return batched_queue_tick(
+            repo,
+            label=label,
+            urgent_label=urgent_label,
+            required_context=required_context,
+            base_branch=base_branch,
+            forge_kind=forge_kind,
+            root=root,
+            max_batch_size=max_batch_size,
+            batch_window_seconds=batch_window_seconds,
+            builder=builder,
+            state_store=state_store,
+            sleep=sleep,
+            flaky_lookup=flaky_lookup,
+            batch_flaky_lookup=batch_flaky_lookup,
+        )
+
     queued = _queued_prs(
         repo, label=label, urgent_label=urgent_label, base_branch=base_branch
     )
@@ -703,162 +922,22 @@ def queue_tick(
 
     actions: list[QueueEntry] = []
     for index, pr in enumerate(queued):
-        hold_raw = repo.pr.merge_hold(pr.number)
-        hold_state = _classify_hold(hold_raw, forge_kind=forge_kind)
-
-        if hold_state == "conflict":
-            reason = f"merge conflict ({hold_raw})" if hold_raw else "merge conflict"
-            actions.append(
-                _evict_conflict(
-                    repo, pr, label=label, urgent_label=urgent_label, reason=reason
-                )
-            )
-            continue
-
-        if hold_state in _COMPUTING_STATES:
-            actions.append(
-                QueueEntry(
-                    pr_number=pr.number,
-                    action="waiting",
-                    detail=f"forge computing mergeability ({hold_raw})",
-                    head_sha=pr.head_sha,
-                )
-            )
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        if hold_state == "behind" or repo.pr.is_behind(pr.number):
-            entry = _update_or_evict(repo, pr, label=label, urgent_label=urgent_label)
-            actions.append(entry)
-            if entry.action == "evicted-conflict":
-                continue
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        verdict = _check_verdict(repo, pr.head_sha, required_context=required_context)
-        if verdict.state == "red":
-            retried = _flaky_retry_entry(
-                repo,
-                pr,
-                verdict,
-                root=root,
-                flaky_lookup=flaky_lookup,
-            )
-            if retried is not None:
-                actions.append(retried)
-                return QueueTickResult(
-                    actions=tuple(actions),
-                    remaining=tuple(item.number for item in queued[index:]),
-                )
-            actions.append(
-                _evict_red(
-                    repo,
-                    pr,
-                    label=label,
-                    urgent_label=urgent_label,
-                    failing=verdict.detail,
-                )
-            )
-            continue
-
-        if verdict.state == "unfinished":
-            if verdict.unfinished_run is not None and verdict.attempts <= 1:
-                try:
-                    repo.checks.rerun(verdict.unfinished_run.id)
-                except ForgeError:
-                    detail = f"unfinished check ({verdict.detail}); waiting"
-                else:
-                    detail = f"re-running unfinished check ({verdict.detail})"
-                actions.append(
-                    QueueEntry(
-                        pr_number=pr.number,
-                        action="waiting",
-                        detail=detail,
-                        head_sha=pr.head_sha,
-                    )
-                )
-            else:
-                actions.append(
-                    QueueEntry(
-                        pr_number=pr.number,
-                        action="held",
-                        detail=f"check unfinished after rerun ({verdict.detail})",
-                        head_sha=pr.head_sha,
-                    )
-                )
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        if verdict.state == "pending" or hold_state == "ci-running":
-            actions.append(
-                QueueEntry(
-                    pr_number=pr.number,
-                    action="waiting",
-                    detail=verdict.detail or f"waiting for {required_context}",
-                    head_sha=pr.head_sha,
-                )
-            )
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        hold_reason = _review_hold(repo, pr, hold_state=hold_state, hold_raw=hold_raw)
-        if hold_reason:
-            actions.append(
-                QueueEntry(
-                    pr_number=pr.number,
-                    action="held",
-                    detail=hold_reason,
-                    head_sha=pr.head_sha,
-                )
-            )
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        try:
-            repo.pr.merge_now(
-                pr.number,
-                title=pr.title,
-                message=pr.body,
-                expected_head=pr.head_sha,
-            )
-        except ForgeError as exc:
-            outcome = _handle_merge_refusal(
-                repo,
-                pr,
-                exc,
-                label=label,
-                urgent_label=urgent_label,
-                required_context=required_context,
-                forge_kind=forge_kind,
-                root=root,
-                flaky_lookup=flaky_lookup,
-            )
-            actions.append(outcome)
-            if outcome.action in ("merged", "evicted-conflict", "evicted-red"):
-                continue
-            return QueueTickResult(
-                actions=tuple(actions),
-                remaining=tuple(item.number for item in queued[index:]),
-            )
-
-        actions.append(
-            QueueEntry(
-                pr_number=pr.number,
-                action="merged",
-                detail=f"merged into {pr.base_branch}",
-                head_sha=pr.head_sha,
-            )
+        entry, keep_going = _evaluate_serial_pr(
+            repo,
+            pr,
+            label=label,
+            urgent_label=urgent_label,
+            required_context=required_context,
+            forge_kind=forge_kind,
+            root=root,
+            flaky_lookup=flaky_lookup,
         )
+        actions.append(entry)
+        if not keep_going:
+            return QueueTickResult(
+                actions=tuple(actions),
+                remaining=tuple(item.number for item in queued[index:]),
+            )
 
     return QueueTickResult(actions=tuple(actions), remaining=())
 
@@ -968,6 +1047,8 @@ def queue_status(
     required_context: str = DEFAULT_REQUIRED_CONTEXT,
     base_branch: str = "main",
     forge_kind: str = "",
+    root: Path | None = None,
+    state_store: BatchStateStore | None = None,
 ) -> tuple[QueueStatusEntry, ...]:
     """Read-only view of queued pull requests in priority/FIFO order and their states.
 
@@ -978,6 +1059,8 @@ def queue_status(
         required_context: Required CI check context name.
         base_branch: Target base branch to filter queued PRs by.
         forge_kind: Forge kind (``"github"``, ``"gitea"``, ``"gitlab"``, or ``""``).
+        root: Optional workspace root for reading persisted batch slot state.
+        state_store: Optional [livery.extensions.queue.BatchStateStore][] override.
 
     Returns:
         Tuple of [livery.extensions.queue.QueueStatusEntry][] records, urgent
@@ -986,6 +1069,7 @@ def queue_status(
     queued = _queued_prs(
         repo, label=label, urgent_label=urgent_label, base_branch=base_branch
     )
+    active_batches = active_batch_lookup(root=root, state_store=state_store)
     entries: list[QueueStatusEntry] = []
     for position, pr in enumerate(queued, start=1):
         hold_raw = repo.pr.merge_hold(pr.number)
@@ -1028,6 +1112,18 @@ def queue_status(
                 else:
                     state = "ready"
                     detail = f"green and up to date with {pr.base_branch}"
+        batch_info = active_batches.get(pr.number)
+        batch_id = ""
+        batch_role = ""
+        watch_sha = ""
+        if batch_info is not None:
+            slot_idx, slot = batch_info
+            batch_id = slot.batch_id
+            batch_role = _format_batch_role(slot_idx, slot)
+            watch_sha = slot.tip_sha
+            if state in ("behind", "ready"):
+                state = "waiting"
+            detail = f"{batch_role} ({batch_id}) — {detail}"
         entries.append(
             QueueStatusEntry(
                 position=position,
@@ -1037,6 +1133,9 @@ def queue_status(
                 state=state,
                 detail=detail,
                 urgent=_is_urgent(pr, urgent_label),
+                batch_id=batch_id,
+                batch_role=batch_role,
+                watch_sha=watch_sha,
             )
         )
     return tuple(entries)

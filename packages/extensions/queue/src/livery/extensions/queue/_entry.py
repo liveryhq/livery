@@ -204,6 +204,10 @@ def run_queue_tick(
             base_branch=base,
             forge_kind=cfg.forge_kind,
             root=root,
+            mode=cfg.mode,
+            max_batch_size=cfg.max_batch_size,
+            batch_window_seconds=cfg.batch_window_seconds,
+            sleep=sleep,
         )
         last_result = tick
         if tick.actions and is_computing_wait(tick.actions[-1]):
