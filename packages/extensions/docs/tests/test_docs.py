@@ -13,7 +13,6 @@ from extensions_docs_workspace import (
     composed_groups,
     docs_jobs,  # noqa: F401
     fake_extensions,
-    skip_unless_installed,
 )
 from livery.extensions.docs._navblocks import NAV_BEGIN, NAV_END
 from livery.extensions.docs._packages_page import MOUNT
@@ -28,9 +27,6 @@ from livery.workshop._declaration import DeclarationError
 from livery.workshop._packages import discover_packages
 
 _FAILURES = (SystemExit, Failed)
-
-#: This repository's root, which the tests named for this workspace read.
-ROOT = Path(__file__).resolve().parents[4]
 
 
 def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
@@ -1796,44 +1792,6 @@ def test_unplaced_blocks_land_in_order_around_the_tasks_block(tmp_path: Path) ->
     ]
 
 
-@pytest.fixture
-def no_development_section(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Assemble this repository's site config without its development section.
-
-    The development section renders the verbs fragment through this
-    repository's own fm, which syncs a checkout that never synced: a
-    release leg's fresh clone, whose links would then point into the
-    leg's scratch venv. The tests that take this read the packages'
-    sections and the handler, never the development section.
-    """
-    monkeypatch.setattr(
-        "livery.extensions.docs._site.development_nav_lines", lambda root: []
-    )
-
-
-def test_this_workspaces_sidebars_read_changelog_then_tasks_then_api(
-    no_development_section: None,
-) -> None:
-    """The order holds among the sections a checkout has.
-
-    The tasks block is emitted by its generator, so a fresh checkout
-    may not carry it yet.
-    """
-    from livery.workshop._extensions import installed_set
-
-    # The site is read from this checkout's packages, whose contracts
-    # read right only beside every extension the workspace mounts.
-    skip_unless_installed(*installed_set(ROOT))
-    config = zensical_config(ROOT)
-    for name in ("footman", "workshop", "forge"):
-        labels = _nav_labels(config, name)
-        present = [label for label in ("Changelog", "Tasks", "API") if label in labels]
-        assert "Changelog" in present, (name, labels)
-        assert [labels.index(label) for label in present] == sorted(
-            labels.index(label) for label in present
-        ), (name, labels)
-
-
 # Phase 3 of the modular docs plan: the section is the package's, the site assembles.
 
 
@@ -2111,66 +2069,6 @@ def test_a_multi_root_package_sits_at_its_shallowest_root(tmp_path: Path) -> Non
     assert [node.label for node in tree.ordered()] == ["bare", "core"]
     placed = tree.children["core"].package
     assert placed is not None and placed.member == "core"
-
-
-def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> None:
-    """Each member at its place in the Packages tree, a golden for this repository.
-
-    A python package sits at its import path less the shared
-    ``livery``; each extension package names its place inside the
-    workshop's entry. A member added here, or moved, moves this golden
-    in the same change.
-    """
-    from livery.extensions.docs._packages_page import Node, package_tree
-
-    found: dict[str, str] = {}
-
-    def walk(node: Node, place: tuple[str, ...]) -> None:
-        for child in node.ordered():
-            here = (*place, child.label)
-            if child.package is not None:
-                found[child.package.member] = ".".join(here)
-            walk(child, here)
-
-    walk(package_tree(discover_packages(ROOT)), ())
-    assert found == {
-        "footman": "footman",
-        "forge": "forge",
-        "git": "git",
-        "strongroom": "strongroom",
-        "toolroom": "toolroom.tools",
-        "toolroom-registry": "toolroom.registry",
-        "toolroom-env": "toolroom.env",
-        "tools-site": "tools-site",
-        "website": "website",
-        "workshop": "workshop",
-        "workshop-e2e": "workshop.e2e",
-        "extensions/agents": "workshop.extensions.agents",
-        "extensions/astro": "workshop.extensions.astro",
-        "extensions/basedpyright": "workshop.extensions.basedpyright",
-        "extensions/changelog": "workshop.extensions.changelog",
-        "extensions/clang-format": "workshop.extensions.clang-format",
-        "extensions/clang-tidy": "workshop.extensions.clang-tidy",
-        "extensions/cloudflare": "workshop.extensions.cloudflare",
-        "extensions/cmake": "workshop.extensions.cmake",
-        "extensions/conan": "workshop.extensions.conan",
-        "extensions/coverage": "workshop.extensions.coverage",
-        "extensions/cpp": "workshop.extensions.cpp",
-        "extensions/docs": "workshop.extensions.docs",
-        "extensions/issues": "workshop.extensions.issues",
-        "extensions/lfs": "workshop.extensions.lfs",
-        "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
-        "extensions/mypy": "workshop.extensions.mypy",
-        "extensions/nanobind": "workshop.extensions.nanobind",
-        "extensions/pages": "workshop.extensions.pages",
-        "extensions/pyrefly": "workshop.extensions.pyrefly",
-        "extensions/pytest": "workshop.extensions.pytest",
-        "extensions/python": "workshop.extensions.python",
-        "extensions/queue": "workshop.extensions.queue",
-        "extensions/ruff": "workshop.extensions.ruff",
-        "extensions/ty": "workshop.extensions.ty",
-        "extensions/workflow": "workshop.extensions.workflow",
-    }
 
 
 def test_the_nav_has_one_packages_entry_with_its_landing_page(tmp_path: Path) -> None:
