@@ -126,6 +126,26 @@ def main_check_policy(root: Path) -> MainCheckPolicy:
     return "never" if "queue" in listed_extensions(contract) else "if-unproved"
 
 
+def ci_timeout_minutes(root: Path) -> int | None:
+    """Resolve optional ``[ci] timeout-minutes`` for *root*, or ``None`` when absent.
+
+    Raises:
+        Failed: When ``[ci] timeout-minutes`` is set to a non-integer or a
+            value less than 1.
+    """
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return None
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("timeout-minutes")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        fail(f"[ci] timeout-minutes is {raw!r}; use a positive integer (minutes)")
+    return raw
+
+
 #: Maximum permitted access levels per builtin trigger.
 ALLOWED_ACCESS_BY_TRIGGER: dict[str, tuple[AccessLevel, ...]] = {
     "pull-request": ("minimal",),

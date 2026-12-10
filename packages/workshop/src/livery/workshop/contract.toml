@@ -194,6 +194,10 @@ doc = "whether the gate judges each leg's test time against its recorded mark, a
 types = ["bool"]
 doc = "whether every CI job runs its entries profiled, so each check leg writes the trace its timing row is read from; true when absent, and false beside profile = true refuses"
 
+[contract.root.ci.timeout-minutes]
+types = ["int"]
+doc = "maximum duration in minutes for each generated CI job (timeout-minutes on GitHub/Gitea Actions, timeout on GitLab CI); omitted when absent"
+
 [contract.root.ci.windows-temp]
 types = ["str"]
 doc = "where a Windows check leg keeps its temporary files: runner on the runner's working drive, system on the system's; runner on GitHub and system elsewhere when absent"
