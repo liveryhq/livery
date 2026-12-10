@@ -1719,3 +1719,75 @@ def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
     assert (
         json.loads(promoted_parts.files["packages-beta.json"])["closure"] == "closure-b"
     )
+
+
+def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitLab ``check: [1of2]`` / ``[2of2]`` jobs satisfy verdict & proved/trees."""
+    from livery.forge import Job, Run
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _ci_context, _points, read_proved_tree
+
+    work, store = _init_repo_with_remote(tmp_path)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'extensions = ["python"]\n'
+        'authors = [{ name = "A", email = "a@example.test" }]\n'
+        '\n[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '\n[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n',
+        encoding="utf-8",
+    )
+    git.run(work, "add", "workshop.toml")
+    git.run(work, "commit", "-qm", "chore: seed gitlab contract")
+    git.run(work, "push", "-q", "origin", "main")
+    sha = git.run(work, "rev-parse", "HEAD").strip()
+    tree_id = git.run(work, "rev-parse", "HEAD:").strip()
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    run_obj = Run(42, "ci.yml", sha, "pull_request", "running", "")
+    gitlab_jobs = (
+        Job(1, "check: [1of2]", "completed", "success"),
+        Job(2, "check: [2of2]", "completed", "success"),
+        Job(3, "gate", "running", ""),
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (run_obj,))
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: gitlab_jobs)
+    ctx = RunContext(
+        forge="gitlab",
+        run_id="42",
+        event="pull_request",
+        ref="refs/heads/feat/gitlab-shards",
+        head_ref="feat/gitlab-shards",
+        head_sha=sha,
+        leg="",
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda: ctx)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITLAB_CI", "true")
+
+    red = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
+    assert red == []
+    _ci_tasks._stamp_green_tree(work, gitlab_jobs)  # pyright: ignore[reportPrivateUsage]
+
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        stamped, why = read_proved_tree(work, tree_id, store=store)
+    assert why == ""
+    assert stamped is not None
+    assert "check-ubuntu-latest-3.14" in stamped.legs
+
+    # A failing GitLab matrix shard must mark the verdict red.
+    red_jobs = (
+        Job(1, "check: [1of2]", "completed", "success"),
+        Job(2, "check: [2of2]", "completed", "failure"),
+        Job(3, "gate", "running", ""),
+    )
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: red_jobs)
+    red_after = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
+    assert any("check: [2of2]" in line for line in red_after)
+
+    # _points._row_matches_point recognizes GitLab matrix keys too.
+    assert _points._row_matches_point(  # pyright: ignore[reportPrivateUsage]
+        {"jobs": {"scheduled: [3.14]": {}}}, "scheduled"
+    )

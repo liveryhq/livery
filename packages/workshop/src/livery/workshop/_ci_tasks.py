@@ -1374,7 +1374,9 @@ def _evaluate_verdict(
                 red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
     for needed in needs:
         matching = [
-            j for j in jobs if j.name == needed or j.name.startswith(f"{needed} (")
+            j
+            for j in jobs
+            if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
         ]
         if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
             for found in matching:
@@ -1461,15 +1463,19 @@ def _stamp_green_tree(
     if narrowed_plan is not None and narrowed_plan.skip_check:
         proved_legs = list(main_expected_legs(root))
     else:
+        from livery.workshop._speed import platform_display
+
         proved_legs = sorted(
             {
-                platform_leg(leg_label(j.name))
+                platform_leg(leg_label(platform_display(j.name)))
                 for j in jobs
-                if (j.name == "check" or j.name.startswith("check ("))
+                if (j.name == "check" or j.name.startswith(("check (", "check: [")))
                 and j.status == "completed"
                 and j.conclusion == "success"
             }
         )
+        if "check" in proved_legs:
+            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
         if (
             proved_legs
             and narrowed_plan is not None
