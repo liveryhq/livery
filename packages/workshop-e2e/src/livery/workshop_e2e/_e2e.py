@@ -5067,7 +5067,6 @@ def e2e(
     """
     import os
 
-    import livery.lodge as lodge_mod
     from livery.workshop import workspace_root
 
     driver = workspace_root()
@@ -5090,6 +5089,8 @@ def e2e(
             stack = queue_stack(stack)
         _lane(forge)
         if purge_cache:
+            import livery.lodge as lodge_mod
+
             for line in lodge_mod.purge_cache():
                 print(line)
         enter_environment(env, stack, fresh=fresh, forge=forge)

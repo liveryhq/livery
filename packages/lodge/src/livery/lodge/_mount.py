@@ -5,17 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from livery.footman import Arg, doc, group
-from livery.lodge._lifecycle import (
-    config_text,
-    create,
-    credential_helper,
-    describe,
-    down,
-    remove,
-    restart,
-    up,
-)
-from livery.lodge._paths import DEFAULT_LODGE, envs_dir, lodges
+from livery.lodge._paths import DEFAULT_LODGE
 
 lodge_group = group(
     "lodge", help="Disposable named local development forge environments"
@@ -36,7 +26,9 @@ def lodge_up(
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
 ) -> None:
     """Bring a named lodge up, seed ``workshop-config``, and register runners."""
-    up(
+    from livery.lodge import _lifecycle
+
+    _lifecycle.up(
         name=name,
         forge=forge,
         mode=mode,
@@ -63,7 +55,9 @@ def lodge_create(
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
 ) -> None:
     """Create a lodge, populate *source*, seed owners/secrets, clone, and sync."""
-    create(
+    from livery.lodge import _lifecycle
+
+    _lifecycle.create(
         source,
         name=name,
         into=into,
@@ -81,18 +75,23 @@ def lodge_config(
     name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
 ) -> None:
     """Print the ``workshop-config/config.toml`` hosted by lodge *name*."""
-    print(config_text(name), end="")
+    from livery.lodge import _lifecycle
+
+    print(_lifecycle.config_text(name), end="")
 
 
 @lodge_group.task(name="ls")
 def lodge_ls() -> None:
     """List every lodge with mode, forge, URL, running processes, and checkout."""
+    from livery.lodge import _lifecycle
+    from livery.lodge._paths import envs_dir, lodges
+
     found = lodges()
     if not found:
         print(f"  no lodges under {envs_dir()}")
         return
     for item in found:
-        print(describe(item))
+        print(_lifecycle.describe(item))
 
 
 @lodge_group.task(name="down")
@@ -100,7 +99,9 @@ def lodge_down(
     name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
 ) -> None:
     """Stop lodge *name*'s processes while keeping its state and checkout."""
-    for line in down(name):
+    from livery.lodge import _lifecycle
+
+    for line in _lifecycle.down(name):
         print(line)
 
 
@@ -113,7 +114,9 @@ def lodge_rm(
     purge_cache: Annotated[bool, doc("also remove shared lodge caches")] = False,
 ) -> None:
     """Stop lodge *name* and delete its state; shared caches stay unless asked."""
-    for line in remove(name, force=force, purge_caches=purge_cache):
+    from livery.lodge import _lifecycle
+
+    for line in _lifecycle.remove(name, force=force, purge_caches=purge_cache):
         print(line)
 
 
@@ -126,7 +129,9 @@ def lodge_restart(
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
 ) -> None:
     """Restart lodge *name*'s runner(s) without restarting its forge."""
-    for line in restart(name, runner=runner, offline=offline):
+    from livery.lodge import _lifecycle
+
+    for line in _lifecycle.restart(name, runner=runner, offline=offline):
         print(line)
 
 
@@ -138,4 +143,6 @@ def lodge_credential(
     name: Annotated[str, doc("lodge name")] = DEFAULT_LODGE,
 ) -> None:
     """Internal git credential helper serving a lodge's ``0o600`` token."""
-    credential_helper(name, action=action)
+    from livery.lodge import _lifecycle
+
+    _lifecycle.credential_helper(name, action=action)

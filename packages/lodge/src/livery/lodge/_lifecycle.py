@@ -8,18 +8,7 @@ from typing import TextIO
 from urllib.parse import urlparse
 
 import livery.footman as footman
-from livery import git
 from livery.footman import fail
-from livery.lodge._config import CONFIG_FILE
-from livery.lodge._docker import (
-    docker_running_summary,
-    down_docker,
-    has_compose_file,
-    remove_docker_resources,
-    restart_runners_docker,
-    up_docker,
-)
-from livery.lodge._host import down_host, restart_runners_host, up_host
 from livery.lodge._paths import (
     ADMIN_USER,
     DEFAULT_LODGE,
@@ -30,7 +19,6 @@ from livery.lodge._paths import (
     lodge,
     workshop_config_cache_dir,
 )
-from livery.lodge._populate import infer_repo_name, is_url, populate_repository
 from livery.lodge._proc import (
     ALIVE,
     format_stayed,
@@ -41,7 +29,10 @@ from livery.lodge._proc import (
     removal_blocker,
     remove_tree,
 )
-from livery.lodge._runners import parse_runners
+
+
+def _has_compose(target: Lodge) -> bool:
+    return (target.directory / "compose.yaml").is_file()
 
 
 def _validate_up_options(
@@ -83,9 +74,13 @@ def up(
     seed_config: bool = True,
 ) -> Lodge:
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
+    from livery.lodge._runners import parse_runners
+
     target = _validate_up_options(name, forge=forge, mode=mode)
     specs = parse_runners(runners)
     if mode == "docker":
+        from livery.lodge._docker import up_docker
+
         up_docker(
             target,
             forge_kind=forge,
@@ -97,6 +92,8 @@ def up(
             seed_config=seed_config,
         )
     else:
+        from livery.lodge._host import up_host
+
         up_host(
             target,
             specs,
@@ -123,6 +120,9 @@ def create(
     push_remote: bool = True,
 ) -> Path:
     """Bring up a lodge, populate *source*, seed owners/secrets, clone, and sync."""
+    from livery.lodge._populate import infer_repo_name, is_url, populate_repository
+    from livery.lodge._runners import parse_runners
+
     inferred = infer_repo_name(source)
     lodge_name = name or inferred
     target = _validate_up_options(lodge_name, forge=forge, mode=mode)
@@ -133,8 +133,10 @@ def create(
             fail(f"source path does not exist: {src_path}")
         if not (src_path / ".git").exists():
             fail(f"source path is not a git repository: {src_path}")
-    forge_client = (
-        up_docker(
+    if mode == "docker":
+        from livery.lodge._docker import up_docker
+
+        forge_client = up_docker(
             target,
             forge_kind=forge,
             specs=specs,
@@ -143,8 +145,10 @@ def create(
             offline=offline,
             push_config=push_remote,
         )
-        if mode == "docker"
-        else up_host(
+    else:
+        from livery.lodge._host import up_host
+
+        forge_client = up_host(
             target,
             specs,
             port=port,
@@ -152,7 +156,6 @@ def create(
             offline=offline,
             push_config=push_remote,
         )
-    )
     into_path = Path(into) if into else Path.cwd() / lodge_name
     checkout = populate_repository(
         target,
@@ -169,6 +172,8 @@ def create(
 
 def config_text(name: str = DEFAULT_LODGE) -> str:
     """Return the active ``workshop-config/config.toml`` text for lodge *name*."""
+    from livery.lodge._config import CONFIG_FILE
+
     target = lodge(name)
     if not target.exists:
         fail(
@@ -192,9 +197,15 @@ def down(name: str = DEFAULT_LODGE) -> list[str]:
             f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
         )
     if target.mode == "docker":
+        from livery.lodge._docker import down_docker
+
         return down_docker(target)
+    from livery.lodge._host import down_host
+
     lines = down_host(target)
-    if has_compose_file(target):
+    if _has_compose(target):
+        from livery.lodge._docker import down_docker
+
         lines.extend(down_docker(target))
     return lines
 
@@ -203,6 +214,8 @@ def _check_checkout_clean(target: Lodge) -> None:
     checkout = target.checkout
     if checkout is None or not (checkout / ".git").exists():
         return
+    from livery import git
+
     dirty = [path for path in git.dirty_paths(checkout) if path != ".repo.env.local"]
     if dirty:
         sample = ", ".join(dirty[:3])
@@ -246,10 +259,16 @@ def remove(
         url = target.url
         org = target.org
         if target.mode == "docker":
+            from livery.lodge._docker import remove_docker_resources
+
             lines.extend(remove_docker_resources(target))
         else:
+            from livery.lodge._host import down_host
+
             lines.extend(down_host(target))
-            if has_compose_file(target):
+            if _has_compose(target):
+                from livery.lodge._docker import remove_docker_resources
+
                 lines.extend(remove_docker_resources(target))
         if url:
             wc_dir = workshop_config_cache_dir(host_qualifier(url), org)
@@ -287,8 +306,12 @@ def restart(
         fail(
             f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
         )
-    if target.mode == "docker" or has_compose_file(target):
+    if target.mode == "docker" or _has_compose(target):
+        from livery.lodge._docker import restart_runners_docker
+
         return restart_runners_docker(target, runner=runner, offline=offline)
+    from livery.lodge._host import restart_runners_host
+
     return restart_runners_host(target, runner=runner, offline=offline)
 
 
@@ -298,6 +321,8 @@ def describe(target: Lodge) -> str:
     checkout = f", checkout {target.checkout}" if target.checkout else ""
     runners_part = f", runners {labels}" if labels else ""
     if target.mode == "docker":
+        from livery.lodge._docker import docker_running_summary
+
         status = docker_running_summary(target)
     else:
         files = pid_files(target)

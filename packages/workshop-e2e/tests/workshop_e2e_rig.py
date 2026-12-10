@@ -19,9 +19,6 @@ from typing import Any
 import pytest
 
 from livery.forge.testing import FakeForge
-from livery.lodge import _host as host_mod
-from livery.lodge import _lifecycle as lifecycle_mod
-from livery.lodge import _proc as proc_mod
 
 
 def _modes_bind() -> bool:
@@ -52,7 +49,6 @@ def rig_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr("livery.footman._context.data_dir", lambda: data)
     monkeypatch.setattr("livery.footman._context.config_dir", lambda: config)
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data)
-    monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data)
     monkeypatch.setenv("WORKSHOP_CONFIG_CACHE_DIR", str(tmp_path / "wc-cache"))
     return data / "lodge"
 
@@ -97,6 +93,10 @@ class Machine:
 @pytest.fixture(name="machine")
 def machine_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
     """Every seam of the lodge replaced: Gitea takes port 43210 and seeds token-abc."""
+    from livery.lodge import _host as host_mod
+    from livery.lodge import _lifecycle as lifecycle_mod
+    from livery.lodge import _proc as proc_mod
+
     fake = Machine()
     monkeypatch.setattr(host_mod, "SPAWN", fake.spawn)
     monkeypatch.setattr(host_mod, "ALIVE", fake.alive)

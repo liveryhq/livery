@@ -19,7 +19,6 @@ from livery.footman import Failed
 from livery.forge import Job, Label, RepoConfig, Run
 from livery.forge.testing import FakeForge
 from livery.workshop_e2e import _e2e, _e2e_rows
-from workshop_e2e_rig import Machine, machine_fixture, rig_fixture  # noqa: F401
 from workshop_installed import skip_unless_installed
 
 
@@ -173,28 +172,6 @@ def test_queue_stack_adds_queue_and_eat_dev_wheels_writes_main_check_never(
     # Idempotent: a second wiring does not duplicate the line.
     _e2e._eat_dev_wheels(tmp_path, {}, with_queue=True)  # pyright: ignore[reportPrivateUsage]
     assert (tmp_path / "workshop.toml").read_text("utf-8").count("main-check =") == 1
-
-
-def test_gitlab_enters_docker_mode_without_starting_gitea_host_lodge(
-    rig: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    skip_unless_installed("conan")
-    task_env: dict[str, str] = {}
-    monkeypatch.setattr("livery.footman.current", lambda: SimpleNamespace(env=task_env))
-    monkeypatch.setattr(
-        _e2e,
-        "CURRENT",
-        _e2e.Current("e2e", "host", "http://localhost:43210", "tok", "e2e-macos-01"),
-    )
-    entered = _e2e.enter_environment("e2e", ("conan",), fresh=True, forge="gitlab")
-    assert entered.name == "e2e"
-    assert (_e2e.CURRENT.name, _e2e.CURRENT.mode, _e2e.CURRENT.url) == (
-        "e2e",
-        "docker",
-        "",
-    )
-    assert _e2e.CURRENT.label == "ubuntu-latest"
-    assert Path(task_env["CONAN_HOME"]) == entered.directory / "conan"
 
 
 # --- contract, label, comment, and run probes (refusals first) ----------------

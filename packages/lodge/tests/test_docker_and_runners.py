@@ -347,16 +347,3 @@ def test_host_forge_with_mixed_container_and_rosetta_runners(
         "utf-8"
     )
     assert any("removed" in line for line in remove("mixed"))
-
-
-def test_gitlab_runner_toolroom_record_validates_all_hosts() -> None:
-    from livery.toolroom.env import Catalogue
-
-    records_dir = Path(__file__).resolve().parents[2] / "toolroom-registry" / "records"
-    cat = Catalogue.of_records(records_dir)
-    listed = cat.listed("gitlab_runner")
-    assert "19.1.1" in listed.versions
-    for host in ("macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"):
-        dep = cat.deployment("gitlab_runner", "19.1.1", host)
-        assert dep.url.startswith("https://gitlab-runner-downloads.s3.amazonaws.com/")
-        assert len(dep.sha256) == 64

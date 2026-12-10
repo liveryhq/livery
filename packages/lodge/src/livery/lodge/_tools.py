@@ -22,23 +22,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from livery.footman import data_dir, fail
-from livery.toolroom.env import (
-    Catalogue,
-    CatalogueError,
-    Home,
-    Lock,
-    LockError,
-    Requirement,
-    Store,
-    StoreError,
-    TableError,
-    Toolenv,
-    ToolenvError,
-    host_key,
-    read_table,
-    resolve_lock,
-    sources_from_table,
-)
 
 if TYPE_CHECKING:
     from livery.lodge._paths import Lodge
@@ -56,6 +39,8 @@ _URL_PREFIXES = ("http://", "https://", "file://")
 
 def this_host() -> str:
     """Return this machine's toolroom host key (for example ``macos-arm``)."""
+    from livery.toolroom.env import host_key
+
     return host_key(platform.system(), platform.machine())
 
 
@@ -82,6 +67,8 @@ def _resolve_local_path(value: str, base: Path) -> str:
 
 def _inherited_toolroom_settings(start: Path | None = None) -> dict[str, object]:
     """Read catalogue/source settings from the nearest ``[toolroom]`` table."""
+    from livery.toolroom.env import TableError, read_table
+
     ws_root = _nearest_toolroom_root(start)
     if ws_root is None:
         return {}
@@ -170,6 +157,23 @@ def sync_lodge_tools(
     unique_tools = tuple(dict.fromkeys(tools))
     if not unique_tools:
         return {}
+    from livery.toolroom.env import (
+        Catalogue,
+        CatalogueError,
+        Home,
+        Lock,
+        LockError,
+        Requirement,
+        Store,
+        StoreError,
+        TableError,
+        Toolenv,
+        ToolenvError,
+        read_table,
+        resolve_lock,
+        sources_from_table,
+    )
+
     unique_hosts = tuple(dict.fromkeys(hosts or (this_host(),)))
     home = Home(data_dir() / "toolroom")
 
@@ -249,6 +253,21 @@ def binary(
     offline: bool = False,
 ) -> Path:
     """Return the provisioned executable for *name* from ``toolroom.lock``."""
+    from livery.toolroom.env import (
+        Catalogue,
+        CatalogueError,
+        Home,
+        Lock,
+        LockError,
+        Store,
+        StoreError,
+        TableError,
+        Toolenv,
+        ToolenvError,
+        read_table,
+        sources_from_table,
+    )
+
     home = Home(data_dir() / "toolroom")
     if not target.toolroom_lock.is_file():
         fail(

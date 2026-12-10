@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import socket
 import stat
 import sys
@@ -582,9 +583,14 @@ def test_mount_tasks_and_proc_utilities(
         == "http://localhost:3000/livery/app.git"
     )
 
-    # Spawn a real trivial process and stop it cleanly.
+    # Spawn a real trivial non-Python process and stop it cleanly.
+    sleeper = (
+        ["ping", "-n", "11", "127.0.0.1"]
+        if sys.platform == "win32"
+        else [shutil.which("sleep") or "/bin/sleep", "10"]
+    )
     pid = spawn_detached(
-        [sys.executable, "-c", "import time; time.sleep(10)"],
+        sleeper,
         cwd=tmp_path,
         log=tmp_path / "proc.log",
     )
@@ -615,11 +621,11 @@ def test_mount_tasks_and_proc_utilities(
     )
 
     # Mount verb wrappers delegate cleanly.
-    monkeypatch.setattr(mount_mod, "up", lambda **_kw: lodge("m"))
-    monkeypatch.setattr(mount_mod, "config_text", lambda _n: "[enforced.ci]\n")
-    monkeypatch.setattr(mount_mod, "down", lambda _n: ["  m: stopped"])
-    monkeypatch.setattr(mount_mod, "restart", lambda _n, **_kw: ["  m: restarted"])
-    monkeypatch.setattr(mount_mod, "remove", lambda _n, **_kw: ["  m: removed"])
+    monkeypatch.setattr(lifecycle_mod, "up", lambda **_kw: lodge("m"))
+    monkeypatch.setattr(lifecycle_mod, "config_text", lambda _n: "[enforced.ci]\n")
+    monkeypatch.setattr(lifecycle_mod, "down", lambda _n: ["  m: stopped"])
+    monkeypatch.setattr(lifecycle_mod, "restart", lambda _n, **_kw: ["  m: restarted"])
+    monkeypatch.setattr(lifecycle_mod, "remove", lambda _n, **_kw: ["  m: removed"])
     mount_mod.lodge_up(name="m")
     mount_mod.lodge_config(name="m")
     assert "[enforced.ci]" in capsys.readouterr().out
@@ -696,8 +702,8 @@ def test_http_probes_and_mount_create_credential_wrappers(
     def _fake_cred(name: str, action: str = "get") -> None:
         called.append(f"{name}:{action}")
 
-    monkeypatch.setattr(mount_mod, "create", _fake_create)
-    monkeypatch.setattr(mount_mod, "credential_helper", _fake_cred)
+    monkeypatch.setattr(lifecycle_mod, "create", _fake_create)
+    monkeypatch.setattr(lifecycle_mod, "credential_helper", _fake_cred)
     mount_mod.lodge_create(".")
     mount_mod.lodge_credential(action="store", name="m")
     assert called == [".", "m:store"]
@@ -707,8 +713,17 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each lodge writes toolroom.toml + toolroom.lock via toolroom-env."""
+    import json
+
     from livery.lodge import _tools as tools_mod
-    from livery.toolroom.env import Lock, read_table
+    from livery.toolroom.env import (
+        Artifact,
+        Layout,
+        Lock,
+        Record,
+        RecordDelta,
+        read_table,
+    )
 
     data_root = tmp_path / "data"
     monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
@@ -719,12 +734,34 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     with pytest.raises(Failed, match=r"missing .*toolroom\.lock"):
         tools_mod.binary(target, "gitea")
 
-    # Point inheritance at this checkout's real toolroom-registry records.
-    repo_root = Path(__file__).resolve().parents[3]
-    records_dir = repo_root / "packages" / "toolroom-registry" / "records"
-    assert records_dir.is_dir()
-
-    import json
+    # Build a small synthetic local records catalogue (no cross-package reads).
+    records_dir = tmp_path / "records"
+    fake_sha = "a" * 64
+    for tool_name, version in (
+        ("gitea", "28.1.0"),
+        ("gitea_runner", "4.1.0"),
+        ("gitlab_runner", "19.2.0"),
+    ):
+        Record(
+            tool_name,
+            description=f"Synthetic {tool_name}.",
+            kind="download",
+            hosts=("macos-arm",),
+            layout=Layout(file=tool_name, entry_points=(tool_name,), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    version,
+                    "2026-01-01",
+                    {
+                        "macos-arm": Artifact(
+                            f"https://example.invalid/{tool_name}-{version}",
+                            fake_sha,
+                        )
+                    },
+                ),
+            ),
+        ).save(records_dir)
 
     ws = tmp_path / "ws"
     ws.mkdir()
