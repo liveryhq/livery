@@ -580,12 +580,31 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
     # 4. GitLab CI excludes push-to-main from check and marks gate's need optional.
     gl_root = _workspace(tmp_path / "gitlab", 'main-check = "never"\n', kind="gitlab")
     gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
-    check_rules = str(gl_doc["check"]["rules"])
-    assert (
-        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
-        not in check_rules
+    check_rules = gl_doc["check"]["rules"]
+    main_push_cond = '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+    never_idx = next(
+        (
+            i
+            for i, rule in enumerate(check_rules)
+            if rule.get("if") == main_push_cond and rule.get("when") == "never"
+        ),
+        None,
     )
-    assert "merge_request_event" in check_rules
+    workflow_idx = next(
+        (
+            i
+            for i, rule in enumerate(check_rules)
+            if rule.get("if") == '$FORGE_WORKFLOW == "ci.yml"'
+        ),
+        None,
+    )
+    assert never_idx is not None
+    assert workflow_idx is not None and never_idx < workflow_idx
+    assert not any(
+        rule.get("if") == main_push_cond and rule.get("when") != "never"
+        for rule in check_rules
+    )
+    assert any("merge_request_event" in str(rule.get("if", "")) for rule in check_rules)
     assert gl_doc["gate"]["needs"] == [{"job": "check", "optional": True}]
 
     # 5. Enabling queue automatically defaults main-check to "never" in rendered CI.

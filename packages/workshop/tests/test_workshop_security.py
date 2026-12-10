@@ -550,8 +550,11 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
         "  rules:\n"
         "    - if: $CI_COMMIT_TAG\n"
         "      when: never\n"
-        '    - if: \'$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"\'\n',
-        "  rules:\n    - if: $CI_COMMIT_TAG\n      when: never\n" + bad_rule,
+        '    - if: \'$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"\'\n'
+        "  script:\n",
+        "  rules:\n    - if: $CI_COMMIT_TAG\n      when: never\n"
+        + bad_rule
+        + "  script:\n",
         1,
     )
     gl_path.write_text(bad_gl, encoding="utf-8")

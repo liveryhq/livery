@@ -547,6 +547,68 @@ def test_gitlab_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
     opener.verify_exhausted()
 
 
+def test_gitlab_merge_now_and_arm_send_merge_commit_message_when_body_present() -> None:
+    proj_url = f"{_GL}/projects/acme%2Fws"
+    mr_url = f"{_GL}/projects/acme%2Fws/merge_requests/5"
+    merge_url = f"{mr_url}/merge"
+    body_text = "Batch member body.\n\n[skip ci] (1/2 in batch abcdef123456; PR #5)"
+    full_message = f"feat: batch member\n\n{body_text}"
+    merge_now_body = json.dumps(
+        {
+            "sha": "good222",
+            "squash": True,
+            "squash_commit_message": full_message,
+            "should_remove_source_branch": True,
+            "merge_commit_message": full_message,
+        }
+    )
+    arm_body = json.dumps(
+        {
+            "sha": "fetched333",
+            "merge_when_pipeline_succeeds": True,
+            "squash": True,
+            "squash_commit_message": full_message,
+            "should_remove_source_branch": True,
+            "merge_commit_message": full_message,
+        }
+    )
+    mr_payload = json.dumps(
+        {
+            "iid": 5,
+            "title": "feat: batch member",
+            "description": "",
+            "state": "opened",
+            "source_branch": "feat/batch",
+            "target_branch": "main",
+            "sha": "fetched333",
+            "web_url": "http://gl.invalid/acme/ws/-/merge_requests/5",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange(
+                    "PUT", merge_url, 200, '{"iid": 5}', request_body=merge_now_body
+                ),
+                _exchange("GET", mr_url, 200, mr_payload),
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange("PUT", merge_url, 200, '{"iid": 5}', request_body=arm_body),
+            ]
+        )
+    )
+    pulls = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.merge_now(
+        5, title="feat: batch member", message=body_text, expected_head="good222"
+    )
+    pulls.arm(5, title="feat: batch member", message=body_text)
+    opener.verify_exhausted()
+
+
 def test_gitea_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
     url = f"{_GT}/repos/acme/ws/pulls/5/merge"
     stale_body = json.dumps(

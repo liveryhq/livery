@@ -687,6 +687,30 @@ def test_gitlab_admin_packages_list_and_delete() -> None:
     opener.verify_exhausted()
 
 
+def test_gitlab_admin_packages_absorb_301_redirect_on_deleted_project() -> None:
+    base = "http://gitlab.local/api/v4"
+    url = (
+        f"{base}/projects/livery%2Fdemo/packages?package_type=pypi&per_page=100&page=1"
+    )
+    cassette = Cassette(
+        [
+            _exchange("GET", url, 301, {"message": "Moved Permanently"}),
+            _exchange("GET", url, 301, {"message": "Moved Permanently"}),
+        ]
+    )
+    opener = ReplayOpener(cassette)
+    forge = GitlabForge.connect(url="http://gitlab.local", token="tok", opener=opener)
+
+    assert forge.admin.list_packages("livery", kind="python", repo="demo") == ()
+    assert (
+        forge.admin.delete_package_version(
+            "livery", "python", "livery-forge", "0.9.0", repo="demo"
+        )
+        is False
+    )
+    opener.verify_exhausted()
+
+
 # --- GitHub runner token cassette tests --------------------------------------
 
 

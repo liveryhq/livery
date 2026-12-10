@@ -337,7 +337,7 @@ class GitlabForge:
                 subject=f"/groups/{owner}/subgroups",
             )
         except ForgeError as error:
-            if error.status == 404:
+            if error.status in (301, 404):
                 return ()
             raise
         return tuple(sorted(str(row.get("full_path", "")) for row in rows))
@@ -804,7 +804,7 @@ class _GitlabAdmin:
                 subject=f"/projects/{owner}/{repo}/packages",
             )
         except ForgeError as error:
-            if error.status == 404:
+            if error.status in (301, 404):
                 return ()
             raise
         return tuple(
@@ -841,7 +841,7 @@ class _GitlabAdmin:
                 subject=f"/projects/{owner}/{repo}/packages",
             )
         except ForgeError as error:
-            if error.status == 404:
+            if error.status in (301, 404):
                 return False
             raise
         target = _norm_pkg_name(name)
@@ -1541,16 +1541,23 @@ class _GitlabPullRequests:
             if current is None:
                 raise ForgeError(f"merge request {number} does not exist", status=404)
             sha = current.head_sha
+        payload: dict[str, Any] = {
+            "sha": sha,
+            "squash": True,
+            "squash_commit_message": squash_message,
+            "should_remove_source_branch": self._delete_source_branch(),
+        }
+        if message:
+            # Under GitLab's default merge_method="merge", squash=True still
+            # creates a 2-parent merge commit whose message comes from
+            # merge_commit_message (ignoring squash_commit_message on the
+            # merge commit itself and dropping trailers such as [skip ci]).
+            payload["merge_commit_message"] = squash_message
         try:
             self._client.request(
                 f"{self._base}/merge_requests/{number}/merge",
                 method="PUT",
-                data={
-                    "sha": sha,
-                    "squash": True,
-                    "squash_commit_message": squash_message,
-                    "should_remove_source_branch": self._delete_source_branch(),
-                },
+                data=payload,
             )
         except ForgeError as exc:
             if exc.status == 405:
@@ -1581,16 +1588,19 @@ class _GitlabPullRequests:
         current = self.get(number)
         if current is None:
             raise ForgeError(f"merge request {number} does not exist", status=404)
+        payload: dict[str, Any] = {
+            "sha": current.head_sha,
+            "merge_when_pipeline_succeeds": True,
+            "squash": True,
+            "squash_commit_message": squash_message,
+            "should_remove_source_branch": self._delete_source_branch(),
+        }
+        if message:
+            payload["merge_commit_message"] = squash_message
         self._client.request(
             f"{self._base}/merge_requests/{number}/merge",
             method="PUT",
-            data={
-                "sha": current.head_sha,
-                "merge_when_pipeline_succeeds": True,
-                "squash": True,
-                "squash_commit_message": squash_message,
-                "should_remove_source_branch": self._delete_source_branch(),
-            },
+            data=payload,
         )
 
     def disarm(self, number: int) -> bool:
