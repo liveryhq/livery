@@ -1688,7 +1688,9 @@ def _row_matches_point(data: Mapping[str, Any], point: str) -> bool:
     jobs = data.get("jobs")
     if isinstance(jobs, Mapping):
         return any(
-            name == point or name.startswith(f"{point} (") or name.startswith("suite")
+            name == point
+            or name.startswith((f"{point} (", f"{point}: ["))
+            or name.startswith("suite")
             for name in jobs
         )
     return False
