@@ -1836,11 +1836,11 @@ def merge_flow(
             fail(
                 f"PR #{pr.number} cannot merge directly: this workspace uses"
                 " the merge queue.\n"
-                f"  Queue it with `{prog} queue.add {pr.number}` or"
+                f"  Queue it with `{prog} queue.add --pr={pr.number}` or"
                 f" `{prog} submit --armed` (add `--urgent` for urgent"
                 " priority).\n"
                 "  Only use `--bypass-queue` to recover a broken default"
-                f" branch: `{prog} submit.merge {pr.number} --bypass-queue`"
+                f" branch: `{prog} submit.merge --pr={pr.number} --bypass-queue`"
             )
         print(
             f"  warning: bypassing the merge queue for PR #{pr.number}"
