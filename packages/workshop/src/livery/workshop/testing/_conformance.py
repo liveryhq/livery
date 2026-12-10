@@ -524,6 +524,7 @@ def _entries_name_defined_tasks(subject: Subject) -> list[Violation]:
 
 
 def _words_are_answerable(subject: Subject) -> list[Violation]:
+    from livery.toolroom.env import Requirement
     from livery.workshop._contract_keys import shown
     from livery.workshop._steps import PACKAGE, PACKAGES
     from livery.workshop._words import PACKAGE_PLACEHOLDERS, PLACEHOLDERS
@@ -539,7 +540,10 @@ def _words_are_answerable(subject: Subject) -> list[Violation]:
                 continue
             where = shown((*prefix, "phases", record.phase, record.step))
             reasons: list[str] = []
-            if words.tool not in record.tools:
+            required_tools = {
+                Requirement.parse(entry, site=where).name for entry in record.tools
+            }
+            if words.tool not in required_tools:
                 reasons.append(
                     f"runs {words.tool}, which its tools do not name"
                     f" ({', '.join(record.tools) or 'none'}); a step runs a tool"

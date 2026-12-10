@@ -3785,8 +3785,11 @@ def step_fingerprint(
     feed("extension", record.extension)
 
     # Pinned tool versions.
+    from livery.toolroom.env import Requirement
+
     for tool in sorted(record.tools):
-        feed(f"tool:{tool}", fp_cache.tool_version(tool))
+        tool_name = Requirement.parse(tool, site=f"step {record.name}").name
+        feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
     # Provider's own code or uv.lock for installed tools.
     provider = extension_provider(record.extension, ctx.packages)

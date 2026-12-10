@@ -481,13 +481,13 @@ def tools_for(extensions: Iterable[str]) -> tuple[tuple[str, str], ...]:
     """The tools the steps judging packages that hold *extensions* run.
 
     Each as a ``(tool, step)`` pair. A step judges such a package
-    when it names one of *extensions*; a workspace step names the
-    extensions its bodies judge the same way.
+    when it names one of *extensions* or names none (judging the
+    workspace whole).
     """
     held = set(extensions)
     found: list[tuple[str, str]] = []
     for record in _STEPS.values():
-        if held & set(record.extensions):
+        if not record.extensions or held & set(record.extensions):
             found.extend((tool, record.name) for tool in record.tools)
     return tuple(found)
 
