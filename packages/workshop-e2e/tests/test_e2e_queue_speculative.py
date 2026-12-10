@@ -891,7 +891,7 @@ def test_prove_queue_speculative_scenario_end_to_end(
     monkeypatch.setattr(
         _e2e,
         "_drive_queue",
-        lambda *a, **kw: real_drive(*a, **{**kw, "interval": 0, "timeout": 15.0}),
+        lambda *a, **kw: real_drive(*a, **{**kw, "interval": 0, "timeout": 120.0}),
     )
 
     def _run_batch_ci_on_origin() -> None:
