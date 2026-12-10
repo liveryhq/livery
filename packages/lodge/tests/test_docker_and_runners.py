@@ -297,6 +297,8 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
     assert len(spawned) == 1
     assert 'host = "gitlab-ci"' in config_text("gl-smoke")
     assert "concurrent = 4" in (gl.runner_dir(1) / "config.toml").read_text("utf-8")
+    assert (gl.runner_dir(1) / "work").is_dir()
+    assert (gl.runner_dir(1) / "builds").is_dir()
 
     # Restart host gitlab-runner without touching GitLab container.
     restarted = restart("gl-smoke", runner=1)

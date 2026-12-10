@@ -490,6 +490,9 @@ def _start_host_gitlab_runner(
                 text.replace("concurrent = 1", "concurrent = 4", 1), encoding="utf-8"
             )
 
+    work_dir = home / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    (home / "builds").mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
         [
             *prefix,
@@ -498,7 +501,7 @@ def _start_host_gitlab_runner(
             "--config",
             str(config_toml),
             "--working-directory",
-            str(home / "work"),
+            str(work_dir),
         ],
         cwd=home,
         log=home / "runner.log",
