@@ -346,4 +346,19 @@ def test_host_forge_with_mixed_container_and_rosetta_runners(
     assert "footman-macos-x64" in (mixed.runner_dir(1) / "config.yaml").read_text(
         "utf-8"
     )
+
+    # Docker logs route through docker compose logs for forge, runner, and all.
+    from livery.lodge._lifecycle import lodge_logs
+
+    lodge_logs("mixed", service="forge", lines=20)
+    assert any(
+        "logs" in call and "--tail=20" in call and "gitea" in call
+        for call in docker_calls
+    )
+    lodge_logs("mixed", service="runner", lines=10)
+    assert any(
+        "logs" in call and "--tail=10" in call and "runner-02" in call
+        for call in docker_calls
+    )
+
     assert any("removed" in line for line in remove("mixed"))

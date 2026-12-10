@@ -720,3 +720,84 @@ def test_github_admin_runner_registration_tokens() -> None:
         == "gh-repo-runner-tok"
     )
     opener.verify_exhausted()
+
+
+def test_ensure_org_member_across_backends() -> None:
+    # Refusals first: GitHub declines admin_users; FakeForge declines missing user.
+    gh = GithubForge.connect(token="tok", opener=ReplayOpener(Cassette()))
+    with pytest.raises(Unsupported, match="admin_users"):
+        gh.admin.ensure_org_member("liveryhq", "alice")
+
+    fake = FakeForge()
+    with pytest.raises(ForgeError, match="no user 'ghost'"):
+        fake.admin.ensure_org_member("livery", "ghost")
+    fake.admin.ensure_user("alice", "alice@livery.local", "pw")
+    fake.admin.ensure_org_member("livery", "alice")
+    fake.admin.ensure_org_member("livery", "alice")
+    assert "alice" in fake.members("livery")
+
+    # Gitea adds to Owners team and refuses empty team list.
+    gitea_base = "http://gitea.local/api/v1"
+    gitea_cassette = Cassette()
+    gitea_cassette.exchanges.extend(
+        [
+            _exchange("GET", f"{gitea_base}/orgs/empty/teams", 200, []),
+            _exchange(
+                "GET",
+                f"{gitea_base}/orgs/livery/teams",
+                200,
+                [{"id": 7, "name": "Owners"}],
+            ),
+            _exchange("PUT", f"{gitea_base}/teams/7/members/alice", 204, None),
+        ]
+    )
+    gitea_opener = ReplayOpener(gitea_cassette)
+    gitea = GiteaForge.connect(
+        url="http://gitea.local", token="tok", opener=gitea_opener
+    )
+    with pytest.raises(ForgeError, match="no teams"):
+        gitea.admin.ensure_org_member("empty", "alice")
+    gitea.admin.ensure_org_member("livery", "alice")
+    gitea_opener.verify_exhausted()
+
+    # GitLab adds user as Owner (access_level=50), absorbs 409, refuses unknown user.
+    gl_base = "http://gitlab.local/api/v4"
+    gl_cassette = Cassette()
+    gl_cassette.exchanges.extend(
+        [
+            _exchange("GET", f"{gl_base}/users?username=ghost", 200, []),
+            _exchange(
+                "GET",
+                f"{gl_base}/users?username=alice",
+                200,
+                [{"id": 42, "username": "alice"}],
+            ),
+            _exchange(
+                "POST",
+                f"{gl_base}/groups/livery/members",
+                201,
+                {"id": 42},
+                request_body=json.dumps({"user_id": 42, "access_level": 50}),
+            ),
+            _exchange(
+                "GET",
+                f"{gl_base}/users?username=alice",
+                200,
+                [{"id": 42, "username": "alice"}],
+            ),
+            _exchange(
+                "POST",
+                f"{gl_base}/groups/livery/members",
+                409,
+                {"message": "Member already exists"},
+                request_body=json.dumps({"user_id": 42, "access_level": 50}),
+            ),
+        ]
+    )
+    gl_opener = ReplayOpener(gl_cassette)
+    gl = GitlabForge.connect(url="http://gitlab.local", token="tok", opener=gl_opener)
+    with pytest.raises(ForgeError, match="no user 'ghost'"):
+        gl.admin.ensure_org_member("livery", "ghost")
+    gl.admin.ensure_org_member("livery", "alice")
+    gl.admin.ensure_org_member("livery", "alice")
+    gl_opener.verify_exhausted()

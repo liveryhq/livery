@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import sys
+import time
+import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 from urllib.parse import urlparse
@@ -17,6 +20,8 @@ from livery.lodge._paths import (
     Lodge,
     host_qualifier,
     lodge,
+    resolve_lodge_name,
+    web_login,
     workshop_config_cache_dir,
 )
 from livery.lodge._proc import (
@@ -29,6 +34,16 @@ from livery.lodge._proc import (
     removal_blocker,
     remove_tree,
 )
+
+#: Valid ``--service`` values for ``fm lodge.logs``.
+LOG_SERVICES: tuple[str, ...] = ("all", "forge", "runner")
+
+#: Testable seam replacing ``webbrowser.open`` in unit tests.
+OPEN_BROWSER: Callable[[str], bool] = webbrowser.open
+
+
+def _missing_lodge(name: str) -> str:
+    return f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
 
 
 def _has_compose(target: Lodge) -> bool:
@@ -72,6 +87,7 @@ def up(
     offline: bool = False,
     push_config: bool = True,
     seed_config: bool = True,
+    open_browser: bool = False,
 ) -> Lodge:
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
     from livery.lodge._runners import parse_runners
@@ -103,6 +119,11 @@ def up(
             push_config=push_config,
             seed_config=seed_config,
         )
+    user, password = web_login(target)
+    if target.web_url:
+        print(f"  {target.name}: web {target.web_url} (login: {user} / {password})")
+    if open_browser and target.web_url:
+        OPEN_BROWSER(target.web_url)
     return target
 
 
@@ -118,6 +139,7 @@ def create(
     with_docker: bool = False,
     offline: bool = False,
     push_remote: bool = True,
+    open_browser: bool = False,
 ) -> Path:
     """Bring up a lodge, populate *source*, seed owners/secrets, clone, and sync."""
     from livery.lodge._populate import infer_repo_name, is_url, populate_repository
@@ -166,36 +188,39 @@ def create(
         offline=offline,
         push_remote=push_remote,
     )
+    user, password = web_login(target)
     print(f"  {lodge_name}: ready at {checkout}")
+    if target.web_url:
+        print(f"  {lodge_name}: web {target.web_url} (login: {user} / {password})")
+    if open_browser and target.web_url:
+        OPEN_BROWSER(target.web_url)
     return checkout
 
 
-def config_text(name: str = DEFAULT_LODGE) -> str:
+def config_text(name: str = "") -> str:
     """Return the active ``workshop-config/config.toml`` text for lodge *name*."""
     from livery.lodge._config import CONFIG_FILE
 
-    target = lodge(name)
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
     if not target.exists:
-        fail(
-            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
-        )
+        fail(_missing_lodge(resolved))
     qual = host_qualifier(target.url)
     cached = workshop_config_cache_dir(qual, target.org) / CONFIG_FILE
     if not cached.is_file():
         fail(
-            f"{name}: cached workshop-config not found at {cached};"
-            f" run `{footman.prog()} lodge.up --name={name}`"
+            f"{resolved}: cached workshop-config not found at {cached};"
+            f" run `{footman.prog()} lodge.up --name={resolved}`"
         )
     return cached.read_text("utf-8")
 
 
-def down(name: str = DEFAULT_LODGE) -> list[str]:
+def down(name: str = "") -> list[str]:
     """Stop *name*'s processes and containers while preserving state and checkout."""
-    target = lodge(name)
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
     if not target.exists:
-        fail(
-            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
-        )
+        fail(_missing_lodge(resolved))
     if target.mode == "docker":
         from livery.lodge._docker import down_docker
 
@@ -236,23 +261,24 @@ def _check_checkout_clean(target: Lodge) -> None:
 
 
 def remove(
-    name: str = DEFAULT_LODGE,
+    name: str = "",
     *,
     force: bool = False,
     purge_caches: bool = False,
 ) -> list[str]:
     """Stop lodge *name* and delete its state and cached ``workshop-config``."""
-    target = lodge(name)
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
     lines: list[str] = []
     if not target.directory.is_dir():
-        lines.append(f"  {name}: no such lodge")
+        lines.append(f"  {resolved}: no such lodge")
     else:
         if not force:
             _check_checkout_clean(target)
         blocker = removal_blocker(target.directory)
         if blocker:
             fail(
-                f"{name}: {blocker}, so nothing was stopped or removed."
+                f"{resolved}: {blocker}, so nothing was stopped or removed."
                 " Make it this user's, then remove it again:"
                 f" {hand_back_command(target.directory)}"
             )
@@ -283,29 +309,28 @@ def remove(
         stayed = remove_tree(target.directory)
         if stayed:
             fail(
-                f"{name}: {target.directory} is not removed whole;"
+                f"{resolved}: {target.directory} is not removed whole;"
                 f" {format_stayed(stayed)}. The processes are stopped and"
                 " everything else is removed. Make what stayed this user's,"
                 f" then remove it again: {hand_back_command(target.directory)}"
             )
-        lines.append(f"  {name}: removed {target.directory}")
+        lines.append(f"  {resolved}: removed {target.directory}")
     if purge_caches:
         lines.extend(purge_cache())
     return lines
 
 
 def restart(
-    name: str = DEFAULT_LODGE,
+    name: str = "",
     *,
     runner: int | None = None,
     offline: bool = False,
 ) -> list[str]:
     """Restart runner(s) of lodge *name* without restarting the forge."""
-    target = lodge(name)
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
     if not target.exists:
-        fail(
-            f"{name}: no such lodge; `{footman.prog()} lodge.ls` lists existing lodges"
-        )
+        fail(_missing_lodge(resolved))
     if target.mode == "docker" or _has_compose(target):
         from livery.lodge._docker import restart_runners_docker
 
@@ -313,6 +338,98 @@ def restart(
     from livery.lodge._host import restart_runners_host
 
     return restart_runners_host(target, runner=runner, offline=offline)
+
+
+def open_lodge(
+    name: str = "",
+    *,
+    open_browser: bool = True,
+) -> tuple[str, str, str]:
+    """Return ``(url, username, password)`` for *name* and open its web UI."""
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
+    if not target.exists:
+        fail(_missing_lodge(resolved))
+    url = target.web_url
+    if not url:
+        fail(
+            f"{resolved}: no web URL recorded yet;"
+            f" run `{footman.prog()} lodge.up --name={resolved}`"
+        )
+    user, password = web_login(target)
+    if open_browser:
+        OPEN_BROWSER(url)
+    return url, user, password
+
+
+def _host_log_files(target: Lodge, service: str) -> list[tuple[str, Path]]:
+    found: list[tuple[str, Path]] = []
+    if service in ("all", "forge"):
+        gitea_log = target.gitea_dir / "gitea.log"
+        if gitea_log.is_file():
+            found.append(("forge", gitea_log))
+    if service in ("all", "runner") and target.runners_dir.is_dir():
+        for child in sorted(target.runners_dir.iterdir()):
+            runner_log = child / "runner.log"
+            if runner_log.is_file():
+                found.append((f"runner-{child.name}", runner_log))
+    return found
+
+
+def lodge_logs(
+    name: str = "",
+    *,
+    service: str = "all",
+    lines: int = 50,
+    follow: bool = False,
+) -> list[str]:
+    """Collect (or stream when *follow* is True) logs for lodge *name*."""
+    if service not in LOG_SERVICES:
+        fail(f"--service={service!r} is not one of {', '.join(LOG_SERVICES)}")
+    if lines < 0:
+        fail(f"--lines must be non-negative, got {lines}")
+    resolved = resolve_lodge_name(name)
+    target = lodge(resolved)
+    if not target.exists:
+        fail(_missing_lodge(resolved))
+    output: list[str] = []
+    if target.mode == "docker" or _has_compose(target):
+        from livery.lodge._docker import docker_logs
+
+        output.extend(docker_logs(target, service=service, lines=lines, follow=follow))
+    host_files = _host_log_files(target, service)
+    multi = len(host_files) > 1 or bool(output)
+    positions: dict[Path, int] = {}
+    for label, path in host_files:
+        raw = path.read_text("utf-8", errors="replace")
+        positions[path] = len(raw.encode("utf-8"))
+        tail = raw.splitlines()[-lines:] if lines else []
+        if multi and tail:
+            output.append(f"==> {label} ({path}) <==")
+        output.extend(tail)
+    if follow and host_files:
+        for line in output:
+            print(line)
+        try:
+            while True:
+                time.sleep(0.3)
+                for label, path in host_files:
+                    try:
+                        data = path.read_bytes()
+                    except OSError:
+                        continue
+                    prev = positions.get(path, 0)
+                    if len(data) < prev:
+                        prev = 0
+                    if len(data) > prev:
+                        chunk = data[prev:].decode("utf-8", errors="replace")
+                        positions[path] = len(data)
+                        for entry in chunk.splitlines():
+                            print(f"[{label}] {entry}" if multi else entry)
+        except KeyboardInterrupt:
+            pass
+        return []
+    return output
 
 
 def describe(target: Lodge) -> str:

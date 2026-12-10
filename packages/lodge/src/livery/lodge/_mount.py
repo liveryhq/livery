@@ -24,6 +24,7 @@ def lodge_up(
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
+    open: Annotated[bool, doc("open the lodge web UI in the default browser")] = False,
 ) -> None:
     """Bring a named lodge up, seed ``workshop-config``, and register runners."""
     from livery.lodge import _lifecycle
@@ -36,6 +37,7 @@ def lodge_up(
         port=port,
         with_docker=with_docker,
         offline=offline,
+        open_browser=open,
     )
 
 
@@ -53,6 +55,7 @@ def lodge_create(
     port: Annotated[int, doc("explicit HTTP port (0 picks a free port)")] = 0,
     with_docker: Annotated[bool, doc("mount host docker socket into runners")] = False,
     offline: Annotated[bool, doc("supply tools from the local store only")] = False,
+    open: Annotated[bool, doc("open the lodge web UI in the default browser")] = False,
 ) -> None:
     """Create a lodge, populate *source*, seed owners/secrets, clone, and sync."""
     from livery.lodge import _lifecycle
@@ -67,12 +70,50 @@ def lodge_create(
         port=port,
         with_docker=with_docker,
         offline=offline,
+        open_browser=open,
     )
+
+
+@lodge_group.task(name="open")
+def lodge_open(
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
+    browser: Annotated[
+        bool, doc("open the URL in the default browser (--no-browser prints only)")
+    ] = True,
+) -> None:
+    """Open lodge *name*'s web UI and print its URL and login credentials."""
+    from livery.lodge import _lifecycle
+
+    url, user, password = _lifecycle.open_lodge(name, open_browser=browser)
+    print(f"  url:   {url}")
+    print(f"  login: {user} / {password}")
+
+
+@lodge_group.task(name="logs")
+def lodge_logs(
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
+    service: Annotated[str, doc("which logs to show: all, forge, or runner")] = "all",
+    lines: Annotated[int, doc("number of trailing lines to show")] = 50,
+    follow: Annotated[bool, doc("stream new log lines until interrupted")] = False,
+) -> None:
+    """Show or tail forge and runner logs for lodge *name*."""
+    from livery.lodge import _lifecycle
+
+    for line in _lifecycle.lodge_logs(
+        name, service=service, lines=lines, follow=follow
+    ):
+        print(line)
 
 
 @lodge_group.task(name="config")
 def lodge_config(
-    name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
 ) -> None:
     """Print the ``workshop-config/config.toml`` hosted by lodge *name*."""
     from livery.lodge import _lifecycle
@@ -96,7 +137,9 @@ def lodge_ls() -> None:
 
 @lodge_group.task(name="down")
 def lodge_down(
-    name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
 ) -> None:
     """Stop lodge *name*'s processes while keeping its state and checkout."""
     from livery.lodge import _lifecycle
@@ -107,7 +150,9 @@ def lodge_down(
 
 @lodge_group.task(name="rm")
 def lodge_rm(
-    name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
     force: Annotated[
         bool, doc("remove even if the lodge checkout has uncommitted/unpushed changes")
     ] = False,
@@ -122,7 +167,9 @@ def lodge_rm(
 
 @lodge_group.task(name="restart")
 def lodge_restart(
-    name: Annotated[Arg[str], doc("lodge name")] = DEFAULT_LODGE,
+    name: Annotated[
+        Arg[str], doc("lodge name (inferred from current checkout if omitted)")
+    ] = "",
     runner: Annotated[
         int | None, doc("1-based runner index to restart (all when omitted)")
     ] = None,
@@ -135,7 +182,7 @@ def lodge_restart(
         print(line)
 
 
-@lodge_group.task(name="credential")
+@lodge_group.task(name="credential", interactive=True)
 def lodge_credential(
     action: Annotated[
         Arg[str], doc("git credential action (get, store, erase)")

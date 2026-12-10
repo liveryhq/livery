@@ -491,7 +491,11 @@ def test_the_nightly_carries_the_forge_token_where_the_repository_has_one() -> N
     skip_unless_installed("docs")
 
     files = generate(Path(__file__).resolve().parents[3])
-    scheduled = files[".github/workflows/scheduled.yml"]
+    scheduled = next(
+        body
+        for path, body in files.items()
+        if path.endswith("/workflows/scheduled.yml")
+    )
     assert (
         "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}" in scheduled
     )

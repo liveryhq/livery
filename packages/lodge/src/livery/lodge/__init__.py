@@ -18,9 +18,12 @@ if TYPE_CHECKING:
     from livery.lodge._lifecycle import credential_helper as credential_helper
     from livery.lodge._lifecycle import describe as describe
     from livery.lodge._lifecycle import down as down
+    from livery.lodge._lifecycle import lodge_logs as lodge_logs
+    from livery.lodge._lifecycle import open_lodge as open_lodge
     from livery.lodge._lifecycle import remove as remove
     from livery.lodge._lifecycle import restart as restart
     from livery.lodge._lifecycle import up as up
+    from livery.lodge._paths import ADMIN_PASSWORD as ADMIN_PASSWORD
     from livery.lodge._paths import ADMIN_USER as ADMIN_USER
     from livery.lodge._paths import CACHES as CACHES
     from livery.lodge._paths import DEFAULT_LODGE as DEFAULT_LODGE
@@ -33,7 +36,10 @@ if TYPE_CHECKING:
     from livery.lodge._paths import host_qualifier as host_qualifier
     from livery.lodge._paths import lodge as lodge
     from livery.lodge._paths import lodge_dir as lodge_dir
+    from livery.lodge._paths import lodge_for_directory as lodge_for_directory
     from livery.lodge._paths import lodges as lodges
+    from livery.lodge._paths import resolve_lodge_name as resolve_lodge_name
+    from livery.lodge._paths import web_login as web_login
     from livery.lodge._proc import daemon_environment as daemon_environment
     from livery.lodge._proc import purge_cache as purge_cache
     from livery.lodge._proc import removal_blocker as removal_blocker
@@ -45,6 +51,7 @@ if TYPE_CHECKING:
 __version__ = "0.0.1"
 
 __all__ = [
+    "ADMIN_PASSWORD",
     "ADMIN_USER",
     "CACHES",
     "DEFAULT_LODGE",
@@ -66,7 +73,10 @@ __all__ = [
     "host_qualifier",
     "lodge",
     "lodge_dir",
+    "lodge_for_directory",
+    "lodge_logs",
     "lodges",
+    "open_lodge",
     "parse_runners",
     "purge_cache",
     "removal_blocker",
@@ -75,11 +85,14 @@ __all__ = [
     "render_compose_yaml",
     "render_workshop_config",
     "report_lodges",
+    "resolve_lodge_name",
     "restart",
     "up",
+    "web_login",
 ]
 
 _EXPORTS: dict[str, str] = {
+    "ADMIN_PASSWORD": "livery.lodge._paths",
     "ADMIN_USER": "livery.lodge._paths",
     "CACHES": "livery.lodge._paths",
     "DEFAULT_LODGE": "livery.lodge._paths",
@@ -100,7 +113,10 @@ _EXPORTS: dict[str, str] = {
     "host_qualifier": "livery.lodge._paths",
     "lodge": "livery.lodge._paths",
     "lodge_dir": "livery.lodge._paths",
+    "lodge_for_directory": "livery.lodge._paths",
+    "lodge_logs": "livery.lodge._lifecycle",
     "lodges": "livery.lodge._paths",
+    "open_lodge": "livery.lodge._lifecycle",
     "parse_runners": "livery.lodge._runners",
     "purge_cache": "livery.lodge._proc",
     "removal_blocker": "livery.lodge._proc",
@@ -109,8 +125,10 @@ _EXPORTS: dict[str, str] = {
     "render_compose_yaml": "livery.lodge._docker",
     "render_workshop_config": "livery.lodge._config",
     "report_lodges": "livery.lodge._sweep",
+    "resolve_lodge_name": "livery.lodge._paths",
     "restart": "livery.lodge._lifecycle",
     "up": "livery.lodge._lifecycle",
+    "web_login": "livery.lodge._paths",
 }
 
 

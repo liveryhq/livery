@@ -649,6 +649,31 @@ class _GitlabAdmin:
             },
         )
 
+    def ensure_org_member(self, org: str, username: str) -> None:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        uid: int | None = None
+        for row in matches:
+            if str(row.get("username") or "") == username:
+                uid = int(row["id"])
+                break
+        if uid is None:
+            raise ForgeError(
+                f"no user {username!r} on this GitLab",
+                status=404,
+                method="GET",
+                endpoint=f"/users?username={quote(username)}",
+            )
+        encoded = quote(org, safe="")
+        try:
+            self._client.request(
+                f"/groups/{encoded}/members",
+                method="POST",
+                data={"user_id": uid, "access_level": 50},
+            )
+        except ForgeError as error:
+            if error.status != 409:
+                raise
+
     def create_token(
         self,
         username: str,

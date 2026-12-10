@@ -501,10 +501,10 @@ def test_create_populates_owners_secrets_checkout_env_and_adaptation_commit(
     )
     assert checkout == dest.resolve()
 
-    # Owners from root + package contracts were seeded via Forge.admin.ensure_user
-    # (minting a token for each proves the user exists in FakeForge).
+    # Owners from root + package contracts were seeded as users AND org members.
     assert fake_forge.admin.create_token("alice", "probe")
     assert fake_forge.admin.create_token("bob", "probe")
+    assert {"alice", "bob"} <= set(fake_forge.members("livery"))
 
     # CI secrets were configured on the lodge repository.
     repo = fake_forge.repository("livery", "demo-src")
@@ -525,12 +525,13 @@ def test_create_populates_owners_secrets_checkout_env_and_adaptation_commit(
     if sys.platform != "win32":
         assert stat.S_IMODE(env_local.stat().st_mode) == 0o600
     helper = git.config_get(checkout, f"credential.{target.url.rstrip('/')}.helper")
-    assert "lodge.credential --name=demo-lodge" in helper
+    assert "WORKSHOP_SYNCING=1" in helper
+    assert "-q lodge.credential --name=demo-lodge" in helper
 
-    # Adaptation commit created cleanly while workshop.toml stayed untouched.
+    # Adaptation commit created with [skip ci] while workshop.toml stayed untouched.
     assert (
         git.head_subject(checkout)
-        == "chore(lodge): sync workflows for lodge demo-lodge"
+        == "chore(lodge): sync workflows for lodge demo-lodge [skip ci]"
     )
     assert (checkout / ".gitea" / "workflows" / "ci.yml").is_file()
     assert 'users = ["alice"]' in (checkout / "workshop.toml").read_text("utf-8")
@@ -833,3 +834,243 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     )
     receipt.save(Toolenv.for_project(target.directory).receipts_dir / "gitea.json")
     assert tools_mod.binary(target, "gitea", offline=True) == fake_exe
+
+
+def test_open_logs_checkout_inference_and_interactive_credential(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Cover lodge.open, lodge.logs, checkout-inferred defaults, and credential task."""
+    from livery.lodge import _mount as mount_mod
+    from livery.lodge._lifecycle import lodge_logs, open_lodge
+    from livery.lodge._paths import (
+        ADMIN_PASSWORD,
+        lodge_for_directory,
+        resolve_lodge_name,
+        web_login,
+    )
+
+    _, fake_forge, _ = isolated_lodge_env
+    # Refusals first: missing lodge, invalid --service, negative --lines.
+    with pytest.raises(Failed, match="no such lodge"):
+        open_lodge("nope", open_browser=False)
+    with pytest.raises(Failed, match="--service"):
+        lodge_logs("nope", service="bogus")
+    with pytest.raises(Failed, match="--lines"):
+        lodge_logs("nope", lines=-1)
+    with pytest.raises(Failed, match="no such lodge"):
+        lodge_logs("nope")
+
+    # Bring up a lodge with a populated checkout and log files.
+    source = _init_git_repo(tmp_path / "src-repo")
+    monkeypatch.setattr(populate_mod, "SYNC_CHECKOUT", lambda *_a, **_kw: None)
+    monkeypatch.setattr(populate_mod, "CONFIGURE_CHECKOUT", lambda *_a, **_kw: None)
+    opened_urls: list[str] = []
+
+    def _record_open(target_url: str) -> bool:
+        opened_urls.append(target_url)
+        return True
+
+    monkeypatch.setattr(lifecycle_mod, "OPEN_BROWSER", _record_open)
+
+    dest = tmp_path / "app-co"
+    checkout = create(
+        str(source),
+        name="my-lodge",
+        into=str(dest),
+        push_remote=False,
+        open_browser=True,
+    )
+    target = lodge("my-lodge")
+    assert opened_urls == [f"{target.url}/livery/src-repo"]
+    out_create = capsys.readouterr().out
+    assert f"web {target.url}/livery/src-repo" in out_create
+    assert f"login: {ADMIN_USER} / {ADMIN_PASSWORD}" in out_create
+
+    # Checkout-aware default resolution works from checkout root and subdirs.
+    sub = checkout / "nested"
+    sub.mkdir()
+    assert lodge_for_directory(sub) == target
+    assert resolve_lodge_name("", cwd=sub) == "my-lodge"
+    assert resolve_lodge_name("explicit", cwd=sub) == "explicit"
+
+    # Also resolves via matching origin URL even from a sibling clone.
+    other_clone = _init_git_repo(tmp_path / "other-clone")
+    git.run(other_clone, "remote", "add", "origin", f"{target.url}/livery/other.git")
+    assert resolve_lodge_name("", cwd=other_clone) == "my-lodge"
+    # Outside any lodge checkout falls back to default name.
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    assert resolve_lodge_name("", cwd=unrelated) == "dev"
+
+    # Inside the checkout, open_lodge() and lodge_logs() infer my-lodge automatically.
+    monkeypatch.chdir(sub)
+    url, user, password = open_lodge(open_browser=False)
+    assert url == f"{target.url}/livery/src-repo"
+    assert (user, password) == (ADMIN_USER, ADMIN_PASSWORD)
+    assert web_login(lodge("gl-test")) == (ADMIN_USER, ADMIN_PASSWORD)
+    gl_lodge = lodge("gl-meta")
+    gl_lodge.write_meta({"forge": "gitlab"})
+    assert web_login(gl_lodge) == ("root", ADMIN_PASSWORD)
+
+    (target.gitea_dir / "gitea.log").write_text("g1\ng2\ng3\n", encoding="utf-8")
+    (target.runner_dir(1) / "runner.log").write_text("r1\nr2\n", encoding="utf-8")
+    assert lodge_logs(service="forge", lines=2) == ["g2", "g3"]
+    assert lodge_logs(service="runner", lines=1) == ["r2"]
+    all_lines = lodge_logs(service="all", lines=2)
+    assert any("==> forge" in line for line in all_lines)
+    assert any("==> runner-01" in line for line in all_lines)
+
+    # Mount task wrappers print cleanly and lodge.credential runs via footman
+    # with stdin piped (proving interactive=True passes footman's stdin guard).
+    mount_mod.lodge_open(browser=False)
+    open_out = capsys.readouterr().out
+    assert f"url:   {target.url}/livery/src-repo" in open_out
+    assert f"login: {ADMIN_USER} / {ADMIN_PASSWORD}" in open_out
+    mount_mod.lodge_logs(service="forge", lines=1)
+    assert "g3" in capsys.readouterr().out
+
+    from livery.footman.testing import Runner
+
+    cred_tasks = tmp_path / "cred_tasks.py"
+    cred_tasks.write_text(
+        'from livery.footman import plugin\nplugin("livery.lodge")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+    )
+    cred_res = Runner().invoke(
+        ["lodge.credential", f"--name={target.name}", "get"],
+        tasks=cred_tasks,
+        cwd=tmp_path,
+    )
+    assert cred_res.ok, cred_res.stdout + cred_res.stderr
+    assert f"username={ADMIN_USER}" in cred_res.stdout
+    assert f"password={target.token}" in cred_res.stdout
+
+    # Pre-adaptation active runs are cancelled cleanly by _cancel_active_runs.
+    repo = fake_forge.repository("livery", "src-repo")
+    run_id = repo.checks.dispatch("ci.yml", ref="main")
+    populate_mod._cancel_active_runs(repo)
+    matched = next(run for run in repo.checks.runs() if run.id == run_id)
+    assert matched.status == "completed"
+
+    # Refusal when a lodge exists without a URL yet.
+    no_url = lodge("no-url")
+    no_url.write_meta({"mode": "host", "forge": "gitea"})
+    with pytest.raises(Failed, match="no web URL recorded"):
+        open_lodge("no-url", open_browser=False)
+
+    # Follow mode streams appended host log lines until KeyboardInterrupt.
+    gitea_log = target.gitea_dir / "gitea.log"
+    slept = 0
+
+    def _fake_sleep(_sec: float) -> None:
+        nonlocal slept
+        slept += 1
+        if slept == 1:
+            gitea_log.write_text("g1\ng2\ng3\ng4-live\n", encoding="utf-8")
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("livery.lodge._lifecycle.time.sleep", _fake_sleep)
+    assert lodge_logs("my-lodge", service="forge", lines=1, follow=True) == []
+    follow_out = capsys.readouterr().out
+    assert "g3" in follow_out and "g4-live" in follow_out
+
+    # _default_configure_checkout and _default_sync_checkout invoke footman.run.
+    ran_cmds: list[list[str]] = []
+
+    def _rec_run(cmd: list[str], **_kw: Any) -> Result:
+        ran_cmds.append(list(cmd))
+        return Result(code=0, stdout="", stderr="")
+
+    with monkeypatch.context() as run_ctx:
+        run_ctx.setattr("livery.lodge._populate.footman.run", _rec_run)
+        plain_dir = tmp_path / "plain-dir"
+        plain_dir.mkdir()
+        populate_mod._default_configure_checkout(plain_dir)
+        assert ran_cmds == []
+        wf_ws = tmp_path / "wf-ws"
+        wf_ws.mkdir()
+        (wf_ws / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["queue"]\n', encoding="utf-8"
+        )
+        populate_mod._default_configure_checkout(wf_ws)
+        assert any("workflow.configure" in cmd for cmd in ran_cmds)
+        ran_cmds.clear()
+        populate_mod._default_sync_checkout(wf_ws)
+        assert any("--no-input" in cmd and "sync" in cmd for cmd in ran_cmds)
+
+    # _git_origin_url handles linked worktree .git files with commondir.
+    from livery.lodge._paths import _git_origin_url
+
+    wt = tmp_path / "linked-wt"
+    git.run(other_clone, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
+    assert _git_origin_url(wt) == f"{target.url}/livery/other.git"
+    assert resolve_lodge_name("", cwd=wt) == "my-lodge"
+
+    # open_lodge(open_browser=True) and up(..., open_browser=True) both open the UI.
+    opened_urls.clear()
+    open_lodge("my-lodge", open_browser=True)
+    assert opened_urls == [f"{target.url}/livery/src-repo"]
+    opened_urls.clear()
+    up_target = up(name="web-open", push_config=False, open_browser=True)
+    assert up_target.web_url == up_target.url
+    assert opened_urls == [up_target.url]
+    assert lodge("empty-url").web_url == ""
+
+    # lodge_logs handles lines=0, Docker dispatch, and log truncation during follow.
+    assert lodge_logs("my-lodge", service="forge", lines=0) == []
+    docker_calls: list[tuple[str, int, bool]] = []
+
+    def _fake_docker_logs(
+        _t: object, *, service: str, lines: int, follow: bool
+    ) -> list[str]:
+        docker_calls.append((service, lines, follow))
+        return ["docker-line"]
+
+    monkeypatch.setattr("livery.lodge._docker.docker_logs", _fake_docker_logs)
+    docker_lodge = lodge("dk-logs")
+    docker_lodge.write_meta(
+        {"mode": "docker", "forge": "gitea", "url": "http://127.0.0.1:9"}
+    )
+    assert lodge_logs("dk-logs", service="runner", lines=5) == ["docker-line"]
+    assert docker_calls == [("runner", 5, False)]
+
+    trunc_slept = 0
+
+    def _trunc_sleep(_sec: float) -> None:
+        nonlocal trunc_slept
+        trunc_slept += 1
+        if trunc_slept == 1:
+            gitea_log.write_text("short\n", encoding="utf-8")
+        else:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("livery.lodge._lifecycle.time.sleep", _trunc_sleep)
+    assert lodge_logs("my-lodge", service="forge", lines=1, follow=True) == []
+    assert "short" in capsys.readouterr().out
+
+    # Mount task wrappers delegate cleanly across the verb surface.
+    mount_mod.lodge_ls()
+    ls_out = capsys.readouterr().out
+    assert "my-lodge" in ls_out and "web-open" in ls_out
+    mount_mod.lodge_config("my-lodge")
+    assert "Generated by livery-lodge" in capsys.readouterr().out
+    mount_mod.lodge_down("web-open")
+    capsys.readouterr()
+    mount_mod.lodge_rm("web-open", force=True)
+    assert "removed" in capsys.readouterr().out
+    monkeypatch.setattr(
+        "livery.lodge._host.seed_workshop_config", lambda *_a, **_kw: None
+    )
+    mount_mod.lodge_up(name="via-mount")
+    assert lodge("via-mount").exists
+    mount_mod.lodge_rm("via-mount", force=True)
+    capsys.readouterr()

@@ -13,6 +13,7 @@ def test_imports_and_carries_a_version() -> None:
 
 def test_the_public_surface_is_pinned() -> None:
     assert set(package.__all__) == {
+        "ADMIN_PASSWORD",
         "ADMIN_USER",
         "CACHES",
         "DEFAULT_LODGE",
@@ -34,7 +35,10 @@ def test_the_public_surface_is_pinned() -> None:
         "host_qualifier",
         "lodge",
         "lodge_dir",
+        "lodge_for_directory",
+        "lodge_logs",
         "lodges",
+        "open_lodge",
         "parse_runners",
         "purge_cache",
         "removal_blocker",
@@ -43,6 +47,8 @@ def test_the_public_surface_is_pinned() -> None:
         "render_compose_yaml",
         "render_workshop_config",
         "report_lodges",
+        "resolve_lodge_name",
         "restart",
         "up",
+        "web_login",
     }

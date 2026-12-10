@@ -884,6 +884,14 @@ class Admin(Protocol):
         """
         ...
 
+    def ensure_org_member(self, org: str, username: str) -> None:
+        """Ensure *username* is a member of organisation or group *org*.
+
+        Idempotent: a user already in *org* is left intact. Capability
+        ``admin_users``.
+        """
+        ...
+
     def create_token(
         self,
         username: str,

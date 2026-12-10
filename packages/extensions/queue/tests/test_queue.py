@@ -2611,6 +2611,7 @@ def test_isolated_queue_honours_workshop_config(
     )
     monkeypatch.setenv("GITHUB_SERVER_URL", "http://localhost:50011")
     monkeypatch.setenv("GITHUB_REPOSITORY", "livery/demo")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(repo))
 
     data = queue_entry._read_raw_contract(repo)
     assert data["forge"] == {
