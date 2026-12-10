@@ -527,7 +527,7 @@ def test_speculative_stale_slot1_cancels_all_and_stale_slot2_preserves_slot1() -
 def test_speculative_cross_pr_conflict_with_upstream_slot_does_not_evict(
     tmp_path: Path,
 ) -> None:
-    """PR conflicting with slot 1 (but clean on main) stops slot 2 without eviction."""
+    """PR conflicting with slot 1 skips only that PR without eviction."""
     # Part A: FakeBatchBuilder cross-conflict between slot 1 (#1) and slot 2 (#3).
     fake, repo = _setup_repo()
     pr1 = _open_pr(fake, repo, "feat/one")
@@ -550,13 +550,42 @@ def test_speculative_cross_pr_conflict_with_upstream_slot_does_not_evict(
         builder=builder,
         state_store=store,
     )
-    # Slot 1 has [1, 2]; PR #3 conflicts with #1 so slot 2 is NOT opened and PR #3
-    # is NOT evicted (and PR #4 is not skipped ahead of PR #3).
-    assert len(store.state.slots) == 1
+    # Slot 1 has [1, 2]; PR #3 conflicts with #1 so only PR #3 is skipped (not
+    # evicted, stays queued) while disjoint PR #4 opens slot 2.
+    assert len(store.state.slots) == 2
     assert [m.number for m in store.state.slots[0].members] == [pr1.number, pr2.number]
+    assert [m.number for m in store.state.slots[1].members] == [pr4.number]
     assert all(a.action != "evicted-conflict" for a in res.actions)
     assert DEFAULT_LABEL in _pr(repo, pr3.number).labels
     assert DEFAULT_LABEL in _pr(repo, pr4.number).labels
+
+    # Part A2: When the only remaining downstream candidate conflicts with slot 1,
+    # slot 2 stays unopened and the conflicting PR remains queued without eviction.
+    fake2, repo2 = _setup_repo()
+    s_pr1 = _open_pr(fake2, repo2, "feat/one")
+    s_pr2 = _open_pr(fake2, repo2, "feat/two")
+    s_pr3 = _open_pr(fake2, repo2, "feat/three")
+    builder2 = FakeBatchBuilder(
+        cross_conflicts=((s_pr1.number, s_pr3.number),),
+        on_push=_push_batch_to_fake(fake2, outcome_for=lambda _: "hang", settle=False),
+    )
+    store2 = MemoryBatchStateStore()
+    res2 = queue_tick(
+        repo2,
+        mode="speculative",
+        max_batch_size=2,
+        max_speculative=2,
+        batch_window_seconds=0,
+        builder=builder2,
+        state_store=store2,
+    )
+    assert len(store2.state.slots) == 1
+    assert [m.number for m in store2.state.slots[0].members] == [
+        s_pr1.number,
+        s_pr2.number,
+    ]
+    assert all(a.action != "evicted-conflict" for a in res2.actions)
+    assert DEFAULT_LABEL in _pr(repo2, s_pr3.number).labels
 
     # Part B: Real GitBatchBuilder — verify cross-PR conflict against slot 1's tip
     # is classified as cross-pr-conflict (NOT base-conflict!), while a real conflict

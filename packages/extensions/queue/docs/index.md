@@ -160,8 +160,9 @@ run before landing each PR as its own linear squash on `main`.
 - **Conflict classification:** If a PR conflicts against `main` alone, it is
   evicted immediately as `evicted-conflict` so PRs behind it continue. If a PR
   merges cleanly onto `main` alone but conflicts textually with an earlier batch
-  member, the batch cuts cleanly before that PR and leaves it queued for the
-  next batch without false eviction.
+  member, only that conflicting PR is skipped for the current batch and left
+  queued for the next batch without false eviction, while subsequent disjoint
+  PRs continue into the batch.
 - **Consumer-repo Tier 1 `.workshop-rendered` healing:** On consumer
   repositories (pinned `livery-workshop` wheel, non-editable), a merge conflict
   confined strictly to `.workshop-rendered` JSON receipt files is healed purely
