@@ -389,6 +389,39 @@ class _ActionsHostBase:
             lines.extend(line + "\n" for line in with_lines)
         return "".join(lines)
 
+    def _workshop_config_step(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+        if not spec.workshop_config_repo:
+            return ""
+        repo = spec.workshop_config_repo
+        token_expr = (
+            "${{ secrets.FORGE_TOKEN || github.token }}"
+            if job.access in ("write", "admin")
+            else "${{ github.token }}"
+        )
+        return (
+            "      - name: Fetch workshop-config\n"
+            "        env:\n"
+            "          WORKSHOP_CONFIG_CACHE_DIR: ${{ runner.temp }}/workshop-config\n"
+            f"          _WC_TOKEN: {token_expr}\n"
+            "        run: |\n"
+            "          _qual=$(printf '%s' \"$GITHUB_SERVER_URL\""
+            " | sed -E 's|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g'"
+            " | tr '[:lower:]' '[:upper:]')\n"
+            f'          _dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"\n'
+            '          mkdir -p "$(dirname "$_dest")"\n'
+            f'          _url="${{GITHUB_SERVER_URL%/}}/{repo}.git"\n'
+            '          if [ -n "${_WC_TOKEN:-}" ]; then\n'
+            "            _url=$(printf '%s' \"$_url\""
+            ' | sed -E "s|^(https?://)|\\1oauth2:${_WC_TOKEN}@|")\n'
+            "          fi\n"
+            '          if [ ! -d "$_dest/.git" ]; then\n'
+            "            git -c credential.helper= clone --depth=1"
+            ' "$_url" "$_dest" || true\n'
+            "          fi\n"
+            '          echo "WORKSHOP_CONFIG_CACHE_DIR=$WORKSHOP_CONFIG_CACHE_DIR"'
+            ' >> "$GITHUB_ENV"\n'
+        )
+
     def _verify_ref_step(self, trigger: CITriggerSpec) -> str:
         if not trigger.ref_input:
             return ""
@@ -651,6 +684,11 @@ class _ActionsHostBase:
                 ),
             ]
         )
+        lines.append(
+            self._workshop_config_step(
+                spec, CIJobSpec(name="legs", trigger=trigger.name)
+            )
+        )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
         lines.append(self._enter_step(spec, matrix_python=False))
@@ -689,6 +727,11 @@ class _ActionsHostBase:
                 spec, trigger, CIJobSpec(name="due", trigger=trigger.name)
             ),
         ]
+        lines.append(
+            self._workshop_config_step(
+                spec, CIJobSpec(name="due", trigger=trigger.name)
+            )
+        )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
         lines.append(self._enter_step(spec, matrix_python=False))
@@ -879,6 +922,7 @@ class _ActionsHostBase:
             return "".join(lines)
 
         lines.append(self._checkout_step(spec, trigger, job))
+        lines.append(self._workshop_config_step(spec, job))
         lines.append(self._verify_ref_step(trigger))
         lines.append(self._setup_uv_step(spec))
         for collect in job.collects:

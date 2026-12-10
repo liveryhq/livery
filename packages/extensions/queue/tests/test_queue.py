@@ -2576,3 +2576,45 @@ def test_queue_status_prints_degraded_banner_and_degrades_on_error(
         out_err = capsys.readouterr().out
         assert "DEGRADED:" not in out_err
         assert f"1. PR #{pr1.number} [ready]" in out_err
+
+
+def test_isolated_queue_honours_workshop_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from livery.extensions.queue import _entry as queue_entry
+    from livery.workshop._contract import forget_contracts
+    from livery.workshop._forge_config import CACHE_DIR_ENV
+
+    cache = tmp_path / "wc-cache"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(cache))
+    forget_contracts()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(repo)], check=True
+    )
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n'
+        '[forge]\nkind = "github"\nowner = "liveryhq"\n',
+        encoding="utf-8",
+    )
+
+    wc_dir = cache / "LOCALHOST_50011" / "livery" / "workshop-config"
+    wc_dir.mkdir(parents=True)
+    (wc_dir / "config.toml").write_text(
+        '[enforced.forge]\nkind = "gitea"\nowner = "livery"\n'
+        'url = "http://localhost:50011"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_SERVER_URL", "http://localhost:50011")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "livery/demo")
+
+    data = queue_entry._read_raw_contract(repo)
+    assert data["forge"] == {
+        "kind": "gitea",
+        "owner": "livery",
+        "url": "http://localhost:50011",
+    }

@@ -58,8 +58,8 @@ from livery.workshop_e2e._e2e_rows import (
 
 if TYPE_CHECKING:
     from livery.forge import Forge, Job, Registry, Repository, Run
+    from livery.lodge import Lodge
     from livery.workshop import Package
-    from livery.workshop_e2e._devenv import Environment
 
 #: What a runs reader answers.
 _A = TypeVar("_A")
@@ -308,23 +308,31 @@ LANES: dict[str, Lane] = {
     ),
 }
 
-#: The compose project the dev containers belong to; a container is
-#: named ``<project>-<service>-1``.
-_DEV_PROJECT = "livery-forge-dev"
+
+def _lodge_up_hint(kind: str, *, with_docker: bool = False) -> str:
+    """Exact ``fm lodge.up`` command teaching how to start a local *kind* lodge."""
+    name = CURRENT.name or "e2e"
+    parts = [f"{footman.prog()} lodge.up", f"--name={name}", f"--forge={kind}"]
+    if kind == "gitlab" or CURRENT.mode == "docker":
+        parts.append("--mode=docker")
+    if with_docker:
+        parts.append("--with-docker")
+    return " ".join(parts)
 
 
 def _require_runner_docker(kind: str) -> None:
     """Refuse until the lane's runner has the host's docker socket.
 
     The loop's native member builds its wheel through cibuildwheel on
-    the runner, which needs a daemon, and the runners get the socket
-    only from ``fm forge.dev.up --with-docker``. A runner that is not
-    up at all is named the same way, so the refusal comes before the
-    minutes a pass spends reaching the release act.
+    the runner, which needs a daemon, and container runners get the
+    socket only from ``fm lodge.up --with-docker``. A runner that is
+    not up at all is named the same way, so the refusal comes before
+    the minutes a pass spends reaching the release act.
     """
     import json
 
     import livery.toolroom.tools as tools
+    from livery.lodge import compose_project
 
     if CURRENT.mode == "host":
         # The runner is a process of this machine, and cibuildwheel
@@ -339,14 +347,15 @@ def _require_runner_docker(kind: str) -> None:
             )
         return
     lane = _lane(kind)
-    container = f"{_DEV_PROJECT}-{lane.runner}-1"
+    project = compose_project(CURRENT.name or "dev")
+    container = f"{project}-{lane.runner}-1"
     result = tools.docker.opts(nofail=True, recorded=False)(
         "inspect", "--format", "{{json .Mounts}}", container
     )
     if result.code != 0:
         fail(
             f"the {kind} runner ({container}) is not up:"
-            f" `{footman.prog()} forge.dev.up --profile={kind} --with-docker`"
+            f" `{_lodge_up_hint(kind, with_docker=True)}`"
         )
     try:
         mounts = json.loads(result.stdout or "[]")
@@ -359,7 +368,7 @@ def _require_runner_docker(kind: str) -> None:
         fail(
             f"the {kind} runner has no docker socket, and the loop's native"
             " member builds its wheel through cibuildwheel on it:"
-            f" `{footman.prog()} forge.dev.up --profile={kind} --with-docker`"
+            f" `{_lodge_up_hint(kind, with_docker=True)}`"
         )
 
 
@@ -383,23 +392,34 @@ def _lane(kind: str) -> Lane:
     return lane
 
 
-def _enter_host(values: Mapping[str, str], env: str) -> None:
-    """Run the pass on the host-mode environment *env*, whose *values* these are.
+def place_variables(
+    directory: Path,
+    extensions: Sequence[str],
+    environ: Mapping[str, str],
+) -> dict[str, str]:
+    """Resolve extension-declared ``{place}`` variables under *directory*."""
+    if not extensions:
+        return {}
+    from livery.workshop import declared_variables, placed
+
+    return placed(declared_variables(extensions), str(directory), environ, forming=True)
+
+
+def _enter_host(target: Lodge) -> None:
+    """Run the pass on host-mode lodge *target*.
 
     The forge's URL and token go into the pass's own environment as
-    well as `CURRENT`. The cascade filled them when the pass started,
-    before the bring-up seeded the environment, and every child the
-    pass starts (the birth, the loop's own fm) copies that
-    environment, so each would otherwise reach the forge with a token
-    the environment no longer holds. The generic forge variables go
+    well as `CURRENT`. Every child the pass starts (the birth, the
+    loop's own fm) copies that environment, so each reaches the lodge's
+    forge with its freshly seeded token. The generic forge variables go
     too: the workshop reads ``FORGE_TOKEN`` and ``FORGE_ADMIN_TOKEN``
     before a forge's own, and a hosted job carries the real forge's in
     them, so the newborn would otherwise hand GitHub's token to the
     local Gitea and meet a 401.
     """
-    CURRENT.name, CURRENT.mode = env, "host"
-    CURRENT.url, CURRENT.token = values["GITEA_URL"], values["GITEA_TOKEN"]
-    CURRENT.label = values["LABELS"].split(",")[0]
+    CURRENT.name, CURRENT.mode = target.name, "host"
+    CURRENT.url, CURRENT.token = target.url, target.token
+    CURRENT.label = target.runner_labels[0] if target.runner_labels else "ubuntu-latest"
     lane = LANES["gitea"]
     os.environ[lane.url_var], os.environ[lane.token_var] = CURRENT.url, CURRENT.token
     os.environ["FORGE_TOKEN"] = os.environ["FORGE_ADMIN_TOKEN"] = CURRENT.token
@@ -411,48 +431,63 @@ def enter_environment(
     *,
     fresh: bool = False,
     forge: str = "gitea",
-) -> Environment:
-    """Run the pass on environment *name*, brought up first; the environment.
+) -> Lodge:
+    """Run the pass on lodge *name*, brought up first; return the `Lodge`.
 
-    A host-mode environment is brought up; with *fresh* it is removed
-    first, so the pass gets a new forge, and so is a directory that a
-    refused removal left. A removal that cannot take the whole
-    directory refuses, and the pass stops there
-    ([livery.workshop_e2e._devenv.remove][]). The forge's URL and token then
-    go into the pass's environment (`_enter_host`). A docker-mode
-    environment, or a GitLab lane (which always runs on the docker
-    compose rig), is used as it is, fresh or not.
+    A host-mode lodge is brought up via ``livery.lodge.up``; with
+    *fresh* it is removed first via ``livery.lodge.remove``, so the
+    pass gets a new forge, and so is a directory that a refused removal
+    left. A removal that cannot take the whole directory refuses, and
+    the pass stops there. The forge's URL and token then go into the
+    pass's environment (`_enter_host`). A docker-mode lodge, or a
+    GitLab lane (which requires docker mode), is used as it is, fresh
+    or not.
 
     In both modes the pass and every process it starts then run with
     the variables the set of *extensions*, the list the loop's
     workspace is born with, declares, each one naming ``{place}``
-    placed in the environment's directory. A tool's home placed there
-    goes with the environment: a release writes a remote into it that
-    names the environment's forge, and a home shared with an earlier
-    pass would keep that remote after the forge is gone, so a later
-    install that asks the remotes tries it and fails. A fresh pass
-    starts with nothing an earlier one wrote there.
+    placed in the lodge's directory. A tool's home placed there goes
+    with the lodge: a release writes a remote into it that names the
+    lodge's forge, and a home shared with an earlier pass would keep
+    that remote after the forge is gone, so a later install that asks
+    the remotes tries it and fails. A fresh pass starts with nothing
+    an earlier one wrote there.
     """
-    from livery.workshop_e2e import _devenv
+    import livery.lodge as lodge_mod
 
-    _lane(forge)
-    place = _devenv.environment(name)
+    lane = _lane(forge)
+    place = lodge_mod.lodge(name)
     docker_mode = forge != "gitea" or place.mode == "docker"
     if fresh and not docker_mode and place.directory.is_dir():
-        for line in _devenv.remove(place):
+        for line in lodge_mod.remove(name, force=True):
             print(line)
-        place = _devenv.environment(name)
+        place = lodge_mod.lodge(name)
     if docker_mode:
         CURRENT.name, CURRENT.mode = name, "docker"
-        CURRENT.url, CURRENT.token, CURRENT.label = "", "", "ubuntu-latest"
+        CURRENT.url = place.url if place.exists else ""
+        CURRENT.token = place.token if place.exists else ""
+        CURRENT.label = (
+            place.runner_labels[0]
+            if place.exists and place.runner_labels
+            else "ubuntu-latest"
+        )
+        if CURRENT.url and CURRENT.token:
+            os.environ[lane.url_var] = CURRENT.url
+            os.environ[lane.token_var] = CURRENT.token
+            os.environ["FORGE_TOKEN"] = os.environ["FORGE_ADMIN_TOKEN"] = CURRENT.token
     else:
-        _devenv.up_host(place, ("host",))
-        place = _devenv.environment(name)
-        _enter_host(place.values(), name)
+        place = lodge_mod.up(
+            name,
+            forge="gitea",
+            mode="host",
+            runners="host",
+            seed_config=False,
+        )
+        _enter_host(place)
     from livery.workshop import closure, installed_declaration
 
     held = closure(extensions, installed_declaration)
-    variables = place.variables(held, os.environ)
+    variables = place_variables(place.directory, held, os.environ)
     edit_environments(variables)
     for variable, value in variables.items():
         print(f"  {variable}: {value}")
@@ -462,9 +497,8 @@ def enter_environment(
 def _dev_forge(kind: str) -> tuple[Forge, str]:
     """The seeded local forge and its token; refusal teaches.
 
-    The credentials are the ones ``fm forge.dev.up`` writes into the
-    shared env file the cascade reads, so a warm machine needs
-    nothing beyond the containers being up.
+    The credentials come from the active lodge (`CURRENT`) or the
+    environment.
     """
     lane = _lane(kind)
     url = CURRENT.url or os.environ.get(lane.url_var, "")
@@ -472,9 +506,7 @@ def _dev_forge(kind: str) -> tuple[Forge, str]:
     if not url or not token:
         fail(
             f"the local {kind}'s credentials are not in the environment."
-            f" Run `{footman.prog()} devenv.up`: it starts and seeds the"
-            f" environment and writes {lane.url_var} and {lane.token_var}"
-            " into the shared env file the cascade reads"
+            f" Run `{_lodge_up_hint(kind)}` to start and seed a lodge"
         )
     from livery.workshop import connect_forge as _connect
 
@@ -497,8 +529,8 @@ def provision(kind: str = "gitea") -> None:
         existing = forge.get_repo(E2E_OWNER, E2E_REPO)
     except ForgeError as error:
         fail(
-            f"the local forge did not answer: {error}. Is the container"
-            f" up? `{footman.prog()} forge.dev.up --profile=gitea`"
+            f"the local forge did not answer: {error}. Is the lodge"
+            f" up? `{_lodge_up_hint(kind)}`"
         )
     if existing is None:
         forge.create_repo(
@@ -568,9 +600,7 @@ def _forge_endpoint(kind: str) -> tuple[str, str]:
     if not url or not token:
         fail(
             f"the local {kind}'s credentials are not in the environment."
-            f" Run `{footman.prog()} devenv.up`: it starts and seeds the"
-            f" environment and writes {lane.url_var} and {lane.token_var}"
-            " into the shared env file the cascade reads"
+            f" Run `{_lodge_up_hint(kind)}` to start and seed a lodge"
         )
     return url, token
 
@@ -1225,7 +1255,7 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     require_dev_branch(root)
-    _, token = _dev_forge(kind)
+    lane, token = _dev_forge(kind)
     packages = {package.member: package for package in discover_packages(root)}
     changed, pinned = _dev_split(root, stack)
     released = {packages[member].name: version for member, version in pinned.items()}
@@ -1234,20 +1264,13 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
             f"  {member}: nothing unreleased since {version}; the loop pins the release"
         )
     if released:
-        purged = _purge(
-            kind, os.environ.get(_lane(kind).url_var, ""), token, names=released
-        )
+        purged = _purge(lane, names=released)
         print(
             f"  registry: {len(purged)} stale rehearsal release(s) of the pinned"
             " member(s) dropped"
         )
     if changed and not git.is_clean(root):
-        purged = _purge(
-            kind,
-            os.environ.get(_lane(kind).url_var, ""),
-            token,
-            names={packages[member].name for member in changed},
-        )
+        purged = _purge(lane, names={packages[member].name for member in changed})
         print(
             f"  registry: {len(purged)} dev wheel(s) of the dirty tree dropped,"
             " so this pass installs the tree as it is now"
@@ -1269,23 +1292,33 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     return pins
 
 
+def _normalise_pkg_name(name: str) -> str:
+    """Distribution name normalised per PEP 503 for registry comparisons."""
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
 def _purge(
-    kind: str, url: str, token: str, *, names: Collection[str] | None = None
+    lane: Forge,
+    *,
+    names: Collection[str] | None = None,
 ) -> list[str]:
-    """Drop the loop's packages from the registry at *url*: every one, or *names*.
+    """Drop the loop's packages from *lane*'s registry: every one, or *names*.
 
-    Gitea keeps them under the owner, GitLab under the project.
+    Uses the public ``Forge.admin`` protocol across both owner-scoped
+    (Gitea) and project-scoped (GitLab) registries.
     """
-    from livery.forge._registry import purge_gitlab_packages, purge_packages
-
-    project = f"{E2E_OWNER}/{E2E_REPO}"
-    if names is None:
-        if kind == "gitlab":
-            return purge_gitlab_packages(url, project, token=token)
-        return purge_packages(url, E2E_OWNER, token=token)
-    if kind == "gitlab":
-        return purge_gitlab_packages(url, project, token=token, names=names)
-    return purge_packages(url, E2E_OWNER, token=token, names=names)
+    wanted = (
+        {_normalise_pkg_name(name) for name in names} if names is not None else None
+    )
+    deleted: list[str] = []
+    for pkg in lane.admin.list_packages(E2E_OWNER, kind="python", repo=E2E_REPO):
+        if wanted is not None and _normalise_pkg_name(pkg.name) not in wanted:
+            continue
+        if lane.admin.delete_package_version(
+            E2E_OWNER, "python", pkg.name, pkg.version, repo=E2E_REPO
+        ):
+            deleted.append(f"{pkg.name}=={pkg.version}")
+    return deleted
 
 
 def start_over(
@@ -1330,7 +1363,7 @@ def start_over(
         )
     else:
         lines.append(f"  deleted {E2E_OWNER}/{E2E_REPO} on the dev forge")
-    purged = _purge(kind, url, token)
+    purged = _purge(lane)
     lines.append(
         f"  purged {len(purged)} release(s) from the registry"
         + (f": {', '.join(purged)}" if purged else "")
@@ -3019,7 +3052,7 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="affected", packages=fresh, composed=True)
+    _require_scope(run, facts, scope="affected", packages=fresh)
     leg = facts.job("check").leg
     _require_record(root, run, "chore/scoped-leg", leg, fresh=fresh, carried=others)
     _require_judged(run, facts, judged)
@@ -3107,27 +3140,26 @@ def _prove_unproven_push(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
-    _require_scope(
-        run, facts, scope="affected", packages=["packages/loop-native"], composed=True
-    )
+    # Cross-branch proof reuse carries loop-native from chore/unproven-push
+    # and the other suites from main, so main's push runs only the root
+    # workspace checks (scope "nothing") and carries every test unit.
+    _require_scope(run, facts, scope="nothing")
     members, tests = _units(root)
-    carried = [path for path in members if path != "packages/loop-native"]
-    if tests:
-        carried.append("tests")
+    carried = [*members, *(["tests"] if tests else [])]
     _require_record(
         root,
         run,
         "main",
         facts.job("check").leg,
-        fresh=["packages/loop-native"],
+        fresh=(),
         carried=carried,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
     _require_proved(root, run)
-    _prove_shards(root, run, facts, ran=True)
+    _prove_shards(root, run, facts, ran=False)
     print(
-        f"  unproven push: proven on main's run {run.id}; the leg measured from the"
-        " previous push's tree, ran loop-native alone, and the stamp composed"
+        f"  unproven push: proven on main's run {run.id}; cross-branch proof reuse"
+        " carried every suite and ran only the workspace-level checks"
     )
 
 
@@ -3167,7 +3199,7 @@ def _prove_prose_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="nothing", composed=True)
+    _require_scope(run, facts, scope="nothing")
     members, tests = _units(root)
     units = [*members, *(["tests"] if tests else [])]
     _require_record(
@@ -3226,7 +3258,7 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="affected", packages=["tests"], composed=True)
+    _require_scope(run, facts, scope="affected", packages=["tests"])
     members, _tests = _units(root)
     _require_record(
         root,
@@ -5035,8 +5067,8 @@ def e2e(
     """
     import os
 
+    import livery.lodge as lodge_mod
     from livery.workshop import workspace_root
-    from livery.workshop_e2e import _devenv
 
     driver = workspace_root()
     with scratch_branch(driver, enabled=from_main):
@@ -5058,7 +5090,7 @@ def e2e(
             stack = queue_stack(stack)
         _lane(forge)
         if purge_cache:
-            for line in _devenv.purge_cache():
+            for line in lodge_mod.purge_cache():
                 print(line)
         enter_environment(env, stack, fresh=fresh, forge=forge)
         # Every commit the pass makes, the driver's, the birth's and

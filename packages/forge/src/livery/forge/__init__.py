@@ -93,6 +93,7 @@ if TYPE_CHECKING:
         classify_merge_refusal as classify_merge_refusal,
     )
     from livery.forge._merge_state import merge_state as merge_state
+    from livery.forge._protocol import Admin as Admin
     from livery.forge._protocol import Checks as Checks
     from livery.forge._protocol import Forge as Forge
     from livery.forge._protocol import Issues as Issues
@@ -118,6 +119,7 @@ if TYPE_CHECKING:
     from livery.forge._types import Issue as Issue
     from livery.forge._types import Job as Job
     from livery.forge._types import Label as Label
+    from livery.forge._types import PackageVersion as PackageVersion
     from livery.forge._types import Protection as Protection
     from livery.forge._types import PullRequest as PullRequest
     from livery.forge._types import RateBudget as RateBudget
@@ -146,6 +148,7 @@ __all__ = [
     "MANIFEST_PERMISSIONS",
     "ROLE_PERMISSIONS",
     "AccessLevel",
+    "Admin",
     "Annotation",
     "AnnotationLevel",
     "AppToken",
@@ -189,6 +192,7 @@ __all__ = [
     "MergeCategory",
     "MergeState",
     "OidcAudience",
+    "PackageVersion",
     "Protection",
     "PullRequest",
     "PullRequests",
@@ -244,6 +248,7 @@ __all__ = [
 _EXPORTS: dict[str, str] = {
     "ACTION_PINS": "livery.forge._ci_actions",
     "AccessLevel": "livery.forge._ci_types",
+    "Admin": "livery.forge._protocol",
     "Annotation": "livery.forge._types",
     "AnnotationLevel": "livery.forge._types",
     "AppToken": "livery.forge._github_app",
@@ -291,6 +296,7 @@ _EXPORTS: dict[str, str] = {
     "MergeCategory": "livery.forge._merge_state",
     "MergeState": "livery.forge._merge_state",
     "OidcAudience": "livery.forge._ci_types",
+    "PackageVersion": "livery.forge._types",
     "Protection": "livery.forge._types",
     "PullRequest": "livery.forge._types",
     "PullRequests": "livery.forge._protocol",

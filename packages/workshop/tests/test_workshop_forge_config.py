@@ -1,0 +1,590 @@
+"""Forge/org ``workshop-config`` resolution, pinning, provenance, and CI deploy."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from livery.footman import Failed
+from livery.forge.testing import FakeForge
+from livery.workshop._ci_generate import (
+    _job_enabled,
+    disabled_deploy_jobs,
+)
+from livery.workshop._contract import (
+    forget_contracts,
+    load_contract,
+    load_contract_unjudged,
+)
+from livery.workshop._doctor import forge_findings
+from livery.workshop._env_tasks import env_show
+from livery.workshop._forge_config import (
+    CACHE_DIR_ENV,
+    CONFIG_FILE,
+    active_forge_config,
+    candidate_targets,
+    parse_remote_url,
+    refresh_forge_config,
+    repo_cache_dir,
+)
+from livery.workshop._fragment_engine import (
+    read_forge_config_pin,
+    write_forge_config_pin,
+)
+from livery.workshop._points import Job
+
+
+def _init_repo(
+    path: Path,
+    *,
+    origin: str = "",
+    upstream: str = "",
+    contract: str = '[workspace]\nname = "demo"\nextensions = ["python"]\n',
+) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(path)], check=True
+    )
+    subprocess.run(["git", "-C", str(path), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.email", "t@example.invalid"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "commit.gpgsign", "false"], check=True
+    )
+    if origin:
+        subprocess.run(
+            ["git", "-C", str(path), "remote", "add", "origin", origin], check=True
+        )
+    if upstream:
+        subprocess.run(
+            ["git", "-C", str(path), "remote", "add", "upstream", upstream], check=True
+        )
+    (path / "workshop.toml").write_text(contract, encoding="utf-8")
+    return path
+
+
+def _seed_cache_git(
+    cache_root: Path,
+    qualifier: str,
+    owner: str,
+    config_toml: str,
+) -> tuple[Path, str]:
+    repo_dir = cache_root.joinpath(qualifier, *owner.split("/"), "workshop-config")
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    if not (repo_dir / ".git").exists():
+        subprocess.run(
+            ["git", "init", "-q", "--initial-branch=main", str(repo_dir)], check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "config", "user.name", "Test"], check=True
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "config", "user.email", "t@example.invalid"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "config", "commit.gpgsign", "false"],
+            check=True,
+        )
+    (repo_dir / CONFIG_FILE).write_text(config_toml, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo_dir), "add", CONFIG_FILE], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "commit", "-qm", "chore: config"], check=True
+    )
+    sha = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    return repo_dir, sha
+
+
+@pytest.fixture(autouse=True)
+def _clean_contract_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    forget_contracts()
+    monkeypatch.setenv(CACHE_DIR_ENV, str(tmp_path / "wc-cache"))
+    for var in (
+        "GITHUB_SERVER_URL",
+        "GITHUB_REPOSITORY",
+        "CI_SERVER_URL",
+        "CI_PROJECT_PATH",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+# --- Refusals first ----------------------------------------------------------
+
+
+def test_workshop_config_unknown_key_refuses_naming_config_toml(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path / "repo", origin="http://localhost:50001/livery/demo.git"
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50001",
+        "livery",
+        "[enforced.ci]\nnonesuch-key = true\n",
+    )
+    with pytest.raises(Failed, match=r"(?s)workshop-config/config\.toml.*nonesuch-key"):
+        load_contract(repo / "workshop.toml")
+
+
+def test_workshop_config_unknown_top_level_section_refuses(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path / "repo", origin="http://localhost:50001/livery/demo.git"
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50001",
+        "livery",
+        '[forge]\nkind = "gitea"\n',
+    )
+    with pytest.raises(Failed, match=r"allows only \[defaults\] and \[enforced\]"):
+        load_contract(repo / "workshop.toml")
+
+
+# --- Precedence, optionality, forks, subgroups, unlisted extensions ----------
+
+
+def test_missing_workshop_config_is_a_silent_noop(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="https://github.com/solo-dev/toy.git",
+        contract=(
+            '[workspace]\nname = "toy"\nextensions = ["python"]\n'
+            '[forge]\nkind = "github"\nowner = "solo-dev"\n'
+        ),
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    assert loaded["forge"] == {"kind": "github", "owner": "solo-dev"}
+    assert active_forge_config(repo) is None
+
+
+def test_workshop_config_defaults_yield_to_repo_and_enforced_wins(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50002/livery/demo.git",
+        contract=(
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+            '[forge]\nkind = "github"\nowner = "liveryhq"\n'
+            '[forge.identity.automation]\nsource = "app"\napp-id = 42\n'
+            '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+            'shards = { "ubuntu-latest" = 2 }\n'
+            "automerge = true\n"
+        ),
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50002",
+        "livery",
+        (
+            "[defaults.ci]\n"
+            "automerge = false\n"
+            'required-context = "org-gate"\n'
+            "[enforced.forge]\n"
+            'kind = "gitea"\n'
+            'owner = "livery"\n'
+            'url = "http://localhost:50002"\n'
+            "[enforced.ci]\n"
+            'runners = ["smoke-macos-arm-01"]\n'
+            "shards = {}\n"
+            "deploy = false\n"
+        ),
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    # Default applied where repo omitted it; repo beat default where specified.
+    assert loaded["ci"]["required-context"] == "org-gate"
+    assert loaded["ci"]["automerge"] is True
+    # Enforced won over repo and replaced [forge] whole (stripping GitHub App identity).
+    assert loaded["forge"] == {
+        "kind": "gitea",
+        "owner": "livery",
+        "url": "http://localhost:50002",
+    }
+    assert loaded["ci"]["runners"] == ["smoke-macos-arm-01"]
+    assert loaded["ci"]["shards"] == {}
+    assert loaded["ci"]["deploy"] is False
+
+
+def test_fork_origin_falls_back_to_upstream_workshop_config(tmp_path: Path) -> None:
+    repo = _init_repo(
+        tmp_path / "fork",
+        origin="git@github.com:alice/livery.git",
+        upstream="git@github.com:liveryhq/livery.git",
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "GITHUB_COM",
+        "liveryhq",
+        '[defaults.ci]\nrequired-context = "upstream-gate"\n',
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    assert loaded["ci"]["required-context"] == "upstream-gate"
+
+
+def test_nested_gitlab_subgroup_walks_upward_to_parent_workshop_config(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path / "sub",
+        origin="http://gitlab.local:8929/company/division/team/app.git",
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "GITLAB_LOCAL_8929",
+        "company",
+        '[defaults.ci]\nrequired-context = "company-gate"\n',
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    assert loaded["ci"]["required-context"] == "company-gate"
+
+
+def test_unlisted_extension_table_in_workshop_config_is_skipped_not_refused(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50003/livery/demo.git",
+        contract='[workspace]\nname = "demo"\nextensions = ["python"]\n',
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50003",
+        "livery",
+        '[defaults.cloudflare]\naccount-id = "acct-123"\n'
+        '[defaults.ci]\nrequired-context = "gate"\n',
+    )
+    loaded = load_contract(repo / "workshop.toml")
+    assert "cloudflare" not in loaded
+    assert loaded["ci"]["required-context"] == "gate"
+
+
+# --- SHA pinning in .workshop-rendered ---------------------------------------
+
+
+def test_pinned_workshop_config_sha_keeps_drift_check_deterministic(
+    tmp_path: Path,
+) -> None:
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50004/livery/demo.git",
+    )
+    cache = tmp_path / "wc-cache"
+    _, sha1 = _seed_cache_git(
+        cache,
+        "LOCALHOST_50004",
+        "livery",
+        '[enforced.ci]\nrunners = ["v1-runner"]\n',
+    )
+    pin = refresh_forge_config(repo, offline=True)
+    assert pin == {
+        "forge": "http://localhost:50004",
+        "owner": "livery",
+        "sha": sha1,
+    }
+    assert read_forge_config_pin(repo) == pin
+
+    # Update workshop-config on main to v2; pinned load must still read v1!
+    _, sha2 = _seed_cache_git(
+        cache,
+        "LOCALHOST_50004",
+        "livery",
+        '[enforced.ci]\nrunners = ["v2-runner"]\n',
+    )
+    assert sha2 != sha1
+    forget_contracts()
+    pinned_loaded = load_contract(repo / "workshop.toml")
+    assert pinned_loaded["ci"]["runners"] == ["v1-runner"]
+
+    # live=True (used by govern) reads v2 immediately.
+    live_loaded = load_contract(repo / "workshop.toml", live=True)
+    assert live_loaded["ci"]["runners"] == ["v2-runner"]
+
+    # Moving the checkout's remote to a different forge switches immediately!
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "remote",
+            "set-url",
+            "origin",
+            "http://localhost:50005/livery/demo.git",
+        ],
+        check=True,
+    )
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50005",
+        "livery",
+        '[enforced.ci]\nrunners = ["other-forge-runner"]\n',
+    )
+    forget_contracts()
+    switched = load_contract(repo / "workshop.toml")
+    assert switched["ci"]["runners"] == ["other-forge-runner"]
+
+
+# --- Provenance in fm env.show and fm doctor ---------------------------------
+
+
+def test_env_show_and_doctor_name_active_workshop_config_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50006/livery/demo.git",
+        contract=(
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+            '[forge]\nkind = "github"\nowner = "liveryhq"\n'
+        ),
+    )
+    cache = tmp_path / "wc-cache"
+    _, sha = _seed_cache_git(
+        cache,
+        "LOCALHOST_50006",
+        "livery",
+        (
+            "[enforced.forge]\n"
+            'kind = "gitea"\n'
+            'owner = "livery"\n'
+            'url = "http://localhost:50006"\n'
+            "[enforced.ci]\n"
+            "deploy = false\n"
+        ),
+    )
+    write_forge_config_pin(
+        repo, {"forge": "http://localhost:50006", "owner": "livery", "sha": sha}
+    )
+
+    monkeypatch.setattr("livery.workshop._env_tasks._workspace", lambda: (repo, repo))
+    monkeypatch.setattr("livery.workshop._env_tasks._shared_dir", lambda: tmp_path)
+    env_show()
+    out = capsys.readouterr().out
+    assert "Workshop config: http://localhost:50006/livery/workshop-config" in out
+    assert "forge.kind = 'gitea'  (enforced) (replaces committed 'github')" in out
+    assert "ci.deploy = False  (enforced)" in out
+
+    fake = FakeForge()
+    findings = forge_findings(fake, repo)
+    summaries = [f.what for f in findings]
+    assert any(
+        "workshop-config: http://localhost:50006/livery/workshop-config" in s
+        for s in summaries
+    )
+    assert any("workshop-config enforced: forge.kind = 'gitea'" in s for s in summaries)
+
+
+# --- Tier 1 isolated entry points honour workshop-config ---------------------
+
+
+def test_isolated_govern_and_publish_honour_workshop_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.workshop._contract import unjudged
+    from livery.workshop._registries import resolve_registries
+
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50007/livery/demo.git",
+        contract=(
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+            '[forge]\nkind = "github"\nowner = "liveryhq"\n'
+            '[[registries.python]]\nurl = "https://pypi.org/simple/"\n'
+            'publish = "https://upload.pypi.org/legacy/"\noidc = true\n'
+            '[custom-unmounted]\nflag = "kept-unjudged"\n'
+        ),
+    )
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50007",
+        "livery",
+        (
+            "[enforced.forge]\n"
+            'kind = "gitea"\n'
+            'owner = "livery"\n'
+            'url = "http://localhost:50007"\n'
+            "[[enforced.registries.python]]\n"
+            'url = "http://localhost:50007/api/packages/livery/pypi/simple/"\n'
+            'publish = "http://localhost:50007/api/packages/livery/pypi"\n'
+            "oidc = false\n"
+        ),
+    )
+    # Simulate CI environment targeting the local forge strictly via CI env vars.
+    monkeypatch.setenv("GITHUB_SERVER_URL", "http://localhost:50007")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "livery/demo")
+
+    assert candidate_targets(repo)[0].forge_url == "http://localhost:50007"
+    govern_data = load_contract_unjudged(repo / "workshop.toml", live=True)
+    assert govern_data["forge"]["kind"] == "gitea"
+    assert govern_data["custom-unmounted"] == {"flag": "kept-unjudged"}
+
+    # Isolated publish reads registries under unjudged(live=True) and honours enforced.
+    with unjudged(live=True):
+        targets = resolve_registries(repo, "python")
+    assert targets[0].publish_url == "http://localhost:50007/api/packages/livery/pypi"
+    assert targets[0].oidc is False
+
+
+def test_ci_workflows_emit_optional_workshop_config_fetch(tmp_path: Path) -> None:
+    from livery.workshop._ci_generate import generate
+
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50010/livery/demo.git",
+        contract=(
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+            '[forge]\nkind = "gitea"\nowner = "livery"\n'
+            'url = "http://localhost:50010"\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\n'
+        ),
+    )
+    # Without workshop-config cached, no fetch step is emitted.
+    plain_files = generate(repo)
+    assert all("Fetch workshop-config" not in text for text in plain_files.values())
+
+    # With workshop-config active, Actions workflows emit the fetch step and
+    # minimal jobs never reference secrets.FORGE_TOKEN.
+    cache = tmp_path / "wc-cache"
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50010",
+        "livery",
+        (
+            "[enforced.forge]\n"
+            'kind = "gitea"\n'
+            'owner = "livery"\n'
+            'url = "http://localhost:50010"\n'
+        ),
+    )
+    forget_contracts()
+    gitea_files = generate(repo)
+    ci_yml = gitea_files[".gitea/workflows/ci.yml"]
+    assert "Fetch workshop-config" in ci_yml
+    assert "livery/workshop-config.git" in ci_yml
+    # Minimal PR check leg never exposes secrets.FORGE_TOKEN in its fetch step.
+    assert "_WC_TOKEN: ${{ github.token }}" in ci_yml
+    release_yml = gitea_files[".gitea/workflows/release.yml"]
+    assert "Fetch workshop-config" in release_yml
+
+    # GitLab CI also emits the optional fetch script when workshop-config is active.
+    _seed_cache_git(
+        cache,
+        "LOCALHOST_50010",
+        "livery",
+        (
+            "[enforced.forge]\n"
+            'kind = "gitlab"\n'
+            'owner = "livery"\n'
+            'url = "http://localhost:50010"\n'
+            '[enforced.ci]\nhost = "gitlab-ci"\nrunners = ["linux"]\n'
+        ),
+    )
+    forget_contracts()
+    gitlab_files = generate(repo)
+    assert "livery/workshop-config.git" in gitlab_files[".gitlab-ci.yml"]
+    assert "WORKSHOP_CONFIG_CACHE_DIR" in gitlab_files[".gitlab-ci.yml"]
+
+
+# --- Core [ci] deploy = false skips deploy jobs with narrowing notice --------
+
+
+def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.footman import fail
+    from livery.workshop._points import Point
+
+    repo = _init_repo(
+        tmp_path / "repo",
+        origin="http://localhost:50008/livery/demo.git",
+        contract=(
+            '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+            "[ci]\ndeploy = false\n"
+        ),
+    )
+
+    def _refusing_when(_root: Path) -> bool:
+        fail("host does not support pages_deploy")
+
+    deploy_job = Job("pages", deploy=True, when=_refusing_when)
+    normal_job = Job("gate", deploy=False)
+    assert _job_enabled(deploy_job, repo) is False
+    assert _job_enabled(normal_job, repo) is True
+
+    fake_point = Point(
+        name="merge",
+        workflow="ci.yml",
+        events=("push",),
+        jobs=(normal_job, deploy_job),
+    )
+    monkeypatch.setattr("livery.workshop._points.points", lambda _root: (fake_point,))
+    skipped = disabled_deploy_jobs(repo)
+    assert skipped == ("merge.pages",)
+    findings = forge_findings(FakeForge(), repo)
+    assert any(
+        "ci deploy narrowed: skipping merge.pages ([ci] deploy = false)" in f.what
+        for f in findings
+    )
+
+    # Flip deploy = true -> deploy job is enabled again.
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["python"]\n[ci]\ndeploy = true\n',
+        encoding="utf-8",
+    )
+    forget_contracts()
+    assert disabled_deploy_jobs(repo) == ()
+    assert _job_enabled(Job("pages", deploy=True), repo) is True
+
+    # URL parser handles http, https+port, ssh, and ignores blank.
+    assert parse_remote_url("git@github.com:liveryhq/livery.git") == (
+        "https://github.com",
+        "GITHUB_COM",
+        "liveryhq",
+    )
+    assert parse_remote_url("http://user:secret@localhost:3000/livery/app.git") == (
+        "http://localhost:3000",
+        "LOCALHOST_3000",
+        "livery",
+    )
+    assert parse_remote_url("") is None
+    assert repo_cache_dir("LOCALHOST_3000", "livery").name == "workshop-config"
+
+
+def test_forge_config_merge_receipts_and_auth_url(tmp_path: Path) -> None:
+    from livery.workshop._forge_config import _auth_clone_url
+    from livery.workshop._fragment_engine import Receipts, merge_receipt_books
+
+    url = _auth_clone_url(
+        "http://localhost:50009/livery/workshop-config.git",
+        "LOCALHOST_50009",
+        {"FORGE_TOKEN__LOCALHOST_50009": "secret-tok"},
+    )
+    assert url == "http://oauth2:secret-tok@localhost:50009/livery/workshop-config.git"
+    assert (
+        _auth_clone_url("http://localhost:50009/livery/workshop-config.git", "X", {})
+        == "http://localhost:50009/livery/workshop-config.git"
+    )
+
+    base = Receipts(forge_config={"forge": "a", "owner": "o", "sha": "1"})
+    ours = Receipts(forge_config={"forge": "a", "owner": "o", "sha": "1"})
+    theirs = Receipts(forge_config={"forge": "a", "owner": "o", "sha": "2"})
+    merged = merge_receipt_books(base, ours, theirs, beside=tmp_path)
+    assert merged.forge_config["sha"] == "2"

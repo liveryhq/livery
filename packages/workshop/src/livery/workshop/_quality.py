@@ -298,8 +298,11 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
             return False
         return _steps.reads_files(record, ctx, (package.path,))
 
+    # Evaluate the leg's whole judge set (not filtered by shard) so every
+    # shard computes the same proved decision and writes one scope for
+    # ci.fold; walk() still narrows execution to on_this_shard().
     units: list[tuple[_steps.StepRecord, str]] = []
-    for name in _steps.on_this_shard(_steps.judges(ctx), ctx):
+    for name in _steps.judges(ctx):
         record = _steps.step_for(name)
         if record.scope == _steps.PACKAGE or record.extensions:
             matched = [

@@ -30,6 +30,7 @@ doc = "concurrency group name serializing Pages deployments; \"pages\" when abse
 # Join the merge gate job to upload the Pages artifact on GitHub Actions and
 # retain site/ as an artifact for GitLab Pages.
 [ci.jobs.merge.gate]
+deploy = true
 when = "livery.extensions.pages._contract:pages_enabled"
 
 [ci.jobs.merge.gate.per-host.github-actions]
@@ -47,6 +48,7 @@ artifact-paths = ["site"]
 needs = ["gate"]
 access = "write"
 host-only = true
+deploy = true
 always = true
 if = "needs.gate.result == 'success'"
 environment = "github-pages"

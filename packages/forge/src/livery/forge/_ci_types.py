@@ -304,4 +304,5 @@ class CIWorkspaceSpec:
     queue_batch_branches: bool = False
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
+    workshop_config_repo: str = ""
     header: str = ""

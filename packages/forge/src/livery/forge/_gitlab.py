@@ -31,11 +31,12 @@ import subprocess
 import time
 from collections.abc import Iterator, Mapping
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
 from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
@@ -58,6 +59,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -266,7 +268,17 @@ class GitlabForge:
             "scoped_secrets",
             "schedule_events",
             "pipeline_schedules",
+            "admin_orgs",
+            "admin_users",
+            "runner_tokens",
+            "repo_import",
+            "package_delete",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this GitLab server."""
+        return _GitlabAdmin(self, self._client)
 
     def _probe_min_approvals(self) -> bool:
         """Whether this instance's licence grants approval rules.
@@ -555,6 +567,273 @@ class GitlabForge:
                 break
             status = str(polled.get("import_status") or "")
         return self.repository(fork_owner, fork_name)
+
+
+_GITLAB_PACKAGE_TYPES: dict[RegistryKind, str] = {
+    "python": "pypi",
+    "conan": "conan",
+}
+
+
+def _norm_pkg_name(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+def _inject_oauth_token(source_url: str, auth_token: str) -> str:
+    if not auth_token:
+        return source_url
+    parts = urlsplit(source_url)
+    if not parts.netloc or "@" in parts.netloc:
+        return source_url
+    return urlunsplit(
+        (
+            parts.scheme,
+            f"oauth2:{quote(auth_token, safe='')}@{parts.netloc}",
+            parts.path,
+            parts.query,
+            parts.fragment,
+        )
+    )
+
+
+class _GitlabAdmin:
+    """Administrative operations against GitLab's REST v4 API."""
+
+    def __init__(self, forge: GitlabForge, client: JsonClient) -> None:
+        self._forge = forge
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        encoded = quote(name, safe="")
+        existing = self._client.request(f"/groups/{encoded}", none_on=(404,))
+        if existing is None:
+            leaf = name.rsplit("/", 1)[-1]
+            body: dict[str, Any] = {
+                "name": leaf,
+                "path": leaf,
+                "visibility": visibility,
+            }
+            if "/" in name:
+                parent = name.rsplit("/", 1)[0]
+                body["parent_id"] = self._forge._namespace_id(parent)
+            self._client.request("/groups", method="POST", data=body)
+            return
+        if str(existing.get("visibility") or "") != visibility:
+            self._client.request(
+                f"/groups/{encoded}",
+                method="PUT",
+                data={"visibility": visibility},
+            )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        if any(str(row.get("username") or "") == username for row in matches):
+            return
+        self._client.request(
+            "/users",
+            method="POST",
+            data={
+                "username": username,
+                "name": username,
+                "email": email,
+                "password": password,
+                "skip_confirmation": True,
+                "admin": admin,
+            },
+        )
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        uid: int | None = None
+        for row in matches:
+            if str(row.get("username") or "") == username:
+                uid = int(row["id"])
+                break
+        if uid is None:
+            raise ForgeError(
+                f"no user {username!r} on this GitLab",
+                status=404,
+                method="GET",
+                endpoint=f"/users?username={quote(username)}",
+            )
+        data = self._client.request(
+            f"/users/{uid}/personal_access_tokens",
+            method="POST",
+            data={"name": name, "scopes": list(scopes or ("api",))},
+        )
+        return str((data or {}).get("token") or "")
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if owner and repo:
+            project = self._client.request(f"/projects/{_path(owner, repo)}")
+            body: dict[str, Any] = {
+                "runner_type": "project_type",
+                "project_id": int(project["id"]),
+            }
+        elif owner:
+            group = self._client.request(f"/groups/{quote(owner, safe='')}")
+            body = {
+                "runner_type": "group_type",
+                "group_id": int(group["id"]),
+            }
+        else:
+            body = {"runner_type": "instance_type", "run_untagged": True}
+        data = self._client.request("/user/runners", method="POST", data=body)
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        body: dict[str, Any] = {
+            "name": name,
+            "path": name,
+            "import_url": _inject_oauth_token(source_url, auth_token),
+            "visibility": "private" if private else "public",
+            "description": description,
+        }
+        me = self._forge.whoami()
+        if owner != me:
+            body["namespace_id"] = self._forge._namespace_id(owner)
+        data = self._client.request("/projects", method="POST", data=body)
+        deadline = time.monotonic() + 120.0
+        status = str((data or {}).get("import_status") or "")
+        while status in ("scheduled", "started") and time.monotonic() < deadline:
+            time.sleep(0.5)
+            polled = self._client.request(
+                f"/projects/{_path(owner, name)}", none_on=(404,)
+            )
+            if polled is None:
+                break
+            status = str(polled.get("import_status") or "")
+            if status == "failed":
+                reason = str(polled.get("import_error") or "import failed")
+                raise ForgeError(
+                    f"gitlab import of {owner}/{name} failed: {reason}",
+                    method="POST",
+                    endpoint="/projects",
+                    detail=reason,
+                )
+        if status in ("scheduled", "started"):
+            raise ForgeError(
+                f"gitlab import of {owner}/{name} did not finish within 120s"
+                f" (status: {status})",
+                method="POST",
+                endpoint="/projects",
+            )
+        return self._forge.repository(owner, name)
+
+    def _gitlab_package_type(self, kind: RegistryKind) -> str:
+        mapped = _GITLAB_PACKAGE_TYPES.get(kind)
+        if mapped is None:
+            raise Unsupported(
+                f"gitlab packages API does not support {kind} package listing/deletion"
+            )
+        return mapped
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        if not repo:
+            raise ForgeError(
+                "gitlab packages are project-scoped: pass repo=<name>",
+                method="GET",
+                endpoint=f"/projects/{owner}/packages",
+            )
+        pkg_type = self._gitlab_package_type(kind)
+        encoded = _path(owner, repo)
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/projects/{encoded}/packages?package_type={pkg_type}"
+                    f"&per_page=100&page={page}"
+                ),
+                subject=f"/projects/{owner}/{repo}/packages",
+            )
+        except ForgeError as error:
+            if error.status == 404:
+                return ()
+            raise
+        return tuple(
+            PackageVersion(
+                kind=kind, name=str(row["name"]), version=str(row["version"])
+            )
+            for row in rows
+            if row.get("name") and row.get("version")
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        if not repo:
+            raise ForgeError(
+                "gitlab packages are project-scoped: pass repo=<name>",
+                method="DELETE",
+                endpoint=f"/projects/{owner}/packages",
+            )
+        pkg_type = self._gitlab_package_type(kind)
+        encoded = _path(owner, repo)
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/projects/{encoded}/packages?package_type={pkg_type}"
+                    f"&per_page=100&page={page}"
+                ),
+                subject=f"/projects/{owner}/{repo}/packages",
+            )
+        except ForgeError as error:
+            if error.status == 404:
+                return False
+            raise
+        target = _norm_pkg_name(name)
+        deleted = False
+        for row in rows:
+            row_name = str(row.get("name") or "")
+            row_version = str(row.get("version") or "")
+            if _norm_pkg_name(row_name) == target and row_version == version:
+                pkg_id = row.get("id")
+                result = self._client.request(
+                    f"/projects/{encoded}/packages/{pkg_id}",
+                    method="DELETE",
+                    none_on=(404,),
+                )
+                if result is not None:
+                    deleted = True
+        return deleted
 
 
 #: How long a new project's default branch protection may take to appear

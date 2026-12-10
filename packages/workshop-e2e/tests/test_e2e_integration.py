@@ -1,4 +1,4 @@
-"""Integration tests for workshop-e2e helpers: loop stack, judge_runs, devenv, sweep."""
+"""Integration tests for workshop-e2e helpers: loop stack, judge_runs, lodge, sweep."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from livery.forge import Repository
 from livery.forge.testing import FakeForge
 from livery.workshop import _extensions
-from livery.workshop_e2e import _devenv, _e2e, _scale, _sweep
+from livery.workshop_e2e import _e2e, _scale, _sweep
 
 OWNER, NAME = "acme", "thing"
 A, B = "a" * 40, "b" * 40
@@ -110,7 +110,7 @@ def test_the_watcher_fails_when_the_watched_head_moved() -> None:
     assert "red runs on the loop" in message
 
 
-def test_devenv_and_scale_place_declared_variables(
+def test_e2e_and_scale_place_declared_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from workshop_extension_fakes import fake_extensions
@@ -125,11 +125,11 @@ def test_devenv_and_scale_place_declared_variables(
         'doc = "acme cache"\n'
     )
     fake_extensions(tmp_path / "fakes", monkeypatch, cache=declaring)
-    place = _devenv.Environment("e2e", "host", tmp_path / "envs" / "e2e")
-    assert place.variables(("acme.cache",), {"ACME_HOME": "/person/acme"}) == {
-        "ACME_HOME": f"{place.directory}/acme"
-    }
-    assert place.variables((), {}) == {}
+    place_dir = tmp_path / "envs" / "e2e"
+    assert _e2e.place_variables(
+        place_dir, ("acme.cache",), {"ACME_HOME": "/person/acme"}
+    ) == {"ACME_HOME": f"{place_dir}/acme"}
+    assert _e2e.place_variables(place_dir, (), {}) == {}
 
     root = tmp_path / "ws"
     root.mkdir()

@@ -26,6 +26,11 @@ Capability: TypeAlias = Literal[
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
+    "admin_orgs",
+    "admin_users",
+    "runner_tokens",
+    "repo_import",
+    "package_delete",
 ]
 """What livery.forge.Forge.supports answers for, by name.
 
@@ -73,6 +78,26 @@ Capability: TypeAlias = Literal[
   check-run annotations; Gitea and GitLab decline by name (GitLab
   publishes runner-level failure reasons on [livery.forge.Job][]
   directly).
+- ``admin_orgs``: organisations or groups can be created and updated
+  through the admin protocol ([livery.forge.Admin.ensure_org][]).
+  Gitea and GitLab support this; GitHub declines by name.
+- ``admin_users``: user accounts can be created and personal access
+  tokens minted through the admin protocol
+  ([livery.forge.Admin.ensure_user][],
+  [livery.forge.Admin.create_token][]). Gitea and GitLab support
+  this; GitHub declines by name.
+- ``runner_tokens``: CI runner registration tokens can be minted
+  through the admin protocol
+  ([livery.forge.Admin.runner_registration_token][]). Supported on
+  Gitea, GitLab, and GitHub (org/repo scope on GitHub).
+- ``repo_import``: repositories can be imported/migrated server-side
+  from a remote URL ([livery.forge.Admin.import_repo][]). Gitea and
+  GitLab support this; GitHub declines by name.
+- ``package_delete``: published package versions in the forge's hosted
+  registries can be listed and deleted
+  ([livery.forge.Admin.list_packages][],
+  [livery.forge.Admin.delete_package_version][]). Gitea and GitLab
+  support this; GitHub declines by name.
 """
 
 RegistryKind: TypeAlias = Literal["python", "conan", "container", "cargo"]
@@ -753,3 +778,19 @@ class ScheduleEvent:
     kind: ScheduleEventKind
     actor: str = ""
     created: str = ""
+
+
+@dataclass(frozen=True)
+class PackageVersion:
+    """One published package version in a forge's hosted registry.
+
+    Attributes:
+        kind: The registry kind (``python``, ``conan``, ``container``,
+            ``cargo``).
+        name: The package name as the forge reports it.
+        version: The published version string.
+    """
+
+    kind: RegistryKind
+    name: str
+    version: str

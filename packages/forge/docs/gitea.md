@@ -18,8 +18,9 @@ The 1.28 line. Everything except run cancellation works on earlier
 servers; `checks.cancel_run` probes the version once and raises
 `livery.forge.Unsupported` naming it when the server predates the
 cancel endpoints. Capabilities: `auto_merge`, `force_cancel`,
-`required_contexts`, `ci_secrets`, `min_approvals`, and
-`schedule_events` are all supported.
+`required_contexts`, `ci_secrets`, `min_approvals`, `dismiss_stale_reviews`,
+`schedule_events`, `admin_orgs`, `admin_users`, `runner_tokens`, `repo_import`,
+and `package_delete` are supported.
 
 ## Mapping notes
 
@@ -70,16 +71,16 @@ cancel endpoints. Capabilities: `auto_merge`, `force_cancel`,
 
 ## Local development
 
-`fm forge.dev.up` starts and seeds the compose container (a 1.28
-nightly with an act_runner beside it). The seed writes the credentials
-to the containers' own record (`.forge-dev.env`) and to the shared env
-file (`.repo.shared.env`), both in footman's config directory. The
-shared file is what the env cascade reads, and it names whichever forge
-is current: a local loop environment writes its own Gitea's keys
-there. A test that drives the containers reads them from the record
-(`livery.forge.testing.rig_record_path`). The conformance suite runs
+`fm lodge.up --name=conformance --forge=gitea` (shipped by `livery-lodge`)
+starts and seeds a local Gitea 28.0.0 lodge (host mode by default, or
+`--mode=docker`), writing its metadata to `lodge.toml` and its token to a
+`0o600` `env` file under `<footman.data_dir()>/lodge/envs/<name>/`. Live
+conformance tests read lodge records through
+`livery.forge.testing.lodge_credentials` (honouring
+`FORGE_CONFORMANCE_LODGE` or `--lodge=<name>`). The conformance suite runs
 three ways:
 
-- default: replays the committed cassettes, no container, no network.
-- `FORGE_LIVE=1`: live against the container.
-- `fm forge.fixtures.record`: live, rewriting the cassettes.
+- default: replays the committed cassettes, no lodge, no network.
+- `fm forge.conformance --live --backend=gitea` (or `FORGE_LIVE=1`): live
+  against the lodge.
+- `fm forge.fixtures.record --backend=gitea`: live, rewriting the cassettes.

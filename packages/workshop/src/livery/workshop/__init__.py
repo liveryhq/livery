@@ -218,6 +218,9 @@ if TYPE_CHECKING:
     from livery.workshop._composition import nearest_extensions as nearest_extensions
     from livery.workshop._contract import CONTRACT as CONTRACT
     from livery.workshop._contract import load_contract as load_contract
+    from livery.workshop._contract import (
+        load_contract_unjudged as load_contract_unjudged,
+    )
     from livery.workshop._contract import read_contract as read_contract
     from livery.workshop._conventional import (
         CONVENTIONAL_TITLE_RE as CONVENTIONAL_TITLE_RE,
@@ -255,6 +258,14 @@ if TYPE_CHECKING:
     from livery.workshop._extensions import root_set as root_set
     from livery.workshop._extensions import shipped_content as shipped_content
     from livery.workshop._extensions import workspace_root as workspace_root
+    from livery.workshop._forge_config import ActiveForgeConfig as ActiveForgeConfig
+    from livery.workshop._forge_config import ForgeConfigEntry as ForgeConfigEntry
+    from livery.workshop._forge_config import (
+        active_forge_config as active_forge_config,
+    )
+    from livery.workshop._forge_config import (
+        refresh_forge_config as refresh_forge_config,
+    )
     from livery.workshop._forge_lane import admin_repository as admin_repository
     from livery.workshop._forge_lane import connect_forge as connect_forge
     from livery.workshop._forge_lane import forge_kind as forge_kind
@@ -615,6 +626,7 @@ __all__ = [
     "VERSION_FILES",
     "WHOLE",
     "WORKSPACE_TESTS",
+    "ActiveForgeConfig",
     "ArmHandler",
     "BalanceProposer",
     "BatchProvenance",
@@ -630,6 +642,7 @@ __all__ = [
     "Edge",
     "Escape",
     "FollowTimedOut",
+    "ForgeConfigEntry",
     "ForgeUnreachable",
     "GovernanceContribution",
     "ItemReadSet",
@@ -669,6 +682,7 @@ __all__ = [
     "__version__",
     "active_degraded_runners",
     "active_escaped_packages",
+    "active_forge_config",
     "admin_repository",
     "answer",
     "apply_project",
@@ -756,6 +770,7 @@ __all__ = [
     "list_in_root",
     "listing",
     "load_contract",
+    "load_contract_unjudged",
     "main_check_policy",
     "mined_at",
     "mirrored_prefixes",
@@ -809,6 +824,7 @@ __all__ = [
     "record_ran_items",
     "record_selection_measure",
     "record_stack",
+    "refresh_forge_config",
     "registry",
     "release_notes",
     "release_pathspecs",
@@ -874,6 +890,7 @@ __all__ = [
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
     "AGENT": "livery.workshop._prose",
+    "ActiveForgeConfig": "livery.workshop._forge_config",
     "ArmHandler": "livery.workshop._queries",
     "BALANCE_PROPOSALS": "livery.workshop._queries",
     "BalanceProposer": "livery.workshop._queries",
@@ -911,6 +928,7 @@ _EXPORTS: dict[str, str] = {
     "Edge": "livery.workshop._packages",
     "Escape": "livery.workshop._proved",
     "FollowTimedOut": "livery.workshop._verdict",
+    "ForgeConfigEntry": "livery.workshop._forge_config",
     "ForgeUnreachable": "livery.workshop._verdict",
     "GOVERNED_PATHS": "livery.workshop._governance",
     "GovernanceContribution": "livery.workshop._governance",
@@ -989,6 +1007,7 @@ _EXPORTS: dict[str, str] = {
     "WORKSPACE_TESTS": "livery.workshop._packages",
     "active_degraded_runners": "livery.workshop._degrade",
     "active_escaped_packages": "livery.workshop._proved",
+    "active_forge_config": "livery.workshop._forge_config",
     "admin_repository": "livery.workshop._forge_lane",
     "answer": "livery.workshop._queries",
     "apply_project": "livery.workshop._templates",
@@ -1076,6 +1095,7 @@ _EXPORTS: dict[str, str] = {
     "list_in_root": "livery.workshop._extensions",
     "listing": "livery.workshop._extensions",
     "load_contract": "livery.workshop._contract",
+    "load_contract_unjudged": "livery.workshop._contract",
     "main_check_policy": "livery.workshop._points",
     "mined_at": "livery.workshop._publish",
     "mirrored_prefixes": "livery.workshop._series",
@@ -1129,6 +1149,7 @@ _EXPORTS: dict[str, str] = {
     "record_ran_items": "livery.workshop._proved",
     "record_selection_measure": "livery.workshop._proved",
     "record_stack": "livery.workshop._stack",
+    "refresh_forge_config": "livery.workshop._forge_config",
     "registry": "livery.workshop._registries",
     "release_notes": "livery.workshop._release_notes",
     "release_pathspecs": "livery.workshop._versions",

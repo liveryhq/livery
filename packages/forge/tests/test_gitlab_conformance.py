@@ -41,9 +41,13 @@ def test_gitlab_conformance(scenario: Scenario) -> None:
 
 
 def _run_live(scenario: Scenario) -> None:
-    env = rig_credentials()
+    env = rig_credentials("gitlab")
     if "GITLAB_TOKEN" not in env:
-        pytest.skip("no GitLab credentials: run `fm forge.dev.up` first")
+        pytest.skip(
+            "no GitLab lodge credentials:"
+            " run `fm lodge.up --name=conformance-gitlab --forge=gitlab --mode=docker`"
+            " first"
+        )
     cassette = Cassette()
     opener = RecordingOpener(
         cassette,

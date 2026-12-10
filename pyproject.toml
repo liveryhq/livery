@@ -27,7 +27,7 @@ default-groups = ["dev", "docs"]
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cloudflare", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/issues", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pages", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/queue", "packages/extensions/ruff", "packages/extensions/ty", "packages/extensions/workflow", "packages/footman", "packages/forge", "packages/git", "packages/strongroom", "packages/toolroom", "packages/toolroom-env", "packages/toolroom-registry", "packages/workshop", "packages/workshop-e2e"]
+members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cloudflare", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/issues", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pages", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/queue", "packages/extensions/ruff", "packages/extensions/ty", "packages/extensions/workflow", "packages/footman", "packages/forge", "packages/git", "packages/lodge", "packages/strongroom", "packages/toolroom", "packages/toolroom-env", "packages/toolroom-registry", "packages/workshop", "packages/workshop-e2e"]
 
 [tool.uv.sources]
 livery-extensions-agents = { workspace = true }
@@ -58,6 +58,7 @@ livery-extensions-workflow = { workspace = true }
 livery-footman = { workspace = true }
 livery-forge = { workspace = true }
 livery-git = { workspace = true }
+livery-lodge = { workspace = true }
 livery-strongroom = { workspace = true }
 livery-toolroom = { workspace = true }
 livery-toolroom-env = { workspace = true }
@@ -108,6 +109,7 @@ dev = [
     "livery-footman[test]",
     "livery-forge[github-secrets]",
     "livery-git[test]",
+    "livery-lodge",
     "livery-strongroom",
     "livery-toolroom[test]",
     "livery-toolroom-env",

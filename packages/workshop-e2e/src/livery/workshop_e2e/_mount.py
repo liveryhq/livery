@@ -1,4 +1,4 @@
-"""Footman plugin entry for the workshop self-testing loop, devenv, and scale bench."""
+"""Footman plugin entry for the workshop self-testing loop and scale bench."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from typing import Annotated
 
 from livery import git
 from livery.footman import doc, group
-from livery.workshop_e2e import _devenv  # noqa: F401
 from livery.workshop_e2e._e2e import _WORKSHOP_TESTS
 from livery.workshop_e2e._e2e import e2e as _e2e_impl
 from livery.workshop_e2e._scale import DEFAULT_COUNTS

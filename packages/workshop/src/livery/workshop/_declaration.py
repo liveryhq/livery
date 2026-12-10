@@ -1200,6 +1200,7 @@ class _Reader:
             environment_url=str(entry.get("environment-url", "")),
             if_condition=str(entry.get("if", "")),
             host_only=bool(entry.get("host-only", False)),
+            deploy=bool(entry.get("deploy", False)),
             when=self.reference(entry["when"], (*where, "when"))
             if "when" in entry
             else None,

@@ -60,6 +60,9 @@ ONCE_KEY = "$once"
 ANSWERS_KEY = "$answers"
 """The receipt key recording birth answers with no file trace in this directory."""
 
+FORGE_CONFIG_KEY = "$workshop-config"
+"""The receipt key pinning the synced ``workshop-config`` commit."""
+
 AnswerValue = str | int | bool
 """A scalar birth answer recorded in a receipt."""
 
@@ -82,6 +85,7 @@ class Receipts:
     rendered: dict[str, str] = field(default_factory=dict)
     once: set[str] = field(default_factory=set)
     answers: dict[str, AnswerValue] = field(default_factory=dict)
+    forge_config: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -804,6 +808,7 @@ def receipts_book_from(text: str) -> Receipts:
     rendered: dict[str, str] = {}
     once: set[str] = set()
     answers: dict[str, AnswerValue] = {}
+    forge_config: dict[str, str] = {}
     for key, value in cast("dict[object, object]", loaded).items():
         name = str(key)
         if name == ONCE_KEY and isinstance(value, list):
@@ -812,15 +817,26 @@ def receipts_book_from(text: str) -> Receipts:
             for ans_key, ans_val in cast("dict[object, object]", value).items():
                 if isinstance(ans_val, str | int | bool):
                     answers[str(ans_key)] = ans_val
+        elif name == FORGE_CONFIG_KEY and isinstance(value, dict):
+            for cfg_key, cfg_val in cast("dict[object, object]", value).items():
+                if isinstance(cfg_val, str):
+                    forge_config[str(cfg_key)] = cfg_val
         elif not name.startswith("$") and isinstance(value, str):
             rendered[name] = value
-    return Receipts(rendered=rendered, once=once, answers=answers)
+    return Receipts(
+        rendered=rendered, once=once, answers=answers, forge_config=forge_config
+    )
 
 
 def write_receipts(directory: Path, book: Receipts) -> None:
     """Write *book* into *directory*'s receipt file, removing it when empty."""
     path = directory / RENDERED_MANIFEST
-    if not book.rendered and not book.once and not book.answers:
+    if (
+        not book.rendered
+        and not book.once
+        and not book.answers
+        and not book.forge_config
+    ):
         if path.is_file():
             path.unlink()
         return
@@ -829,10 +845,24 @@ def write_receipts(directory: Path, book: Receipts) -> None:
         payload[ANSWERS_KEY] = dict(sorted(book.answers.items()))
     if book.once:
         payload[ONCE_KEY] = sorted(book.once)
+    if book.forge_config:
+        payload[FORGE_CONFIG_KEY] = dict(sorted(book.forge_config.items()))
     for name, digest in sorted(book.rendered.items()):
         payload[name] = digest
     directory.mkdir(parents=True, exist_ok=True)
     _write_changed(path, (json.dumps(payload, indent=2) + "\n").encode())
+
+
+def read_forge_config_pin(directory: Path) -> dict[str, str]:
+    """Pinned ``workshop-config`` metadata (forge, owner, sha), empty when absent."""
+    return read_receipts(directory).forge_config
+
+
+def write_forge_config_pin(directory: Path, pin: Mapping[str, str] | None) -> None:
+    """Record or clear the synced ``workshop-config`` pin in ``.workshop-rendered``."""
+    book = read_receipts(directory)
+    book.forge_config = dict(pin) if pin else {}
+    write_receipts(directory, book)
 
 
 def read_once(directory: Path) -> set[str]:
@@ -924,7 +954,14 @@ def merge_receipt_books(
             chosen = mine
         if chosen is not None:
             answers[name] = chosen
-    return Receipts(rendered=rendered, once=once, answers=answers)
+    forge_config = (
+        dict(theirs.forge_config)
+        if ours.forge_config == base.forge_config
+        else dict(ours.forge_config)
+    )
+    return Receipts(
+        rendered=rendered, once=once, answers=answers, forge_config=forge_config
+    )
 
 
 def write_rendered(directory: Path, receipts: Mapping[str, str]) -> None:

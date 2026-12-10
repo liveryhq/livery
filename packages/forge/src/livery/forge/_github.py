@@ -37,6 +37,7 @@ from urllib.parse import quote
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
 from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
@@ -63,6 +64,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -297,7 +299,13 @@ class GithubForge:
             "dismiss_stale_reviews",
             "pages_config",
             "job_annotations",
+            "runner_tokens",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this GitHub server."""
+        return _GithubAdmin(self._client)
 
     def repository(self, owner: str, name: str) -> Repository:
         """The view onto one repository. Cheap, no network."""
@@ -458,6 +466,110 @@ class GithubForge:
             )
         result: dict[str, Any] = data.get("data") or {}
         return result
+
+
+class _GithubAdmin:
+    """Administrative operations against GitHub's REST v3 API."""
+
+    def __init__(self, client: JsonClient) -> None:
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        del name, visibility
+        raise Unsupported(
+            "github declines admin_orgs: organisations cannot be created through"
+            " the REST API"
+        )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        del username, email, password, admin
+        raise Unsupported(
+            "github declines admin_users: user accounts cannot be created through"
+            " the REST API"
+        )
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        del username, name, scopes
+        raise Unsupported(
+            "github declines admin_users: personal access tokens cannot be minted"
+            " through the REST API"
+        )
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if not owner:
+            raise Unsupported(
+                "github runner registration tokens require an owner (org or repo scope)"
+            )
+        if repo:
+            endpoint = (
+                f"/repos/{quote(owner)}/{quote(repo)}"
+                "/actions/runners/registration-token"
+            )
+        else:
+            endpoint = f"/orgs/{quote(owner)}/actions/runners/registration-token"
+        data = self._client.request(endpoint, method="POST")
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        del owner, name, source_url, auth_token, private, description
+        raise Unsupported(
+            "github declines repo_import: GitHub retired its Source Import API"
+        )
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        del owner, kind, repo
+        raise Unsupported(
+            "github declines package_delete: GitHub Packages registry deletion is"
+            " not supported"
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        del owner, kind, name, version, repo
+        raise Unsupported(
+            "github declines package_delete: GitHub Packages registry deletion is"
+            " not supported"
+        )
 
 
 class _GithubRepository:

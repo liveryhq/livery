@@ -49,6 +49,7 @@ from livery.forge._types import (
     EnvironmentInfo,
     Issue,
     Job,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -849,6 +850,124 @@ class Repository(Protocol):
         ...
 
 
+class Admin(Protocol):
+    """Administrative operations on one forge server.
+
+    Every method is capability-gated: callers that can degrade probe
+    livery.forge.Forge.supports first, and a backend that declines a
+    capability raises livery.forge.Unsupported naming it. Every
+    mutating operation is idempotent (probe before acting or absorb
+    already-exists / already-gone).
+    """
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        """Ensure organisation or group *name* exists with *visibility*.
+
+        Idempotent: an existing organisation or group whose visibility
+        differs is updated to *visibility*; one that already matches is
+        left intact. Capability ``admin_orgs``.
+        """
+        ...
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        """Ensure user account *username* exists.
+
+        Idempotent: an existing account with *username* is left intact.
+        Capability ``admin_users``.
+        """
+        ...
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        """Mint a personal access token named *name* for *username*.
+
+        Returns the plaintext token secret. Empty *scopes* requests the
+        backend's default full API scope (``("all",)`` on Gitea,
+        ``("api",)`` on GitLab). Capability ``admin_users``.
+        """
+        ...
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        """Mint a CI runner registration token.
+
+        Empty *owner* and *repo* requests an instance-scoped token
+        (self-hosted Gitea and GitLab; raises livery.forge.Unsupported
+        on GitHub, which requires an org or repo scope). *owner* alone
+        requests an organisation/group token; *owner* and *repo*
+        requests a repository/project token. Capability
+        ``runner_tokens``.
+        """
+        ...
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        """Import a repository from *source_url* into *owner*/*name*.
+
+        Server-side migration/import. Returns the view onto the
+        imported repository. Capability ``repo_import``.
+        """
+        ...
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        """Every published *kind* package version under *owner* (or *owner*/*repo*).
+
+        Complete or raising, like every listing. On Gitea, packages
+        live at owner scope (*repo* is ignored); on GitLab, packages
+        live at project scope (*repo* is required, raising
+        livery.forge.ForgeError when empty). An owner or project with
+        no packages answers empty. Capability ``package_delete``.
+        """
+        ...
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        """Delete *name*==*version* of *kind* under *owner* (or *owner*/*repo*).
+
+        Idempotent: returns True when deleted and False when already
+        absent (404). On GitLab, *repo* is required. Capability
+        ``package_delete``.
+        """
+        ...
+
+
 class Forge(Protocol):
     """One forge server: identity, capabilities, and its repositories.
 
@@ -866,6 +985,11 @@ class Forge(Protocol):
         variables included, so a caller needing the lane's
         credential asks here instead of re-deriving it.
         """
+        ...
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this server."""
         ...
 
     def whoami(self) -> str:

@@ -1,0 +1,798 @@
+"""Refusal-first unit tests for ``livery-lodge`` host mode and repo population."""
+
+from __future__ import annotations
+
+import io
+import os
+import socket
+import stat
+import sys
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import livery.lodge as lodge_pkg
+from livery import git
+from livery.footman import Failed, Result
+from livery.forge.testing import FakeForge
+from livery.lodge import _host as host_mod
+from livery.lodge import _lifecycle as lifecycle_mod
+from livery.lodge import _populate as populate_mod
+from livery.lodge import _proc as proc_mod
+from livery.lodge import _sweep as sweep_mod
+from livery.lodge._config import CONFIG_FILE, render_workshop_config
+from livery.lodge._lifecycle import (
+    config_text,
+    create,
+    credential_helper,
+    describe,
+    down,
+    remove,
+    restart,
+    up,
+)
+from livery.lodge._paths import (
+    ADMIN_USER,
+    CACHES,
+    cache_dir,
+    host_qualifier,
+    lodge,
+    lodge_dir,
+    lodges,
+    workshop_config_cache_dir,
+)
+from livery.lodge._populate import collect_declared_owners, infer_repo_name, is_url
+from livery.lodge._proc import daemon_environment, purge_cache, removal_blocker
+from livery.lodge._runners import parse_runners
+
+
+def _init_git_repo(path: Path, *, files: dict[str, str] | None = None) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    env = {
+        **dict(os.environ),
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    git.run(path, "init", "-q", "--initial-branch=main", env=env)
+    for rel, content in (files or {"README.md": "hello\n"}).items():
+        target = path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    git.run(path, "add", "--all", env=env)
+    git.run(path, "-c", "commit.gpgsign=false", "commit", "-qm", "init", env=env)
+    return path
+
+
+@pytest.fixture
+def isolated_lodge_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, FakeForge, list[int]]:
+    """Isolate footman data_dir, workshop-config cache, and host process seams."""
+    data_root = tmp_path / "data"
+    wc_cache = tmp_path / "wc-cache"
+    monkeypatch.setenv("WORKSHOP_CONFIG_CACHE_DIR", str(wc_cache))
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
+    monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
+
+    fake_forge = FakeForge()
+    alive_pids: set[int] = set()
+    spawned: list[int] = []
+    next_pid = [40000]
+
+    def _fake_sync_tools(_target: Any, *, tools: Any, **_kwargs: Any) -> dict[str, str]:
+        return {str(name): "1.0.0" for name in tools}
+
+    def _fake_binary(_target: Any, name: str, **_kwargs: Any) -> Path:
+        exe = tmp_path / "bin" / name
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        return exe
+
+    def _fake_spawn(_argv: Any, *, cwd: Path, log: Path) -> int:
+        del cwd
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("started\n", encoding="utf-8")
+        next_pid[0] += 1
+        pid = next_pid[0]
+        alive_pids.add(pid)
+        spawned.append(pid)
+        return pid
+
+    def _fake_alive(pid: int) -> bool:
+        return pid in alive_pids
+
+    def _fake_stop(pid: int, **_kwargs: Any) -> bool:
+        alive_pids.discard(pid)
+        return True
+
+    def _fake_footman_run(argv: list[str], **kwargs: Any) -> Result:
+        cwd = kwargs.get("cwd")
+        if "generate-access-token" in argv:
+            return Result(code=0, stdout="deadbeef0123456789\n", stderr="")
+        if "register" in argv and isinstance(cwd, Path):
+            (cwd / ".runner").write_text('{"id": 1}\n', encoding="utf-8")
+        return Result(code=0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(host_mod, "SYNC_TOOLS", _fake_sync_tools)
+    monkeypatch.setattr(host_mod, "BINARY", _fake_binary)
+    monkeypatch.setattr(host_mod, "SPAWN", _fake_spawn)
+    monkeypatch.setattr(host_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(host_mod, "STOP", _fake_stop)
+    monkeypatch.setattr(host_mod, "HEALTHY", lambda _url: True)
+    monkeypatch.setattr(host_mod, "TOKEN_WORKS", lambda _url, tok: bool(tok))
+    monkeypatch.setattr(host_mod, "FORGE_FACTORY", lambda _url, _tok: fake_forge)
+    monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
+    monkeypatch.setattr("livery.lodge._runners.this_host", lambda: "macos-arm")
+    monkeypatch.setattr(lifecycle_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(proc_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr("livery.lodge._host.footman.run", _fake_footman_run)
+    return data_root, fake_forge, spawned
+
+
+# --- Refusals first ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad_name", ["", "-bad", "has space", "a/b", "a_b"])
+def test_refuses_bad_lodge_name(bad_name: str) -> None:
+    with pytest.raises(Failed, match="not a valid lodge name"):
+        lodge(bad_name)
+
+
+@pytest.mark.parametrize(
+    "bad_spec",
+    ["", "   ", "container:windows-x64", "host*0", "host*abc", "bogus"],
+)
+def test_refuses_invalid_runner_spec(bad_spec: str) -> None:
+    with pytest.raises(Failed, match="--runners"):
+        parse_runners(bad_spec)
+
+
+def test_refuses_invalid_mode_forge_and_mode_conflict(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    del isolated_lodge_env
+    with pytest.raises(Failed, match="--mode"):
+        up("bad-mode", mode="quantum")
+    with pytest.raises(Failed, match="--forge"):
+        up("bad-forge", forge="bitbucket")
+    with pytest.raises(Failed, match="host mode supports gitea only"):
+        up("gl-host", forge="gitlab", mode="host")
+
+    # Existing lodge with different mode refuses.
+    target = lodge("conflict")
+    target.write_meta({"name": "conflict", "mode": "docker", "forge": "gitea"})
+    with pytest.raises(Failed, match="already exists in docker mode"):
+        up("conflict", mode="host")
+
+
+def test_refuses_port_in_use(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    del isolated_lodge_env
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        busy_port = int(sock.getsockname()[1])
+        with pytest.raises(Failed, match=f"port {busy_port} is already in use"):
+            up("busy", port=busy_port, push_config=False)
+
+
+def test_refuses_leftover_directory_without_lodge_toml(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    del isolated_lodge_env
+    target = lodge("leftover")
+    target.directory.mkdir(parents=True)
+    (target.directory / "stray.txt").write_text("leftover", encoding="utf-8")
+    with pytest.raises(Failed, match=r"holds leftover files without lodge\.toml"):
+        up("leftover", push_config=False)
+
+
+def test_refuses_missing_or_non_git_source_path(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]], tmp_path: Path
+) -> None:
+    del isolated_lodge_env
+    with pytest.raises(Failed, match="source path does not exist"):
+        create(str(tmp_path / "does-not-exist"), name="missing", push_remote=False)
+
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    with pytest.raises(Failed, match="not a git repository"):
+        create(str(plain_dir), name="plain", push_remote=False)
+
+
+def test_refuses_rm_when_checkout_dirty_or_unpushed_unless_forced(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]], tmp_path: Path
+) -> None:
+    del isolated_lodge_env
+    upstream = _init_git_repo(tmp_path / "upstream")
+    checkout = tmp_path / "checkout"
+    git.run(tmp_path, "clone", "-q", str(upstream), str(checkout))
+
+    target = up("dirty-check", push_config=False)
+    target.write_meta({"checkout": str(checkout)})
+
+    # Uncommitted file blocks rm.
+    (checkout / "uncommitted.txt").write_text("wip\n", encoding="utf-8")
+    with pytest.raises(Failed, match="uncommitted changes"):
+        remove("dirty-check")
+    (checkout / "uncommitted.txt").unlink()
+
+    # Unpushed commit blocks rm.
+    (checkout / "ahead.txt").write_text("local\n", encoding="utf-8")
+    env = {
+        **dict(os.environ),
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    git.run(checkout, "add", "ahead.txt", env=env)
+    git.run(checkout, "-c", "commit.gpgsign=false", "commit", "-qm", "ahead", env=env)
+    with pytest.raises(Failed, match="unpushed commit"):
+        remove("dirty-check")
+
+    # Reset back to origin/main; .repo.env.local alone is allowed.
+    git.reset_hard(checkout, "origin/main")
+    (checkout / ".repo.env.local").write_text("FORGE_TOKEN__X=1\n", encoding="utf-8")
+    lines = remove("dirty-check")
+    assert any("removed" in line for line in lines)
+
+    # --force overrides dirty checkout refusal.
+    target2 = up("force-check", push_config=False)
+    target2.write_meta({"checkout": str(checkout)})
+    (checkout / "dirty.txt").write_text("wip\n", encoding="utf-8")
+    forced = remove("force-check", force=True)
+    assert any("removed" in line for line in forced)
+
+
+def test_refuses_rm_on_removal_blocker_without_stopping(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, _, spawned = isolated_lodge_env
+    target = up("blocked", push_config=False)
+    assert spawned
+
+    monkeypatch.setattr(
+        lifecycle_mod,
+        "removal_blocker",
+        lambda _p: "/locked belongs to root and this user may not change it",
+    )
+    with pytest.raises(Failed, match="nothing was stopped or removed"):
+        remove("blocked")
+    # Forge PID stayed alive because removal refused before stopping anything.
+    assert target.exists
+    assert proc_mod.ALIVE(spawned[0])
+
+
+def test_refuses_unknown_lodge_on_down_config_and_restart(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    del isolated_lodge_env
+    with pytest.raises(Failed, match="no such lodge"):
+        down("ghost")
+    with pytest.raises(Failed, match="no such lodge"):
+        config_text("ghost")
+    with pytest.raises(Failed, match="no such lodge"):
+        restart("ghost")
+
+
+# --- Stripped runner environment & workshop-config rendering -----------------
+
+
+def test_daemon_environment_strips_venv_and_sensitive_tokens(tmp_path: Path) -> None:
+    venv = tmp_path / ".venv"
+    venv_bin = str(venv / "bin")
+    env = {
+        "HOME": "/Users/dev",
+        "PATH": os.pathsep.join([venv_bin, "/usr/bin", "/bin"]),
+        "VIRTUAL_ENV": str(venv),
+        "UV_RUN_RECURSION_DEPTH": "2",
+        "UV_PUBLISH_TOKEN": "pypi-secret",
+        "CLOUDFLARE_API_TOKEN": "cf-secret",
+        "AWS_SECRET_ACCESS_KEY": "aws-secret",
+        "GITHUB_TOKEN": "gh-secret",
+        "FORGE_TOKEN": "forge-secret",
+        "FORGE_TOKEN__GITHUB_COM": "gh-host-secret",
+        "TWINE_PASSWORD": "twine-secret",
+        "SAFE_VAR": "keep-me",
+    }
+    cleaned = daemon_environment(env)
+    assert cleaned["HOME"] == "/Users/dev"
+    assert cleaned["SAFE_VAR"] == "keep-me"
+    assert venv_bin not in cleaned["PATH"].split(os.pathsep)
+    for stripped in (
+        "VIRTUAL_ENV",
+        "UV_RUN_RECURSION_DEPTH",
+        "UV_PUBLISH_TOKEN",
+        "CLOUDFLARE_API_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "GITHUB_TOKEN",
+        "FORGE_TOKEN",
+        "FORGE_TOKEN__GITHUB_COM",
+        "TWINE_PASSWORD",
+    ):
+        assert stripped not in cleaned
+
+
+def test_render_workshop_config_enforces_lodge_isolation() -> None:
+    gitea_toml = render_workshop_config(
+        "smoke",
+        forge_kind="gitea",
+        url="http://localhost:51234",
+        owner="livery",
+        runners=("smoke-macos-arm-01", "smoke-macos-arm-02"),
+        hosts=("macos-arm",),
+    )
+    parsed = tomllib.loads(gitea_toml)
+    enforced = parsed["enforced"]
+    assert enforced["forge"] == {
+        "kind": "gitea",
+        "owner": "livery",
+        "url": "http://localhost:51234",
+    }
+    assert "identity" not in enforced["forge"]
+    assert enforced["ci"]["host"] == "gitea-actions"
+    assert enforced["ci"]["deploy"] is False
+    assert enforced["ci"]["environments"] == {}
+    assert enforced["ci"]["shards"] == {}
+    assert enforced["ci"]["pull-request-shards"] == {}
+    assert enforced["ci"]["runners"] == ["smoke-macos-arm-01", "smoke-macos-arm-02"]
+    assert enforced["ci"]["pull-request-runners"] == ["smoke-macos-arm-01"]
+    assert enforced["toolroom"]["hosts"] == ["macos-arm"]
+    assert enforced["registries"]["python"] == [
+        {
+            "url": "http://localhost:51234/api/packages/livery/pypi/simple/",
+            "publish": "http://localhost:51234/api/packages/livery/pypi",
+            "oidc": False,
+        }
+    ]
+
+    gitlab_toml = render_workshop_config(
+        "gl",
+        forge_kind="gitlab",
+        url="http://localhost:58929",
+        owner="livery",
+        runners=("gl-macos-arm-01",),
+        hosts=("macos-arm",),
+    )
+    gl_parsed = tomllib.loads(gitlab_toml)
+    assert gl_parsed["enforced"]["ci"]["host"] == "gitlab-ci"
+    assert (
+        "/api/v4/groups/livery/-/packages/pypi"
+        in (gl_parsed["enforced"]["registries"]["python"][0]["publish"])
+    )
+
+
+# --- Host-mode lifecycle, create, restart, credential helper, sweeper --------
+
+
+def test_up_ls_config_restart_down_rm_and_cache_survival(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+) -> None:
+    _, fake_forge, spawned = isolated_lodge_env
+    target = up("smoke", runners="host*2", push_config=False)
+
+    assert target.exists
+    assert target.mode == "host"
+    assert target.forge_kind == "gitea"
+    assert target.runner_labels == ("smoke-macos-arm-01", "smoke-macos-arm-02")
+    assert fake_forge.get_repo("livery", "workshop-config") is not None
+    if sys.platform != "win32":
+        assert stat.S_IMODE(target.env_file.stat().st_mode) == 0o600
+
+    # Shared caches created and workshop-config cached locally.
+    for name in CACHES:
+        assert (cache_dir() / name).is_dir()
+    cfg = config_text("smoke")
+    assert 'kind = "gitea"' in cfg
+    assert "deploy = false" in cfg
+
+    # Idempotent re-run keeps the same PIDs without spawning duplicates.
+    before_count = len(spawned)
+    up("smoke", runners="host*2", push_config=False)
+    assert len(spawned) == before_count
+
+    # Listing & description include mode, URL, runners.
+    assert [item.name for item in lodges()] == ["smoke"]
+    line = describe(target)
+    assert "smoke: host/gitea" in line
+    assert "3/3 process(es) running" in line
+
+    # Restart single runner and refuse invalid runner index.
+    restarted = restart("smoke", runner=2)
+    assert any("smoke-macos-arm-02 restarted" in entry for entry in restarted)
+    with pytest.raises(Failed, match="runner 99 is not registered"):
+        restart("smoke", runner=99)
+
+    # Credential helper answers for matching host and stays silent on mismatch.
+    out = io.StringIO()
+    credential_helper(
+        "smoke",
+        action="get",
+        stdin=io.StringIO(f"protocol=http\nhost=localhost:{target.port}\n\n"),
+        stdout=out,
+    )
+    assert f"username={ADMIN_USER}\n" in out.getvalue()
+    assert f"password={target.token}\n" in out.getvalue()
+
+    wrong_out = io.StringIO()
+    credential_helper(
+        "smoke",
+        action="get",
+        stdin=io.StringIO("protocol=https\nhost=github.com\n\n"),
+        stdout=wrong_out,
+    )
+    assert wrong_out.getvalue() == ""
+
+    # Sweeper reports lodge & cache disk usage.
+    (cache_dir() / "uv" / "blob").write_bytes(b"x" * 2048)
+    report = sweep_mod.sweep(
+        data_dir=lodge_dir().parent,
+        config_dir=lodge_dir().parent,
+        dry_run=True,
+        now=datetime.now(UTC),
+    )
+    assert any("lodges: 1 environment(s)" in item for item in report)
+    assert any("lodge cache:" in item for item in report)
+
+    # Down stops processes while keeping directory.
+    stopped = down("smoke")
+    assert len(stopped) == 3
+    assert target.exists
+
+    # Remove deletes envs/smoke and its cached workshop-config, keeping shared cache.
+    wc_dir = workshop_config_cache_dir(host_qualifier(target.url), target.org)
+    assert (wc_dir / CONFIG_FILE).is_file()
+    removed = remove("smoke")
+    assert any("removed" in item for item in removed)
+    assert not target.directory.exists()
+    assert not wc_dir.exists()
+    assert (cache_dir() / "uv").is_dir()
+
+    # purge_cache deletes shared caches naming each removed directory.
+    purged = purge_cache()
+    assert any("cache: uv removed" in item for item in purged)
+    assert not (cache_dir() / "uv").exists()
+    assert purge_cache() == ["  cache: nothing to remove"]
+
+
+def test_create_populates_owners_secrets_checkout_env_and_adaptation_commit(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, fake_forge, _ = isolated_lodge_env
+    source = _init_git_repo(
+        tmp_path / "demo-src",
+        files={
+            "workshop.toml": (
+                '[workspace]\nname = "demo"\nextensions = ["python"]\n'
+                '[owners]\nusers = ["alice"]\n'
+            ),
+            "packages/pkg/workshop.toml": (
+                'extensions = ["python"]\nname = "demo-pkg"\n'
+                '[owners]\nusers = ["bob", "alice"]\n'
+            ),
+        },
+    )
+
+    def _fake_sync(checkout: Path, *, offline: bool = False) -> None:
+        del offline
+        wf = checkout / ".gitea" / "workflows" / "ci.yml"
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        wf.write_text("# generated for lodge\n", encoding="utf-8")
+
+    monkeypatch.setattr(populate_mod, "SYNC_CHECKOUT", _fake_sync)
+
+    dest = tmp_path / "smoke-checkout"
+    checkout = create(
+        str(source),
+        name="demo-lodge",
+        into=str(dest),
+        push_remote=False,
+    )
+    assert checkout == dest.resolve()
+
+    # Owners from root + package contracts were seeded via Forge.admin.ensure_user
+    # (minting a token for each proves the user exists in FakeForge).
+    assert fake_forge.admin.create_token("alice", "probe")
+    assert fake_forge.admin.create_token("bob", "probe")
+
+    # CI secrets were configured on the lodge repository.
+    repo = fake_forge.repository("livery", "demo-src")
+    assert {item.name for item in repo.secret_names()} == {
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_TOKEN",
+        "UV_PUBLISH_TOKEN",
+    }
+
+    # Checkout has host-qualified .repo.env.local (0o600) and credential helper.
+    target = lodge("demo-lodge")
+    qual = host_qualifier(target.url)
+    env_local = checkout / ".repo.env.local"
+    assert env_local.is_file()
+    env_text = env_local.read_text("utf-8")
+    assert f"FORGE_TOKEN__{qual}={target.token}" in env_text
+    assert f"FORGE_ADMIN_TOKEN__{qual}={target.token}" in env_text
+    if sys.platform != "win32":
+        assert stat.S_IMODE(env_local.stat().st_mode) == 0o600
+    helper = git.config_get(checkout, f"credential.{target.url.rstrip('/')}.helper")
+    assert "lodge.credential --name=demo-lodge" in helper
+
+    # Adaptation commit created cleanly while workshop.toml stayed untouched.
+    assert (
+        git.head_subject(checkout)
+        == "chore(lodge): sync workflows for lodge demo-lodge"
+    )
+    assert (checkout / ".gitea" / "workflows" / "ci.yml").is_file()
+    assert 'users = ["alice"]' in (checkout / "workshop.toml").read_text("utf-8")
+
+
+def test_helpers_and_public_surface(tmp_path: Path) -> None:
+    assert is_url("https://github.com/liveryhq/livery.git")
+    assert is_url("git@github.com:liveryhq/livery.git")
+    assert not is_url("./local/repo")
+    assert infer_repo_name("https://github.com/liveryhq/livery.git") == "livery"
+    assert infer_repo_name("git@github.com:liveryhq/my-app.git") == "my-app"
+    assert infer_repo_name(str(tmp_path)) == tmp_path.name
+    assert collect_declared_owners(tmp_path) == ()
+    assert removal_blocker(tmp_path) == ""
+
+    for name in lodge_pkg.__all__:
+        assert hasattr(lodge_pkg, name), name
+    with pytest.raises(AttributeError, match="no_such_attr"):
+        lodge_pkg.no_such_attr  # noqa: B018
+
+
+def test_mount_tasks_and_proc_utilities(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.lodge import _mount as mount_mod
+    from livery.lodge._config import auth_http_url
+    from livery.lodge._proc import (
+        format_stayed,
+        hand_back_command,
+        remove_tree,
+        spawn_detached,
+        stop,
+    )
+
+    del isolated_lodge_env
+    # Empty ls output.
+    mount_mod.lodge_ls()
+    assert "no lodges under" in capsys.readouterr().out
+
+    # auth_http_url attaches credentials only to http/https with non-empty token.
+    assert (
+        auth_http_url("http://localhost:3000/livery/app.git", username="u", token="t")
+        == "http://u:t@localhost:3000/livery/app.git"
+    )
+    assert (
+        auth_http_url("http://localhost:3000/livery/app.git", username="u", token="")
+        == "http://localhost:3000/livery/app.git"
+    )
+
+    # Spawn a real trivial process and stop it cleanly.
+    pid = spawn_detached(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        cwd=tmp_path,
+        log=tmp_path / "proc.log",
+    )
+    assert pid > 0
+    assert stop(pid, timeout=5.0) is True
+    assert stop(pid, timeout=1.0) is True  # already dead is idempotent
+
+    # remove_tree removes nested tree and reports error when unlink fails.
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "a.txt").write_text("hi", encoding="utf-8")
+    assert remove_tree(tree) == []
+    assert not tree.exists()
+
+    stuck = tmp_path / "stuck"
+    stuck.mkdir()
+    (stuck / "a.txt").write_text("hi", encoding="utf-8")
+
+    def _fail_unlink(path: str) -> None:
+        raise PermissionError(13, "denied", path)
+
+    monkeypatch.setattr(proc_mod, "UNLINK", _fail_unlink)
+    stayed = remove_tree(stuck)
+    assert stayed
+    assert "denied" in format_stayed(stayed)
+    assert "chown" in hand_back_command(stuck) or "close each" in hand_back_command(
+        stuck
+    )
+
+    # Mount verb wrappers delegate cleanly.
+    monkeypatch.setattr(mount_mod, "up", lambda **_kw: lodge("m"))
+    monkeypatch.setattr(mount_mod, "config_text", lambda _n: "[enforced.ci]\n")
+    monkeypatch.setattr(mount_mod, "down", lambda _n: ["  m: stopped"])
+    monkeypatch.setattr(mount_mod, "restart", lambda _n, **_kw: ["  m: restarted"])
+    monkeypatch.setattr(mount_mod, "remove", lambda _n, **_kw: ["  m: removed"])
+    mount_mod.lodge_up(name="m")
+    mount_mod.lodge_config(name="m")
+    assert "[enforced.ci]" in capsys.readouterr().out
+    mount_mod.lodge_down(name="m")
+    assert "stopped" in capsys.readouterr().out
+    mount_mod.lodge_restart(name="m")
+    assert "restarted" in capsys.readouterr().out
+    mount_mod.lodge_rm(name="m")
+    assert "removed" in capsys.readouterr().out
+
+
+def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
+    from livery.lodge._populate import _push_source_to_lodge
+
+    src = _init_git_repo(tmp_path / "src", files={"a.txt": "1\n"})
+    git.run(src, "tag", "v0.1.0")
+
+    bare1 = tmp_path / "bare1.git"
+    bare1.mkdir()
+    git.run(bare1, "init", "--bare", "-q")
+    _push_source_to_lodge(str(src), str(bare1), lodge_name="t1")
+    assert "v0.1.0" in git.run(bare1, "tag", "-l")
+
+    bare2 = tmp_path / "bare2.git"
+    bare2.mkdir()
+    git.run(bare2, "init", "--bare", "-q")
+    _push_source_to_lodge(src.as_uri(), str(bare2), lodge_name="t2")
+    assert "v0.1.0" in git.run(bare2, "tag", "-l")
+
+
+def test_tools_binary_refuses_unknown_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.lodge import _tools as tools_mod
+
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(tools_mod, "data_dir", lambda: tmp_path / "data")
+    monkeypatch.chdir(tmp_path)
+    assert tools_mod.this_host()
+    target = lodge("bad-tool")
+    with pytest.raises(Failed, match="toolroom sync failed"):
+        tools_mod.sync_lodge_tools(
+            target,
+            tools=("no-such-tool-ever",),
+            hosts=("macos-arm",),
+            materialize=(),
+            offline=True,
+        )
+
+
+def test_http_probes_and_mount_create_credential_wrappers(
+    isolated_lodge_env: tuple[Path, FakeForge, list[int]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from livery.lodge import _mount as mount_mod
+    from livery.lodge._host import _default_forge, _healthy, _token_works
+    from livery.lodge._proc import free_port
+
+    del isolated_lodge_env
+    unused = free_port()
+    dead_url = f"http://127.0.0.1:{unused}"
+    assert _healthy(dead_url) is False
+    assert _token_works(dead_url, "") is False
+    assert _token_works(dead_url, "tok") is False
+    assert _default_forge(dead_url, "tok") is not None
+
+    called: list[str] = []
+
+    def _fake_create(src: str, **_kw: Any) -> Path:
+        called.append(src)
+        return tmp_path
+
+    def _fake_cred(name: str, action: str = "get") -> None:
+        called.append(f"{name}:{action}")
+
+    monkeypatch.setattr(mount_mod, "create", _fake_create)
+    monkeypatch.setattr(mount_mod, "credential_helper", _fake_cred)
+    mount_mod.lodge_create(".")
+    mount_mod.lodge_credential(action="store", name="m")
+    assert called == [".", "m:store"]
+
+
+def test_per_lodge_toolroom_toml_lock_and_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each lodge writes toolroom.toml + toolroom.lock via toolroom-env."""
+    from livery.lodge import _tools as tools_mod
+    from livery.toolroom.env import Lock, read_table
+
+    data_root = tmp_path / "data"
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
+    monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
+
+    # Refusals first: binary() refuses when toolroom.lock is missing or tool unlocked.
+    target = lodge("tr-check")
+    with pytest.raises(Failed, match=r"missing .*toolroom\.lock"):
+        tools_mod.binary(target, "gitea")
+
+    # Point inheritance at this checkout's real toolroom-registry records.
+    repo_root = Path(__file__).resolve().parents[3]
+    records_dir = repo_root / "packages" / "toolroom-registry" / "records"
+    assert records_dir.is_dir()
+
+    import json
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        f"[toolroom]\nindex = {json.dumps(str(records_dir))}\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(ws)
+
+    # sync_lodge_tools writes toolroom.toml + toolroom.lock without downloading
+    # when materialize=().
+    versions = tools_mod.sync_lodge_tools(
+        target,
+        tools=("gitea", "gitea_runner", "gitlab_runner"),
+        hosts=("macos-arm",),
+        materialize=(),
+        offline=True,
+    )
+    assert target.toolroom_toml.is_file()
+    assert target.toolroom_lock.is_file()
+    table = read_table(target.directory, path=target.toolroom_toml)
+    assert table["hosts"] == ["macos-arm"]
+    assert table["requires"] == [
+        "gitea>=28.0.0",
+        "gitea_runner>=4.0.0",
+        "gitlab_runner>=19.1.1",
+    ]
+    assert table["index"] == str(records_dir)
+
+    locked = Lock.load(target.toolroom_lock)
+    assert set(locked.tools) == {"gitea", "gitea_runner", "gitlab_runner"}
+    assert versions == {name: entry.version for name, entry in locked.tools.items()}
+    assert versions["gitea"] >= "28.0.0"
+    assert versions["gitlab_runner"] >= "19.1.1"
+
+    # Re-running from an unrelated directory preserves inherited index and pin.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    versions_again = tools_mod.sync_lodge_tools(
+        target,
+        tools=("gitea", "gitea_runner"),
+        hosts=("macos-arm",),
+        materialize=(),
+        offline=True,
+    )
+    assert versions_again["gitea"] == versions["gitea"]
+    assert versions_again["gitea_runner"] == versions["gitea_runner"]
+
+    # Refusal when asking binary() for a tool not locked in toolroom.lock.
+    with pytest.raises(Failed, match="is not locked"):
+        tools_mod.binary(target, "gitlab_runner")
+
+    # Existing valid toolenv receipt serves binary() without touching network.
+    fake_dir = tmp_path / "store" / "gitea"
+    fake_dir.mkdir(parents=True)
+    fake_exe = fake_dir / "gitea"
+    fake_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    from livery.toolroom.env import Toolenv, ToolReceipt
+
+    monkeypatch.setattr(tools_mod, "this_host", lambda: "macos-arm")
+    receipt = ToolReceipt(
+        tool="gitea",
+        version=versions["gitea"],
+        host="macos-arm",
+        kind="download",
+        mode="link",
+        tool_dir=str(fake_dir),
+        entry_points=("gitea",),
+    )
+    receipt.save(Toolenv.for_project(target.directory).receipts_dir / "gitea.json")
+    assert tools_mod.binary(target, "gitea", offline=True) == fake_exe

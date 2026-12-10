@@ -41,8 +41,40 @@ def forge_findings(forge: Forge, root: Path | None) -> list[Finding]:
     """The forge doctor's findings for *forge*; *root*'s contract is read when given."""
     findings: list[Finding] = []
     if root is not None:
+        from livery.workshop._ci_generate import disabled_deploy_jobs
+        from livery.workshop._forge_config import active_forge_config
         from livery.workshop._governance import unknown_owners
         from livery.workshop._tokens import admin_token
+
+        forge_cfg = active_forge_config(root)
+        if forge_cfg is not None:
+            pin_note = "pinned" if forge_cfg.pinned else "live"
+            findings.append(
+                Finding(
+                    f"workshop-config: {forge_cfg.repo_url}"
+                    f" ({forge_cfg.sha[:12]}, {pin_note})"
+                )
+            )
+            for item in forge_cfg.entries:
+                replaced = (
+                    f" (replaces {item.committed!r})"
+                    if item.committed is not None and item.committed != item.value
+                    else ""
+                )
+                findings.append(
+                    Finding(
+                        f"workshop-config {item.layer}:"
+                        f" {item.path} = {item.value!r}{replaced}"
+                    )
+                )
+        skipped_deploys = disabled_deploy_jobs(root)
+        if skipped_deploys:
+            findings.append(
+                Finding(
+                    f"ci deploy narrowed: skipping {', '.join(skipped_deploys)}"
+                    " ([ci] deploy = false)"
+                )
+            )
 
         contract = load_contract(root / "workshop.toml")
         owner = str((contract.get("forge") or {}).get("owner", ""))
