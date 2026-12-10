@@ -63,6 +63,10 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr("livery.workshop._uv.run_uv", _step("uv"))
     monkeypatch.setattr("livery.workshop._shipped_files.deliver", _step("deliver", []))
     monkeypatch.setattr(
+        "livery.workshop._forge_config.refresh_forge_config",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
         "livery.workshop._templates.apply_generated", _step("generated", [])
     )
     monkeypatch.setattr("livery.workshop._reconcile.record_receipt", _step("receipt"))

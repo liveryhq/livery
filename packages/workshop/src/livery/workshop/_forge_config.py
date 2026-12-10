@@ -559,33 +559,36 @@ def refresh_forge_config(
         if not offline:
             clone_url = _auth_clone_url(f"{target.repo_url}.git", target.qualifier, env)
             git_env = {**dict(env), "GIT_TERMINAL_PROMPT": "0"}
-            if (cache_dir / ".git").exists():
-                fetched = git.call(
-                    cache_dir,
-                    "fetch",
-                    "origin",
-                    env=git_env,
-                )
-                if fetched.code == 0:
-                    git.call(
+            try:
+                if (cache_dir / ".git").exists():
+                    fetched = git.call(
                         cache_dir,
-                        "reset",
-                        "--hard",
-                        "FETCH_HEAD",
+                        "fetch",
+                        "origin",
                         env=git_env,
                     )
-            else:
-                cache_dir.parent.mkdir(parents=True, exist_ok=True)
-                cloned = git.call(
-                    cache_dir.parent,
-                    "clone",
-                    "--depth=1",
-                    clone_url,
-                    str(cache_dir),
-                    env=git_env,
-                )
-                if cloned.code != 0:
-                    continue
+                    if fetched.code == 0:
+                        git.call(
+                            cache_dir,
+                            "reset",
+                            "--hard",
+                            "FETCH_HEAD",
+                            env=git_env,
+                        )
+                else:
+                    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+                    cloned = git.call(
+                        cache_dir.parent,
+                        "clone",
+                        "--depth=1",
+                        clone_url,
+                        str(cache_dir),
+                        env=git_env,
+                    )
+                    if cloned.code != 0:
+                        continue
+            except (git.GitError, OSError):
+                continue
         if (cache_dir / CONFIG_FILE).is_file():
             sha = _git_head_sha(cache_dir) or _content_sha(
                 (cache_dir / CONFIG_FILE).read_text("utf-8")

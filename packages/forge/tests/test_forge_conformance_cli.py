@@ -40,6 +40,7 @@ def test_live_conformance_refuses_missing_or_unreachable_lodge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.delenv("FORGE_CONFORMANCE_LODGE", raising=False)
 
     with pytest.raises(Failed, match=r"lodge\.up --name=conformance --forge=gitea"):
@@ -75,6 +76,7 @@ def test_live_conformance_and_record_pass_lodge_env_to_pytest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     envs = tmp_path / "footman" / "lodge" / "envs"
     _write_lodge(
         envs,

@@ -724,10 +724,12 @@ def test_per_lodge_toolroom_toml_lock_and_refusals(
     records_dir = repo_root / "packages" / "toolroom-registry" / "records"
     assert records_dir.is_dir()
 
+    import json
+
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "workshop.toml").write_text(
-        f'[toolroom]\nindex = "{records_dir}"\n', encoding="utf-8"
+        f"[toolroom]\nindex = {json.dumps(str(records_dir))}\n", encoding="utf-8"
     )
     monkeypatch.chdir(ws)
 

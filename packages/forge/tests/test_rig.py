@@ -26,6 +26,7 @@ def test_the_live_suites_read_lodge_records_not_the_cascade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.delenv("FORGE_CONFORMANCE_LODGE", raising=False)
     # The refusal first: without a lodge record there is nothing to drive,
     # whatever the ambient environment names.
