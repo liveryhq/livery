@@ -2181,3 +2181,84 @@ def test_git_batch_builder_is_up_to_date_fetches_missing_pr_head_in_fresh_clone(
     assert builder.is_up_to_date(new_main, pr_behind) is False
     # Also confirm original base_sha is an ancestor of pr_behind.
     assert builder.is_up_to_date(base_sha, pr_behind) is True
+
+
+@pytest.mark.parametrize(
+    ("forge_kind", "status", "error_msg", "hold_during_recompute"),
+    [
+        ("gitea", 405, "Please try again later", ""),
+        ("gitlab", 422, "Branch cannot be merged", "checking"),
+        ("github", 405, "Pull Request is not mergeable", "unknown"),
+    ],
+)
+def test_land_batch_retries_transient_mergeability_recompute_across_forges(
+    forge_kind: str,
+    status: int,
+    error_msg: str,
+    hold_during_recompute: str,
+) -> None:
+    """Member #2 retries cleanly when mergeability recomputes after member #1."""
+    fake, repo = _setup_batched_repo()
+    pr1 = _open_pr(fake, repo, "feat/one")
+    pr2 = _open_pr(fake, repo, "feat/two")
+    builder = FakeBatchBuilder(
+        on_push=_push_batch_to_fake(fake, outcome_for=lambda _: "success", settle=True)
+    )
+    store = MemoryBatchStateStore()
+
+    # Tick 1 launches the 2-PR batch and settles it green.
+    queue_tick(
+        repo,
+        mode="batched",
+        batch_window_seconds=0,
+        forge_kind=forge_kind,
+        builder=builder,
+        state_store=store,
+    )
+    assert len(store.state.slots) == 1
+
+    # Simulate Gitea/GitLab/GitHub recomputing PR #2's mergeability twice right
+    # after PR #1 lands and moves main.
+    real_merge = repo.pr.merge_now
+    real_hold = repo.pr.merge_hold
+    transient_left = {"count": 2}
+    sleeps: list[float] = []
+
+    def _flaky_recompute_merge(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        if number == pr2.number and transient_left["count"] > 0:
+            transient_left["count"] -= 1
+            raise ForgeError(error_msg, status=status)
+        real_merge(number, title=title, message=message, expected_head=expected_head)
+
+    def _recompute_hold(number: int) -> str:
+        if number == pr2.number and transient_left["count"] > 0:
+            return hold_during_recompute
+        if number == pr2.number and hold_during_recompute:
+            return hold_during_recompute
+        return real_hold(number)
+
+    _patch(repo.pr, "merge_now", _flaky_recompute_merge)
+    _patch(repo.pr, "merge_hold", _recompute_hold)
+
+    res = queue_tick(
+        repo,
+        mode="batched",
+        batch_window_seconds=0,
+        forge_kind=forge_kind,
+        builder=builder,
+        state_store=store,
+        sleep=sleeps.append,
+    )
+    assert [a.pr_number for a in res.actions if a.action == "merged"] == [
+        pr1.number,
+        pr2.number,
+    ]
+    assert sleeps == [0.5, 1.0]
+    assert not store.state.slots
+    assert not res.remaining

@@ -89,6 +89,7 @@ SHARDS = 2
 #: The merge queue extension and the labels its governance declares.
 QUEUE_EXTENSION = "queue"
 QUEUE_BATCHED_SCENARIO = "queue-batched"
+QUEUE_SPECULATIVE_SCENARIO = "queue-speculative"
 QUEUE_LABEL = "ci:queued"
 QUEUE_URGENT_LABEL = "ci:urgent"
 
@@ -101,6 +102,13 @@ QUEUE_BATCHED_FIRST_BRANCH = "chore/queue-batched-first"
 QUEUE_BATCHED_SECOND_BRANCH = "chore/queue-batched-second"
 QUEUE_BATCHED_CULPRIT_BRANCH = "chore/queue-batched-culprit"
 QUEUE_BATCHED_URGENT_BRANCH = "chore/queue-batched-urgent"
+QUEUE_SPECULATIVE_A1_BRANCH = "chore/queue-spec-a1"
+QUEUE_SPECULATIVE_A2_BRANCH = "chore/queue-spec-a2"
+QUEUE_SPECULATIVE_A3_BRANCH = "chore/queue-spec-a3"
+QUEUE_SPECULATIVE_A4_BRANCH = "chore/queue-spec-a4"
+QUEUE_SPECULATIVE_B1_BRANCH = "chore/queue-spec-b1"
+QUEUE_SPECULATIVE_B2_BRANCH = "chore/queue-spec-b2-culprit"
+QUEUE_SPECULATIVE_B3_BRANCH = "chore/queue-spec-b3-downstream"
 
 
 @dataclass
@@ -1803,36 +1811,40 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
         )
-    if queue_mode == "batched":
+    if queue_mode in ("batched", "speculative"):
+        queue_lines: list[tuple[str, str]] = [
+            ("mode", f'"{queue_mode}"'),
+            ("batch-window-seconds", "0"),
+        ]
+        if queue_mode == "speculative":
+            queue_lines.extend(
+                [
+                    ("max-batch-size", "2"),
+                    ("max-speculative", "2"),
+                ]
+            )
         if "\n[queue]\n" not in contract_text and not contract_text.startswith(
             "[queue]\n"
         ):
+            rendered = "\n".join(f"{key} = {val}" for key, val in queue_lines)
             contract_text = (
-                contract_text.rstrip("\n")
-                + "\n\n[queue]\n"
-                + 'mode = "batched"\n'
-                + "batch-window-seconds = 0\n"
+                contract_text.rstrip("\n") + "\n\n[queue]\n" + rendered + "\n"
             )
         else:
-            if re.search(r'^mode *= *"[^"]*"', contract_text, re.MULTILINE):
-                contract_text = re.sub(
-                    r'^mode *= *"[^"]*"',
-                    'mode = "batched"',
-                    contract_text,
-                    count=1,
-                    flags=re.MULTILINE,
-                )
-            else:
-                contract_text = contract_text.replace(
-                    "[queue]\n", '[queue]\nmode = "batched"\n', 1
-                )
-            if (
-                re.search(r"^batch-window-seconds *=", contract_text, re.MULTILINE)
-                is None
-            ):
-                contract_text = contract_text.replace(
-                    "[queue]\n", "[queue]\nbatch-window-seconds = 0\n", 1
-                )
+            for key, val in queue_lines:
+                pattern = rf"^{re.escape(key)} *= *[^\n]+"
+                if re.search(pattern, contract_text, re.MULTILINE):
+                    contract_text = re.sub(
+                        pattern,
+                        f"{key} = {val}",
+                        contract_text,
+                        count=1,
+                        flags=re.MULTILINE,
+                    )
+                else:
+                    contract_text = contract_text.replace(
+                        "[queue]\n", f"[queue]\n{key} = {val}\n", 1
+                    )
     if "host-allowed" not in contract_text:
         # The allowance for the build tools: a runner with cmake and
         # ninja on PATH serves them from the host, one without takes
@@ -3926,8 +3938,20 @@ def _require_skip_ci_batch_commits(
         )
 
 
-def _require_batch_proved_trees(root: Path, *, member_sha: str, tip_sha: str) -> None:
-    """Fail unless ``proved/trees`` holds ``direct`` tip + ``batch-member`` stamps."""
+def _require_batch_proved_trees(
+    root: Path,
+    *,
+    member_sha: str,
+    tip_sha: str,
+    allow_direct_member: bool = False,
+) -> None:
+    """Fail unless ``proved/trees`` holds ``direct`` tip + ``batch-member`` stamps.
+
+    When *allow_direct_member* is True, an intermediate member whose exact tree
+    was already directly proved on its own PR branch (so
+    ``stamp_batch_proved_trees`` preserved its stronger ``direct`` stamp rather
+    than downgrading it) is accepted alongside ``batch-member``.
+    """
     from livery.workshop import read_proved_tree
 
     member_tree = git.run(root, "rev-parse", f"{member_sha}:").strip()
@@ -3952,6 +3976,12 @@ def _require_batch_proved_trees(root: Path, *, member_sha: str, tip_sha: str) ->
                 f" (tree {member_tree[:12]}) is missing from proved/trees"
                 f" ({member_why or 'not stamped'})"
             )
+        if member_record.kind == "direct" and allow_direct_member:
+            print(
+                f"  proved/trees: direct tip {tip_tree[:12]} and already-direct"
+                f" member {member_tree[:12]} verified"
+            )
+            return
         if member_record.kind != "batch-member":
             fail(
                 f"batch intermediate tree {member_tree[:12]} has"
@@ -4124,6 +4154,300 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
         f"  queue-batched: proven on {kind} (urgent PR #{pr4} preempted and"
         f" landed first; batch bisected, evicted semantic culprit PR #{pr3},"
         f" and landed PR #{pr1} + PR #{pr2} with direct/batch-member stamps"
+        " and zero main check legs)"
+    )
+
+
+def _require_speculative_overlap(root: Path) -> tuple[str, str]:
+    """Fail unless two ``livery-queue/*`` trains overlap with chained provenance.
+
+    Returns ``(train1_branch, train2_branch)`` where ``train2_branch``'s
+    ``BatchProvenance.extra_bases`` names ``train1_branch``.
+    """
+    from livery.workshop import QUEUE_BRANCH_PREFIX, read_batch_provenance
+
+    active = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if len(active) < 2:
+        fail(
+            "expected at least 2 concurrent livery-queue/* speculative trains"
+            f" after queue.tick, found {len(active)}: {', '.join(active) or 'none'}"
+        )
+    by_slug = {git.slug(branch): branch for branch in active}
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("queue/batches",)):
+        for branch in active:
+            prov, why = read_batch_provenance(root, branch, store=store)
+            if why or prov is None:
+                fail(
+                    f"speculative train {branch!r} is missing batch provenance"
+                    f" ({why or 'not found'})"
+                )
+            for upstream in prov.extra_bases:
+                matched = by_slug.get(git.slug(upstream))
+                if matched is not None and matched != branch:
+                    print(
+                        f"  speculative overlap: train #1 ({matched}) and"
+                        f" train #2 ({branch}) active concurrently"
+                    )
+                    return matched, branch
+    fail(
+        "expected speculative train #2's BatchProvenance.extra_bases to name"
+        f" train #1 among active branches {', '.join(active)}"
+    )
+
+
+def _require_direct_proved_tree(root: Path, *, sha: str) -> None:
+    """Fail unless *sha*'s tree carries a ``direct`` stamp in ``proved/trees``."""
+    from livery.workshop import read_proved_tree
+
+    tree = git.run(root, "rev-parse", f"{sha}:").strip()
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        record, why = read_proved_tree(root, tree, store=store)
+        if why or record is None:
+            fail(
+                f"commit {sha[:12]} (tree {tree[:12]}) is missing from"
+                f" proved/trees ({why or 'not stamped'})"
+            )
+        if record.kind != "direct":
+            fail(
+                f"commit {sha[:12]} (tree {tree[:12]}) has"
+                f" kind={record.kind!r}, expected 'direct'"
+            )
+
+
+def _prove_queue_speculative(root: Path, kind: str) -> None:
+    """Prove the speculative merge queue end to end on the local forge.
+
+    Runs two live speculative phases with ``max-batch-size = 2`` and
+    ``max-speculative = 2``:
+
+    1. **Overlap green landing:** queues four disjoint healthy PRs so Train #1
+       ``[a1, a2]`` and speculative Train #2 ``[a3, a4]`` launch concurrently
+       on ``livery-queue/*`` with chained provenance, then drives ticks until
+       all four land linearly with ``[skip ci]`` on intermediate commits,
+       ``direct``/``batch-member`` ``proved/trees`` stamps for both trains, and
+       zero ``main`` check legs.
+    2. **Cascade-cancel + bisect + rebuild:** queues two PRs forming a
+       cross-PR semantic failure in Train #1 ``[b1, b2]`` plus a healthy
+       downstream PR in speculative Train #2 ``[b3]``, verifies both trains
+       launch concurrently, and asserts that Train #1's failure cascade-cancels
+       Train #2, bisects and evicts ``b2``, lands ``b1``, and rebuilds and
+       lands ``b3`` with clean ``livery-queue/*`` teardown and ``proved/trees``
+       stamps.
+    """
+    _require_queue_contract(root, expected_mode="speculative")
+    _require_queue_labels(kind)
+    _align_main(root)
+    base_sha = git.head_sha(root)
+    forge, _ = _dev_forge(kind)
+    repo = forge.repository(E2E_OWNER, E2E_REPO)
+
+    # --- Phase A: speculative overlap green landing (Train #1 + Train #2) ---
+    ta1 = "chore(loop-echo): queue speculative overlap a1"
+    ta2 = "chore(loop-echo): queue speculative overlap a2"
+    ta3 = "chore(loop-echo): queue speculative overlap a3"
+    ta4 = "chore(loop-echo): queue speculative overlap a4"
+
+    pr_a1, sha_a1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A1_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a1.py",
+        content=(
+            '"""First PR (Train #1 member 1) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a1_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta1,
+        body="Train #1 member 1 in speculative overlap green landing proof.",
+    )
+    pr_a2, sha_a2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A2_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a2.py",
+        content=(
+            '"""Second PR (Train #1 member 2) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a2_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta2,
+        body="Train #1 member 2 in speculative overlap green landing proof.",
+    )
+    pr_a3, sha_a3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A3_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a3.py",
+        content=(
+            '"""Third PR (Train #2 member 1) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a3_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta3,
+        body="Train #2 member 1 in speculative overlap green landing proof.",
+    )
+    pr_a4, sha_a4 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A4_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a4.py",
+        content=(
+            '"""Fourth PR (Train #2 member 2) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a4_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta4,
+        body="Train #2 member 2 in speculative overlap green landing proof.",
+    )
+    _align_main(root)
+
+    for sha in (sha_a1, sha_a2, sha_a3, sha_a4):
+        _completed_run(repo, sha, event="pull_request")
+
+    for number in (pr_a1, pr_a2, pr_a3, pr_a4):
+        _loop_fm(root, "queue.add", f"--pr={number}")
+    _loop_fm(root, "queue.tick")
+    _require_speculative_overlap(root)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr_a1, pr_a2, pr_a3, pr_a4),
+    )
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr_a1, pr_a2, pr_a3, pr_a4))
+
+    _align_main(root)
+    commits_a = _require_linear_squashes(
+        root,
+        base_sha,
+        expected_titles=(ta1, ta2, ta3, ta4),
+    )
+    c_a1 = next(c for c in commits_a if ta1 in c[1])
+    c_a2 = next(c for c in commits_a if ta2 in c[1])
+    c_a3 = next(c for c in commits_a if ta3 in c[1])
+    c_a4 = next(c for c in commits_a if ta4 in c[1])
+    _require_skip_ci_batch_commits(c_a1, c_a2)
+    _require_skip_ci_batch_commits(c_a3, c_a4)
+    _require_batch_proved_trees(
+        root, member_sha=c_a1[0], tip_sha=c_a2[0], allow_direct_member=True
+    )
+    _require_batch_proved_trees(root, member_sha=c_a3[0], tip_sha=c_a4[0])
+    _require_main_check_never(repo, root, c_a2[0])
+    _require_main_check_never(repo, root, c_a4[0])
+
+    # --- Phase B: cascade-cancel + culprit bisect + downstream rebuild ---
+    part_b_base = git.head_sha(root)
+    tb1 = "chore(loop-echo): queue speculative cascade b1"
+    tb2 = "chore(loop-echo): queue speculative cascade b2 culprit"
+    tb3 = "chore(loop-echo): queue speculative cascade b3 downstream"
+
+    pr_b1, sha_b1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B1_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b1.py",
+        content=(
+            '"""Healthy Train #1 member 1 for speculative cascade-cancel proof."""\n\n'
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b1_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=tb1,
+        body="Healthy PR in Train #1 for speculative cascade-cancel proof.",
+    )
+    pr_b2, sha_b2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B2_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b2_culprit.py",
+        content=(
+            '"""Semantic culprit in Train #1 for speculative cascade proof."""\n\n'
+            "from pathlib import Path\n\n"
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b2_semantic_conflict() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+            '    sibling = Path(__file__).with_name("test_queue_spec_b1.py")\n'
+            "    assert not sibling.exists(), (\n"
+            '        "intentional cross-PR semantic failure when combined with b1"\n'
+            "    )\n"
+        ),
+        title=tb2,
+        body=(
+            "Cross-PR semantic culprit in Train #1: passes alone on its branch,"
+            " fails when combined with b1 so Train #2 must cascade-cancel."
+        ),
+    )
+    pr_b3, sha_b3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B3_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b3_downstream.py",
+        content=(
+            '"""Downstream Train #2 PR rebuilt after cascade-cancel."""\n\n'
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b3_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=tb3,
+        body="Downstream speculative Train #2 PR rebuilt after Train #1 bisect.",
+    )
+    _align_main(root)
+
+    for sha in (sha_b1, sha_b2, sha_b3):
+        _completed_run(repo, sha, event="pull_request")
+
+    for number in (pr_b1, pr_b2, pr_b3):
+        _loop_fm(root, "queue.add", f"--pr={number}")
+    _loop_fm(root, "queue.tick")
+    _require_speculative_overlap(root)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr_b1, pr_b3),
+        expected_evicted=(pr_b2,),
+    )
+    _require_evicted(kind, repo, pr_b2)
+    with contextlib.suppress(ForgeError):
+        repo.pr.close(pr_b2)
+    with contextlib.suppress(ForgeError):
+        repo.delete_branch(QUEUE_SPECULATIVE_B2_BRANCH)
+
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr_b1, pr_b3))
+
+    _align_main(root)
+    commits_b = _require_linear_squashes(
+        root,
+        part_b_base,
+        expected_titles=(tb1, tb3),
+        forbidden_titles=(tb2,),
+    )
+    c_b1 = next(c for c in commits_b if tb1 in c[1])
+    c_b3 = next(c for c in commits_b if tb3 in c[1])
+    _require_direct_proved_tree(root, sha=c_b1[0])
+    _require_direct_proved_tree(root, sha=c_b3[0])
+    _require_main_check_never(repo, root, c_b1[0])
+    _require_main_check_never(repo, root, c_b3[0])
+    print(
+        f"  queue-speculative: proven on {kind} (overlap trains landed PRs"
+        f" #{pr_a1}, #{pr_a2}, #{pr_a3}, #{pr_a4}; Train #1 failure"
+        f" cascade-cancelled Train #2, evicted culprit PR #{pr_b2}, and"
+        f" landed PR #{pr_b1} + rebuilt PR #{pr_b3} with proved/trees stamps"
         " and zero main check legs)"
     )
 
@@ -4821,6 +5145,11 @@ SCENARIOS: tuple[Scenario, ...] = (
         lambda p: _prove_queue_batched(_at(p), p.forge),
     ),
     Scenario(
+        QUEUE_SPECULATIVE_SCENARIO,
+        ("members",),
+        lambda p: _prove_queue_speculative(_at(p), p.forge),
+    ),
+    Scenario(
         "release",
         ("members",),
         lambda p: _release_act(_at(p), p.forge, with_queue=p.with_queue),
@@ -4847,7 +5176,9 @@ _MAIN_CHECK_SCENARIOS = frozenset(
 
 #: Queue-specific scenario names excluded from ``all`` (they enforce
 #: ``[ci] main-check = "never"``).
-_QUEUE_SCENARIOS = frozenset({QUEUE_EXTENSION, QUEUE_BATCHED_SCENARIO})
+_QUEUE_SCENARIOS = frozenset(
+    {QUEUE_EXTENSION, QUEUE_BATCHED_SCENARIO, QUEUE_SPECULATIVE_SCENARIO}
+)
 
 #: The named sets ``--scenario`` takes beside the scenarios' own names.
 SETS: dict[str, tuple[str, ...]] = {
@@ -4881,12 +5212,14 @@ def scenarios_for(spec: str, *, with_queue: bool = False) -> tuple[Scenario, ...
     """
     by_name = {scenario.name: scenario for scenario in SCENARIOS}
     tokens = [part.strip() for part in spec.split(",") if part.strip()]
-    if QUEUE_EXTENSION in tokens and QUEUE_BATCHED_SCENARIO in tokens:
+    requested_queue_modes = sorted(_QUEUE_SCENARIOS & set(tokens))
+    if len(requested_queue_modes) > 1:
+        joined = ", ".join(repr(name) for name in requested_queue_modes)
         fail(
-            "scenarios 'queue' (serial) and 'queue-batched' (batched) cannot"
+            f"queue scenarios {joined} use incompatible modes and cannot"
             " run in the same pass; run each separately"
         )
-    queue_mode = with_queue or bool(_QUEUE_SCENARIOS & set(tokens))
+    queue_mode = with_queue or bool(requested_queue_modes)
     wanted: set[str] = set()
     for token in tokens:
         if queue_mode and token == "release":
@@ -5039,7 +5372,11 @@ def e2e(
     and one ``ci:urgent`` queued mid-flight), and verifies urgent
     preemption, bisect eviction, ``livery-queue/*`` cleanup,
     ``direct``/``batch-member`` ``proved/trees`` stamps, and zero main
-    check legs; ``--with-queue``
+    check legs; ``--scenario=queue-speculative`` enables
+    ``[queue] mode = "speculative"`` with ``max-batch-size = 2`` and
+    ``max-speculative = 2`` and proves both parallel two-train overlap
+    green landing and upstream-failure cascade-cancel + bisect +
+    downstream rebuild; ``--with-queue``
     enables the queue for ``--scenario=release`` so the release PR lands
     urgently ahead of normal queued PRs. ``--extension`` tests one
     extension in isolation, ``extension`` the default set: the birth
@@ -5077,11 +5414,18 @@ def e2e(
             require_dev_branch(driver)
         asked = scenario or ("extension" if extension else "develop")
         chosen = scenarios_for(asked, with_queue=with_queue)
+        queue_speculative = any(
+            item.name == QUEUE_SPECULATIVE_SCENARIO for item in chosen
+        )
         queue_batched = any(item.name == QUEUE_BATCHED_SCENARIO for item in chosen)
         queue_active = with_queue or any(
             item.name in _QUEUE_SCENARIOS for item in chosen
         )
-        queue_mode = "batched" if queue_batched else ("serial" if queue_active else "")
+        queue_mode = (
+            "speculative"
+            if queue_speculative
+            else ("batched" if queue_batched else ("serial" if queue_active else ""))
+        )
         stack, members = (
             extension_under_test(extension) if extension else (loop_stack(), ())
         )
