@@ -211,6 +211,8 @@ def render_compose_yaml(
                 f"        external_url 'http://{public_host}:{port}'\n",
                 "        gitlab_rails['initial_root_password'] ="
                 " 'livery-lodge-password'\n",
+                "        gitlab_rails['monitoring_whitelist'] ="
+                " ['0.0.0.0/0', '::/0']\n",
                 "        prometheus_monitoring['enable'] = false\n",
                 "    extra_hosts:\n",
                 '      - "host.docker.internal:host-gateway"\n',
@@ -323,15 +325,20 @@ def render_compose_yaml(
 
 
 def _wait_for_health(url: str, *, forge_kind: str, lodge_name: str) -> None:
-    endpoint = "/-/readiness" if forge_kind == "gitlab" else "/api/healthz"
+    endpoints = (
+        ("/-/readiness", "/users/sign_in")
+        if forge_kind == "gitlab"
+        else ("/api/healthz",)
+    )
     timeout = GITLAB_HEALTH_TIMEOUT if forge_kind == "gitlab" else GITEA_HEALTH_TIMEOUT
     deadline = time.monotonic() + timeout
+    base = url.rstrip("/")
     while time.monotonic() < deadline:
-        if HTTP_OK(f"{url.rstrip('/')}{endpoint}"):
+        if any(HTTP_OK(f"{base}{endpoint}") for endpoint in endpoints):
             return
         time.sleep(2.0 if forge_kind == "gitlab" else 0.5)
     fail(
-        f"{forge_kind} for lodge {lodge_name} did not answer {endpoint}"
+        f"{forge_kind} for lodge {lodge_name} did not answer {endpoints[0]}"
         f" within {timeout:.0f}s"
     )
 
@@ -483,6 +490,9 @@ def _start_host_gitlab_runner(
                 text.replace("concurrent = 1", "concurrent = 4", 1), encoding="utf-8"
             )
 
+    work_dir = home / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    (home / "builds").mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
         [
             *prefix,
@@ -491,7 +501,7 @@ def _start_host_gitlab_runner(
             "--config",
             str(config_toml),
             "--working-directory",
-            str(home / "work"),
+            str(work_dir),
         ],
         cwd=home,
         log=home / "runner.log",
