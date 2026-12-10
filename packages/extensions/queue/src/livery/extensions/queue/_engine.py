@@ -811,11 +811,13 @@ def _evaluate_serial_pr(
             False,
         )
 
+    from livery.extensions.queue._batched import _neutralize_skip_ci
+
     try:
         repo.pr.merge_now(
             pr.number,
-            title=pr.title,
-            message=pr.body,
+            title=_neutralize_skip_ci(pr.title),
+            message=_neutralize_skip_ci(pr.body),
             expected_head=pr.head_sha,
         )
     except ForgeError as exc:

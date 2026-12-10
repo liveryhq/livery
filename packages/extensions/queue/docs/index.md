@@ -184,9 +184,12 @@ run before landing each PR as its own linear squash on `main`.
 - `queue_tick` transitions the slot to `"landing"`, verifies
   `repo.branch_sha(base)` before every merge, and calls
   `repo.pr.merge_now(..., expected_head=...)` in FIFO order:
-  - Intermediate commits `M_1..M_{K-1}` append `[skip ci]` to the squash body so
-    forges boot zero runners for intermediate steps; `M_K` omits `[skip ci]` and
-    runs `main`'s post-merge `gate`, `docs`/`pages`, `govern` (diffing across
+  - Intermediate commits `M_1..M_{K-1}` append `[skip ci]` with batch
+    provenance (`[skip ci] (x/n in batch <id>: PR #<pr>; batch: #...)`) to the
+    squash body so forges boot zero runners for intermediate steps; `M_K`
+    neutralizes any manual skip-CI directive in the PR title/body, omits
+    `[skip ci]` (appending `Merged as n/n in batch <id> (...)`), and runs
+    `main`'s post-merge `gate`, `docs`/`pages`, `govern` (diffing across
     preceding `[skip ci]` commits), `release`, and `janitor` once for the batch.
   - If `main` moves out-of-band or a PR head races mid-landing after at least
     one `[skip ci]` commit already landed, the queue stops landing, dispatches

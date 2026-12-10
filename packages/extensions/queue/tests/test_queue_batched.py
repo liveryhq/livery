@@ -36,7 +36,11 @@ from livery.extensions.queue._batch import (
     compute_batch_id,
     store_series,
 )
-from livery.extensions.queue._batched import _append_skip_ci, _launch_batch
+from livery.extensions.queue._batched import (
+    _format_batch_squash_body,
+    _launch_batch,
+    _neutralize_skip_ci,
+)
 from livery.extensions.queue._engine import parse_queue_config
 from livery.extensions.queue._hooks import _queue_verdict
 from livery.forge import (
@@ -418,14 +422,128 @@ def test_batched_landing_appends_skip_ci_to_intermediates_only() -> None:
         pr2.number,
         pr3.number,
     ]
+    assert len(builder.deleted_branches) == 1
+    batch_id = builder.deleted_branches[0].removeprefix("livery-queue/batch-")
+    peers = f"#{pr1.number}, #{pr2.number}, #{pr3.number}"
     assert captured == [
-        (pr1.number, "feat: one", "first change\n\n[skip ci]", pr1.head_sha),
-        (pr2.number, "feat: two", "[skip ci]", pr2.head_sha),
-        (pr3.number, "feat: three", "final change", pr3.head_sha),
+        (
+            pr1.number,
+            "feat: one",
+            f"first change\n\n[skip ci] (1/3 in batch {batch_id}:"
+            f" PR #{pr1.number}; batch: {peers})",
+            pr1.head_sha,
+        ),
+        (
+            pr2.number,
+            "feat: two",
+            f"[skip ci] (2/3 in batch {batch_id}: PR #{pr2.number}; batch: {peers})",
+            pr2.head_sha,
+        ),
+        (
+            pr3.number,
+            "feat: three",
+            f"final change\n\nMerged as 3/3 in batch {batch_id}"
+            f" (PR #{pr3.number}; batch: {peers})",
+            pr3.head_sha,
+        ),
     ]
     assert not store.state.slots
-    assert len(builder.deleted_branches) == 1
-    assert _append_skip_ci("already has [skip ci]") == "already has [skip ci]"
+
+    # Already-present [skip ci] is not duplicated, and single-PR batches keep body.
+    multi = BatchState(
+        batch_id="abc123",
+        branch="livery-queue/batch-abc123",
+        base_sha="0" * 40,
+        tip_sha="1" * 40,
+        status="landing",
+        members=(
+            BatchMember(10, "a", "h1", "t1", "already has [skip ci]"),
+            BatchMember(11, "b", "h2", "t2", ""),
+        ),
+    )
+    assert (
+        _format_batch_squash_body("already has [skip ci]", batch=multi, index=0)
+        == "already has [skip ci]\n\n"
+        "Merged as 1/2 in batch abc123 (PR #10; batch: #10, #11)"
+    )
+    assert (
+        _format_batch_squash_body("", batch=multi, index=1)
+        == "Merged as 2/2 in batch abc123 (PR #11; batch: #10, #11)"
+    )
+    solo = BatchState(
+        batch_id="solo1",
+        branch="livery-queue/batch-solo1",
+        base_sha="0" * 40,
+        tip_sha="1" * 40,
+        status="landing",
+        members=(BatchMember(12, "c", "h3", "t3", "solo body"),),
+    )
+    assert _format_batch_squash_body("solo body", batch=solo, index=0) == "solo body"
+
+    # Manual skip-CI directives on a tip commit (multi-PR, solo, or fast-path)
+    # are neutralized so main's post-merge push workflow still runs.
+    assert (
+        _format_batch_squash_body(
+            "mentions [skip ci] and [CI SKIP]", batch=multi, index=1
+        )
+        == "mentions (skip ci) and (CI SKIP)\n\n"
+        "Merged as 2/2 in batch abc123 (PR #11; batch: #10, #11)"
+    )
+    assert (
+        _format_batch_squash_body("solo [no ci] note", batch=solo, index=0)
+        == "solo (no ci) note"
+    )
+    assert (
+        _neutralize_skip_ci("docs: explain [skip ci] and [skip actions]")
+        == "docs: explain (skip ci) and (skip actions)"
+    )
+
+
+def test_batched_landing_neutralizes_manual_skip_ci_on_tip() -> None:
+    """Manual [skip ci] in the tip PR's title/body is neutralized so main CI runs."""
+    fake, repo = _setup_batched_repo()
+    pr1 = _open_pr(fake, repo, "feat/first", title="feat: first", body="one")
+    pr2 = _open_pr(
+        fake,
+        repo,
+        "docs/skip-note",
+        title="docs: explain [skip ci] behavior",
+        body="details about [skip ci]",
+    )
+    builder = FakeBatchBuilder(
+        on_push=_push_batch_to_fake(fake, outcome_for=lambda _: "success", settle=True),
+    )
+    store = MemoryBatchStateStore()
+    queue_tick(
+        repo, mode="batched", batch_window_seconds=0, builder=builder, state_store=store
+    )
+    captured: list[tuple[int, str, str]] = []
+    original_merge = repo.pr.merge_now
+
+    def _record_merge(
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
+        captured.append((number, title, message))
+        original_merge(
+            number, title=title, message=message, expected_head=expected_head
+        )
+
+    _patch(repo.pr, "merge_now", _record_merge)
+    queue_tick(
+        repo, mode="batched", batch_window_seconds=0, builder=builder, state_store=store
+    )
+    assert len(captured) == 2
+    assert captured[0][0] == pr1.number
+    assert "[skip ci]" in captured[0][2].lower()
+    assert captured[1][0] == pr2.number
+    assert captured[1][1] == "docs: explain (skip ci) behavior"
+    assert "[skip ci]" not in captured[1][2].lower()
+    assert "(skip ci)" in captured[1][2]
+    assert "Merged as 2/2 in batch" in captured[1][2]
 
 
 def test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent() -> (
