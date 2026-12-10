@@ -1104,9 +1104,11 @@ class _GiteaPullRequests:
     ) -> None:
         """Squash-merge now; merging an already merged pull request is success.
 
-        Gitea refuses the second merge with a 405, so the refusal is
-        absorbed only after verifying the pull request really merged;
-        every other 405 or 409 passes through verbatim.
+        Gitea refuses a second merge with 405 once the first has committed,
+        and answers 500 (``PullRequest[n] already merged``) when two
+        concurrent merge calls race; either refusal is absorbed only after
+        verifying the pull request really merged, while every other 405, 409,
+        or 500 passes through verbatim.
         """
         payload: dict[str, object] = {
             "Do": "squash",
@@ -1122,7 +1124,7 @@ class _GiteaPullRequests:
                 data=payload,
             )
         except ForgeError as exc:
-            if exc.status == 405:
+            if exc.status in (405, 500):
                 already = self.get(number)
                 if already is not None and already.merged:
                     return

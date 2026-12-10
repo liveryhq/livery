@@ -55,11 +55,26 @@ from livery.extensions.queue._batch import (
     GitBatchStateStore,
     batch_provenance_for,
 )
-from livery.forge import ForgeError, PullRequest, Repository, Unsupported
+from livery.forge import (
+    ForgeError,
+    PullRequest,
+    Repository,
+    Unsupported,
+    classify_merge_refusal,
+)
 from livery.workshop import flaky_failing_units
 
 if TYPE_CHECKING:
     from livery.extensions.queue._engine import QueueEntry, QueueTickResult
+
+#: Transient forge recompute states retried when landing sequential batch members.
+_TRANSIENT_LAND_STATES: frozenset[str] = frozenset(
+    {"computing", "contexts-settling", "approvals-syncing"}
+)
+
+#: Maximum bounded retries per batch member when the forge is recomputing
+#: mergeability right after the preceding batch member moved ``main``.
+_LAND_MERGE_ATTEMPTS = 12
 
 #: Callback checking whether every failing unit of a batch tip is flagged flaky.
 BatchFlakyLookup = Callable[[str, str, Sequence[str]], Sequence[str]]
@@ -261,6 +276,66 @@ def _serial_step_for_fork(
     )
 
 
+def _merge_member_with_settle(
+    repo: Repository,
+    member: BatchMember,
+    *,
+    base_branch: str,
+    expected_main: str,
+    title: str,
+    message: str,
+    forge_kind: str,
+    sleep: Callable[[float], None],
+) -> None:
+    """Call ``merge_now`` for *member*, retrying transient forge recomputes.
+
+    After landing member ``i`` moves *base_branch*, Gitea, GitLab, and GitHub
+    briefly mark open PR ``i + 1`` as recomputing mergeability (answering 405
+    "Please try again later" on Gitea, 422 ``checking`` on GitLab, or 405
+    ``unknown`` on GitHub) for ~0.2-3s. Retries briefly while the classified
+    refusal is an in-progress settle state, *base_branch* has not moved
+    out-of-band, and *member*'s head SHA has not changed.
+    """
+    for attempt in range(1, _LAND_MERGE_ATTEMPTS + 1):
+        try:
+            repo.pr.merge_now(
+                member.number,
+                title=title,
+                message=message,
+                expected_head=member.head_sha,
+            )
+            return
+        except ForgeError as exc:
+            refreshed = repo.pr.get(member.number)
+            if refreshed is not None and refreshed.merged:
+                return
+            if (
+                attempt >= _LAND_MERGE_ATTEMPTS
+                or refreshed is None
+                or refreshed.head_sha != member.head_sha
+            ):
+                raise
+            current_main = repo.branch_sha(base_branch) or ""
+            if expected_main and current_main and current_main != expected_main:
+                raise
+            try:
+                hold = repo.pr.merge_hold(member.number)
+                combined = repo.checks.status(member.head_sha)
+                classified = classify_merge_refusal(
+                    forge_kind,
+                    str(exc),
+                    combined=combined,
+                    item_state=refreshed.state,
+                    merged=refreshed.merged,
+                    hold=hold,
+                )
+            except ForgeError:
+                raise exc from None
+            if classified.state not in _TRANSIENT_LAND_STATES:
+                raise
+            sleep(min(0.5 * attempt, 2.0))
+
+
 def _land_batch(
     repo: Repository,
     active: BatchState,
@@ -270,6 +345,8 @@ def _land_batch(
     state_store: BatchStateStore,
     label: str,
     urgent_label: str,
+    forge_kind: str = "",
+    sleep: Callable[[float], None] = time.sleep,
     downstream_slots: Sequence[BatchState] = (),
 ) -> tuple[list[QueueEntry], bool]:
     """Land each member of green *active* in order via ``merge_now``.
@@ -336,11 +413,15 @@ def _land_batch(
         )
         squash_body = _format_batch_squash_body(member.body, batch=landing, index=index)
         try:
-            repo.pr.merge_now(
-                member.number,
+            _merge_member_with_settle(
+                repo,
+                member,
+                base_branch=base_branch,
+                expected_main=expected_main,
                 title=squash_title,
                 message=squash_body,
-                expected_head=member.head_sha,
+                forge_kind=forge_kind,
+                sleep=sleep,
             )
         except ForgeError as exc:
             if landed_count > 0:
@@ -875,6 +956,8 @@ def batched_queue_tick(
                 state_store=state_store,
                 label=label,
                 urgent_label=urgent_label,
+                forge_kind=forge_kind,
+                sleep=sleep or time.sleep,
                 downstream_slots=downstream,
             )
             actions.extend(landed_actions)
@@ -950,6 +1033,8 @@ def batched_queue_tick(
                 state_store=state_store,
                 label=label,
                 urgent_label=urgent_label,
+                forge_kind=forge_kind,
+                sleep=sleep or time.sleep,
                 downstream_slots=downstream,
             )
             actions.extend(landed_actions)

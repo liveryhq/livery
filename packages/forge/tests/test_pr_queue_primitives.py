@@ -267,6 +267,53 @@ def test_gitea_update_branch_absorbs_500_already_up_to_date() -> None:
     opener.verify_exhausted()
 
 
+def test_gitea_merge_now_absorbs_500_already_merged() -> None:
+    """Gitea 500 on a concurrent merge race absorbs only once PR reads merged."""
+    merge_url = f"{_GT}/repos/acme/ws/pulls/3/merge"
+    get_url = f"{_GT}/repos/acme/ws/pulls/3"
+    merged_body = (
+        '{"number": 3, "state": "closed", "merged": true,'
+        ' "title": "t", "body": "", "draft": false,'
+        ' "head": {"ref": "feat/a", "sha": "1111111111111111111111111111111111111111"},'
+        ' "base": {"ref": "main"}, "labels": []}'
+    )
+    open_body = (
+        '{"number": 3, "state": "open", "merged": false,'
+        ' "title": "t", "body": "", "draft": false,'
+        ' "head": {"ref": "feat/a", "sha": "1111111111111111111111111111111111111111"},'
+        ' "base": {"ref": "main"}, "labels": []}'
+    )
+    merge_req = '{"Do": "squash", "merge_title_field": "t", "merge_message_field": ""}'
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    merge_url,
+                    500,
+                    '{"message":"PullRequest[3] already merged"}',
+                    request_body=merge_req,
+                ),
+                _exchange("GET", get_url, 200, merged_body),
+                _exchange(
+                    "POST",
+                    merge_url,
+                    500,
+                    '{"message":"internal database failure"}',
+                    request_body=merge_req,
+                ),
+                _exchange("GET", get_url, 200, open_body),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.merge_now(3, title="t")
+    with pytest.raises(ForgeError, match="internal database failure") as real_500:
+        pulls.merge_now(3, title="t")
+    assert real_500.value.status == 500
+    opener.verify_exhausted()
+
+
 # --- FakeForge ------------------------------------------------------------
 
 

@@ -1461,7 +1461,12 @@ def test_a_choice_resolves_its_needs_once_in_the_registry_s_order() -> None:
     everything = [
         s.name
         for s in _e2e.SCENARIOS
-        if s.name not in (_e2e.QUEUE_EXTENSION, _e2e.QUEUE_BATCHED_SCENARIO)
+        if s.name
+        not in (
+            _e2e.QUEUE_EXTENSION,
+            _e2e.QUEUE_BATCHED_SCENARIO,
+            _e2e.QUEUE_SPECULATIVE_SCENARIO,
+        )
     ]
     assert [s.name for s in _e2e.scenarios_for("all")] == everything
     assert [s.name for s in _e2e.scenarios_for("points, release")] == [

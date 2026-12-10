@@ -1257,3 +1257,38 @@ def test_batch_provenance_and_proved_tree_backwards_compatibility(
         )
         is None
     )
+
+
+def test_write_batch_provenance_writes_outside_ci_like_queue_state(
+    tmp_path: Path,
+) -> None:
+    """Desk / operator ``fm queue.tick`` runs must persist batch provenance too."""
+    from dataclasses import replace
+
+    from livery.workshop import (
+        QUEUE_BATCHES,
+        BatchProvenance,
+        read_batch_provenance,
+        write_batch_provenance,
+    )
+
+    assert QUEUE_BATCHES.ci_only is False
+    _, clones = _bare_and_clones(tmp_path, 1)
+    clone = clones[0]
+    desk_store = replace(_ci_store(clone), in_ci=False)
+    prov = BatchProvenance(
+        batch_id="desk12345678",
+        branch="livery-queue/batch-desk12345678",
+        base_sha="1" * 40,
+        members=(1, 2),
+        member_bases=("feat/a", "feat/b"),
+        extra_bases=("livery-queue/batch-upstream0000",),
+        expected_trees=("2" * 40, "3" * 40),
+    )
+    assert write_batch_provenance(clone, prov, store=desk_store) == ""
+    found, why = read_batch_provenance(
+        clone, "livery-queue/batch-desk12345678", store=desk_store
+    )
+    assert why == ""
+    assert found is not None
+    assert found.extra_bases == ("livery-queue/batch-upstream0000",)

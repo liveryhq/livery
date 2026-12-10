@@ -846,6 +846,7 @@ QUEUE_BRANCH_PREFIX = "livery-queue/"
 QUEUE_BATCHES: git.Series = git.Series(
     "queue/batches",
     window=200,
+    ci_only=False,
     schema=SCHEMA,
 )
 

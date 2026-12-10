@@ -14,6 +14,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -26,15 +27,20 @@ from livery.extensions.queue import (
     queue_status,
     queue_tick,
 )
-from livery.forge import Label, Protection, PullRequest, RepoConfig, Repository
+from livery.footman import Failed
+from livery.forge import Job, Label, Protection, PullRequest, RepoConfig, Repository
 from livery.forge.testing import FakeForge
 from livery.workshop import (
     QUEUE_BRANCH_PREFIX,
+    BatchProvenance,
+    ProvedTree,
     read_batch_provenance,
     read_proved_tree,
     stamp_batch_proved_trees,
     state_store,
+    write_batch_provenance,
 )
+from livery.workshop_e2e import _e2e, _e2e_rows
 
 
 def _patch(obj: object, name: str, value: object) -> None:
@@ -589,3 +595,392 @@ def test_e2e_speculative_overlap_landing_on_green(
     assert not w3 and p_t3 is not None and p_t3.kind == "batch-member"
     assert p_t3.batch_tree == t4
     assert not w4 and p_t4 is not None and p_t4.kind == "direct"
+
+
+# --- 3. Live scenario wiring, refusals, and full _prove_queue_speculative ----
+
+
+def test_queue_speculative_scenario_selection_contract_and_eat_dev_wheels(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Scenario selection, mode conflict refusals, and speculative contract wiring."""
+    with pytest.raises(Failed, match="main-check = 'never'"):
+        _e2e.scenarios_for("queue-speculative,verified-skip")
+    with pytest.raises(Failed, match="main-check = 'never'"):
+        _e2e.scenarios_for("queue-speculative,develop")
+    with pytest.raises(Failed, match="cannot run in the same pass"):
+        _e2e.scenarios_for("queue,queue-speculative")
+    with pytest.raises(Failed, match="cannot run in the same pass"):
+        _e2e.scenarios_for("queue-batched,queue-speculative")
+
+    assert _e2e.QUEUE_SPECULATIVE_SCENARIO not in _e2e.SETS["all"]
+    spec_only = _e2e.scenarios_for("queue-speculative")
+    assert [s.name for s in spec_only] == ["birth", "members", "queue-speculative"]
+    assert not _e2e.daemon_needed(spec_only)
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n[ci]\nmain-check = "never"\n'
+        '[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="expected 'speculative'"):
+        _e2e._require_queue_contract(tmp_path, expected_mode="speculative")  # pyright: ignore[reportPrivateUsage]
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n[ci]\nmain-check = "never"\n'
+        '[queue]\nmode = "speculative"\n',
+        encoding="utf-8",
+    )
+    _e2e._require_queue_contract(tmp_path, expected_mode="speculative")  # pyright: ignore[reportPrivateUsage]
+
+    (tmp_path / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "ci-e2e-loop"\n'
+        'extensions = ["python", "queue"]\n'
+        "\n[toolroom]\n"
+        'index = "https://tools.invalid/"\n'
+        "\n[ci]\n"
+        'runners = ["ubuntu-latest"]\n',
+        encoding="utf-8",
+    )
+    lane = SimpleNamespace(
+        url_var="LOOP_TEST_FORGE_URL",
+        alias="http://forge.invalid:3000",
+        index=lambda: "http://forge.invalid:3000/api/packages/livery/pypi/simple",
+        publish=lambda: "http://forge.invalid:3000/api/packages/livery/pypi",
+    )
+    monkeypatch.setattr(_e2e, "_lane", lambda kind: lane)
+    monkeypatch.setattr(_e2e, "_fresh_branch", lambda root, name: None)
+    monkeypatch.setattr(_e2e, "_render_with_the_pass", lambda root: None)
+    monkeypatch.setattr(_e2e, "_lock_pins", lambda root, pins: None)
+    monkeypatch.setattr(_e2e, "_loop_fm", lambda root, *args, **kw: 0)
+    monkeypatch.setattr(
+        _e2e, "_listed_extensions", lambda root: frozenset({"python", "queue"})
+    )
+    monkeypatch.setattr(git, "is_clean", lambda root: True)
+    monkeypatch.setattr(git, "head_sha", lambda root: "a" * 40)
+
+    _e2e._eat_dev_wheels(tmp_path, {}, with_queue=True, queue_mode="speculative")  # pyright: ignore[reportPrivateUsage]
+    contract = (tmp_path / "workshop.toml").read_text("utf-8")
+    assert 'main-check = "never"\n' in contract
+    assert 'mode = "speculative"\n' in contract
+    assert "max-batch-size = 2\n" in contract
+    assert "max-speculative = 2\n" in contract
+    assert "batch-window-seconds = 0\n" in contract
+
+    # Idempotent upgrade from batched mode keeps single key entries.
+    (tmp_path / "workshop.toml").write_text(
+        contract.replace('mode = "speculative"', 'mode = "batched"').replace(
+            "max-speculative = 2\n", ""
+        ),
+        encoding="utf-8",
+    )
+    _e2e._eat_dev_wheels(tmp_path, {}, with_queue=True, queue_mode="speculative")  # pyright: ignore[reportPrivateUsage]
+    upgraded = (tmp_path / "workshop.toml").read_text("utf-8")
+    assert upgraded.count('mode = "speculative"') == 1
+    assert upgraded.count("max-batch-size = 2") == 1
+    assert upgraded.count("max-speculative = 2") == 1
+    assert upgraded.count("batch-window-seconds = 0") == 1
+
+
+def test_require_speculative_overlap_and_direct_proved_tree_refusals(
+    tmp_path: Path,
+) -> None:
+    """Refusal checks for speculative overlap and direct proved/trees helpers."""
+    _origin, work = _init_speculative_workspace(tmp_path, kind="gitea")
+    base_sha = git.head_sha(work)
+    base_tree = _git(work, "rev-parse", f"{base_sha}:")
+
+    # Refusal: fewer than 2 active livery-queue/* branches.
+    with pytest.raises(Failed, match="expected at least 2 concurrent"):
+        _e2e._require_speculative_overlap(work)  # pyright: ignore[reportPrivateUsage]
+
+    b1 = f"{QUEUE_BRANCH_PREFIX}batch-111111111111"
+    b2 = f"{QUEUE_BRANCH_PREFIX}batch-222222222222"
+    _git(work, "push", "-q", "origin", f"{base_sha}:refs/heads/{b1}")
+    _git(work, "push", "-q", "origin", f"{base_sha}:refs/heads/{b2}")
+
+    # Refusal: branches exist but provenance missing.
+    with pytest.raises(Failed, match="missing batch provenance"):
+        _e2e._require_speculative_overlap(work)  # pyright: ignore[reportPrivateUsage]
+
+    # Refusal: provenance exists but extra_bases does not chain train #1.
+    assert not write_batch_provenance(
+        work,
+        BatchProvenance(
+            batch_id="111111111111",
+            branch=b1,
+            base_sha=base_sha,
+            members=(1, 2),
+            member_bases=("a1", "a2"),
+            expected_trees=(base_tree,),
+        ),
+    )
+    assert not write_batch_provenance(
+        work,
+        BatchProvenance(
+            batch_id="222222222222",
+            branch=b2,
+            base_sha=base_sha,
+            members=(3, 4),
+            member_bases=("a3", "a4"),
+            expected_trees=(base_tree,),
+        ),
+    )
+    with pytest.raises(Failed, match=r"BatchProvenance\.extra_bases"):
+        _e2e._require_speculative_overlap(work)  # pyright: ignore[reportPrivateUsage]
+
+    # Happy path: train #2 extra_bases names train #1.
+    assert not write_batch_provenance(
+        work,
+        BatchProvenance(
+            batch_id="222222222222",
+            branch=b2,
+            base_sha=base_sha,
+            members=(3, 4),
+            member_bases=("a3", "a4"),
+            expected_trees=(base_tree,),
+            extra_bases=(b1,),
+        ),
+    )
+    assert _e2e._require_speculative_overlap(work) == (b1, b2)  # pyright: ignore[reportPrivateUsage]
+
+    # Direct proved/trees refusals -> pass.
+    with pytest.raises(Failed, match="missing from proved/trees"):
+        _e2e._require_direct_proved_tree(work, sha=base_sha)  # pyright: ignore[reportPrivateUsage]
+
+    store = state_store(work)
+    trees_series = git.Series("proved/trees")
+    wrong = ProvedTree(
+        tree=base_tree,
+        branch="livery-queue-batch-111111111111",
+        run="1",
+        sha=base_sha,
+        legs=("ubuntu-latest-3.14",),
+        kind="batch-member",
+        batch_tree="f" * 40,
+    )
+    assert not trees_series.put(
+        store, {f"{base_tree}.json": wrong.to_dict()}, message="test: wrong kind"
+    )
+    with pytest.raises(Failed, match="expected 'direct'"):
+        _e2e._require_direct_proved_tree(work, sha=base_sha)  # pyright: ignore[reportPrivateUsage]
+
+    assert not stamp_batch_proved_trees(
+        work,
+        tip_tree=base_tree,
+        member_trees=(),
+        branch=b1,
+        run_id="2",
+        sha=base_sha,
+        legs=("ubuntu-latest-3.14",),
+    )
+    _e2e._require_direct_proved_tree(work, sha=base_sha)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("kind", ["gitea", "gitlab"])
+def test_prove_queue_speculative_scenario_end_to_end(
+    kind: Literal["gitea", "gitlab"],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Full ``--scenario=queue-speculative`` rehearsal across Gitea & GitLab."""
+    origin, work = _init_speculative_workspace(tmp_path, kind=kind)
+    fake = FakeForge()
+    repo = fake.create_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO, private=False)
+    repo.configure(
+        RepoConfig(
+            labels=(
+                Label(name=DEFAULT_LABEL, color="0e8a16", description="queued"),
+                Label(name=DEFAULT_URGENT_LABEL, color="d93f0b", description="urgent"),
+            )
+        )
+    )
+    state = fake._repos[(_e2e.E2E_OWNER, _e2e.E2E_REPO)]
+    base_sha = git.head_sha(work)
+    fake.push(_e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=base_sha)
+    fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, base_sha)
+
+    seen_batch_shas: set[str] = set()
+    cancelled_runs: list[int] = []
+    main_push_shas: list[str] = []
+    phase_b_train2_hung = False
+
+    orig_cancel = repo.checks.cancel_run
+
+    def tracked_cancel(run_id: int, *, force: bool = False) -> None:
+        cancelled_runs.append(run_id)
+        orig_cancel(run_id, force=force)
+
+    monkeypatch.setattr(repo.checks, "cancel_run", tracked_cancel)
+
+    real_push_force = git.push_force
+
+    def push_and_pr_ci(root: Path, branch: str) -> None:
+        real_push_force(root, branch)
+        sha = git.head_sha(root)
+        fake.push(_e2e.E2E_OWNER, _e2e.E2E_REPO, branch, outcome="success", sha=sha)
+        fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, sha)
+        for run_state in state.runs.values():
+            if run_state.head_sha == sha:
+                run_state.event = "pull_request"
+
+    monkeypatch.setattr(git, "push_force", push_and_pr_ci)
+    monkeypatch.setattr(_e2e, "_dev_forge", lambda k: (fake, "tok"))
+    monkeypatch.setattr(_e2e, "_repo_labels", lambda k: frozenset(state.labels.keys()))
+    monkeypatch.setattr(_e2e, "_pr_comments", lambda k, n: tuple(state.prs[n].comments))
+
+    real_merge_now = repo.pr.merge_now
+
+    def mirrored_merge(
+        number: int, *, title: str, message: str = "", expected_head: str = ""
+    ) -> None:
+        pr_state = state.prs[number]
+        real_merge_now(
+            number, title=title, message=message, expected_head=expected_head
+        )
+        squash_sha = _squash_branch_to_origin_main(
+            origin, pr_state.head_branch, title, message
+        )
+        state.branches["main"] = squash_sha
+        if "[skip ci]" not in message.lower():
+            main_push_shas.append(squash_sha)
+            fake.push(
+                _e2e.E2E_OWNER, _e2e.E2E_REPO, "main", outcome="success", sha=squash_sha
+            )
+            fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, squash_sha)
+
+    monkeypatch.setattr(repo.pr, "merge_now", mirrored_merge)
+
+    real_jobs = repo.checks.jobs
+
+    def shaped_jobs(run_id: int) -> tuple[Job, ...]:
+        run_state = state.runs[run_id]
+        if run_state.event == "push" and run_state.head_sha in main_push_shas:
+            if kind == "gitea":
+                return (
+                    Job(9001, "check (ubuntu-latest, 3.14)", "completed", "skipped"),
+                    Job(9002, "gate", "completed", "success"),
+                )
+            return (Job(9002, "gate", "completed", "success"),)
+        return real_jobs(run_id)
+
+    monkeypatch.setattr(repo.checks, "jobs", shaped_jobs)
+    monkeypatch.setattr(
+        _e2e,
+        "run_facts",
+        lambda root, run_id: _e2e_rows.RunFacts(
+            str(run_id),
+            {
+                "gate": _e2e_rows.LegFacts(
+                    "gate", "unknown", (), "", "", ("ci.verdict",)
+                )
+            },
+            {},
+        ),
+    )
+
+    if kind == "gitlab":
+        real_hold = repo.pr.merge_hold
+        _gl_map = {"behind": "need_rebase", "dirty": "conflict"}
+        monkeypatch.setattr(
+            repo.pr, "merge_hold", lambda n: _gl_map.get(real_hold(n), real_hold(n))
+        )
+
+    real_drive = _e2e._drive_queue  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(
+        _e2e,
+        "_drive_queue",
+        lambda *a, **kw: real_drive(*a, **{**kw, "interval": 0, "timeout": 15.0}),
+    )
+
+    def _run_batch_ci_on_origin() -> None:
+        nonlocal phase_b_train2_hung
+        refs = git.ls_remote(work, f"refs/heads/{QUEUE_BRANCH_PREFIX}*")
+        for ref_name, tip_sha in refs.items():
+            if tip_sha in seen_batch_shas:
+                continue
+            seen_batch_shas.add(tip_sha)
+            branch = ref_name.removeprefix("refs/heads/")
+            files = set(
+                _git(origin, "ls-tree", "-r", "--name-only", tip_sha).splitlines()
+            )
+            has_b1 = "packages/loop-echo/tests/test_queue_spec_b1.py" in files
+            has_b2 = "packages/loop-echo/tests/test_queue_spec_b2_culprit.py" in files
+            has_b3 = (
+                "packages/loop-echo/tests/test_queue_spec_b3_downstream.py" in files
+            )
+            if not phase_b_train2_hung and has_b1 and has_b2 and has_b3:
+                # Leave Phase B's initial Train #2 running while Train #1 fails so
+                # cascade-cancel genuinely cancels its in-flight run!
+                phase_b_train2_hung = True
+                fake.push(
+                    _e2e.E2E_OWNER,
+                    _e2e.E2E_REPO,
+                    branch,
+                    outcome="hang",
+                    sha=tip_sha,
+                )
+                continue
+            outcome: Literal["success", "failure"] = (
+                "failure" if (has_b1 and has_b2) else "success"
+            )
+            fake.push(
+                _e2e.E2E_OWNER,
+                _e2e.E2E_REPO,
+                branch,
+                outcome=outcome,
+                sha=tip_sha,
+            )
+            fake.settle(_e2e.E2E_OWNER, _e2e.E2E_REPO, tip_sha)
+            if outcome == "success":
+                prov, prov_why = read_batch_provenance(work, branch)
+                assert not prov_why and prov is not None
+                tip_tree = _git(origin, "rev-parse", f"{tip_sha}:")
+                run_id = max(
+                    (r.id for r in state.runs.values() if r.head_sha == tip_sha),
+                    default=1,
+                )
+                err = stamp_batch_proved_trees(
+                    work,
+                    tip_tree=tip_tree,
+                    member_trees=prov.expected_trees,
+                    branch=branch,
+                    run_id=str(run_id),
+                    sha=tip_sha,
+                    legs=("ubuntu-latest-3.14",),
+                )
+                assert not err
+
+    def fake_loop_fm(root: Path, *args: str, **kw: object) -> int:
+        if args[0] == "queue.add":
+            assert args[1].startswith("--pr="), f"expected --pr=<N>, got {args}"
+            repo.pr.add_labels(int(args[1].removeprefix("--pr=")), (_e2e.QUEUE_LABEL,))
+            return 0
+        if args[0] == "queue.tick":
+            queue_tick(
+                repo,
+                mode="speculative",
+                max_batch_size=2,
+                max_speculative=2,
+                batch_window_seconds=0,
+                forge_kind=kind,
+                root=root,
+            )
+            _run_batch_ci_on_origin()
+            return 0
+        raise AssertionError(f"unexpected _loop_fm call: {args}")
+
+    monkeypatch.setattr(_e2e, "_loop_fm", fake_loop_fm)
+
+    _e2e._prove_queue_speculative(work, kind)  # pyright: ignore[reportPrivateUsage]
+    out = capsys.readouterr().out
+    assert f"queue-speculative: proven on {kind}" in out
+    assert out.count("speculative overlap:") == 2
+    assert len(cancelled_runs) >= 1
+    # 4 main push runs: a2 (Train #1 tip), a4 (Train #2 tip), b1 (solo), b3 (solo).
+    assert len(main_push_shas) == 4
+    for merged_num in (1, 2, 3, 4, 5, 7):
+        assert state.prs[merged_num].merged is True
+    assert state.prs[6].merged is False and state.prs[6].state == "closed"
+    assert DEFAULT_LABEL not in state.prs[6].labels
