@@ -861,3 +861,28 @@ def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_dri
     assert marker2.scope == _scope.AFFECTED
     assert marker2.packages == ("packages/alpha",)
     assert walked == [frozenset({_proved.unit_id("test.pytest", "packages/beta")})]
+
+
+def test_candidate_units_includes_unsharded_judges_on_non_first_shard(
+    tmp_path: Path,
+) -> None:
+    """Every shard evaluates the whole leg's judge set so scopes agree in ci.fold."""
+    from livery.workshop import _phases, _quality, _shard
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "root-only"\nextensions = []\n', encoding="utf-8"
+    )
+    ctx_first = _phases.PhaseContext(
+        root=tmp_path,
+        packages=(),
+        shard=_shard.Shard(1, 2),
+    )
+    ctx_second = _phases.PhaseContext(
+        root=tmp_path,
+        packages=(),
+        shard=_shard.Shard(2, 2),
+    )
+    first_units = [(r.name, t) for r, t in _quality._candidate_units(ctx_first)]
+    second_units = [(r.name, t) for r, t in _quality._candidate_units(ctx_second)]
+    assert first_units, "expected at least one root-level judge"
+    assert second_units == first_units

@@ -374,6 +374,7 @@ def up_host(
     with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
+    seed_config: bool = True,
 ) -> Forge:
     """Bring *target* up in host mode (Gitea + org + ``workshop-config`` + runners)."""
     if (
@@ -447,15 +448,16 @@ def up_host(
         }
     )
 
-    config_toml = render_workshop_config(
-        target.name,
-        forge_kind="gitea",
-        url=url,
-        owner=org,
-        runners=labels,
-        hosts=hosts,
-    )
-    seed_workshop_config(target, forge, config_toml, push_remote=push_config)
+    if seed_config:
+        config_toml = render_workshop_config(
+            target.name,
+            forge_kind="gitea",
+            url=url,
+            owner=org,
+            runners=labels,
+            hosts=hosts,
+        )
+        seed_workshop_config(target, forge, config_toml, push_remote=push_config)
     print(f"  {target.name}: gitea {url}, host mode, {len(labels)} runner(s)")
     for label in labels:
         print(f"  {target.name}: runner {label}")

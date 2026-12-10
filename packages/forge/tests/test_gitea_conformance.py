@@ -4,12 +4,12 @@ Three modes, chosen by environment:
 
 - default: replay each scenario's committed cassette; no container, no
   network. This is the merge-path mode.
-- ``FORGE_RECORD=1``: run live against the seeded compose
-  container and rewrite the cassettes.
+- ``FORGE_RECORD=1``: run live against a Gitea lodge and rewrite the
+  cassettes.
 - ``FORGE_LIVE=1``: run live without recording.
 
-Live modes read the credentials `fm forge.dev.up` writes to
-.forge.dev.env and skip when the file is missing.
+Live modes read the credentials from a Gitea lodge record
+(``fm lodge.up --name=conformance --forge=gitea``) and skip when absent.
 """
 
 from __future__ import annotations
@@ -49,9 +49,12 @@ def test_gitea_conformance(scenario: Scenario) -> None:
 
 
 def _run_live(scenario: Scenario) -> None:
-    env = rig_credentials()
+    env = rig_credentials("gitea")
     if "GITEA_TOKEN" not in env:
-        pytest.skip("no container credentials: run `fm forge.dev.up` first")
+        pytest.skip(
+            "no Gitea lodge credentials:"
+            " run `fm lodge.up --name=conformance --forge=gitea` first"
+        )
     cassette = Cassette()
     opener = RecordingOpener(
         cassette,
@@ -64,6 +67,7 @@ def _run_live(scenario: Scenario) -> None:
         token=env["GITEA_TOKEN"],
         opener=opener if RECORD else None,
         live=True,
+        runner_label=env.get("GITEA_RUNNER_LABEL", "ubuntu-latest"),
     )
     if not scenario.applies_to(driver.forge):
         pytest.skip(f"{scenario.name} is out of scope for gitea")

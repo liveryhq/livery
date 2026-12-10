@@ -12,13 +12,16 @@ from pathlib import Path
 
 import pytest
 
+import livery.lodge as lodge_mod
 from livery import git
 from livery.footman import Failed
 from livery.forge import Conclusion, Repository, Run
 from livery.forge.testing import FakeForge
+from livery.lodge import _host as lodge_host
+from livery.lodge import _proc as lodge_proc
 from livery.workshop._ci_context import state_store
 from livery.workshop._declaration import Declaration
-from livery.workshop_e2e import _devenv, _e2e, _e2e_rows
+from livery.workshop_e2e import _e2e, _e2e_rows
 from workshop_e2e_rig import Machine, machine_fixture, modes_bind, rig_fixture  # noqa: F401
 from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
@@ -146,12 +149,12 @@ def test_the_purge_addresses_the_lane() -> None:
     assert _e2e._purge(fake) == []
 
 
-def test_missing_credentials_teach_the_dev_up_verb(
+def test_missing_credentials_teach_the_lodge_up_verb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("GITEA_URL", raising=False)
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
-    with pytest.raises(_FAILURES, match=r"devenv\.up"):
+    with pytest.raises(_FAILURES, match=r"lodge\.up"):
         _e2e.provision("gitea")
 
 
@@ -242,14 +245,14 @@ def test_the_runner_probe_refuses_a_missing_runner_and_a_missing_socket(
     monkeypatch.setattr(tools, "docker", SimpleNamespace(opts=_opts))
     with pytest.raises(_FAILURES, match=r"gitlab-runner-1\) is not up"):
         _e2e._require_runner_docker("gitlab")
-    assert seen[-1][-1] == "livery-forge-dev-gitlab-runner-1"
+    assert seen[-1][-1] == "livery-lodge-dev-gitlab-runner-1"
     answer.update(code=0, stdout='[{"Destination": "/etc/gitlab-runner"}]')
-    with pytest.raises(_FAILURES, match="--profile=gitlab --with-docker"):
+    with pytest.raises(_FAILURES, match=r"lodge\.up.*--forge=gitlab.*--with-docker"):
         _e2e._require_runner_docker("gitlab")
     answer.update(stdout="not json")
     with pytest.raises(_FAILURES, match="has no docker socket"):
         _e2e._require_runner_docker("gitea")
-    assert seen[-1][-1] == "livery-forge-dev-act_runner-1"
+    assert seen[-1][-1] == "livery-lodge-dev-act_runner-1"
     answer.update(stdout='[{"Destination": "/var/run/docker.sock", "Type": "bind"}]')
     _e2e._require_runner_docker("gitea")
 
@@ -1592,6 +1595,7 @@ def test_a_host_environment_is_the_lane_s_alias_the_forge_and_the_workspace_s_ho
 
 
 def test_a_host_pass_hands_its_children_the_environments_own_token(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The cascade read the shared file when the pass started, before the
@@ -1606,12 +1610,17 @@ def test_a_host_pass_hands_its_children_the_environments_own_token(
     # the workshop reads first; inside the pass the forge is the local one.
     monkeypatch.setenv("FORGE_TOKEN", "github-job-token")
     monkeypatch.setenv("FORGE_ADMIN_TOKEN", "github-admin-token")
-    values = {
-        "GITEA_URL": "http://localhost:43210",
-        "GITEA_TOKEN": "token-abc",
-        "LABELS": "scratch-macos-arm-01,macos",
-    }
-    _e2e._enter_host(values, "scratch")  # pyright: ignore[reportPrivateUsage]
+    target = lodge_mod.Lodge("scratch", tmp_path / "scratch")
+    target.write_meta(
+        {
+            "mode": "host",
+            "forge": "gitea",
+            "url": "http://localhost:43210",
+            "labels": ["scratch-macos-arm-01", "macos"],
+        }
+    )
+    target.write_secrets({"FORGE_TOKEN": "token-abc"})
+    _e2e._enter_host(target)  # pyright: ignore[reportPrivateUsage]
     assert (os.environ["GITEA_URL"], os.environ["GITEA_TOKEN"]) == (
         "http://localhost:43210",
         "token-abc",
@@ -1725,7 +1734,7 @@ def test_a_fresh_pass_stops_at_a_home_it_may_not_empty_and_changes_nothing(
     # there owned by root, and the fresh pass after it could not remove
     # them, so it built on a half-removed home.
     ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
+    monkeypatch.setattr(lodge_host, "free_port", lambda: next(ports))
     first = _e2e.enter_environment("e2e", ())
     held = (
         first.directory / "conan" / "p" / "fmt80a1ffe0392cb" / "s" / "src" / "support"
@@ -1742,7 +1751,7 @@ def test_a_fresh_pass_stops_at_a_home_it_may_not_empty_and_changes_nothing(
         assert f"sudo chown -R {getpass.getuser()} {first.directory}" in said
         # The environment is as it was: its forge runs on its own port.
         assert machine.stopped == []
-        assert _devenv.environment("e2e").url == "http://localhost:47615"
+        assert lodge_mod.lodge("e2e").url == "http://localhost:47615"
     finally:
         held.chmod(0o755)
     # Handed back, the fresh pass takes the whole environment and a new forge.
@@ -1760,7 +1769,7 @@ def test_a_fresh_pass_finishes_a_removal_an_earlier_one_could_not(
     # A delete refused after the check, a file held open or written while
     # the removal ran: the pass stops, and what stayed holds no environment.
     ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
+    monkeypatch.setattr(lodge_host, "free_port", lambda: next(ports))
     first = _e2e.enter_environment("e2e", ())
     held = first.directory / "conan" / "p" / "fmt80a1ffe0392cb" / "s" / "build.gradle"
     held.parent.mkdir(parents=True)
@@ -1771,15 +1780,15 @@ def test_a_fresh_pass_finishes_a_removal_an_earlier_one_could_not(
             raise PermissionError(1, "Operation not permitted", path)
         os.unlink(path)
 
-    monkeypatch.setattr(_devenv, "UNLINK", refusing)
+    monkeypatch.setattr(lodge_proc, "UNLINK", refusing)
     with pytest.raises(Failed, match=r"is not removed whole"):
         _e2e.enter_environment("e2e", (), fresh=True)
-    assert held.is_file() and not first.env_file.exists()
+    assert held.is_file() and not first.meta_file.exists()
     # A pass that is not fresh refuses to bring an environment up there.
-    with pytest.raises(Failed, match=r"holds what a refused removal left"):
+    with pytest.raises(Failed, match=r"holds leftover files"):
         _e2e.enter_environment("e2e", ())
     # A fresh pass removes what stayed, though no environment is named there.
-    monkeypatch.setattr(_devenv, "UNLINK", os.unlink)
+    monkeypatch.setattr(lodge_proc, "UNLINK", os.unlink)
     second = _e2e.enter_environment("e2e", (), fresh=True)
     assert second.url == "http://localhost:57713"
     assert not held.exists()
@@ -1798,7 +1807,7 @@ def test_a_pass_after_another_never_reaches_the_earlier_forge_through_conan(
     # second's forge listens on 57713, and its members' build asked
     # conan's remotes for a binary and could not reach 47615.
     ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
+    monkeypatch.setattr(lodge_host, "free_port", lambda: next(ports))
     # The home a hosted job's entry places under the runner's temp: every
     # pass of the job inherits it.
     job_home = tmp_path / "job-conan"
@@ -1887,10 +1896,12 @@ def test_a_docker_pass_runs_conan_with_the_docker_environment_s_own_home(
     # brought up or removed, fresh or not; conan's home is still the
     # environment's, never the person's own.
     monkeypatch.setenv("CONAN_HOME", str(rig / "person-conan"))
-    docker = _devenv.environment("dev")
-    docker.update({"MODE": "docker", "GITEA_URL": "http://localhost:3000"})
+    docker = lodge_mod.lodge("dev")
+    docker.write_meta(
+        {"mode": "docker", "forge": "gitea", "url": "http://localhost:3000"}
+    )
     entered = _e2e.enter_environment("dev", ("conan",), fresh=True)
-    assert entered.directory == docker.directory and docker.env_file.is_file()
+    assert entered.directory == docker.directory and docker.meta_file.is_file()
     assert (_e2e.CURRENT.name, _e2e.CURRENT.mode) == ("dev", "docker")
     # The declared value joins its placeholder with a slash, which Windows
     # takes as a separator too, so the homes compare as paths.

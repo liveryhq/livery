@@ -6,7 +6,7 @@ build-backend = "uv_build"
 [project]
 name = "livery-workshop-e2e"
 version = "0.0.1"
-description = "Self-testing end-to-end loop, local dev environments, and scale bench for the livery workshop."
+description = "Self-testing end-to-end loop and scale bench for the livery workshop."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -22,6 +22,7 @@ dependencies = [
     "livery-footman>=0.62.0",
     "livery-forge>=0.9.0",
     "livery-git>=0.4.0",
+    "livery-lodge>=0.0.1",
     "livery-toolroom>=0.12.1",
     "livery-toolroom-env>=0.5.1",
     "livery-workshop>=0.12.0",
@@ -39,7 +40,7 @@ test = [
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
 
-# Self-testing verbs (`fm ci.e2e`, `fm ci.scale`, `fm devenv.*`), mounted
+# Self-testing verbs (`fm ci.e2e`, `fm ci.scale`), mounted
 # through footman's project rung in workspaces that depend on this package
 # directly (never shipped inside consumer installs of livery-workshop).
 [project.entry-points."footman.tasks"]

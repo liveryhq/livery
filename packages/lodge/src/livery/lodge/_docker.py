@@ -581,6 +581,7 @@ def up_docker(
     with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
+    seed_config: bool = True,
 ) -> Forge:
     """Bring *target* up in Docker mode (Gitea or GitLab + host/container runners)."""
     if (
@@ -733,15 +734,16 @@ def up_docker(
         }
     )
 
-    config_toml = render_workshop_config(
-        target.name,
-        forge_kind=forge_kind,
-        url=url,
-        owner=org,
-        runners=labels,
-        hosts=hosts,
-    )
-    seed_workshop_config(target, forge, config_toml, push_remote=push_config)
+    if seed_config:
+        config_toml = render_workshop_config(
+            target.name,
+            forge_kind=forge_kind,
+            url=url,
+            owner=org,
+            runners=labels,
+            hosts=hosts,
+        )
+        seed_workshop_config(target, forge, config_toml, push_remote=push_config)
     print(f"  {target.name}: {forge_kind} {url}, docker mode, {len(labels)} runner(s)")
     for label in labels:
         print(f"  {target.name}: runner {label}")

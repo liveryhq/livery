@@ -175,7 +175,7 @@ def test_queue_stack_adds_queue_and_eat_dev_wheels_writes_main_check_never(
     assert (tmp_path / "workshop.toml").read_text("utf-8").count("main-check =") == 1
 
 
-def test_gitlab_enters_docker_mode_without_starting_gitea_host_devenv(
+def test_gitlab_enters_docker_mode_without_starting_gitea_host_lodge(
     rig: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("conan")
@@ -234,7 +234,7 @@ def test_repo_labels_and_pr_comments_refuse_errors_then_parse_each_forge(
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
     monkeypatch.delenv("GITLAB_URL", raising=False)
     monkeypatch.delenv("GITLAB_TOKEN", raising=False)
-    with pytest.raises(Failed, match=r"devenv\.up"):
+    with pytest.raises(Failed, match=r"lodge\.up"):
         _e2e._repo_labels(kind)  # pyright: ignore[reportPrivateUsage]
 
     url_var = "GITEA_URL" if kind == "gitea" else "GITLAB_URL"

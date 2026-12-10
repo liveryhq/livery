@@ -80,6 +80,7 @@ def up(
     with_docker: bool = False,
     offline: bool = False,
     push_config: bool = True,
+    seed_config: bool = True,
 ) -> Lodge:
     """Bring lodge *name* up idempotently; re-running recovers partial failures."""
     target = _validate_up_options(name, forge=forge, mode=mode)
@@ -93,6 +94,7 @@ def up(
             with_docker=with_docker,
             offline=offline,
             push_config=push_config,
+            seed_config=seed_config,
         )
     else:
         up_host(
@@ -102,6 +104,7 @@ def up(
             with_docker=with_docker,
             offline=offline,
             push_config=push_config,
+            seed_config=seed_config,
         )
     return target
 

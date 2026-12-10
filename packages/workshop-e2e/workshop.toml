@@ -3,7 +3,7 @@
 # members as [[depends]] edges with a kind and a floor.
 extensions = ["python"]
 name = "livery-workshop-e2e"
-description = "Self-testing end-to-end loop, local dev environments, and scale bench for the livery workshop."
+description = "Self-testing end-to-end loop and scale bench for the livery workshop."
 
 [[depends]]
 path = "packages/workshop"
@@ -19,6 +19,11 @@ floor = "0.9.0"
 path = "packages/git"
 kind = "runtime"
 floor = "0.4.0"
+
+[[depends]]
+path = "packages/lodge"
+kind = "runtime"
+floor = "0.0.1"
 
 [[depends]]
 path = "packages/footman"
@@ -53,7 +58,7 @@ floor = "0.0.1"
 [coverage]
 # The e2e loop verb's orchestration is proven by the live loop against
 # the local forge, not by unit tests; this floor tracks the unit-tested
-# share of devenv, e2e_rows, scale, and loop helpers.
+# share of e2e_rows, scale, and loop helpers.
 floor = 70
 
 [docs]

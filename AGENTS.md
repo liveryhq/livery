@@ -20,16 +20,18 @@ note.
   plugin `livery.forge._dev`, which may also import footman: it loads
   only through footman's own `plugin()`. Never create
   `livery/__init__.py`.
-- The local forge containers: `fm forge.dev.up` (Gitea and GitLab,
-  seeded; `--with-docker` mounts the host's docker socket into the
-  runners, which the CI loop needs), shipped by livery-forge, whose
-  verbs mount because this project depends on livery-forge directly;
-  their credentials are written to their own
-  record, `.forge-dev.env`, and to `.repo.shared.env`, both in the
-  runner's config directory. The env cascade reads the shared file
-  everywhere, and a local loop environment rewrites its Gitea keys;
-  the record keeps the containers' own. The e2e accounts and their runbook
-  are `notes/20260831-e2e-accounts-runbook.md`.
+- Local development forges (lodges): `fm lodge.up` and
+  `fm lodge.create <url_or_path>` (shipped by `livery-lodge`, host-mode
+  Gitea by default, `--mode=docker` for Docker Gitea or GitLab,
+  `--with-docker` when runners need the host docker socket). Each lodge
+  lives under `<footman.data_dir()>/lodge/envs/<name>/` with `lodge.toml`
+  metadata, a `0o600` `env` credential file, an enforced
+  `<org>/workshop-config` repository, and host-qualified credentials in
+  its checkout's `.repo.env.local` (never overwriting `.repo.shared.env`).
+  `fm forge.conformance --live` reads lodge records directly via
+  `livery.forge.testing.lodge_credentials` without adding a dependency
+  from `livery-forge` to `livery-lodge`. The e2e accounts and their
+  runbook are `notes/20260831-e2e-accounts-runbook.md`.
 - Always invoke bare global `fm` inside a checkout or worktree, and
   `fm -C=<worktree>` when targeting another worktree or directory
   (never `cd <worktree> && fm`, `uv run fm`, or `.venv/bin/fm`).
