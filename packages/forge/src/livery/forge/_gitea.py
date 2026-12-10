@@ -510,6 +510,27 @@ class _GiteaAdmin:
                 data={"login_name": username, "source_id": 0, "admin": True},
             )
 
+    def ensure_org_member(self, org: str, username: str) -> None:
+        teams = self._client.request(f"/orgs/{quote(org)}/teams") or []
+        team_id: int | None = None
+        for team in teams:
+            if str(team.get("name") or "").lower() == "owners":
+                team_id = int(team["id"])
+                break
+        if team_id is None and teams:
+            team_id = int(teams[0]["id"])
+        if team_id is None:
+            raise ForgeError(
+                f"organisation {org!r} has no teams to add {username!r} to",
+                status=404,
+                method="GET",
+                endpoint=f"/orgs/{quote(org)}/teams",
+            )
+        self._client.request(
+            f"/teams/{team_id}/members/{quote(username)}",
+            method="PUT",
+        )
+
     def create_token(
         self,
         username: str,

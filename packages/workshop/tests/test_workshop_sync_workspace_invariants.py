@@ -29,11 +29,13 @@ def _tracked_state() -> str:
     ).stdout
 
 
-def test_the_monorepo_is_in_sync() -> None:
+def test_the_monorepo_is_in_sync(monkeypatch: pytest.MonkeyPatch) -> None:
     # The dogfood check. A fresh checkout has no .workshop/ and no
     # materialised links (both gitignored), so the first sync may
     # speak; after it, a second run says nothing and no tracked file
     # changed, so the committed state and the shipped content agree.
+    import os
+
     import livery.workshop
 
     if not Path(livery.workshop.__file__).resolve().is_relative_to(ROOT):
@@ -49,6 +51,20 @@ def test_the_monorepo_is_in_sync() -> None:
         extension_names,
         register_declared,
     )
+    from livery.workshop._forge_config import CACHE_DIR_ENV
+    from livery.workshop._fragment_engine import read_forge_config_pin
+
+    # When the checkout itself is governed by a pinned workshop-config (for
+    # example inside a lodge), point the read-only cache lookup at the host's
+    # workshop-config cache because pytest isolates FOOTMAN_DATA_DIR.
+    if read_forge_config_pin(ROOT) and not os.environ.get(CACHE_DIR_ENV):
+        from livery.footman import _paths
+
+        with monkeypatch.context() as env_ctx:
+            env_ctx.delenv("FOOTMAN_DATA_DIR", raising=False)
+            host_wc = _paths.footman_data_dir() / "workshop-config"
+        if host_wc.is_dir():
+            monkeypatch.setenv(CACHE_DIR_ENV, str(host_wc))
 
     # A sync runs after the mount, which registers the listed
     # extensions' steps and with them what they deliver; the registry

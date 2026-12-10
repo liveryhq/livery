@@ -495,6 +495,13 @@ class _GithubAdmin:
             " the REST API"
         )
 
+    def ensure_org_member(self, org: str, username: str) -> None:
+        del org, username
+        raise Unsupported(
+            "github declines admin_users: organisation members cannot be seeded"
+            " directly without an invitation through the REST API"
+        )
+
     def create_token(
         self,
         username: str,

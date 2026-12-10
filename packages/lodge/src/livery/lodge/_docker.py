@@ -73,7 +73,7 @@ def _default_docker_run(
     args: Sequence[str],
     *,
     env: dict[str, str] | None = None,
-    timeout: float = 600.0,
+    timeout: float | None = 600.0,
 ) -> footman.Result:
     exe = shutil.which("docker")
     if not exe:
@@ -105,7 +105,7 @@ def _compose(
     target: Lodge,
     *args: str,
     env: dict[str, str] | None = None,
-    timeout: float = 600.0,
+    timeout: float | None = 600.0,
 ) -> footman.Result:
     compose_file = target.directory / "compose.yaml"
     return DOCKER_RUN(
@@ -915,6 +915,42 @@ def docker_running_summary(target: Lodge) -> str:
 def has_compose_file(target: Lodge) -> bool:
     """Return True if *target* owns a generated ``compose.yaml``."""
     return (target.directory / "compose.yaml").is_file()
+
+
+def docker_logs(
+    target: Lodge,
+    *,
+    service: str = "all",
+    lines: int = 50,
+    follow: bool = False,
+) -> list[str]:
+    """Return (or stream when *follow*) Docker Compose logs for *target*."""
+    if not has_compose_file(target):
+        return []
+    args: list[str] = ["logs", f"--tail={lines}"]
+    if follow:
+        args.append("-f")
+    if service == "forge":
+        args.append(target.forge_kind or "gitea")
+    elif service == "runner":
+        # Container runner services are named runner-01, runner-02, ...
+        compose_text = (target.directory / "compose.yaml").read_text("utf-8")
+        runner_svcs = [
+            line.strip().rstrip(":")
+            for line in compose_text.splitlines()
+            if line.startswith("  runner-") and line.strip().endswith(":")
+        ]
+        if not runner_svcs:
+            return []
+        args.extend(runner_svcs)
+    res = _compose(target, *args, timeout=None if follow else 30.0)
+    if res.code != 0:
+        fail(
+            f"lodge {target.name}: docker compose logs failed:"
+            f"\n{res.stdout}{res.stderr}"
+        )
+    text = res.stdout or res.stderr
+    return text.splitlines()
 
 
 def any_container_runner(specs: Sequence[RunnerSpec]) -> bool:

@@ -178,21 +178,23 @@ def _write_checkout_env(checkout: Path, target: Lodge) -> Path:
 
 
 def _configure_credential_helper(checkout: Path, target: Lodge) -> None:
-    """Point repo-local git credential config at ``fm lodge.credential``."""
+    """Point repo-local git credential config at ``fm -q lodge.credential``."""
     base = target.url.rstrip("/")
-    helper = f"!{footman.prog()} lodge.credential --name={target.name}"
+    helper = (
+        f"!WORKSHOP_SYNCING=1 {footman.prog()} -q lodge.credential --name={target.name}"
+    )
     git.config_set(checkout, f"credential.{base}.helper", helper)
 
 
 def _default_sync_checkout(checkout: Path, *, offline: bool = False) -> None:
-    """Run ``fm -C=<checkout> sync`` inside the lodge checkout."""
-    cmd = [footman.prog(), f"-C={checkout}", "sync"]
+    """Run ``fm --no-input -C=<checkout> sync`` inside the lodge checkout."""
+    cmd = [footman.prog(), "--no-input", f"-C={checkout}", "sync"]
     if offline:
         cmd.append("--offline")
     result = footman.run(cmd, nofail=True, timeout=600.0)
     if result.code != 0 and offline:
         result = footman.run(
-            [footman.prog(), f"-C={checkout}", "sync"],
+            [footman.prog(), "--no-input", f"-C={checkout}", "sync"],
             nofail=True,
             timeout=600.0,
         )
@@ -203,8 +205,34 @@ def _default_sync_checkout(checkout: Path, *, offline: bool = False) -> None:
         )
 
 
+def _default_configure_checkout(checkout: Path) -> None:
+    """Best-effort ``fm --no-input -C=<checkout> workflow.configure``."""
+    if not (checkout / "workshop.toml").is_file():
+        return
+    footman.run(
+        [footman.prog(), "--no-input", f"-C={checkout}", "workflow.configure"],
+        nofail=True,
+        timeout=120.0,
+    )
+
+
 #: Testable seam replacing ``fm -C=<checkout> sync`` in unit tests.
 SYNC_CHECKOUT: Callable[..., None] = _default_sync_checkout
+
+#: Testable seam replacing ``fm -C=<checkout> workflow.configure`` in unit tests.
+CONFIGURE_CHECKOUT: Callable[[Path], None] = _default_configure_checkout
+
+
+def _cancel_active_runs(repo: object) -> None:
+    """Cancel queued/running pre-adaptation CI runs from the initial raw push."""
+    checks = getattr(repo, "checks", None)
+    if checks is None:
+        return
+    with contextlib.suppress(Unsupported, ForgeError):
+        for run in checks.runs():
+            if run.status in ("queued", "in_progress"):
+                with contextlib.suppress(Unsupported, ForgeError):
+                    checks.cancel_run(run.id, force=True)
 
 
 def populate_repository(
@@ -260,6 +288,7 @@ def populate_repository(
     auth_url = auth_http_url(clean_url, username=ADMIN_USER, token=target.token)
     if push_remote:
         _push_source_to_lodge(source, auth_url, lodge_name=target.name)
+        _cancel_active_runs(repo)
 
     # Configure CI secrets on the lodge repository (best-effort where supported).
     if target.token and forge.supports("ci_secrets"):
@@ -324,7 +353,7 @@ def populate_repository(
     _configure_credential_helper(into_dir, target)
     _write_checkout_env(into_dir, target)
 
-    # Seed every owner declared across root and package contracts.
+    # Seed every owner declared across root and package contracts as org members.
     for login in collect_declared_owners(into_dir):
         if login == ADMIN_USER:
             continue
@@ -335,6 +364,8 @@ def populate_repository(
                     f"{login}@livery.local",
                     secrets.token_urlsafe(16),
                 )
+            with contextlib.suppress(Unsupported, ForgeError):
+                forge.admin.ensure_org_member(owner, login)
 
     target.write_meta({"repo": f"{owner}/{name}", "checkout": str(into_dir)})
 
@@ -360,7 +391,7 @@ def populate_repository(
                 "commit.gpgsign=false",
                 "commit",
                 "-qm",
-                f"chore(lodge): sync workflows for lodge {target.name}",
+                f"chore(lodge): sync workflows for lodge {target.name} [skip ci]",
                 env=bot_env,
             )
             if committed.code != 0 and "nothing to commit" not in (
@@ -385,5 +416,18 @@ def populate_repository(
                         f"lodge {target.name}: could not push adaptation commit:"
                         f"\n{pushed.stdout}{pushed.stderr}"
                     )
+                with contextlib.suppress(git.GitError):
+                    active_branch = git.current_branch(into_dir)
+                    if active_branch:
+                        git.call(
+                            into_dir,
+                            "update-ref",
+                            f"refs/remotes/origin/{active_branch}",
+                            "HEAD",
+                            env=env,
+                        )
+        if push_remote:
+            CONFIGURE_CHECKOUT(into_dir)
+            _cancel_active_runs(repo)
 
     return into_dir

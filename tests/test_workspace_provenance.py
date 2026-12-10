@@ -36,13 +36,16 @@ def test_every_tracked_file_classifies() -> None:
 
 
 def test_the_channels_land_where_the_workspace_knows_them() -> None:
+    emitted = emitted_paths(ROOT)
+    ci_workflow = next(p for p in emitted if p.endswith("/workflows/ci.yml"))
+    codeowners = next(p for p in emitted if p.endswith("/CODEOWNERS"))
     expect = {
         "pyproject.toml": "composed",
         "tasks.py": "composed",
         ".gitignore": "composed",
         ".gitattributes": "composed",
-        ".github/workflows/ci.yml": "generated",
-        ".github/CODEOWNERS": "generated",
+        ci_workflow: "generated",
+        codeowners: "generated",
         "workshop.toml": "contract",
         "packages/forge/workshop.toml": "contract",
         ".workshop-rendered": "receipts",
@@ -58,7 +61,6 @@ def test_the_channels_land_where_the_workspace_knows_them() -> None:
             "fragments/interaction-voice.md"
         ): "extension-content",
     }
-    emitted = emitted_paths(ROOT)
     answers = classify_many(ROOT, (Path(p) for p in expect), emitted=emitted)
     for path, channel in expect.items():
         assert answers[Path(path)].channel == channel, path

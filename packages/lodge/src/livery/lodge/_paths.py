@@ -25,6 +25,9 @@ DEFAULT_LODGE = "dev"
 #: Seeded administrator account created on every lodge.
 ADMIN_USER = "livery-admin"
 
+#: Seeded administrator password for local lodge web UI logins.
+ADMIN_PASSWORD = "livery-lodge-password"
+
 #: Default organisation / top-level group created on every lodge.
 DEFAULT_ORG = "livery"
 
@@ -237,9 +240,124 @@ class Lodge:
         return Path(raw) if raw else None
 
     @property
+    def repo(self) -> str:
+        """Populated ``<owner>/<name>`` repository slug, or empty."""
+        return str(self.meta().get("repo", "")).strip()
+
+    @property
+    def web_url(self) -> str:
+        """Direct browser URL for this lodge (repository page when populated)."""
+        base = self.url.rstrip("/")
+        if not base:
+            return ""
+        return f"{base}/{self.repo}" if self.repo else base
+
+    @property
     def exists(self) -> bool:
         """Whether this lodge has an active ``lodge.toml`` record."""
         return self.meta_file.is_file()
+
+
+def web_login(target: Lodge) -> tuple[str, str]:
+    """Return ``(username, password)`` for signing into *target*'s web UI."""
+    user = "root" if target.forge_kind == "gitlab" else ADMIN_USER
+    return user, ADMIN_PASSWORD
+
+
+def _git_origin_url(start: Path) -> str:
+    """Read ``remote.origin.url`` from the nearest enclosing git repo, if any."""
+    current = start.expanduser().resolve()
+    for candidate in (current, *current.parents):
+        dot_git = candidate / ".git"
+        git_dir: Path | None = None
+        if dot_git.is_dir():
+            git_dir = dot_git
+        elif dot_git.is_file():
+            try:
+                text = dot_git.read_text("utf-8", errors="replace").strip()
+            except OSError:
+                continue
+            if text.lower().startswith("gitdir:"):
+                raw_target = Path(text.split(":", 1)[1].strip())
+                resolved = (
+                    raw_target if raw_target.is_absolute() else (candidate / raw_target)
+                )
+                commondir = resolved / "commondir"
+                if commondir.is_file():
+                    try:
+                        rel = commondir.read_text("utf-8", errors="replace").strip()
+                    except OSError:
+                        git_dir = resolved
+                    else:
+                        common = Path(rel)
+                        git_dir = (
+                            common
+                            if common.is_absolute()
+                            else (resolved / common).resolve()
+                        )
+                else:
+                    git_dir = resolved
+        if git_dir is None:
+            continue
+        config_file = git_dir / "config"
+        if not config_file.is_file():
+            return ""
+        try:
+            lines = config_file.read_text("utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        in_origin = False
+        for raw_line in lines:
+            stripped = raw_line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                in_origin = stripped == '[remote "origin"]'
+                continue
+            if in_origin and "=" in stripped:
+                key, _, val = stripped.partition("=")
+                if key.strip().lower() == "url":
+                    return val.strip()
+        return ""
+    return ""
+
+
+def lodge_for_directory(cwd: Path | None = None) -> Lodge | None:
+    """Infer the lodge associated with *cwd* (via checkout path or ``origin`` URL)."""
+    here = (cwd or Path.cwd()).expanduser().resolve()
+    known = lodges()
+    if not known:
+        return None
+    for item in known:
+        checkout = item.checkout
+        if checkout is not None:
+            try:
+                if here.is_relative_to(checkout.expanduser().resolve()):
+                    return item
+            except OSError:
+                continue
+    origin = _git_origin_url(here)
+    if origin:
+        origin_parsed = urlparse(origin)
+        origin_host = (origin_parsed.scheme.lower(), origin_parsed.netloc.lower())
+        if origin_host[0] and origin_host[1]:
+            for item in known:
+                if not item.url:
+                    continue
+                item_parsed = urlparse(item.url)
+                if (
+                    item_parsed.scheme.lower(),
+                    item_parsed.netloc.lower(),
+                ) == origin_host:
+                    return item
+    return None
+
+
+def resolve_lodge_name(name: str = "", *, cwd: Path | None = None) -> str:
+    """Resolve *name*, inferring from *cwd* when omitted and falling back to ``dev``."""
+    cleaned = name.strip()
+    if cleaned:
+        return cleaned
+    inferred = lodge_for_directory(cwd)
+    return inferred.name if inferred is not None else DEFAULT_LODGE
 
 
 def lodge(name: str) -> Lodge:

@@ -111,8 +111,10 @@ def _clean_contract_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     for var in (
         "GITHUB_SERVER_URL",
         "GITHUB_REPOSITORY",
+        "GITHUB_WORKSPACE",
         "CI_SERVER_URL",
         "CI_PROJECT_PATH",
+        "CI_PROJECT_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -430,6 +432,7 @@ def test_isolated_govern_and_publish_honour_workshop_config(
     # Simulate CI environment targeting the local forge strictly via CI env vars.
     monkeypatch.setenv("GITHUB_SERVER_URL", "http://localhost:50007")
     monkeypatch.setenv("GITHUB_REPOSITORY", "livery/demo")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(repo))
 
     assert candidate_targets(repo)[0].forge_url == "http://localhost:50007"
     govern_data = load_contract_unjudged(repo / "workshop.toml", live=True)
@@ -588,3 +591,22 @@ def test_forge_config_merge_receipts_and_auth_url(tmp_path: Path) -> None:
     theirs = Receipts(forge_config={"forge": "a", "owner": "o", "sha": "2"})
     merged = merge_receipt_books(base, ours, theirs, beside=tmp_path)
     assert merged.forge_config["sha"] == "2"
+
+
+def test_ci_env_does_not_bleed_into_workspaces_outside_github_workspace(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._forge_config import candidate_targets
+
+    ci_repo = tmp_path / "ci-checkout"
+    ci_repo.mkdir()
+    other = tmp_path / "scratch-fixture"
+    other.mkdir()
+    env = {
+        "GITHUB_SERVER_URL": "http://localhost:63472",
+        "GITHUB_REPOSITORY": "livery/livery",
+        "GITHUB_WORKSPACE": str(ci_repo),
+    }
+    in_ci = candidate_targets(ci_repo, environ=env)
+    assert len(in_ci) == 1 and in_ci[0].owner == "livery"
+    assert candidate_targets(other, environ=env) == ()

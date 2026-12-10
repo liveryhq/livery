@@ -2015,6 +2015,20 @@ class _FakeAdmin:
                 "admin": admin,
             }
 
+    def ensure_org_member(self, org: str, username: str) -> None:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username != self._fake._user and username not in self._fake._users:
+            raise ForgeError(
+                f"no user {username!r} on this forge",
+                status=404,
+                method="PUT",
+                endpoint=f"/orgs/{org}/members/{username}",
+            )
+        existing = set(self._fake._members.get(org, ()))
+        existing.add(username)
+        self._fake._members[org] = tuple(sorted(existing))
+
     def create_token(
         self,
         username: str,

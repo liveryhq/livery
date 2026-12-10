@@ -222,7 +222,16 @@ def candidate_targets(
         env.get("GITHUB_REPOSITORY", "").strip()
         or env.get("CI_PROJECT_PATH", "").strip()
     )
-    if ci_url and ci_slug and "/" in ci_slug:
+    ci_dir = (
+        env.get("GITHUB_WORKSPACE", "").strip() or env.get("CI_PROJECT_DIR", "").strip()
+    )
+    ci_applies = True
+    if ci_dir:
+        try:
+            ci_applies = root.resolve().is_relative_to(Path(ci_dir).resolve())
+        except OSError:
+            ci_applies = False
+    if ci_applies and ci_url and ci_slug and "/" in ci_slug:
         owner = ci_slug.rsplit("/", 1)[0].strip("/")
         forge_url = ci_url.rstrip("/")
         qualifier = host_qualifier("", forge_url)
