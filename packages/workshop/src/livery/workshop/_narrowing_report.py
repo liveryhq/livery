@@ -43,6 +43,8 @@ from livery.workshop._proved import (
     ItemReadSet,
     ReadSetEntry,
     UnitRow,
+    _installed_distributions,
+    _item_read_set_matches_cached,
     read_set_blob_name,
 )
 from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
@@ -50,7 +52,7 @@ from livery.workshop._shard import DURATIONS, LOOKBACK, NEWEST, platform_leg
 
 @dataclass(frozen=True)
 class RecordedItem:
-    """One test item's newest green read-set and recorded duration."""
+    """One test item's selected green read-set and recorded duration."""
 
     item: str
     unit: str
@@ -335,22 +337,22 @@ def _extract_recorded_items(
     *,
     packages: Sequence[Package],
     durations: Mapping[str, float],
+    root: Path | None = None,
 ) -> tuple[RecordedItem, ...]:
-    """Decode each item row's newest green `ItemReadSet` from *found*."""
-    by_item: dict[str, tuple[str, RecordedItem]] = {}
-    blob_cache: dict[str, ItemReadSet | None] = {}
+    """Decode each item row's best green `ItemReadSet` from *found*.
 
-    for raw in found.rows:
-        row = UnitRow.from_dict(raw.data)
-        best: ReadSetEntry | None = None
-        for entry in row.entries:
-            if not entry.read_set or entry.counts.get(GREEN, 0) <= 0:
-                continue
-            if best is None or entry.when > best.when:
-                best = entry
-        if best is None:
-            continue
-        digest = best.read_set
+    When *root* is provided, green entries whose read-set matches the current
+    workspace tree at *root* take precedence over stale entries (breaking ties
+    by newest ``entry.when``). When no green entry matches *root* (or *root* is
+    ``None``), falls back to the newest green ``entry.when``.
+    """
+    by_item: dict[str, tuple[bool, str, RecordedItem]] = {}
+    blob_cache: dict[str, ItemReadSet | None] = {}
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
+    installed_dists: dict[str, str] | None = None
+
+    def _decode(digest: str) -> ItemReadSet | None:
         if digest not in blob_cache:
             text = found.blobs.get(read_set_blob_name(digest))
             decoded: ItemReadSet | None = None
@@ -362,25 +364,61 @@ def _extract_recorded_items(
                 if isinstance(blob_data, Mapping):
                     decoded = ItemReadSet.from_dict(blob_data)
             blob_cache[digest] = decoded
-        read_set = blob_cache[digest]
-        if read_set is None:
+        return blob_cache[digest]
+
+    def _matches_root(read_set: ItemReadSet) -> bool:
+        nonlocal installed_dists
+        if root is None:
+            return False
+        if read_set.dists and installed_dists is None:
+            installed_dists = _installed_distributions()
+        ok, _ = _item_read_set_matches_cached(
+            read_set,
+            root,
+            file_cache=file_cache,
+            dir_cache=dir_cache,
+            installed_dists=installed_dists,
+            check_missing_dists=False,
+        )
+        return ok
+
+    for raw in found.rows:
+        row = UnitRow.from_dict(raw.data)
+        candidates: list[tuple[ReadSetEntry, ItemReadSet]] = []
+        for entry in row.entries:
+            if not entry.read_set or entry.counts.get(GREEN, 0) <= 0:
+                continue
+            read_set = _decode(entry.read_set)
+            if read_set is not None:
+                candidates.append((entry, read_set))
+        if not candidates:
             continue
+        candidates.sort(key=lambda pair: pair[0].when, reverse=True)
+        best_entry, best_read_set = candidates[0]
+        matched = False
+        if root is not None:
+            for entry, read_set in candidates:
+                if _matches_root(read_set):
+                    best_entry, best_read_set = entry, read_set
+                    matched = True
+                    break
         item_path = _normalize(row.target)
         prev = by_item.get(item_path)
-        if prev is not None and prev[0] >= best.when:
+        if prev is not None and (prev[0], prev[1]) >= (matched, best_entry.when):
             continue
         by_item[item_path] = (
-            best.when,
+            matched,
+            best_entry.when,
             RecordedItem(
                 item=item_path,
                 unit=row.unit,
                 step=row.step,
                 owner=owner_of_path(item_path, packages),
                 duration=float(durations.get(item_path, 0.0)),
-                read_set=read_set,
+                read_set=best_read_set,
             ),
         )
-    return tuple(entry[1] for _, entry in sorted(by_item.items()))
+    return tuple(entry[2] for _, entry in sorted(by_item.items()))
 
 
 def load_leg_items(
@@ -437,7 +475,7 @@ def load_leg_items(
                     return chosen, (), False, found.reason
                 durations = _read_leg_durations(target_store, chosen)
                 items = _extract_recorded_items(
-                    found, packages=packages, durations=durations
+                    found, packages=packages, durations=durations, root=root
                 )
                 return chosen, items, bool(durations), ""
 
@@ -455,7 +493,7 @@ def load_leg_items(
                     if found.failed:
                         return chosen, (), False, found.reason
                     items = _extract_recorded_items(
-                        found, packages=packages, durations={}
+                        found, packages=packages, durations={}, root=root
                     )
                     return chosen, items, False, ""
 
@@ -464,7 +502,7 @@ def load_leg_items(
         local_found = LOCAL.rows(target_store)
         if not local_found.failed and local_found.rows:
             items = _extract_recorded_items(
-                local_found, packages=packages, durations={}
+                local_found, packages=packages, durations={}, root=root
             )
             if items:
                 return "local", items, False, ""
