@@ -770,5 +770,6 @@ def computed_outputs(
                         (owner,),
                         local=fragment.local,
                         once=fragment.once,
+                        executable=fragment.executable,
                     )
     return list(outputs_by_path.values())

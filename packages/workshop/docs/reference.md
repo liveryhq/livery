@@ -79,6 +79,7 @@ own, named `livery-extensions-<name>` after the name a contract lists:
 | `coverage` | `livery-extensions-coverage` |
 | `cpp` | `livery-extensions-cpp` |
 | `docs` | `livery-extensions-docs` |
+| `launchers` | `livery-extensions-launchers` |
 | `lfs` | `livery-extensions-lfs` |
 | `mkdocstrings` | `livery-extensions-mkdocstrings` |
 | `mypy` | `livery-extensions-mypy` |

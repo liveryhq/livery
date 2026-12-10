@@ -135,6 +135,7 @@ def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> No
         "extensions/cpp": "workshop.extensions.cpp",
         "extensions/docs": "workshop.extensions.docs",
         "extensions/issues": "workshop.extensions.issues",
+        "extensions/launchers": "workshop.extensions.launchers",
         "extensions/lfs": "workshop.extensions.lfs",
         "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
         "extensions/mypy": "workshop.extensions.mypy",

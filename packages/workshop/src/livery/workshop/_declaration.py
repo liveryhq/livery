@@ -231,6 +231,8 @@ class DeclaredOutput:
             compared).
         when: Optional guard expression over render data and birth
             answers; when false, the fragment is not delivered.
+        executable: Whether the delivered file is marked executable on
+            POSIX (execute bits alongside read bits).
     """
 
     target: str
@@ -238,6 +240,7 @@ class DeclaredOutput:
     local: bool = False
     once: bool = False
     when: str = ""
+    executable: bool = False
 
 
 @dataclass(frozen=True)
@@ -1575,6 +1578,7 @@ class _Reader:
             local=bool(table.get("local", False)),
             once=once,
             when=when,
+            executable=bool(table.get("executable", False)),
         )
 
     def variables(self, data: dict[str, Any]) -> tuple[DeclaredVariable, ...]:
