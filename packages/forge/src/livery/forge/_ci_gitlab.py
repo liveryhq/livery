@@ -250,6 +250,8 @@ class GitlabCIHost:
             f"  stage: {job.gitlab_stage}\n",
             f"  image: {image}\n",
         ]
+        if spec.timeout_minutes is not None:
+            lines.append(f"  timeout: {spec.timeout_minutes}m\n")
         concurrency = job.concurrency or trigger.concurrency
         if concurrency is not None:
             lines.append(f"  resource_group: {concurrency.group}\n")

@@ -825,3 +825,97 @@ def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
         gl_doc["govern"]["rules"]
     )
     assert gl_doc["govern"]["variables"]["GIT_DEPTH"] == "20"
+
+
+def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
+    tmp_path: Path,
+) -> None:
+    """[ci] timeout-minutes refuses invalid values and renders on every CI host."""
+    from livery.footman import Failed
+    from livery.workshop._points import ci_timeout_minutes
+
+    # Refusals FIRST: non-positive or non-integer values refuse loudly.
+    for idx, raw in enumerate(("0", "-10", "true", '"45"')):
+        bad = tmp_path / f"bad-{idx}"
+        bad.mkdir()
+        (bad / "workshop.toml").write_text(
+            f"[workspace]\nextensions = []\n[ci]\ntimeout-minutes = {raw}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(Failed, match="timeout-minutes"):
+            ci_timeout_minutes(bad)
+
+    # Absent contract returns None.
+    assert ci_timeout_minutes(tmp_path / "missing") is None
+
+    # Absent key omits timeout-minutes / timeout everywhere.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (plain / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    plain_ci = yaml.safe_load(generate(plain)[".github/workflows/ci.yml"])
+    assert "timeout-minutes" not in plain_ci["jobs"]["check"]
+
+    # Positive integer renders on GitHub Actions (including legs + due jobs),
+    # Gitea Actions, and GitLab CI (timeout: 45m).
+    for kind, wf_path in (
+        ("github", ".github/workflows/ci.yml"),
+        ("gitea", ".gitea/workflows/ci.yml"),
+    ):
+        root = tmp_path / f"timeout-{kind}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(
+            "[workspace]\nextensions = []\n\n"
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            "[ci]\n"
+            'runners = ["ubuntu-latest", "windows-latest"]\n'
+            'pull-request-runners = ["ubuntu-latest"]\n'
+            'python-versions = ["3.13"]\n'
+            "timeout-minutes = 45\n",
+            encoding="utf-8",
+        )
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+        )
+        if kind == "github":
+            # Exercise dynamic legs job too when selection is enabled.
+            pkg = root / "packages" / "alpha"
+            pkg.mkdir(parents=True)
+            (pkg / "workshop.toml").write_text(
+                'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+                encoding="utf-8",
+            )
+        files = generate(root)
+        ci_doc = yaml.safe_load(files[wf_path])
+        assert ci_doc["jobs"]["legs"]["timeout-minutes"] == 45
+        assert ci_doc["jobs"]["check"]["timeout-minutes"] == 45
+        assert ci_doc["jobs"]["gate"]["timeout-minutes"] == 45
+        sched_path = wf_path.replace("ci.yml", "scheduled.yml")
+        sched_doc = yaml.safe_load(files[sched_path])
+        assert sched_doc["jobs"]["due"]["timeout-minutes"] == 45
+        assert sched_doc["jobs"]["suite"]["timeout-minutes"] == 45
+
+    gl_root = tmp_path / "timeout-gitlab"
+    gl_root.mkdir()
+    (gl_root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        "[ci]\n"
+        'runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.13"]\n'
+        "timeout-minutes = 45\n",
+        encoding="utf-8",
+    )
+    (gl_root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
+    assert gl_doc["check"]["timeout"] == "45m"
+    assert gl_doc["gate"]["timeout"] == "45m"

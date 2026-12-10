@@ -638,6 +638,11 @@ class _ActionsHostBase:
             + "  legs:\n"
             + push_guard
             + f"    runs-on: {runners[0]}\n"
+            + (
+                f"    timeout-minutes: {spec.timeout_minutes}\n"
+                if spec.timeout_minutes is not None
+                else ""
+            )
             + "    outputs:\n"
             + "      matrix: ${{ steps.legs.outputs.matrix }}\n"
             + "    steps:\n"
@@ -672,6 +677,11 @@ class _ActionsHostBase:
         lines.extend(
             [
                 f"    runs-on: {first}\n",
+                *(
+                    [f"    timeout-minutes: {spec.timeout_minutes}\n"]
+                    if spec.timeout_minutes is not None
+                    else []
+                ),
                 "    outputs:\n",
                 "      matrix: ${{ steps.legs.outputs.matrix }}\n",
                 "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
@@ -717,6 +727,11 @@ class _ActionsHostBase:
             ),
             "  due:\n",
             f"    runs-on: {first}\n",
+            *(
+                [f"    timeout-minutes: {spec.timeout_minutes}\n"]
+                if spec.timeout_minutes is not None
+                else []
+            ),
             "    outputs:\n",
             *(
                 f"      {name}: ${{{{ steps.due.outputs.{name} }}}}\n"
@@ -915,6 +930,8 @@ class _ActionsHostBase:
         else:
             lines.append(f"    runs-on: {first}\n")
 
+        if spec.timeout_minutes is not None:
+            lines.append(f"    timeout-minutes: {spec.timeout_minutes}\n")
         lines.append("    steps:\n")
         if job.host_only:
             for host_step in job.host_steps:
