@@ -3861,7 +3861,7 @@ def _prove_queue(root: Path, kind: str) -> None:
     _completed_run(repo, sha3, event="pull_request", timeout=1800.0)
 
     for number in (pr1, pr2, pr3):
-        _loop_fm(root, "queue.add", str(number))
+        _loop_fm(root, "queue.add", f"--pr={number}")
 
     _drive_queue(root, repo, expected_merged=(pr1, pr3), expected_evicted=(pr2,))
     _require_evicted(kind, repo, pr2)
@@ -4076,7 +4076,7 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
 
     # Queue the 3 normal PRs and start their batch in-flight.
     for number in (pr1, pr2, pr3):
-        _loop_fm(root, "queue.add", str(number))
+        _loop_fm(root, "queue.add", f"--pr={number}")
     _loop_fm(root, "queue.tick")
     in_flight = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
     if not in_flight:
@@ -4086,7 +4086,7 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
         )
 
     # Queue PR 4 mid-flight as ci:urgent to preempt the running normal batch.
-    _loop_fm(root, "queue.add", str(pr4), "--urgent")
+    _loop_fm(root, "queue.add", f"--pr={pr4}", "--urgent")
     _require_urgent_label(repo, pr4)
 
     _drive_queue(
@@ -4173,8 +4173,8 @@ def _land_release_via_queue(
 
     # Queue the normal PR first, then arm the release PR urgently so the
     # urgent tier must jump ahead of normal FIFO.
-    _loop_fm(root, "queue.add", str(normal_pr))
-    _loop_fm(root, "submit.arm", str(release_pr.number), "--urgent")
+    _loop_fm(root, "queue.add", f"--pr={normal_pr}")
+    _loop_fm(root, "submit.arm", f"--pr={release_pr.number}", "--urgent")
     _require_urgent_label(repo, release_pr.number)
 
     _drive_queue(root, repo, expected_merged=(release_pr.number, normal_pr))

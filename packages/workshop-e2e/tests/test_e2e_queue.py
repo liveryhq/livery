@@ -782,7 +782,8 @@ def test_prove_queue_end_to_end_lands_two_fifo_evicts_red_and_skips_main_check(
 
     def fake_loop_fm(root: Path, *args: str, **kw: object) -> int:
         if args[0] == "queue.add":
-            repo.pr.add_labels(int(args[1]), (_e2e.QUEUE_LABEL,))
+            assert args[1].startswith("--pr="), f"expected --pr=<N>, got {args}"
+            repo.pr.add_labels(int(args[1].removeprefix("--pr=")), (_e2e.QUEUE_LABEL,))
             return 0
         if args[0] == "queue.tick":
             queue_tick(repo, forge_kind=kind)
@@ -933,10 +934,14 @@ def test_release_act_with_queue_lands_urgent_ahead_of_normal_pr(
             _e2e._align_main(root)
             return 0
         if args[0] == "queue.add":
-            repo.pr.add_labels(int(args[1]), (_e2e.QUEUE_LABEL,))
+            assert args[1].startswith("--pr="), f"expected --pr=<N>, got {args}"
+            repo.pr.add_labels(int(args[1].removeprefix("--pr=")), (_e2e.QUEUE_LABEL,))
             return 0
         if args[0] == "submit.arm" and "--urgent" in args:
-            repo.pr.add_labels(int(args[1]), (_e2e.QUEUE_URGENT_LABEL,))
+            assert args[1].startswith("--pr="), f"expected --pr=<N>, got {args}"
+            repo.pr.add_labels(
+                int(args[1].removeprefix("--pr=")), (_e2e.QUEUE_URGENT_LABEL,)
+            )
             return 0
         if args[0] == "queue.tick":
             queue_tick(repo, forge_kind=kind)
@@ -1584,10 +1589,11 @@ def test_prove_queue_batched_end_to_end_preempts_bisects_stamps_and_skips_main_c
 
     def fake_loop_fm(root: Path, *args: str, **kw: object) -> int:
         if args[0] == "queue.add":
+            assert args[1].startswith("--pr="), f"expected --pr=<N>, got {args}"
             target_label = (
                 _e2e.QUEUE_URGENT_LABEL if "--urgent" in args else _e2e.QUEUE_LABEL
             )
-            repo.pr.add_labels(int(args[1]), (target_label,))
+            repo.pr.add_labels(int(args[1].removeprefix("--pr=")), (target_label,))
             return 0
         if args[0] == "queue.tick":
             queue_tick(
