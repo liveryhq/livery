@@ -1263,3 +1263,144 @@ def test_run_test_delegates_to_item_runner_on_desk_when_selection_is_on(
 
     with pytest.raises(Failed, match="pytest failed in 1 item"):
         _backend.run_test(packages=(package,), root=tmp_path, measured=False)
+
+
+def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In CI, [tests] selection='off' bypasses item-runner and uses session-config."""
+    import json
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop import SPEED_FILE_VARIABLE
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    gui = tmp_path / "packages" / "gui"
+    (gui / "tests").mkdir(parents=True)
+    gui_pkg = Package(
+        directory=gui,
+        path="packages/gui",
+        name="demo-gui",
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+    core = tmp_path / "packages" / "core"
+    (core / "tests").mkdir(parents=True)
+    core_pkg = Package(
+        directory=core,
+        path="packages/core",
+        name="demo-core",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+
+    item_calls: list[tuple[str, ...]] = []
+    session_calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
+    session_rc = 0
+    item_fail_list: list[str] = []
+
+    def _fake_item_runner(*args: str, **kwargs: object) -> list[str]:
+        dirs_arg = kwargs["dirs"]
+        assert isinstance(dirs_arg, tuple)
+        item_calls.append(dirs_arg)
+        sums_file = kwargs.get("sums_file")
+        if isinstance(sums_file, Path):
+            sums_file.write_text(
+                json.dumps({"packages/core": {"seconds": 1.2, "tests": 3}}),
+                encoding="utf-8",
+            )
+        return list(item_fail_list)
+
+    def _fake_session_config(
+        env: dict[str, str], args: tuple[str, ...]
+    ) -> tuple[dict[str, str], tuple[str, ...]]:
+        return {**env, "OMP_NUM_THREADS": "1"}, (*args, "-n", "2")
+
+    def _fake_answer(root: Path, query: object) -> object:
+        if query == _backend.ITEM_RUNNER:
+            return _fake_item_runner
+        if query == _backend.SESSION_CONFIG:
+            return _fake_session_config
+        return None
+
+    class _FakePytest:
+        def opts(self, **opts: object) -> object:
+            env = opts.get("env")
+            assert isinstance(env, dict)
+
+            def _call(*args: str) -> SimpleNamespace:
+                session_calls.append((args, env))
+                speed_path = env.get(SPEED_FILE_VARIABLE)
+                if speed_path:
+                    Path(speed_path).write_text(
+                        json.dumps({"packages/gui": {"seconds": 2.5, "tests": 7}}),
+                        encoding="utf-8",
+                    )
+                return SimpleNamespace(code=session_rc, stdout="out\n", stderr="err\n")
+
+            return _call
+
+    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(_backend, "pytest", _FakePytest())
+
+    # 1. Pure selection="off": item-runner is skipped; session-config applies.
+    _backend.run_test(packages=(gui_pkg,), root=tmp_path, measured=False)
+    assert item_calls == []
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
+
+    # 1b. Pure selection="off" failure raises Failed.
+    session_rc = 1
+    with pytest.raises(Failed, match="pytest exited 1"):
+        _backend.run_test(packages=(gui_pkg,), root=tmp_path, measured=False)
+    session_rc = 0
+
+    # 2. Mixed batch (core=on + gui=off): core uses item-runner, gui single-session.
+    session_calls.clear()
+    _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+    assert item_calls == [("packages/core/tests",)]
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+
+    # 3. Failure in session half of mixed batch raises Failed.
+    session_rc = 1
+    with pytest.raises(Failed, match="pytest exited 1"):
+        _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+
+    # 4. Failure in item half of mixed batch raises Failed naming items.
+    session_rc = 0
+    item_fail_list[:] = ["packages/core/tests/test_x.py (exit 1)"]
+    with pytest.raises(Failed, match="pytest failed in 1 item"):
+        _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+
+    # 5. _merge_speed_jsons handles missing/corrupt/non-dict files cleanly.
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    list_json = tmp_path / "list.json"
+    list_json.write_text("[]", encoding="utf-8")
+    partial_json = tmp_path / "partial.json"
+    partial_json.write_text(
+        json.dumps({"packages/a": "skip", "packages/b": {"seconds": 1.5, "tests": 2}}),
+        encoding="utf-8",
+    )
+    merged_out = tmp_path / "merged.json"
+    _backend._merge_speed_jsons(
+        (tmp_path / "missing.json", bad_json, list_json, partial_json), merged_out
+    )
+    assert json.loads(merged_out.read_text("utf-8")) == {
+        "packages/b": {"seconds": 1.5, "tests": 2}
+    }
+    empty_out = tmp_path / "empty.json"
+    _backend._merge_speed_jsons((tmp_path / "missing.json", bad_json), empty_out)
+    assert not empty_out.exists()
+
+    # 6. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
+    monkeypatch.setattr("livery.workshop.answer", lambda root, query: None)
+    e_out, a_out = _backend._apply_session_config(tmp_path, {"A": "1"}, ("-q",))
+    assert e_out == {"A": "1"} and a_out == ("-q",)
