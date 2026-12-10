@@ -920,3 +920,294 @@ def test_narrowing_explain_diff_edge_cases() -> None:
         s.item == "packages/a/tests/test_unrec.py" and s.triggers == ("unrecorded",)
         for s in many.selected
     )
+
+
+def test_narrowing_prefers_head_matching_entry_over_newer_stale_entry(
+    tmp_path: Path,
+) -> None:
+    """``ci.narrowing`` prefers a HEAD-matching read-set over a newer stale entry."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+
+    _write_pkg(clone, "packages/alpha", "alpha")
+    _write_pkg(clone, "packages/other", "other")
+    alpha_test = clone / "packages/alpha/tests/test_alpha.py"
+    alpha_test.parent.mkdir(parents=True)
+    alpha_test.write_text("def test_narrowed(): assert True\n", encoding="utf-8")
+    other_src = clone / "packages/other/src/other.py"
+    other_src.parent.mkdir(parents=True)
+    other_src.write_text("X = 1\n", encoding="utf-8")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "packages")
+    _git(clone, "push", "-q", "origin", "main")
+
+    rel = "packages/alpha/tests/test_alpha.py"
+    # Older timestamp, narrowed read-set matching HEAD on disk (1 in-closure dir).
+    rs_head_match = _proved.ItemReadSet(
+        files={rel: _sha(alpha_test)},
+        dirs={
+            "packages/alpha/tests": _proved.dir_listing_digest(
+                clone, "packages/alpha/tests"
+            )
+        },
+    )
+    # Newer timestamp, stale pre-change read-set (stale file digest + extra dirs).
+    rs_stale_newer = _proved.ItemReadSet(
+        files={rel: "0" * 64, "packages/other/src/other.py": _sha(other_src)},
+        dirs={
+            ".": _proved.dir_listing_digest(clone, "."),
+            "packages/alpha/tests": _proved.dir_listing_digest(
+                clone, "packages/alpha/tests"
+            ),
+            "packages/other/src": _proved.dir_listing_digest(
+                clone, "packages/other/src"
+            ),
+        },
+    )
+    leg = "check-ubuntu-latest-3-14"
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_head_match.fingerprint(),
+                    platform=_platform(),
+                    run="401",
+                    branch="main",
+                    when="2026-12-09T23:41:08+00:00",
+                    read_set=rs_head_match,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_stale_newer.fingerprint(),
+                    platform=_platform(),
+                    run="402",
+                    branch="main",
+                    when="2026-12-09T23:41:25+00:00",
+                    read_set=rs_stale_newer,
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+
+    json_lines, why = _narrowing_report.narrowing_flow(clone, as_json=True, store=store)
+    assert why == ""
+    data = json.loads("\n".join(json_lines))
+    assert data["summary"]["items"] == 1
+    assert data["summary"]["undeclared_reads"] == 0
+    assert len(data["widest_tests"]) == 1
+    widest = data["widest_tests"][0]
+    assert widest["item"] == rel
+    assert widest["files_read"] == 1
+    assert widest["dirs_read"] == 1
+    assert widest["undeclared_reads"] == 0
+
+    # Among two HEAD-matching entries, the newer matching entry wins.
+    rs_head_match_newer = _proved.ItemReadSet(
+        files={rel: _sha(alpha_test)},
+        dirs={},
+    )
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_head_match_newer.fingerprint(),
+                    platform=_platform(),
+                    run="403",
+                    branch="main",
+                    when="2026-12-09T23:41:15+00:00",
+                    read_set=rs_head_match_newer,
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    json_lines_2, why_2 = _narrowing_report.narrowing_flow(
+        clone, as_json=True, store=store
+    )
+    assert why_2 == ""
+    data_2 = json.loads("\n".join(json_lines_2))
+    assert data_2["widest_tests"][0]["dirs_read"] == 0
+
+    # Cross-row merging for the same normalized item path also prefers HEAD match.
+    stale_fp = rs_stale_newer.fingerprint()
+    match_fp = rs_head_match.fingerprint()
+    row_stale = _proved.UnitRow(
+        unit=f"test.pytest@{rel}",
+        step="test.pytest",
+        target=rel,
+        platform=_platform(),
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=stale_fp,
+                verdict=_proved.GREEN,
+                counts={_proved.GREEN: 1},
+                when="2026-12-09T23:41:25+00:00",
+                read_set=stale_fp,
+            ),
+        ),
+    )
+    row_match = _proved.UnitRow(
+        unit=f"test.pytest@./{rel}",
+        step="test.pytest",
+        target=f"./{rel}",
+        platform=_platform(),
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=match_fp,
+                verdict=_proved.GREEN,
+                counts={_proved.GREEN: 1},
+                when="2026-12-09T23:41:08+00:00",
+                read_set=match_fp,
+            ),
+        ),
+    )
+    synthetic = git.Rows(
+        rows=(
+            git.Row(name="a.json", data=row_stale.to_dict()),
+            git.Row(name="b.json", data=row_match.to_dict()),
+        ),
+        blobs={
+            _proved.read_set_blob_name(stale_fp): json.dumps(rs_stale_newer.to_dict()),
+            _proved.read_set_blob_name(match_fp): json.dumps(rs_head_match.to_dict()),
+        },
+    )
+    extracted = _narrowing_report._extract_recorded_items(
+        synthetic, packages=(), durations={}, root=clone
+    )
+    assert len(extracted) == 1
+    assert extracted[0].read_set == rs_head_match
+
+
+def test_narrowing_falls_back_to_newest_green_when_none_match_or_root_none(
+    tmp_path: Path,
+) -> None:
+    """When no entry matches ``root`` (or ``root=None``), newest green entry wins."""
+    _, clone = _bare_and_clone(tmp_path)
+    store = _ci_store(clone)
+
+    _write_pkg(clone, "packages/alpha", "alpha")
+    alpha_test = clone / "packages/alpha/tests/test_alpha.py"
+    alpha_test.parent.mkdir(parents=True)
+    alpha_test.write_text("def test_v1(): assert True\n", encoding="utf-8")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "packages")
+    _git(clone, "push", "-q", "origin", "main")
+
+    rel = "packages/alpha/tests/test_alpha.py"
+    rs_older = _proved.ItemReadSet(
+        files={rel: _sha(alpha_test)},
+        dirs={
+            "packages/alpha/tests": _proved.dir_listing_digest(
+                clone, "packages/alpha/tests"
+            )
+        },
+    )
+    rs_newer = _proved.ItemReadSet(
+        files={rel: "1" * 64},
+        dirs={
+            ".": _proved.dir_listing_digest(clone, "."),
+            "packages/alpha/tests": _proved.dir_listing_digest(
+                clone, "packages/alpha/tests"
+            ),
+        },
+    )
+    older_fp = rs_older.fingerprint()
+    newer_fp = rs_newer.fingerprint()
+
+    row = _proved.UnitRow(
+        unit=f"test.pytest@{rel}",
+        step="test.pytest",
+        target=rel,
+        platform=_platform(),
+        entries=(
+            _proved.ReadSetEntry(
+                fingerprint=older_fp,
+                verdict=_proved.GREEN,
+                counts={_proved.GREEN: 1},
+                when="2026-12-09T23:41:08+00:00",
+                read_set=older_fp,
+            ),
+            _proved.ReadSetEntry(
+                fingerprint=newer_fp,
+                verdict=_proved.GREEN,
+                counts={_proved.GREEN: 1},
+                when="2026-12-09T23:41:25+00:00",
+                read_set=newer_fp,
+            ),
+        ),
+    )
+    found = git.Rows(
+        rows=(git.Row(name="unit.json", data=row.to_dict()),),
+        blobs={
+            _proved.read_set_blob_name(older_fp): json.dumps(rs_older.to_dict()),
+            _proved.read_set_blob_name(newer_fp): json.dumps(rs_newer.to_dict()),
+        },
+    )
+
+    # Without root (backwards-compatible default), newest green entry wins even
+    # though rs_older matches files on disk.
+    without_root = _narrowing_report._extract_recorded_items(
+        found, packages=(), durations={}
+    )
+    assert len(without_root) == 1
+    assert without_root[0].read_set == rs_newer
+
+    # With root, once the file is edited locally so neither entry matches disk,
+    # selection falls back cleanly to the newest green entry.
+    alpha_test.write_text("def test_v2_dirty(): assert True\n", encoding="utf-8")
+    leg = "check-ubuntu-latest-3-14"
+    assert (
+        _proved.write_observations(
+            clone,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=older_fp,
+                    platform=_platform(),
+                    run="501",
+                    branch="main",
+                    when="2026-12-09T23:41:08+00:00",
+                    read_set=rs_older,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target=rel,
+                    verdict=_proved.GREEN,
+                    fingerprint=newer_fp,
+                    platform=_platform(),
+                    run="502",
+                    branch="main",
+                    when="2026-12-09T23:41:25+00:00",
+                    read_set=rs_newer,
+                ),
+            ],
+            base=_proved.MAIN,
+            leg=leg,
+            store=store,
+        )
+        == ""
+    )
+    json_lines, why = _narrowing_report.narrowing_flow(clone, as_json=True, store=store)
+    assert why == ""
+    data = json.loads("\n".join(json_lines))
+    assert len(data["widest_tests"]) == 1
+    assert data["widest_tests"][0]["dirs_read"] == 2
