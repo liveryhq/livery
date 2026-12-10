@@ -32,6 +32,7 @@ Implements Phases 3 and 5 of ``notes/20261208-batched-merge-queue-plan.md``:
 from __future__ import annotations
 
 import contextlib
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -64,14 +65,63 @@ if TYPE_CHECKING:
 BatchFlakyLookup = Callable[[str, str, Sequence[str]], Sequence[str]]
 
 
-def _append_skip_ci(body: str) -> str:
-    """Append ``[skip ci]`` to an intermediate batch squash commit body."""
-    if "[skip ci]" in body.lower():
-        return body
+_SKIP_CI_RE = re.compile(
+    r"\[(skip ci|ci skip|no ci|skip actions|actions skip)\]",
+    re.IGNORECASE,
+)
+
+
+def _neutralize_skip_ci(text: str) -> str:
+    """Replace forge skip-CI directives so a tip squash commit always runs main CI."""
+    return _SKIP_CI_RE.sub(r"(\1)", text)
+
+
+def _append_footer(body: str, footer: str) -> str:
+    """Append *footer* after a blank line when *body* is non-empty."""
     stripped = body.rstrip()
-    if not stripped:
-        return "[skip ci]"
-    return f"{stripped}\n\n[skip ci]"
+    return f"{stripped}\n\n{footer}" if stripped else footer
+
+
+def _format_batch_squash_body(
+    body: str,
+    *,
+    batch: BatchState,
+    index: int,
+) -> str:
+    """Format the squash commit body for *batch*'s *index*-th member.
+
+    Single-PR batches keep *body* untouched except for neutralizing manual
+    skip-CI directives so ``main`` post-merge CI always runs. Multi-PR
+    batches append a one-line provenance note naming position ``x/n``,
+    batch ID, PR number, and all batch member PR numbers; intermediate
+    commits ``M_1..M_{K-1}`` prefix it with ``[skip ci]`` (unless *body*
+    already carries ``[skip ci]``) while tip ``M_K`` neutralizes any manual
+    skip-CI directive in *body* and omits ``[skip ci]``.
+    """
+    total = len(batch.members)
+    is_intermediate = index < total - 1
+    if total <= 1:
+        return _neutralize_skip_ci(body)
+    member = batch.members[index]
+    position = index + 1
+    peers = ", ".join(f"#{m.number}" for m in batch.members)
+    if is_intermediate:
+        if "[skip ci]" not in body.lower():
+            footer = (
+                f"[skip ci] ({position}/{total} in batch {batch.batch_id}:"
+                f" PR #{member.number}; batch: {peers})"
+            )
+        else:
+            footer = (
+                f"Merged as {position}/{total} in batch {batch.batch_id}"
+                f" (PR #{member.number}; batch: {peers})"
+            )
+        return _append_footer(body, footer)
+    footer = (
+        f"Merged as {position}/{total} in batch {batch.batch_id}"
+        f" (PR #{member.number}; batch: {peers})"
+    )
+    return _append_footer(_neutralize_skip_ci(body), footer)
 
 
 def _cancel_active_runs(repo: Repository, tip_sha: str) -> None:
@@ -245,7 +295,6 @@ def _land_batch(
 
     expected_main = landing.base_sha
     landed_count = 0
-    total = len(landing.members)
     for index, member in enumerate(landing.members):
         live_pr = repo.pr.get(member.number)
         if live_pr is not None and live_pr.merged:
@@ -281,12 +330,15 @@ def _land_batch(
             )
             return actions, True
 
-        is_intermediate = index < total - 1
-        squash_body = _append_skip_ci(member.body) if is_intermediate else member.body
+        is_intermediate = index < len(landing.members) - 1
+        squash_title = (
+            member.title if is_intermediate else _neutralize_skip_ci(member.title)
+        )
+        squash_body = _format_batch_squash_body(member.body, batch=landing, index=index)
         try:
             repo.pr.merge_now(
                 member.number,
-                title=member.title,
+                title=squash_title,
                 message=squash_body,
                 expected_head=member.head_sha,
             )
@@ -1180,8 +1232,8 @@ def batched_queue_tick(
             try:
                 repo.pr.merge_now(
                     pr.number,
-                    title=pr.title,
-                    message=pr.body,
+                    title=_neutralize_skip_ci(pr.title),
+                    message=_neutralize_skip_ci(pr.body),
                     expected_head=pr.head_sha,
                 )
             except ForgeError as exc:
