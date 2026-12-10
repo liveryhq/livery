@@ -77,21 +77,51 @@ def _mount_reset() -> None:
 
 @contextlib.contextmanager
 def mount_state_stays() -> Generator[None, None, None]:
-    """Put back what an extension mount wrote during the test.
+    """Put back what an extension mount wrote, and scrub the outer CI trigger.
+
+    The job runner exports ``WORKSHOP_TRIGGER`` (and historically
+    ``WORKSHOP_POINT``) for every entry it spawns so pytest's points
+    plugin selects the trigger's tests at collection and handles an
+    empty selection at session finish, and xdist workers inherit it
+    from the controller. Clearing it around each test rather than at
+    configure keeps collection, xdist, and session finish reading the
+    outer trigger while a test that drives the gate in-process runs at
+    the default trigger unless it sets the variable itself.
 
     The registries go back as they were before the test. When the test
     loaded them itself, they go back as a process starts with them. A
     session that loads none of them imports nothing here.
     """
-    if not _mount_loaded():
-        yield
-        if _mount_loaded():
-            _mount_reset()
-        return
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop._pytest_common import TRIGGER_VARIABLE
 
-    steps, jobs, record = _steps.snapshot(), _points.snapshot(), _extensions.snapshot()
-    yield
-    _steps.restore(steps)
-    _points.restore(jobs)
-    _extensions.restore(record)
+    trigger_vars = (TRIGGER_VARIABLE, "WORKSHOP_POINT")
+    saved_triggers = {
+        name: os.environ.pop(name) for name in trigger_vars if name in os.environ
+    }
+    try:
+        if not _mount_loaded():
+            try:
+                yield
+            finally:
+                if _mount_loaded():
+                    _mount_reset()
+            return
+        from livery.workshop import _extensions, _points, _steps
+
+        steps, jobs, record = (
+            _steps.snapshot(),
+            _points.snapshot(),
+            _extensions.snapshot(),
+        )
+        try:
+            yield
+        finally:
+            _steps.restore(steps)
+            _points.restore(jobs)
+            _extensions.restore(record)
+    finally:
+        for name in trigger_vars:
+            if name in saved_triggers:
+                os.environ[name] = saved_triggers[name]
+            else:
+                os.environ.pop(name, None)
