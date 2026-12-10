@@ -584,7 +584,9 @@ def test_the_reduction_counts_this_repository_s_workshop_sources_as_coverage_py_
         "within": ["packages/workshop/"],
     }
     name, files, _reached = _coverage._unit_arcs(data, root, unit, 0)
-    assert len(files) > 100
+    source_files = list(sources.rglob("*.py"))
+    assert len(files) >= len(source_files) - 5
+    assert len(files) > 50
     reduced = CoverageData(no_disk=True)
     reduced.add_arcs(files)
     raw = _coverage._Reducer(root).part(name, reduced, {each: each for each in files})
