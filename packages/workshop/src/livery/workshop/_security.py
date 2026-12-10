@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated
 
 import livery.footman as footman
-from livery.footman import Finding, doc, fail, group
+from livery.footman import Failed, Finding, doc, fail, group
 from livery.forge import Forge, Repository
 from livery.workshop._contract import load_contract
 from livery.workshop._extensions import workspace_root
@@ -1094,6 +1094,12 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
     return findings
 
 
+_NO_ADMIN_CI_FINDING = (
+    "security: live checks skipped (no admin credential in CI;"
+    " verified by govern or a maintainer's desk)"
+)
+
+
 def security_findings(
     root: Path,
     *,
@@ -1109,15 +1115,34 @@ def security_findings(
     kind = str((contract.get("forge") or {}).get("kind", ""))
     if not kind:
         return findings
+    ci = False
     try:
         if forge is None or repo is None:
-            from livery.workshop._forge_lane import this_forge, this_repository
+            from livery.workshop._forge_lane import admin_forge, admin_repository
+            from livery.workshop._tokens import in_ci
 
-            forge = forge or this_forge(root)
-            repo = repo or this_repository(root)
+            ci = in_ci()
+            armed_var = ""
+            if forge is None:
+                forge, armed_var = admin_forge(root)
+                if ci and not armed_var:
+                    findings.append(Finding(_NO_ADMIN_CI_FINDING))
+                    return findings
+            if repo is None:
+                repo, repo_armed_var = admin_repository(root)
+                if ci and not (armed_var or repo_armed_var):
+                    findings.append(Finding(_NO_ADMIN_CI_FINDING))
+                    return findings
         findings.extend(live_security_findings(root, forge, repo))
     except Exception as error:
-        findings.append(Finding(f"security: live checks skipped ({error})"))
+        if (
+            ci
+            and isinstance(error, Failed)
+            and "missing admin credential" in str(error)
+        ):
+            findings.append(Finding(_NO_ADMIN_CI_FINDING))
+        else:
+            findings.append(Finding(f"security: live checks skipped ({error})"))
     return findings
 
 

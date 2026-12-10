@@ -558,3 +558,178 @@ def test_security_check_refuses_privileged_job_reachable_from_queue_branch(
     with unjudged():
         gl_findings = [f.found for f in offline_security_findings(gl_root) if f.found]
     assert any("livery-queue/**" in msg and "govern" in msg for msg in gl_findings)
+
+
+# --- admin ladder & CI gating for security_findings ---------------------------
+
+
+def _clear_ci_and_token_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "GITEA_ACTIONS",
+        "FORGE_TOKEN",
+        "FORGE_TOKEN__GITHUB_COM",
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_ADMIN_TOKEN__GITHUB_COM",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_security_findings_skips_live_checks_in_non_admin_ci(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """In non-admin CI (scheduled.yml), skip live checks rather than false-failing."""
+    from livery.footman import Finding
+    from livery.forge import Forge
+    from livery.workshop import _security
+
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    _clear_ci_and_token_env(monkeypatch)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("FORGE_TOKEN", "non-admin-automation-token")
+
+    called: list[str] = []
+
+    def _record_live(_r: Path, _f: Forge, _repo: Repository) -> list[Finding]:
+        called.append("live")
+        return []
+
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_forge",
+        lambda _r: (_ for _ in ()).throw(AssertionError("this_forge must not run")),
+    )
+    monkeypatch.setattr(_security, "live_security_findings", _record_live)
+
+    findings = security_findings(root)
+    assert called == []
+    assert [f for f in findings if f.found] == []
+    assert any("requires 1 approval(s)" in f.what for f in findings)
+    assert any(
+        "skipped" in f.what and "no admin credential in CI" in f.what for f in findings
+    )
+    assert not any("has no branch protection" in f.found for f in findings)
+
+    # `fm security.check` prints WARN for the skipped live check and exits cleanly.
+    monkeypatch.setattr(_security, "workspace_root", lambda start=None: root)
+    _security.security_check(offline=False)
+    out = capsys.readouterr().out
+    assert "WARN  security: live checks skipped (no admin credential in CI;" in out
+    assert "FAIL" not in out
+
+    # Defensive guard: even if admin_forge returns a fallback with empty armed_var,
+    # live checks are skipped in CI rather than failing on an unprotected view.
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="t")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _r: (fake, ""),
+    )
+    fallback_findings = security_findings(root)
+    assert called == []
+    assert [f for f in fallback_findings if f.found] == []
+    assert any(
+        "skipped" in f.what and "no admin credential in CI" in f.what
+        for f in fallback_findings
+    )
+
+
+def test_security_findings_runs_live_checks_in_ci_when_admin_credential_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In CI with FORGE_ADMIN_TOKEN armed, live checks run using the admin token."""
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    _clear_ci_and_token_env(monkeypatch)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("FORGE_TOKEN", "everyday-non-admin")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "ci-admin-secret")
+
+    fake, _repo = _fake_github_repo(
+        env_secrets={
+            "govern": {"FORGE_ADMIN_TOKEN": "admin"},
+            "automation": {"FORGE_TOKEN": "automation"},
+            "pypi": {"PYPI_TOKEN": "pypi"},
+        }
+    )
+    seen_tokens: list[str | None] = []
+
+    def fake_connect(kind: str, url: str, token: str | None) -> FakeForge:
+        seen_tokens.append(token)
+        return fake
+
+    monkeypatch.setattr("livery.workshop._forge_lane._connect", fake_connect)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.forge_repository", lambda _r: "demo"
+    )
+
+    findings = security_findings(root)
+    assert seen_tokens and all(tok == "ci-admin-secret" for tok in seen_tokens)
+    assert [f for f in findings if f.found] == []
+    assert any(
+        "security: live: forge protection and secret scopes verified" in f.what
+        for f in findings
+    )
+
+    # Confirm a real protection gap IS caught when admin credentials are armed in CI.
+    unprotected = FakeForge()
+    unprotected.create_repo("acme", "demo", private=True, description="t")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane._connect", lambda _k, _u, _t: unprotected
+    )
+    bad_findings = security_findings(root)
+    assert any(
+        f.found and "default branch 'main' has no branch protection" in f.found
+        for f in bad_findings
+    )
+
+
+def test_security_findings_on_desk_prefers_admin_token_and_falls_back_to_everyday(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a maintainer's desk, use FORGE_ADMIN_TOKEN if set, else the everyday token."""
+    root = _make_workspace(tmp_path, kind="github", approvals=1)
+    _clear_ci_and_token_env(monkeypatch)
+
+    fake, _repo = _fake_github_repo(
+        env_secrets={
+            "govern": {"FORGE_ADMIN_TOKEN": "admin"},
+            "automation": {"FORGE_TOKEN": "automation"},
+            "pypi": {"PYPI_TOKEN": "pypi"},
+        }
+    )
+    seen_tokens: list[str | None] = []
+
+    def fake_connect(kind: str, url: str, token: str | None) -> FakeForge:
+        seen_tokens.append(token)
+        return fake
+
+    monkeypatch.setattr("livery.workshop._forge_lane._connect", fake_connect)
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.forge_repository", lambda _r: "demo"
+    )
+
+    # Split desk credentials: FORGE_ADMIN_TOKEN takes precedence over FORGE_TOKEN.
+    monkeypatch.setenv("FORGE_TOKEN", "desk-everyday")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "desk-admin")
+    findings = security_findings(root)
+    assert seen_tokens and all(tok == "desk-admin" for tok in seen_tokens)
+    assert [f for f in findings if f.found] == []
+    assert any(
+        "security: live: forge protection and secret scopes verified" in f.what
+        for f in findings
+    )
+
+    # Desk fallback: when FORGE_ADMIN_TOKEN is unset, fall back to FORGE_TOKEN.
+    seen_tokens.clear()
+    monkeypatch.delenv("FORGE_ADMIN_TOKEN")
+    findings = security_findings(root)
+    assert seen_tokens and all(tok == "desk-everyday" for tok in seen_tokens)
+    assert [f for f in findings if f.found] == []
+    assert any(
+        "security: live: forge protection and secret scopes verified" in f.what
+        for f in findings
+    )
