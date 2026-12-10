@@ -1247,6 +1247,8 @@ coverage = Tool("coverage", in_process=True)
 cspell = Tool("cspell")
 prek = Tool("prek")
 markdownlint = Tool("markdownlint-cli2")
+rumdl = Tool("rumdl")
+typos = Tool("typos")
 claude = Tool("claude")
 gh = Tool("gh")
 # The remote command is a positional: transport, then payload. `-V` is the

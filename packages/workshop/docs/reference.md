@@ -87,7 +87,9 @@ own, named `livery-extensions-<name>` after the name a contract lists:
 | `pytest` | `livery-extensions-pytest` |
 | `python` | `livery-extensions-python` |
 | `ruff` | `livery-extensions-ruff` |
+| `rumdl` | `livery-extensions-rumdl` |
 | `ty` | `livery-extensions-ty` |
+| `typos` | `livery-extensions-typos` |
 
 A workspace gets an extension by listing it: `fm sync` installs the
 distribution of each extension its lists hold, and of each extension

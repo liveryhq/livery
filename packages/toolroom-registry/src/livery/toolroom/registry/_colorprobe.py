@@ -83,6 +83,8 @@ TRIGGERS: dict[str, Trigger] = {
     "git_changelog": Trigger((".",), {"a.txt": "hi\n"}, git=True),
     "djlint": Trigger(("bad.html",), {"bad.html": "<div ></div>\n"}),
     "markdownlint": Trigger(("bad.md",), {"bad.md": "#x\n"}),
+    "rumdl": Trigger(("check", "bad.md"), {"bad.md": "#x\n"}),
+    "typos": Trigger(("bad.txt",), {"bad.txt": _SPELL}),
     "eclint": Trigger(("-h",)),
     "coverage": Trigger(("report",)),
     "python": Trigger(("--version",)),  # the interpreter emits no colour
