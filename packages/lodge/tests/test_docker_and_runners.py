@@ -347,3 +347,34 @@ def test_host_forge_with_mixed_container_and_rosetta_runners(
         "utf-8"
     )
     assert any("removed" in line for line in remove("mixed"))
+
+
+def test_gitlab_compose_whitelists_monitoring_and_health_falls_back_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker GitLab allows host readiness probes and falls back to /users/sign_in."""
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: tmp_path / "data")
+    compose = render_compose_yaml(
+        lodge("gl-probe"),
+        forge_kind="gitlab",
+        include_forge=True,
+        port=8929,
+        public_host="localhost",
+        container_runners=(),
+    )
+    assert "gitlab_rails['monitoring_whitelist'] = ['0.0.0.0/0', '::/0']" in compose
+
+    seen: list[str] = []
+
+    def _sign_in_only(url: str, **_kwargs: Any) -> bool:
+        seen.append(url)
+        return url.endswith("/users/sign_in")
+
+    monkeypatch.setattr(docker_mod, "HTTP_OK", _sign_in_only)
+    docker_mod._wait_for_health(  # pyright: ignore[reportPrivateUsage]
+        "http://localhost:8929", forge_kind="gitlab", lodge_name="gl-probe"
+    )
+    assert seen == [
+        "http://localhost:8929/-/readiness",
+        "http://localhost:8929/users/sign_in",
+    ]
