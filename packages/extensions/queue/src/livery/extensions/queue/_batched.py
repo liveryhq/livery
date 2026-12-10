@@ -10,8 +10,9 @@ Implements Phases 3 and 5 of ``notes/20261208-batched-merge-queue-plan.md``:
   bounded in-runner settle window (``batch_window_seconds``) for partial
   non-urgent fresh batches.
 - Pure-git synthesis via [livery.extensions.queue._batch.BatchBuilder][]: base
-  conflicts evict the offending PR immediately; cross-PR conflicts cut the
-  batch cleanly without falsely evicting the second PR.
+  conflicts evict the offending PR immediately; cross-PR conflicts skip only
+  the conflicting PR while keeping it queued so subsequent disjoint PRs still
+  batch cleanly without false eviction.
 - Sequential landing via ``repo.pr.merge_now(..., expected_head=...)`` with
   ``[skip ci]`` appended to intermediate commits ``M_1..M_{K-1}`` and omitted
   on tip ``M_K``, verifying ``repo.branch_sha(base_branch)`` before every
@@ -419,13 +420,10 @@ def _launch_batch(
                             reason=synthesized.reason,
                         )
                     )
-                members = [m for m in members if m.number != synthesized.pr_number]
-                continue
-            cut = next(
-                (i for i, m in enumerate(members) if m.number == synthesized.pr_number),
-                0,
-            )
-            members = members[:cut]
+            next_members = [m for m in members if m.number != synthesized.pr_number]
+            if len(next_members) == len(members):
+                break
+            members = next_members
             continue
 
         batch = BatchState(
@@ -670,8 +668,9 @@ def _fill_speculative_slots(
 
     Never opens speculative slots behind a bisecting or landing lead slot,
     never mixes urgent and normal tiers across slots, never includes or skips
-    past a fork PR, and stops without evicting when a candidate has a cross-PR
-    conflict against an upstream slot.
+    past a fork PR, and skips conflicting PRs without evicting them when a
+    candidate has a cross-PR conflict against an upstream slot (stopping if
+    no non-conflicting candidates remain).
     """
     from livery.extensions.queue._engine import _is_urgent, _queued_prs
 

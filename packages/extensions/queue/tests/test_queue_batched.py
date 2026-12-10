@@ -36,7 +36,7 @@ from livery.extensions.queue._batch import (
     compute_batch_id,
     store_series,
 )
-from livery.extensions.queue._batched import _append_skip_ci
+from livery.extensions.queue._batched import _append_skip_ci, _launch_batch
 from livery.extensions.queue._engine import parse_queue_config
 from livery.extensions.queue._hooks import _queue_verdict
 from livery.forge import (
@@ -152,8 +152,8 @@ def _push_batch_to_fake(
 # --- 1. Required refusal & fallback tests (written first) -----------------
 
 
-def test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr() -> None:
-    """PR #2 merges onto main alone but conflicts with PR #1: cut batch to [#1]."""
+def test_batched_cross_pr_conflict_skips_conflicting_pr_without_evicting() -> None:
+    """Queued [A, B, C] where B conflicts with A batches [A, C] and keeps B queued."""
     fake, repo = _setup_batched_repo()
     pr1 = _open_pr(fake, repo, "feat/one")
     pr2 = _open_pr(fake, repo, "feat/two")
@@ -176,14 +176,94 @@ def test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr() -> No
     )
 
     assert len(store.state.slots) == 1
-    assert [m.number for m in store.state.slots[0].members] == [pr1.number]
-    # PR #2 and PR #3 remain queued untouched (zero evictions!).
+    assert [m.number for m in store.state.slots[0].members] == [pr1.number, pr3.number]
+    # PR #2 remains queued untouched (zero evictions!) and FIFO order [A, C] holds.
     refreshed2 = repo.pr.get(pr2.number)
     refreshed3 = repo.pr.get(pr3.number)
     assert refreshed2 is not None and DEFAULT_LABEL in refreshed2.labels
     assert refreshed3 is not None and DEFAULT_LABEL in refreshed3.labels
     assert all(a.action != "evicted-conflict" for a in result.actions)
     assert result.remaining == (pr1.number, pr2.number, pr3.number)
+
+
+def test_batched_cross_pr_conflict_two_prs_launches_first_and_keeps_second_queued() -> (
+    None
+):
+    """Queued [A, B] with B conflicting against A launches [A] and keeps B queued."""
+    fake, repo = _setup_batched_repo()
+    pr1 = _open_pr(fake, repo, "feat/one")
+    pr2 = _open_pr(fake, repo, "feat/two")
+
+    builder = FakeBatchBuilder(
+        cross_conflicts=((pr1.number, pr2.number),),
+        on_push=_push_batch_to_fake(
+            fake, outcome_for=lambda _: "success", settle=False
+        ),
+    )
+    store = MemoryBatchStateStore()
+
+    result = queue_tick(
+        repo,
+        mode="batched",
+        batch_window_seconds=0,
+        builder=builder,
+        state_store=store,
+    )
+
+    assert len(store.state.slots) == 1
+    assert [m.number for m in store.state.slots[0].members] == [pr1.number]
+    refreshed2 = repo.pr.get(pr2.number)
+    assert refreshed2 is not None and DEFAULT_LABEL in refreshed2.labels
+    assert all(a.action != "evicted-conflict" for a in result.actions)
+    assert result.remaining == (pr1.number, pr2.number)
+
+
+def test_launch_batch_breaks_when_conflict_pr_not_in_members() -> None:
+    """Loop guard breaks cleanly if a builder reports a conflict PR outside members."""
+    fake, repo = _setup_batched_repo()
+    pr1 = _open_pr(fake, repo, "feat/one")
+    pr2 = _open_pr(fake, repo, "feat/two")
+
+    class _UnknownConflictBuilder(FakeBatchBuilder):
+        def synthesize(
+            self,
+            base_sha: str,
+            members: Sequence[BatchMember],
+            *,
+            base_branch: str = "main",
+            head_ref: Callable[[int], str] | None = None,
+            main_sha: str = "",
+            main_branch: str = "main",
+            upstream_members: Sequence[int] = (),
+        ) -> SynthesizedBatch | ConflictResult:
+            del base_branch, head_ref, main_sha, main_branch, upstream_members
+            self.synthesize_calls.append((base_sha, tuple(m.number for m in members)))
+            return ConflictResult(
+                kind="cross-pr-conflict",
+                pr_number=9999,
+                reason="unknown PR conflict",
+            )
+
+    builder = _UnknownConflictBuilder()
+    store = MemoryBatchStateStore()
+    launched = _launch_batch(
+        repo,
+        base_sha=repo.branch_sha("main") or "",
+        base_branch="main",
+        candidates=(pr1, pr2),
+        priority="normal",
+        parent_batch="",
+        builder=builder,
+        state_store=store,
+        label=DEFAULT_LABEL,
+        urgent_label=DEFAULT_URGENT_LABEL,
+        actions=[],
+    )
+
+    assert launched is None
+    assert len(builder.synthesize_calls) == 1
+    assert not builder.pushed_branches
+    assert not store.state.slots
 
 
 def test_batched_base_conflict_evicts_conflicting_pr_and_continues() -> None:
