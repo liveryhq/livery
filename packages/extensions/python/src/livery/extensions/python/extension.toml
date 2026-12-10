@@ -53,6 +53,12 @@ combine = "nearest"
 level = "workspace"
 combine = "nearest"
 
+# Optional session configurator for single-session pytest invocations
+# (e.g. BLAS thread pinning and LIVERY_TEST_WORKERS / cgroup worker caps).
+[queries."python.test.session-config"]
+level = "workspace"
+combine = "nearest"
+
 [queries."python.examples.runner"]
 level = "workspace"
 combine = "nearest"

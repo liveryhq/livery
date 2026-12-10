@@ -37,6 +37,7 @@ from livery.extensions.pytest._observer import (
     collect_raw_reads,
     ensure_pth,
 )
+from livery.footman import fail
 from livery.workshop import (
     SPEED_FILE_VARIABLE,
     TRIGGER_VARIABLE,
@@ -73,8 +74,142 @@ _REPEAT_SEEDS: tuple[str, ...] = ("1001", "2017", "3037", "4057", "5077")
 #: Footman profile drop-directory environment variable.
 PROFILE_DIR_VARIABLE = "FM_PROFILE_DIR"
 
+#: Environment variable capping parallel test workers (both per-item and xdist).
+WORKERS_VARIABLE = "LIVERY_TEST_WORKERS"
+
+#: BLAS / OpenMP thread-count environment variables pinned to ``1`` in test
+#: subprocesses unless the caller explicitly set a value, preventing
+#: ``workers * cores`` oversubscription on self-hosted runners.
+BLAS_THREAD_VARIABLES: tuple[str, ...] = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
 #: Pytest flags that take a following argument token when filtering xdist options.
 _XDIST_VALUE_FLAGS: frozenset[str] = frozenset({"-n", "--numprocesses", "--dist"})
+
+
+def _cgroup_cpu_quota(cgroup_root: Path = Path("/sys/fs/cgroup")) -> int | None:
+    """Whole-CPU quota from Linux cgroup v2 or v1, or ``None`` when unbounded."""
+    v2 = cgroup_root / "cpu.max"
+    if v2.is_file():
+        try:
+            parts = v2.read_text(encoding="utf-8").split()
+            if len(parts) >= 2 and parts[0] != "max":
+                quota = int(parts[0])
+                period = int(parts[1])
+                if quota > 0 and period > 0:
+                    return max(1, quota // period)
+        except (OSError, ValueError):
+            pass
+    v1_quota = cgroup_root / "cpu" / "cpu.cfs_quota_us"
+    v1_period = cgroup_root / "cpu" / "cpu.cfs_period_us"
+    if v1_quota.is_file() and v1_period.is_file():
+        try:
+            quota = int(v1_quota.read_text(encoding="utf-8").strip())
+            period = int(v1_period.read_text(encoding="utf-8").strip())
+            if quota > 0 and period > 0:
+                return max(1, quota // period)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _parse_worker_env(env: Mapping[str, str]) -> int | None:
+    """Parse positive integer ``LIVERY_TEST_WORKERS`` from *env*, or ``None``."""
+    raw = env.get(WORKERS_VARIABLE)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        fail(f"{WORKERS_VARIABLE} must be a positive integer, got {raw!r}")
+    if value < 1:
+        fail(f"{WORKERS_VARIABLE} must be a positive integer, got {raw!r}")
+    return value
+
+
+def effective_worker_limit(
+    env: Mapping[str, str] | None = None,
+    *,
+    cgroup_root: Path | None = None,
+    cpu_count: int | None = None,
+) -> int:
+    """Effective parallel worker cap: ``LIVERY_TEST_WORKERS`` -> cgroup -> CPUs."""
+    source = os.environ if env is None else env
+    explicit = _parse_worker_env(source)
+    if explicit is not None:
+        return explicit
+    host_cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    if cgroup_root is not None or sys.platform == "linux":
+        quota = _cgroup_cpu_quota(cgroup_root or Path("/sys/fs/cgroup"))
+        if quota is not None:
+            return max(1, min(quota, host_cpus))
+    return host_cpus
+
+
+def explicit_worker_cap(
+    env: Mapping[str, str] | None = None,
+    *,
+    cgroup_root: Path | None = None,
+    cpu_count: int | None = None,
+) -> int | None:
+    """Worker cap when env or cgroup restricts below host CPUs; ``None`` otherwise."""
+    source = os.environ if env is None else env
+    explicit = _parse_worker_env(source)
+    if explicit is not None:
+        return explicit
+    host_cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    if cgroup_root is not None or sys.platform == "linux":
+        quota = _cgroup_cpu_quota(cgroup_root or Path("/sys/fs/cgroup"))
+        if quota is not None and quota < host_cpus:
+            return max(1, quota)
+    return None
+
+
+def pin_blas_threads(env: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of *env* pinning unset BLAS/OpenMP thread vars to ``1``."""
+    pinned = dict(env)
+    for name in BLAS_THREAD_VARIABLES:
+        if not pinned.get(name):
+            pinned[name] = "1"
+    return pinned
+
+
+def _has_xdist_numprocesses(args: Sequence[str]) -> bool:
+    """Whether *args* already sets ``-n`` or ``--numprocesses``."""
+    for word in args:
+        if word in ("-n", "--numprocesses"):
+            return True
+        if word.startswith(("-n=", "--numprocesses=")):
+            return True
+        if word.startswith("-n") and len(word) > 2:
+            return True
+    return False
+
+
+def configure_pytest_session(
+    env: Mapping[str, str], pytest_args: tuple[str, ...]
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Apply BLAS thread pinning and worker caps to a single-session pytest run."""
+    pinned = pin_blas_threads(env)
+    cap = explicit_worker_cap(pinned)
+    if cap is not None and not _has_xdist_numprocesses(pytest_args):
+        pytest_args = (*pytest_args, "-n", str(cap))
+    return pinned, pytest_args
+
+
+def session_config(
+    root: Path,
+) -> Callable[
+    [Mapping[str, str], tuple[str, ...]], tuple[dict[str, str], tuple[str, ...]]
+]:
+    """Answer ``python.test.session-config`` with `configure_pytest_session`."""
+    del root
+    return configure_pytest_session
 
 
 @dataclass(frozen=True)
@@ -708,7 +843,7 @@ def run_items(
     cleaned_args = _strip_xdist_args(pytest_args)
     if GUARD_FLAG not in cleaned_args:
         cleaned_args = (GUARD_FLAG, *cleaned_args)
-    base_env = dict(os.environ if env is None else env)
+    base_env = pin_blas_threads(os.environ if env is None else env)
     exe = python_exe or sys.executable
 
     item_cov_files: dict[str, Path] = {}
@@ -735,7 +870,7 @@ def run_items(
     workers = (
         max(1, max_workers)
         if max_workers is not None
-        else max(1, min(len(jobs), os.cpu_count() or 4))
+        else max(1, min(len(jobs), effective_worker_limit(base_env)))
     )
 
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
