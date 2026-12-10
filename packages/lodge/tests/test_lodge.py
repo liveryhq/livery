@@ -84,8 +84,11 @@ def isolated_lodge_env(
     spawned: list[int] = []
     next_pid = [40000]
 
-    def _fake_binary(name: str, version: str, **_kwargs: Any) -> Path:
-        exe = tmp_path / "bin" / f"{name}-{version}"
+    def _fake_sync_tools(_target: Any, *, tools: Any, **_kwargs: Any) -> dict[str, str]:
+        return {str(name): "1.0.0" for name in tools}
+
+    def _fake_binary(_target: Any, name: str, **_kwargs: Any) -> Path:
+        exe = tmp_path / "bin" / name
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
         return exe
@@ -115,6 +118,7 @@ def isolated_lodge_env(
             (cwd / ".runner").write_text('{"id": 1}\n', encoding="utf-8")
         return Result(code=0, stdout="ok\n", stderr="")
 
+    monkeypatch.setattr(host_mod, "SYNC_TOOLS", _fake_sync_tools)
     monkeypatch.setattr(host_mod, "BINARY", _fake_binary)
     monkeypatch.setattr(host_mod, "SPAWN", _fake_spawn)
     monkeypatch.setattr(host_mod, "ALIVE", _fake_alive)
@@ -651,11 +655,19 @@ def test_tools_binary_refuses_unknown_tool(
 ) -> None:
     from livery.lodge import _tools as tools_mod
 
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr(tools_mod, "data_dir", lambda: tmp_path / "data")
     monkeypatch.chdir(tmp_path)
     assert tools_mod.this_host()
-    with pytest.raises(Failed, match="lodge could not supply tool"):
-        tools_mod.binary("no-such-tool-ever", "99.99.99", offline=True)
+    target = lodge("bad-tool")
+    with pytest.raises(Failed, match="toolroom sync failed"):
+        tools_mod.sync_lodge_tools(
+            target,
+            tools=("no-such-tool-ever",),
+            hosts=("macos-arm",),
+            materialize=(),
+            offline=True,
+        )
 
 
 def test_http_probes_and_mount_create_credential_wrappers(
@@ -689,3 +701,96 @@ def test_http_probes_and_mount_create_credential_wrappers(
     mount_mod.lodge_create(".")
     mount_mod.lodge_credential(action="store", name="m")
     assert called == [".", "m:store"]
+
+
+def test_per_lodge_toolroom_toml_lock_and_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each lodge writes toolroom.toml + toolroom.lock via toolroom-env."""
+    from livery.lodge import _tools as tools_mod
+    from livery.toolroom.env import Lock, read_table
+
+    data_root = tmp_path / "data"
+    monkeypatch.setattr("livery.lodge._paths.data_dir", lambda: data_root)
+    monkeypatch.setattr("livery.lodge._tools.data_dir", lambda: data_root)
+
+    # Refusals first: binary() refuses when toolroom.lock is missing or tool unlocked.
+    target = lodge("tr-check")
+    with pytest.raises(Failed, match=r"missing .*toolroom\.lock"):
+        tools_mod.binary(target, "gitea")
+
+    # Point inheritance at this checkout's real toolroom-registry records.
+    repo_root = Path(__file__).resolve().parents[3]
+    records_dir = repo_root / "packages" / "toolroom-registry" / "records"
+    assert records_dir.is_dir()
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        f'[toolroom]\nindex = "{records_dir}"\n', encoding="utf-8"
+    )
+    monkeypatch.chdir(ws)
+
+    # sync_lodge_tools writes toolroom.toml + toolroom.lock without downloading
+    # when materialize=().
+    versions = tools_mod.sync_lodge_tools(
+        target,
+        tools=("gitea", "gitea_runner", "gitlab_runner"),
+        hosts=("macos-arm",),
+        materialize=(),
+        offline=True,
+    )
+    assert target.toolroom_toml.is_file()
+    assert target.toolroom_lock.is_file()
+    table = read_table(target.directory, path=target.toolroom_toml)
+    assert table["hosts"] == ["macos-arm"]
+    assert table["requires"] == [
+        "gitea>=28.0.0",
+        "gitea_runner>=4.0.0",
+        "gitlab_runner>=19.1.1",
+    ]
+    assert table["index"] == str(records_dir)
+
+    locked = Lock.load(target.toolroom_lock)
+    assert set(locked.tools) == {"gitea", "gitea_runner", "gitlab_runner"}
+    assert versions == {name: entry.version for name, entry in locked.tools.items()}
+    assert versions["gitea"] >= "28.0.0"
+    assert versions["gitlab_runner"] >= "19.1.1"
+
+    # Re-running from an unrelated directory preserves inherited index and pin.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    versions_again = tools_mod.sync_lodge_tools(
+        target,
+        tools=("gitea", "gitea_runner"),
+        hosts=("macos-arm",),
+        materialize=(),
+        offline=True,
+    )
+    assert versions_again["gitea"] == versions["gitea"]
+    assert versions_again["gitea_runner"] == versions["gitea_runner"]
+
+    # Refusal when asking binary() for a tool not locked in toolroom.lock.
+    with pytest.raises(Failed, match="is not locked"):
+        tools_mod.binary(target, "gitlab_runner")
+
+    # Existing valid toolenv receipt serves binary() without touching network.
+    fake_dir = tmp_path / "store" / "gitea"
+    fake_dir.mkdir(parents=True)
+    fake_exe = fake_dir / "gitea"
+    fake_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    from livery.toolroom.env import Toolenv, ToolReceipt
+
+    monkeypatch.setattr(tools_mod, "this_host", lambda: "macos-arm")
+    receipt = ToolReceipt(
+        tool="gitea",
+        version=versions["gitea"],
+        host="macos-arm",
+        kind="download",
+        mode="link",
+        tool_dir=str(fake_dir),
+        entry_points=("gitea",),
+    )
+    receipt.save(Toolenv.for_project(target.directory).receipts_dir / "gitea.json")
+    assert tools_mod.binary(target, "gitea", offline=True) == fake_exe

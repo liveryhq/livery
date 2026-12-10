@@ -16,9 +16,9 @@ from livery.lodge import _lifecycle as lifecycle_mod
 from livery.lodge import _proc as proc_mod
 from livery.lodge import _runners as runners_mod
 from livery.lodge._docker import (
-    GITEA_IMAGE,
     compose_project,
     ensure_docker_available,
+    gitea_image,
     render_compose_yaml,
 )
 from livery.lodge._lifecycle import config_text, describe, down, remove, restart, up
@@ -67,8 +67,11 @@ def docker_lodge_env(
             return Result(code=0, stdout="running\nrunning\n", stderr="")
         return Result(code=0, stdout="ok\n", stderr="")
 
-    def _fake_binary(name: str, version: str, **_kwargs: Any) -> Path:
-        exe = tmp_path / "bin" / f"{name}-{version}"
+    def _fake_sync_tools(_target: Any, *, tools: Any, **_kwargs: Any) -> dict[str, str]:
+        return {str(name): "1.0.0" for name in tools}
+
+    def _fake_binary(_target: Any, name: str, **_kwargs: Any) -> Path:
+        exe = tmp_path / "bin" / name
         exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
         return exe
@@ -110,12 +113,14 @@ def docker_lodge_env(
     monkeypatch.setattr(
         docker_mod, "FORGE_FACTORY", lambda _kind, _url, _tok: fake_forge
     )
+    monkeypatch.setattr(docker_mod, "SYNC_TOOLS", _fake_sync_tools)
     monkeypatch.setattr(docker_mod, "BINARY", _fake_binary)
     monkeypatch.setattr(docker_mod, "SPAWN", _fake_spawn)
     monkeypatch.setattr(docker_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(docker_mod, "STOP", _fake_stop)
     monkeypatch.setattr("livery.lodge._docker.footman.run", _fake_footman_run)
 
+    monkeypatch.setattr(host_mod, "SYNC_TOOLS", _fake_sync_tools)
     monkeypatch.setattr(host_mod, "BINARY", _fake_binary)
     monkeypatch.setattr(host_mod, "SPAWN", _fake_spawn)
     monkeypatch.setattr(host_mod, "ALIVE", _fake_alive)
@@ -231,7 +236,7 @@ def test_compose_yaml_omits_platform_for_native_and_sets_for_emulated(
         with_docker=False,
     )
     assert f"name: {compose_project('compose-check')}" in yaml_native
-    assert f"image: {GITEA_IMAGE}" in yaml_native
+    assert f"image: {gitea_image()}" in yaml_native
     assert "platform:" not in yaml_native
     assert "host.docker.internal:host-gateway" in yaml_native
     assert "/var/run/docker.sock" not in yaml_native

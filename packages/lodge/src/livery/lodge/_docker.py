@@ -31,13 +31,7 @@ from livery.lodge._runners import (
     forge_bind_and_public_host,
     has_container_runners,
 )
-from livery.lodge._tools import BINARY, this_host
-
-#: Gitea container image matching host mode's Gitea 28.0.0 release (Open #5).
-GITEA_IMAGE = "docker.gitea.com/gitea:28.0.0"
-
-#: GitLab Runner binary version supplied by ``gitlab_runner.jsonl``.
-GITLAB_RUNNER_VERSION = "19.1.1"
+from livery.lodge._tools import BINARY, SYNC_TOOLS, TOOL_FLOORS, this_host
 
 #: Health check timeout (seconds) for Docker Gitea.
 GITEA_HEALTH_TIMEOUT = 120.0
@@ -56,9 +50,13 @@ def assets_dir() -> Path:
     return Path(__file__).resolve().parent / "assets"
 
 
-def gitea_image() -> str:
+def gitea_image(version: str = "") -> str:
     """Gitea container image (honouring ``LODGE_GITEA_IMAGE`` override)."""
-    return os.environ.get("LODGE_GITEA_IMAGE", "").strip() or GITEA_IMAGE
+    override = os.environ.get("LODGE_GITEA_IMAGE", "").strip()
+    if override:
+        return override
+    tag = version.strip() or TOOL_FLOORS["gitea"]
+    return f"docker.gitea.com/gitea:{tag}"
 
 
 def gitlab_image() -> str:
@@ -162,6 +160,9 @@ def render_compose_yaml(
     public_host: str,
     container_runners: Sequence[tuple[int, RunnerSpec, str]],
     with_docker: bool = False,
+    gitea_version: str = "",
+    gitea_runner_version: str = "",
+    gitlab_runner_version: str = "",
 ) -> str:
     """Render an isolated per-lodge ``compose.yaml`` with no hardcoded amd64 default."""
     project = compose_project(target.name)
@@ -178,7 +179,7 @@ def render_compose_yaml(
         lines.extend(
             [
                 "  gitea:\n",
-                f"    image: {gitea_image()}\n",
+                f"    image: {gitea_image(gitea_version)}\n",
                 "    environment:\n",
                 '      GITEA__security__INSTALL_LOCK: "true"\n',
                 f"      GITEA__server__ROOT_URL: http://{public_host}:{port}/\n",
@@ -250,9 +251,17 @@ def render_compose_yaml(
                 "    build:\n",
                 f"      context: {ctx}\n",
                 "      dockerfile: runner.Dockerfile\n",
-                f"    image: livery-lodge-runner-{spec.arch}:pinned\n",
             ]
         )
+        if gitea_runner_version or gitlab_runner_version:
+            lines.append("      args:\n")
+            if gitea_runner_version:
+                lines.append(f"        GITEA_RUNNER_VERSION: {gitea_runner_version}\n")
+            if gitlab_runner_version:
+                lines.append(
+                    f"        GITLAB_RUNNER_VERSION: {gitlab_runner_version}\n"
+                )
+        lines.append(f"    image: livery-lodge-runner-{spec.arch}:pinned\n")
         if spec.emulated and spec.docker_platform:
             lines.append(f"    platform: {spec.docker_platform}\n")
         lines.extend(
@@ -542,6 +551,7 @@ def up_container_runners_for_host_forge(
     registration: str,
     container_runners: Sequence[tuple[int, RunnerSpec, str]],
     with_docker: bool = False,
+    gitea_runner_version: str = "",
 ) -> None:
     """Start container runner services attached to a host-mode forge."""
     if not container_runners:
@@ -559,6 +569,7 @@ def up_container_runners_for_host_forge(
         public_host=public_host,
         container_runners=container_runners,
         with_docker=with_docker,
+        gitea_runner_version=gitea_runner_version,
     )
     target.directory.mkdir(parents=True, exist_ok=True)
     (target.directory / "compose.yaml").write_text(compose_text, encoding="utf-8")
@@ -620,6 +631,23 @@ def up_docker(
     for _num, spec, _label in indexed_labels:
         (cache_dir() / f"footman{spec.cache_suffix}").mkdir(parents=True, exist_ok=True)
 
+    host_arches = [spec.arch for _num, spec, _label in host_runners]
+    needed_tools = (
+        ["gitea", "gitea_runner"] if forge_kind == "gitea" else ["gitlab_runner"]
+    )
+    materialize = (
+        (["gitea_runner"] if forge_kind == "gitea" else ["gitlab_runner"])
+        if host_runners
+        else []
+    )
+    versions = SYNC_TOOLS(
+        target,
+        tools=needed_tools,
+        hosts=[this_host(), *host_arches],
+        materialize=materialize,
+        offline=offline,
+    )
+
     target.directory.mkdir(parents=True, exist_ok=True)
     compose_text = render_compose_yaml(
         target,
@@ -629,6 +657,9 @@ def up_docker(
         public_host=public_host,
         container_runners=container_runners,
         with_docker=with_docker,
+        gitea_version=versions.get("gitea", ""),
+        gitea_runner_version=versions.get("gitea_runner", ""),
+        gitlab_runner_version=versions.get("gitlab_runner", ""),
     )
     (target.directory / "compose.yaml").write_text(compose_text, encoding="utf-8")
 
@@ -694,7 +725,7 @@ def up_docker(
                 )
 
     if host_runners:
-        from livery.lodge._host import RUNNER_VERSION, start_host_gitea_runner
+        from livery.lodge._host import start_host_gitea_runner
 
         for num, spec, _label in host_runners:
             try:
@@ -703,16 +734,16 @@ def up_docker(
                 fail(f"lodge {target.name}: runner token mint failed: {error}")
             if forge_kind == "gitlab":
                 exe = BINARY(
+                    target,
                     "gitlab_runner",
-                    GITLAB_RUNNER_VERSION,
                     host=spec.arch,
                     offline=offline,
                 )
                 _start_host_gitlab_runner(target, exe, num, url, reg, spec)
             else:
                 exe = BINARY(
+                    target,
                     "gitea_runner",
-                    RUNNER_VERSION,
                     host=spec.arch,
                     offline=offline,
                 )
@@ -830,8 +861,8 @@ def restart_runners_docker(
             spec = parse_runners(spec_str)[0]
             if target.forge_kind == "gitlab":
                 exe = BINARY(
+                    target,
                     "gitlab_runner",
-                    GITLAB_RUNNER_VERSION,
                     host=spec.arch,
                     offline=offline,
                 )
@@ -839,11 +870,11 @@ def restart_runners_docker(
                     target, exe, idx, target.url, "", spec
                 )
             else:
-                from livery.lodge._host import RUNNER_VERSION, start_host_gitea_runner
+                from livery.lodge._host import start_host_gitea_runner
 
                 exe = BINARY(
+                    target,
                     "gitea_runner",
-                    RUNNER_VERSION,
                     host=spec.arch,
                     offline=offline,
                 )

@@ -116,6 +116,21 @@ class Lodge:
         return self.directory / "env"
 
     @property
+    def toolroom_toml(self) -> Path:
+        """Per-lodge standalone toolroom configuration (``toolroom.toml``)."""
+        return self.directory / "toolroom.toml"
+
+    @property
+    def toolroom_lock(self) -> Path:
+        """Per-lodge resolved toolroom lockfile (``toolroom.lock``)."""
+        return self.directory / "toolroom.lock"
+
+    @property
+    def toolenv_dir(self) -> Path:
+        """Per-lodge toolenv directory (``.toolenv``) backed by the shared cache."""
+        return self.directory / ".toolenv"
+
+    @property
     def gitea_dir(self) -> Path:
         """Gitea work directory (config, data, logs) for host mode."""
         return self.directory / "gitea"

@@ -114,8 +114,13 @@ def machine_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
         (binaries / name).write_text("#!/bin/sh\n")
     monkeypatch.setattr(
         host_mod,
+        "SYNC_TOOLS",
+        lambda _target, *, tools, **kw: {str(name): "1.0.0" for name in tools},
+    )
+    monkeypatch.setattr(
+        host_mod,
         "BINARY",
-        lambda name, version, **kw: binaries / name.replace("_", "-"),
+        lambda _target, name, **kw: binaries / name.replace("_", "-"),
     )
 
     def cli(argv: Any, **kwargs: object) -> object:

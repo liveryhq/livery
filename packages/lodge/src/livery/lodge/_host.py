@@ -34,13 +34,7 @@ from livery.lodge._runners import (
     forge_bind_and_public_host,
     has_container_runners,
 )
-from livery.lodge._tools import BINARY, this_host
-
-#: Gitea version supplied by the toolroom ``gitea`` record.
-GITEA_VERSION = "28.0.0"
-
-#: Gitea Actions runner version supplied by the toolroom ``gitea_runner`` record.
-RUNNER_VERSION = "4.0.0"
+from livery.lodge._tools import BINARY, SYNC_TOOLS, this_host
 
 #: Maximum seconds ``up`` waits for Gitea's health endpoint to answer.
 HEALTH_TIMEOUT = 60.0
@@ -387,7 +381,17 @@ def up_host(
             f" lodge.toml; remove it first: `{footman.prog()} lodge.rm {target.name}`"
         )
     bind_host, public_host = forge_bind_and_public_host("host", runners)
-    gitea_exe = BINARY("gitea", GITEA_VERSION, offline=offline)
+    host_arches = [spec.arch for spec in runners if spec.kind == "host"]
+    needed_tools = ["gitea", "gitea_runner"]
+    materialize = ["gitea", *(["gitea_runner"] if host_arches else [])]
+    versions = SYNC_TOOLS(
+        target,
+        tools=needed_tools,
+        hosts=[this_host(), *host_arches],
+        materialize=materialize,
+        offline=offline,
+    )
+    gitea_exe = BINARY(target, "gitea", offline=offline)
     url, chosen_port, _gitea_pid = _start_gitea(
         target,
         gitea_exe,
@@ -413,9 +417,7 @@ def up_host(
         if spec.kind == "container":
             container_entries.append((number, spec, label))
         else:
-            runner_exe = BINARY(
-                "gitea_runner", RUNNER_VERSION, host=spec.arch, offline=offline
-            )
+            runner_exe = BINARY(target, "gitea_runner", host=spec.arch, offline=offline)
             start_host_gitea_runner(
                 target, runner_exe, number, url, registration, spec=spec
             )
@@ -431,6 +433,7 @@ def up_host(
             registration=registration,
             container_runners=container_entries,
             with_docker=with_docker,
+            gitea_runner_version=versions.get("gitea_runner", ""),
         )
 
     hosts = tuple(dict.fromkeys(spec.arch for spec in runners)) or (this_host(),)
@@ -490,7 +493,7 @@ def restart_runners_host(
     """Restart one or all host-mode runners of *target* without touching Gitea."""
     if not target.url or not target.token:
         fail(f"{target.name}: lodge has no URL or token; run `lodge.up` first")
-    runner_exe = BINARY("gitea_runner", RUNNER_VERSION, offline=offline)
+    runner_exe = BINARY(target, "gitea_runner", offline=offline)
     host = this_host()
     registered = (
         sorted(target.runners_dir.glob("*/.runner"))
