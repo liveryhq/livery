@@ -1357,6 +1357,9 @@ def start_over(
                 "  push or discard them before starting over"
             )
     lines: list[str] = []
+    # Purge project-scoped packages before deleting the repository so GitLab
+    # 18.x's delayed-deletion rename does not turn package reads into 301s.
+    purged = _purge(lane)
     try:
         lane.delete_repo(E2E_OWNER, E2E_REPO)
     except ForgeError as error:
@@ -1371,7 +1374,6 @@ def start_over(
         )
     else:
         lines.append(f"  deleted {E2E_OWNER}/{E2E_REPO} on the dev forge")
-    purged = _purge(lane)
     lines.append(
         f"  purged {len(purged)} release(s) from the registry"
         + (f": {', '.join(purged)}" if purged else "")
@@ -3675,27 +3677,33 @@ def _require_evicted(
     )
 
 
-def _linear_commits(root: Path, base_sha: str) -> tuple[tuple[str, str, str], ...]:
+def _linear_commits(
+    root: Path, base_sha: str, *, kind: str = ""
+) -> tuple[tuple[str, str, str], ...]:
     """Commits in ``base_sha..HEAD`` oldest-first as ``(sha, subject, body)``.
 
-    Refuses when no commit landed past *base_sha* or when any commit has more
-    or fewer than one parent (non-linear merge commit).
+    Refuses when no commit landed past *base_sha* or when any commit breaks
+    the forge's expected linear landing spine. On GitHub and Gitea every
+    squash landing has strictly one parent; on GitLab's default
+    ``merge_method = "merge"`` each ``squash = true`` merge request lands as
+    a two-parent squash-merge commit along ``--first-parent`` (with the
+    squashed commit as its second parent), so ``kind == "gitlab"`` walks
+    ``--first-parent`` and accepts one- or two-parent commits.
     """
-    raw = git.run(
-        root,
-        "log",
-        "--reverse",
-        "--format=%H%x1f%P%x1f%s%x1e",
-        f"{base_sha}..HEAD",
-    )
+    log_args = ["log"]
+    if kind == "gitlab":
+        log_args.append("--first-parent")
+    log_args.extend(["--reverse", "--format=%H%x1f%P%x1f%s%x1e", f"{base_sha}..HEAD"])
+    raw = git.run(root, *log_args)
     entries = [chunk.strip() for chunk in raw.split("\x1e") if chunk.strip()]
     if not entries:
         fail(f"main did not advance past {base_sha[:12]}; expected linear squashes")
+    allowed_parents = (1, 2) if kind == "gitlab" else (1,)
     commits: list[tuple[str, str, str]] = []
     for entry in entries:
         sha, parents_str, subject = entry.split("\x1f", 2)
         parents = parents_str.split()
-        if len(parents) != 1:
+        if len(parents) not in allowed_parents:
             fail(
                 f"commit {sha[:12]} ({subject!r}) has {len(parents)} parent(s);"
                 " queue landings must be linear single-parent squashes"
@@ -3710,9 +3718,10 @@ def _require_linear_squashes(
     *,
     expected_titles: Sequence[str],
     forbidden_titles: Sequence[str] = (),
+    kind: str = "",
 ) -> tuple[tuple[str, str, str], ...]:
     """Fail unless *expected_titles* landed in exact linear order and none forbidden."""
-    commits = _linear_commits(root, base_sha)
+    commits = _linear_commits(root, base_sha, kind=kind)
     subjects = [subject for _sha, subject, _body in commits]
     for bad in forbidden_titles:
         if any(bad in subject for subject in subjects):
@@ -3747,7 +3756,7 @@ def _require_main_check_never(
     ran_checks = [
         job
         for job in jobs
-        if (job.name == "check" or job.name.startswith("check ("))
+        if (job.name == "check" or job.name.startswith(("check (", "check: [")))
         and job.conclusion != "skipped"
     ]
     if ran_checks:
@@ -3771,7 +3780,7 @@ def _require_main_check_never(
         raise
     ran_legs: list[str] = []
     for name, leg in facts.jobs.items():
-        if not (name == "check" or name.startswith("check (")):
+        if not (name == "check" or name.startswith(("check (", "check: ["))):
             continue
         shard_items = (
             sum(shard.items for shard in leg.fold.shards) if leg.fold is not None else 0
@@ -3783,7 +3792,7 @@ def _require_main_check_never(
     check_shards = [
         name
         for name in facts.shard_jobs
-        if name == "check" or name.startswith("check (")
+        if name == "check" or name.startswith(("check (", "check: ["))
     ]
     if ran_legs or check_shards:
         detail = ", ".join(ran_legs or check_shards)
@@ -3888,6 +3897,7 @@ def _prove_queue(root: Path, kind: str) -> None:
         base_sha,
         expected_titles=(title1, title3),
         forbidden_titles=(title2,),
+        kind=kind,
     )
     _require_main_check_never(repo, root, git.head_sha(root))
     print(
@@ -4140,6 +4150,7 @@ def _prove_queue_batched(root: Path, kind: str) -> None:
         base_sha,
         expected_titles=(title4, title1, title2),
         forbidden_titles=(title3,),
+        kind=kind,
     )
     urgent_commit = next(c for c in commits if title4 in c[1])
     member_commit = next(c for c in commits if title1 in c[1])
@@ -4332,6 +4343,7 @@ def _prove_queue_speculative(root: Path, kind: str) -> None:
         root,
         base_sha,
         expected_titles=(ta1, ta2, ta3, ta4),
+        kind=kind,
     )
     c_a1 = next(c for c in commits_a if ta1 in c[1])
     c_a2 = next(c for c in commits_a if ta2 in c[1])
@@ -4436,6 +4448,7 @@ def _prove_queue_speculative(root: Path, kind: str) -> None:
         part_b_base,
         expected_titles=(tb1, tb3),
         forbidden_titles=(tb2,),
+        kind=kind,
     )
     c_b1 = next(c for c in commits_b if tb1 in c[1])
     c_b3 = next(c for c in commits_b if tb3 in c[1])
@@ -4507,6 +4520,7 @@ def _land_release_via_queue(
         root,
         before_sha,
         expected_titles=(release_pr.title, normal_title),
+        kind=kind,
     )
     release_commit = next(
         (commit for commit in commits if release_pr.title in commit[1]), None

@@ -392,6 +392,15 @@ def test_require_main_check_never_refuses_ran_checks_then_accepts_skip(
     _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
     assert "main-check=never: proven on main's push run 42" in capsys.readouterr().out
 
+    # Refusal 3b: GitLab parallel: matrix check job also refuses.
+    gitlab_bad_jobs = (
+        Job(1, "check: [1of2]", "completed", "success"),
+        Job(2, "gate", "completed", "success"),
+    )
+    monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, gitlab_bad_jobs))
+    with pytest.raises(Failed, match="check: \\[1of2\\]"):
+        _e2e._require_main_check_never(repo, tmp_path, "a" * 40)  # pyright: ignore[reportPrivateUsage]
+
     # Happy path (GitLab shape: check omitted from pipeline altogether, gate ran).
     gitlab_jobs = (Job(2, "gate", "completed", "success"),)
     monkeypatch.setattr(_e2e, "_completed_run", lambda *a, **kw: (run, gitlab_jobs))
@@ -420,6 +429,24 @@ def test_linear_squashes_refuses_stalled_merge_commit_evicted_and_wrong_order(
     _git(work, "merge", "--no-ff", "-q", "-m", "merge side", "side")
     with pytest.raises(Failed, match="linear single-parent squashes"):
         _e2e._require_linear_squashes(work, base_sha, expected_titles=("side",))  # pyright: ignore[reportPrivateUsage]
+    # GitLab default merge_method="merge" lands squash MRs as 2-parent commits
+    # along --first-parent; kind="gitlab" accepts that spine while still
+    # enforcing order and forbidden titles.
+    gitlab_commits = _e2e._require_linear_squashes(
+        work,
+        base_sha,
+        expected_titles=("chore: main commit", "merge side"),
+        forbidden_titles=("chore: side commit",),
+        kind="gitlab",
+    )  # pyright: ignore[reportPrivateUsage]
+    assert [c[1] for c in gitlab_commits] == ["chore: main commit", "merge side"]
+    with pytest.raises(Failed, match="in FIFO order"):
+        _e2e._require_linear_squashes(
+            work,
+            base_sha,
+            expected_titles=("merge side", "chore: main commit"),
+            kind="gitlab",
+        )  # pyright: ignore[reportPrivateUsage]
 
     # Reset back to linear history for order & forbidden checks.
     _git(work, "reset", "--hard", "-q", base_sha)

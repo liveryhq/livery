@@ -40,8 +40,18 @@ def _gitlab_rules_for_events(
     *,
     always: bool = False,
     queue_batch_branches: bool = False,
+    exclude_main_push: bool = False,
 ) -> str:
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
+    if exclude_main_push:
+        # workflow.rules sets FORGE_WORKFLOW=ci.yml on main pushes, so a
+        # bare $FORGE_WORKFLOW == "ci.yml" dispatch rule would still match
+        # main pushes unless main pushes are excluded explicitly first.
+        lines.append(
+            '    - if: \'$CI_COMMIT_BRANCH == "main" &&'
+            ' $CI_PIPELINE_SOURCE == "push"\'\n'
+            "      when: never\n"
+        )
     added = 0
     for event in events:
         if event in ("workflow_run", "pull_request_target"):
@@ -299,7 +309,8 @@ class GitlabCIHost:
             lines.append("  variables:\n" + "".join(v + "\n" for v in variables))
 
         events = _trigger_events_with_inheritors(trigger, spec.triggers)
-        if skip_main_check and job.matrix == "legs":
+        exclude_main_push = skip_main_check and job.matrix == "legs"
+        if exclude_main_push:
             events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
@@ -309,6 +320,7 @@ class GitlabCIHost:
                 queue_batch_branches=(
                     spec.queue_batch_branches and trigger.trust == "untrusted"
                 ),
+                exclude_main_push=exclude_main_push,
             )
         )
         lines.append("  script:\n")
