@@ -1118,6 +1118,10 @@ doc = "one file the extension's code writes, or a directory of them: its render,
 types = ["str"]
 doc = "module:name in the extension's own package, called with the workspace root: for a file, its text, or nothing for no file; for a directory, each file's path under it to its text, or to the shipped file it links to"
 
+[contract.extension.fragments."*".executable]
+types = ["bool"]
+doc = "whether the delivered file is marked executable on POSIX (execute bits alongside read bits); false when absent"
+
 [contract.extension.fragments."*".local]
 types = ["bool"]
 doc = "whether the files belong to this checkout alone and are never committed; false when absent"

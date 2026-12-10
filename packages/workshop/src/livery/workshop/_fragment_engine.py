@@ -41,6 +41,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -158,6 +159,8 @@ class Output:
             agent reads. Its receipt is the checkout's own.
         once: Whether the output is written once: delivered when absent
             and unrecorded in `$once`, then owned by the workspace.
+        executable: Whether the file is marked executable on POSIX
+            (execute bits alongside read bits).
     """
 
     path: str
@@ -166,6 +169,7 @@ class Output:
     link: Path | None = None
     local: bool = False
     once: bool = False
+    executable: bool = False
 
 
 def composition(target: str) -> Composition:
@@ -984,6 +988,16 @@ def _write_changed(path: Path, body: bytes) -> None:
     path.write_bytes(body)
 
 
+def _ensure_executable(target: Path) -> None:
+    """Set execute bits alongside read bits on POSIX; no-op on Windows."""
+    if sys.platform == "win32":
+        return
+    mode = target.stat().st_mode
+    want = mode | ((mode & 0o444) >> 2)
+    if want != mode:
+        target.chmod(want)
+
+
 def _write(root: Path, output: Output, recorded: str | None) -> tuple[bool, str]:
     """Write *output* when its receipt allows; whether the file holds it, and the line.
 
@@ -997,12 +1011,18 @@ def _write(root: Path, output: Output, recorded: str | None) -> tuple[bool, str]
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(output.body)
+        if output.executable:
+            _ensure_executable(target)
         return True, f"  wrote {output.path}"
     existing = _committed(target)
     if existing == output.body:
+        if output.executable:
+            _ensure_executable(target)
         return True, ""
     if recorded is not None and _owned(existing) == recorded:
         target.write_bytes(output.body)
+        if output.executable:
+            _ensure_executable(target)
         return True, f"  updated {output.path}"
     return False, (
         f"  kept {output.path}: edited here, so it is not rewritten;"
