@@ -731,7 +731,7 @@ def test_worker_cap_cgroup_quota_blas_pinning_and_session_config(
     assert _runner._cgroup_cpu_quota(cg_v1) is None
 
     # Blank/unset env falls back to host CPU count without cgroup.
-    monkeypatch.setattr(os, "environ", {})
+    monkeypatch.delenv(_runner.WORKERS_VARIABLE, raising=False)
     assert _runner.effective_worker_limit(None, cgroup_root=cg_v1, cpu_count=6) == 6
     assert _runner.effective_worker_limit({}, cpu_count=6) == 6
     assert _runner.explicit_worker_cap(None, cpu_count=6) is None
