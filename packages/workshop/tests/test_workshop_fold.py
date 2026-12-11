@@ -1187,3 +1187,73 @@ def test_selection_measures_spool_in_check_and_flush_in_gate(
     )
     rows_after, why = _proved.read_measures(work, store=state_store(work))
     assert why == "" and any(r["run"] == "999" for r in rows_after)
+
+
+def test_partial_fold_completes_passing_platforms_and_invokes_partial_hooks(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """When a platform fails to fold, passing platforms still fold and trigger hooks."""
+    from livery.workshop._ci_context import RunContext as FoldRunContext
+    from livery.workshop._queries import FOLD_PARTIAL, QueryError
+
+    _put(
+        work,
+        WIN1,
+        _row(WIN1, marker=_marker("1of2", FILES[:1])),
+        **{"coverage.json": _coverage(WIN1, {"packages/a": ["a1"]})},
+    )
+    # WIN2 is missing (simulated failed shard), while UBUNTU passed cleanly.
+    _put(work, UBUNTU, _row(UBUNTU, sums={"a": (10.0, 1)}))
+
+    seen: list[tuple[str, tuple[str, ...]]] = []
+
+    def _ok_hook(_root: Path, run: FoldRunContext, platforms: tuple[str, ...]) -> None:
+        seen.append((run.run_id, platforms))
+
+    def _boom_hook(
+        _root: Path, _run: FoldRunContext, _platforms: tuple[str, ...]
+    ) -> None:
+        raise RuntimeError("hook failed")
+
+    monkeypatch.setattr(
+        _fold,
+        "answer",
+        lambda _r, q: (
+            {"ok": _ok_hook, "boom": _boom_hook} if q == FOLD_PARTIAL else FOLDERS
+        ),
+    )
+
+    with pytest.raises(Failed, match=WIN2):
+        _fold.fold_run(work, RUN, folders=FOLDERS)
+    out = capsys.readouterr().out
+    assert seen == [(RUN.run_id, (UBUNTU,))]
+    assert "partial hook boom failed (hook failed)" in out
+
+    # QueryError while resolving partial hooks is logged without masking fold error.
+    def _query_err(_r: Path, q: object) -> dict[str, object]:
+        if q == FOLD_PARTIAL:
+            raise QueryError("bad partial query")
+        return {}
+
+    monkeypatch.setattr(_fold, "answer", _query_err)
+    with pytest.raises(Failed, match=WIN2):
+        _fold.fold_run(work, RUN, folders=FOLDERS)
+    assert "partial hooks unavailable (bad partial query)" in capsys.readouterr().out
+
+    # On a green run, ci.fold.partial is never invoked.
+    seen.clear()
+    _put(
+        work,
+        WIN2,
+        _row(WIN2, marker=_marker("2of2", FILES[1:])),
+        **{"coverage.json": _coverage(WIN2, {"packages/a": ["a2"]})},
+    )
+    monkeypatch.setattr(
+        _fold,
+        "answer",
+        lambda _r, q: {"ok": _ok_hook} if q == FOLD_PARTIAL else FOLDERS,
+    )
+    _fold.fold_run(work, RUN, folders=FOLDERS)
+    assert seen == []

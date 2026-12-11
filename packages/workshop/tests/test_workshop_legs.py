@@ -348,7 +348,12 @@ def test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only(
     ]
 
     # plan_legs narrows to ONLY the cross-cutting item and shrinks shards 4 -> 1!
-    def _fake_answer(_root: Path, _query: Any) -> dict[str, Any]:
+    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+
+    def _fake_answer(_root: Path, query: Any) -> dict[str, Any]:
+        if query != _TEST_ITEMS:
+            return {}
+
         def _lister(suite: Any) -> tuple[str, ...]:
             if suite.path == "packages/alpha":
                 return (alpha_test,)
@@ -531,3 +536,82 @@ def test_overlapping_member_branches_reselect_affected_items_on_batch_run(
         selection.reasons["packages/beta/tests/test_beta_cross.py"]
         == "packages/alpha/src/alpha.py"
     )
+
+
+def test_plan_legs_accounts_for_extra_items_and_prefetches_proved_parts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Extra items reported by ci.leg.extra-items prevent shrinking to 1 shard."""
+    work, store = _init_multi_package_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    sha = git.head_sha(work)
+    leg = "check-ubuntu-latest-3.14"
+    leg_slug = git.slug(leg)
+    pr_run = RunContext(
+        forge="github",
+        run_id="401",
+        event="pull_request",
+        ref="refs/pull/4/merge",
+        head_sha=sha,
+        base_ref="main",
+        head_ref="feat/extra",
+        pull_request=4,
+    )
+
+    prefixes = _legs._prefetch_prefixes(
+        ["ubuntu-latest"],
+        ["3.14"],
+        pr_run,
+        extra_part_namespaces=("ext-parts",),
+    )
+    assert f"proved-parts/ext-parts/main/{leg_slug}" in prefixes
+    assert f"proved-parts/ext-parts/feat-extra/{leg_slug}" in prefixes
+
+    all_items = tuple(f"packages/alpha/tests/test_{i}.py" for i in range(8))
+
+    def _lister(suite: Any) -> tuple[str, ...]:
+        return all_items if suite.path == "packages/alpha" else ()
+
+    def _extra_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+        return all_items[1:]
+
+    def _broken_provider(*_args: Any, **_kwargs: Any) -> tuple[str, ...]:
+        raise RuntimeError("transient read error")
+
+    from livery.workshop._queries import LEG_EXTRA_ITEMS as _LEG_EXTRA_ITEMS
+    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+
+    monkeypatch.setattr(
+        _legs,
+        "answer",
+        lambda _r, q: (
+            {"test.pytest": _lister}
+            if q == _TEST_ITEMS
+            else {"ext-parts": _extra_provider, "broken": _broken_provider}
+            if q == _LEG_EXTRA_ITEMS
+            else {}
+        ),
+    )
+    monkeypatch.setattr(
+        _legs,
+        "_selected_items_for_leg",
+        lambda *_a, **_kw: ((all_items[0],), "", "affected", ("packages/alpha",), {}),
+    )
+    monkeypatch.setattr(
+        _legs,
+        "read_durations",
+        lambda *_a, **_kw: (dict.fromkeys(all_items, 60.0), "", 1, ""),
+    )
+
+    _matrix, planned = _legs.plan_legs(
+        work,
+        run=pr_run,
+        store=store,
+        record=False,
+    )
+    out = capsys.readouterr().out
+    assert planned == {leg: 4}
+    assert "(+7 extra)" in out
+    assert "extra-items provider broken failed (transient read error)" in out

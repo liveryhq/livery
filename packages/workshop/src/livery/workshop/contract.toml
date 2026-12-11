@@ -2061,12 +2061,31 @@ combine = "livery.workshop._ci_generate:checkout_inputs"
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 
+# Post-fold persistence hooks run only when one or more check platforms failed
+# to fold while other platforms folded cleanly: each listed extension answers
+# with a mapping from extension name to a callable
+# ``(root: Path, run: RunContext, platforms: tuple[str, ...]) -> None`` so
+# passing platforms can persist their branch-scoped proved-parts alongside
+# their proved rows before the gate exits red. Never invoked on green runs.
+[queries."ci.fold.partial"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
 # What test items each package (and the workspace's own suite) holds for a
 # shardable test step: each listed test extension answers with a mapping from
 # step name to a callable ``(suite: Package) -> tuple[str, ...]`` returning
 # sorted root-relative item paths. Used by ``fm ci.legs`` to size each
 # platform's shards to its selected items.
 [queries."ci.test-items"]
+level = "workspace"
+combine = "livery.workshop._queries:merged"
+
+# Additional test items a leg entry will measure on a platform leg beyond the
+# gate's selected items (for example uncached per-item measurements): each
+# listed extension answers with a mapping from its proved-parts namespace to
+# a callable returning extra root-relative item paths for ``fm ci.legs`` shard
+# sizing.
+[queries."ci.leg.extra-items"]
 level = "workspace"
 combine = "livery.workshop._queries:merged"
 

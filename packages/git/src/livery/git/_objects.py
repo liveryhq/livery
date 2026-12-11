@@ -221,6 +221,20 @@ def entry(repo: Repo, tree: Tree, path: str) -> tuple[int, bytes] | None:
     return mode, sha
 
 
+def tree_children(repo: Repo, tree: Tree, path: str) -> dict[str, str] | None:
+    """Direct child entries ``{name: sha_hex}`` of tree *path*, or ``None``."""
+    found = entry(repo, tree, path)
+    if found is None:
+        return None
+    obj = repo[ObjectID(found[1])]
+    if not isinstance(obj, Tree):
+        return None
+    return {
+        child.path.decode("utf-8", "replace"): child.sha.decode()
+        for child in obj.items()
+    }
+
+
 def object_named(repo: Repo, spec: str) -> bytes | None:
     """The object id *spec* names: ``<rev>:<path>``, ``<rev>^{tree}``, a revision.
 

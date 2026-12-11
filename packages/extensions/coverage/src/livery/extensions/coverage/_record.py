@@ -433,14 +433,19 @@ def closure(packages: tuple[Package, ...], package: Package) -> tuple[Package, .
     return tuple(seen[path] for path in sorted(seen))
 
 
+#: Direct child entries of strict dependency packages that cannot affect a
+#: dependent suite's execution or line coverage.
+_DEPENDENCY_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
+
+
 def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> str:
     """The identity of *package*'s suite inputs at ``HEAD``.
 
-    A digest over the tree ids of the package's closure directories
-    and the blob ids of `ROOT_PINS`, so an identical identity means
-    identical code and identical dependencies: the argument that lets
-    the suite's run be skipped at all. A root pin the tree lacks
-    contributes nothing.
+    A digest over *package*'s own directory tree id, the runtime entries of
+    each strict dependency in its closure (excluding ``tests/`` and ``docs/``,
+    so test-only or documentation edits in a dependency never invalidate
+    downstream suites), and the blob ids of `ROOT_PINS`. A root pin the tree
+    lacks contributes nothing.
 
     The workspace's own tests reach any package, so their identity is
     every package's tree, their own directory's tree, and the root
@@ -453,17 +458,29 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
     if package.path == WORKSPACE_TESTS:
         required = [member.path for member in sorted(packages, key=attrgetter("path"))]
         required.append(WORKSPACE_TESTS)
+        deps: list[str] = []
     else:
-        required = [member.path for member in closure(packages, package)]
-    # One process whatever the closure holds: the ids of every required
-    # directory and every pin come back together, and a pin the tree
-    # lacks is simply absent.
+        members = closure(packages, package)
+        required = [package.path]
+        deps = [member.path for member in members if member.path != package.path]
+    # One in-process read for whole trees and root pins, and one for strict
+    # dependency child trees (excluding tests/ and docs/).
     ids = git.object_ids(root, "HEAD", [*required, *ROOT_PINS])
+    dep_trees = git.tree_entries(root, "HEAD", deps) if deps else {}
     parts: list[str] = []
     for path in required:
         if path not in ids:
             raise git.GitError(f"HEAD holds no {path}")
         parts.append(f"{path}={ids[path]}")
+    for dep in deps:
+        if dep not in dep_trees:
+            raise git.GitError(f"HEAD holds no {dep}")
+        children = [
+            f"{dep}/{name}={oid}"
+            for name, oid in sorted(dep_trees[dep].items())
+            if name not in _DEPENDENCY_IGNORED
+        ]
+        parts.extend(children or [f"{dep}=tree"])
     parts.extend(f"{pin}={ids[pin]}" for pin in ROOT_PINS if pin in ids)
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 

@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from livery.forge import PullRequest, Registry, Repository
     from livery.git import Keyed, Series
     from livery.workshop._balance import Proposal
+    from livery.workshop._ci_context import RunContext
     from livery.workshop._composition import Lookup
     from livery.workshop._declaration import Declaration, DeclaredValue, Reference
     from livery.workshop._influence import Changes
@@ -263,6 +264,49 @@ class Folder(Protocol):
             ValueError: When the shards' files cannot be one leg's,
                 naming what differs; the fold is red with it.
         """
+        ...
+
+
+class FoldPartialHandler(Protocol):
+    """Persist branch-scoped proved-parts for platforms that folded cleanly.
+
+    Invoked by ``ci.fold`` only when at least one other platform failed to
+    fold (so downstream gate judges will not run), keeping extension
+    proved-parts in lockstep with the proved rows flushed for passing
+    platforms.
+    """
+
+    def __call__(
+        self,
+        root: Path,
+        run: RunContext,
+        platforms: tuple[str, ...],
+    ) -> None:
+        """Persist proved-parts for *platforms* that completed on *run*."""
+        ...
+
+
+class LegExtraItems(Protocol):
+    """Report extra test items a leg entry will run beyond gate selection.
+
+    Used by ``fm ci.legs`` when sizing shards so a leg with substantial
+    uncached measurement work does not shrink to a single shard.
+    """
+
+    def __call__(
+        self,
+        root: Path,
+        *,
+        leg: str,
+        suites: tuple[Package, ...],
+        selected: frozenset[str],
+        skipped_fingerprints: Mapping[str, str],
+        scope: str,
+        scope_packages: tuple[str, ...],
+        run: RunContext | None,
+        extra_bases: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Return root-relative extra test items that will run on *leg*."""
         ...
 
 
@@ -511,6 +555,10 @@ CHECKOUT_INPUTS: Query[Mapping[str, str]] = Query("checkout-inputs")
 #: refuses; a file nobody folds is red by name in the fold.
 FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 
+#: Post-fold hooks run on partial failures (when at least one platform failed
+#: to fold while other platforms folded cleanly), keyed by extension name.
+FOLD_PARTIAL: Query[Mapping[str, FoldPartialHandler]] = Query("ci.fold.partial")
+
 #: What test items each package holds for a shardable test step, by step
 #: name: each callable takes a [livery.workshop.Package][] and returns
 #: sorted root-relative test item paths. Used by ``fm ci.legs`` to size
@@ -518,6 +566,11 @@ FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 TEST_ITEMS: Query[Mapping[str, Callable[[Package], tuple[str, ...]]]] = Query(
     "ci.test-items"
 )
+
+#: Extra test items a leg entry will run beyond gate selection, keyed by each
+#: answering extension's proved-parts namespace. Used by ``fm ci.legs`` to
+#: prefetch proved-parts and size shards accurately.
+LEG_EXTRA_ITEMS: Query[Mapping[str, LegExtraItems]] = Query("ci.leg.extra-items")
 
 #: What one answer to `REACHES` says of a change: each changed path it
 #: widens, to why it widens and the paths of the members it reaches.

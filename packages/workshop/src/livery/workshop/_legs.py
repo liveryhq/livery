@@ -56,6 +56,7 @@ from livery.workshop._proved import (
     MAIN as PROVED_MAIN,
 )
 from livery.workshop._proved import (
+    PROVED_PARTS,
     PROVED_TREE_BATCH_MEMBER,
     PROVED_TREE_DIRECT,
     QUEUE_BATCHES,
@@ -77,7 +78,7 @@ from livery.workshop._proved import (
     unit_id,
 )
 from livery.workshop._pythons import gate_pythons
-from livery.workshop._queries import TEST_ITEMS, answer
+from livery.workshop._queries import LEG_EXTRA_ITEMS, TEST_ITEMS, answer
 from livery.workshop._shard import (
     ONE,
     checkout_time,
@@ -126,6 +127,7 @@ def _prefetch_prefixes(
     run: RunContext | None,
     *,
     extra_bases: Sequence[str] = (),
+    extra_part_namespaces: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """Store ref prefixes `plan_legs` reads, fetched once in a single snapshot."""
     prefixes: list[str] = ["metrics", "escapes"]
@@ -146,12 +148,17 @@ def _prefetch_prefixes(
             bases.append(slugged)
     if extra_bases and QUEUE_BATCHES.name not in prefixes:
         prefixes.append(QUEUE_BATCHES.name)
+    namespaces = tuple(
+        dict.fromkeys(git.slug(ns) for ns in extra_part_namespaces if ns)
+    )
     for runner in runners:
         for version in versions:
             leg_slug = git.slug(f"check-{runner}-{version}")
             prefixes.append(f"durations/{leg_slug}")
             for base in bases:
                 prefixes.append(f"{PROVED_FAMILY.name}/{base}/{leg_slug}")
+                for ns in namespaces:
+                    prefixes.append(f"{PROVED_PARTS.name}/{ns}/{base}/{leg_slug}")
     return tuple(dict.fromkeys(prefixes))
 
 
@@ -181,16 +188,16 @@ def _selected_items_for_leg(
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
     extra_bases: Sequence[str] = (),
-) -> tuple[tuple[str, ...], str, str, tuple[str, ...]]:
+) -> tuple[tuple[str, ...], str, str, tuple[str, ...], dict[str, str]]:
     """Compute selected test items and pinned scope for *leg*; fails open."""
     from livery.footman import Failed
     from livery.workshop import _scope, _steps
     from livery.workshop._phases import PhaseContext
 
     if not all_items:
-        return (), "", _scope.NOTHING, ()
+        return (), "", _scope.NOTHING, (), {}
     if run is not None and run.event == "workflow_dispatch":
-        return all_items, "workflow_dispatch runs full gate", _scope.FULL, ()
+        return all_items, "workflow_dispatch runs full gate", _scope.FULL, (), {}
 
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
     target_platform = Platform(os=os_label, image="", python=version)
@@ -252,6 +259,7 @@ def _selected_items_for_leg(
         pinned_scope, pinned_pkgs = _scope.AFFECTED, tuple(sorted(running_test_pkgs))
 
     selected: set[str] = set()
+    skipped_fps: dict[str, str] = {}
     file_cache: dict[str, str] = {}
     dir_cache: dict[str, str] = {}
     for step_name, by_suite in items_by_step.items():
@@ -289,7 +297,10 @@ def _selected_items_for_leg(
                 selected.update(selectable)
             else:
                 selected.update(sel.selected)
-    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs
+                for item in sel.skipped:
+                    if item in sel.fingerprints:
+                        skipped_fps[item] = sel.fingerprints[item]
+    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs, skipped_fps
 
 
 def _write_legs_output(
@@ -1048,11 +1059,18 @@ def plan_legs(
             if not prov_why and prov is not None:
                 batch_extra_bases = prov.lookup_bases()
 
+    extra_item_providers = (
+        answer(root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
+    )
     snapshot_ctx = (
         git.remote_snapshot(
             state_store(root) if store is None else store,
             fetch=_prefetch_prefixes(
-                runners, versions, active_run, extra_bases=batch_extra_bases
+                runners,
+                versions,
+                active_run,
+                extra_bases=batch_extra_bases,
+                extra_part_namespaces=tuple(sorted(extra_item_providers)),
             ),
         )
         if has_split and items_by_step
@@ -1088,29 +1106,58 @@ def plan_legs(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int, str, tuple[str, ...]]:
+        ) -> tuple[str, str, int, str, int, str, int, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
-            selected, note, scope_name, scope_pkgs = _selected_items_for_leg(
-                root,
-                leg=leg,
-                os_label=runner,
-                version=version,
-                suites=suites,
-                items_by_step=items_by_step,
-                all_items=all_items,
-                escaped=escaped,
-                run=active_run,
-                point=point,
-                store=store,
-                installed_dists=installed_dists,
-                extra_bases=batch_extra_bases,
+            selected, note, scope_name, scope_pkgs, skipped_fps = (
+                _selected_items_for_leg(
+                    root,
+                    leg=leg,
+                    os_label=runner,
+                    version=version,
+                    suites=suites,
+                    items_by_step=items_by_step,
+                    all_items=all_items,
+                    escaped=escaped,
+                    run=active_run,
+                    point=point,
+                    store=store,
+                    installed_dists=installed_dists,
+                    extra_bases=batch_extra_bases,
+                )
+            )
+            selected_set = frozenset(selected)
+            extra_items: set[str] = set()
+            for provider_name, provider in sorted(extra_item_providers.items()):
+                try:
+                    found_extra = provider(
+                        root,
+                        leg=leg,
+                        suites=suites,
+                        selected=selected_set,
+                        skipped_fingerprints=skipped_fps,
+                        scope=scope_name,
+                        scope_packages=scope_pkgs,
+                        run=active_run,
+                        extra_bases=batch_extra_bases,
+                    )
+                except Exception as error:
+                    print(
+                        f"  legs: {leg}: extra-items provider {provider_name}"
+                        f" failed ({error})"
+                    )
+                    continue
+                extra_items.update(
+                    item for item in found_extra if item not in selected_set
+                )
+            sizing_items = (
+                tuple(sorted(selected_set | extra_items)) if extra_items else selected
             )
             durations: dict[str, float] = {}
             if before is not None:
                 durations, _head, _rows, _why = read_durations(root, leg, before=before)
             reading = measured.get((runner, version))
             count = shards_for_selection(
-                selected,
+                sizing_items,
                 all_items,
                 durations,
                 max_shards=max_shards,
@@ -1126,6 +1173,7 @@ def plan_legs(
                 count,
                 note,
                 len(selected),
+                len(extra_items),
                 scope_name,
                 scope_pkgs,
             )
@@ -1148,6 +1196,7 @@ def plan_legs(
             count,
             note,
             sel_count,
+            extra_count,
             scope_name,
             scope_pkgs,
         ) in results:
@@ -1158,10 +1207,11 @@ def plan_legs(
                     "scope": scope_name,
                     "packages": list(scope_pkgs),
                 }
+            extra_note = f" (+{extra_count} extra)" if extra_count else ""
             suffix = f" ({note})" if note else ""
             print(
                 f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
-                f" selected -> {count} of {max_shards} shard(s){suffix}"
+                f" selected{extra_note} -> {count} of {max_shards} shard(s){suffix}"
             )
 
     matrix = matrix_for_leg_counts(runners, versions, leg_counts, sharded=has_split)

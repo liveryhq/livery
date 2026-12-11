@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import gzip
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -703,21 +703,23 @@ def _unrecorded_items(
     held: Mapping[str, Record],
     packages: tuple[Package, ...] = (),
     proved_owners: frozenset[str] = frozenset(),
+    quiet: bool = False,
 ) -> tuple[list[CoverageUnit], dict[str, str]]:
     """Of item *items*, return ``(missing, carried_keys)`` against *held* records."""
     from livery.extensions.coverage._record import closure_id
     from livery.workshop import shadow_select_items
 
     resolved: dict[str, str] = dict(known_keys)
-    to_query: dict[str, list[str]] = {}
-    for unit in items:
-        if unit.path not in resolved:
-            to_query.setdefault(unit.step, []).append(unit.path)
-    for step_name, paths in sorted(to_query.items()):
-        selection, _why = shadow_select_items(
-            root, paths, step=step_name, run=run, bases=bases
-        )
-        resolved.update(selection.fingerprints)
+    if not quiet:
+        to_query: dict[str, list[str]] = {}
+        for unit in items:
+            if unit.path not in resolved:
+                to_query.setdefault(unit.step, []).append(unit.path)
+        for step_name, paths in sorted(to_query.items()):
+            selection, _why = shadow_select_items(
+                root, paths, step=step_name, run=run, bases=bases
+            )
+            resolved.update(selection.fingerprints)
     owner_closures: dict[str, str] = {}
     missing: list[CoverageUnit] = []
     carried: dict[str, str] = {}
@@ -741,16 +743,17 @@ def _unrecorded_items(
                 carried[unit.path] = matched
                 continue
             states = owner_states
-        if states is not None:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
-                f" {', '.join(states)})"
-            )
-        else:
-            print(
-                f"  coverage store: {unit.path} runs, nothing to reuse"
-                " (item is not proved)"
-            )
+        if not quiet:
+            if states is not None:
+                print(
+                    f"  coverage store: {unit.path} runs, nothing to reuse (on this leg"
+                    f" {', '.join(states)})"
+                )
+            else:
+                print(
+                    f"  coverage store: {unit.path} runs, nothing to reuse"
+                    " (item is not proved)"
+                )
         missing.append(unit)
     return missing, carried
 
@@ -1037,3 +1040,77 @@ def _proving_branch(root: Path) -> str:
             " main's record alone"
         )
     return proving.branch
+
+
+def planned_top_up_items(
+    root: Path,
+    *,
+    leg: str,
+    suites: tuple[Package, ...],
+    selected: frozenset[str],
+    skipped_fingerprints: Mapping[str, str],
+    scope: str,
+    scope_packages: tuple[str, ...],
+    run: RunContext | None,
+    extra_bases: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Return per-item units `top_up` will measure on *leg* beyond *selected*.
+
+    Used by ``fm ci.legs`` via ``ci.leg.extra-items`` so a leg with substantial
+    uncached coverage work does not shrink down to one shard.
+    """
+    from livery.extensions.coverage._record import record_bases
+    from livery.workshop import is_queue_branch
+
+    if run is None or not leg:
+        return ()
+    packages = tuple(suite for suite in suites if suite.path != WORKSPACE_TESTS)
+    expanded = expand_units(root, units_of(root, packages))
+    candidates = tuple(
+        unit for unit in expanded if unit.item and unit.path not in selected
+    )
+    if not candidates:
+        return ()
+    leg_run = replace(run, leg=leg)
+    branch = (
+        ""
+        if leg_run.is_fork_pr
+        else (
+            leg_run.head_ref
+            or (
+                leg_run.ref.removeprefix("refs/heads/")
+                if is_queue_branch(leg_run.ref)
+                else ""
+            )
+        )
+    )
+    bases = record_bases(branch, extra_bases=extra_bases)
+    held = _load_records(root, leg_run, bases)
+    named = set(scope_packages)
+    proved_owners = (
+        frozenset()
+        if scope == "full"
+        else frozenset(
+            unit.owner.path for unit in candidates if unit.owner.path not in named
+        )
+    )
+    missing, _carried = _unrecorded_items(
+        root,
+        leg_run,
+        candidates,
+        bases=bases,
+        known_keys=skipped_fingerprints,
+        held=held,
+        packages=packages,
+        proved_owners=proved_owners,
+        quiet=True,
+    )
+    return tuple(unit.path for unit in missing)
+
+
+def extra_items_providers(root: Path) -> dict[str, Callable[..., tuple[str, ...]]]:
+    """Answer ``ci.leg.extra-items`` with `planned_top_up_items`."""
+    from livery.extensions.coverage._record import EXTENSION
+
+    del root
+    return {EXTENSION: planned_top_up_items}

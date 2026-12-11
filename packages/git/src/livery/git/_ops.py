@@ -244,6 +244,33 @@ def object_ids(root: Path, ref: str, paths: Sequence[str]) -> dict[str, str]:
     return found
 
 
+def tree_entries(
+    root: Path, ref: str, paths: Sequence[str]
+) -> dict[str, dict[str, str]]:
+    """Direct child entries ``{name: object_id}`` for each directory in *paths*.
+
+    Args:
+        root: The repository's working directory.
+        ref: The commit or tree to read, ``HEAD`` for the tip.
+        paths: Repository-relative directory paths.
+
+    Returns:
+        Each path in *paths* that names a tree at *ref*, mapped to its
+        direct child entry names and hex object ids. Missing or non-tree
+        paths are omitted.
+    """
+    if not paths:
+        return {}
+    with _opened(root) as repo:
+        tree = _objects.tree_at(repo, _named(repo, ref, root))
+        found: dict[str, dict[str, str]] = {}
+        for path in paths:
+            children = _objects.tree_children(repo, tree, path)
+            if children is not None:
+                found[path] = children
+    return found
+
+
 def working_tree_id(root: Path) -> str:
     """The tree id of the working tree as it stands.
 

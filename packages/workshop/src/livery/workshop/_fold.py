@@ -56,7 +56,7 @@ from typing import Any
 
 import livery.footman as footman
 from livery import git
-from livery.footman import fail
+from livery.footman import Failed, fail
 from livery.workshop._ci_context import RunContext, is_main_push, state_store
 from livery.workshop._metrics import (
     ROW_FILE,
@@ -67,7 +67,13 @@ from livery.workshop._metrics import (
     run_leg_dirs,
     write_leg_bundle,
 )
-from livery.workshop._queries import FOLDERS, Folder, QueryError, answer
+from livery.workshop._queries import (
+    FOLD_PARTIAL,
+    FOLDERS,
+    Folder,
+    QueryError,
+    answer,
+)
 from livery.workshop._shard import (
     ONE,
     SHARD_FILE,
@@ -358,6 +364,8 @@ def fold_run(
             fail(str(error))
     folded = 0
     flushed_refs: list[_Ref] = []
+    completed_platforms: list[str] = []
+    errors: list[str] = []
     for key in sorted(set(groups) | set(names)):
         platform = names.get(key, key)
         held = groups.get(key, [])
@@ -367,24 +375,52 @@ def fold_run(
             # Flush proved observations spooled by unsharded check legs.
             _flush_deferred_proved(root, store, held, run=run)
             flushed_refs.extend(held)
+            if held:
+                completed_platforms.append(platform)
             continue
         folded += 1
-        flushed_refs.extend(
-            _fold_platform(
-                root,
-                store,
-                run,
-                platform,
-                shards,
-                held,
-                wanted,
-                folders,
-                planned_count=planned_counts.get(platform),
+        try:
+            flushed_refs.extend(
+                _fold_platform(
+                    root,
+                    store,
+                    run,
+                    platform,
+                    shards,
+                    held,
+                    wanted,
+                    folders,
+                    planned_count=planned_counts.get(platform),
+                )
             )
-        )
+            completed_platforms.append(platform)
+        except Failed as error:
+            errors.append(str(error))
     _flush_deferred_measures(root, store, flushed_refs, run=run)
+    if errors:
+        if completed_platforms and not run.is_fork_pr:
+            _run_partial_fold_hooks(root, run, tuple(completed_platforms))
+        fail("\n".join(errors))
     if not folded:
         print("  fold: no check leg ran as shards; nothing to fold")
+
+
+def _run_partial_fold_hooks(
+    root: Path,
+    run: RunContext,
+    platforms: tuple[str, ...],
+) -> None:
+    """Invoke ``ci.fold.partial`` handlers for platforms that folded cleanly."""
+    try:
+        handlers = answer(root, FOLD_PARTIAL)
+    except QueryError as error:
+        print(f"  fold: partial hooks unavailable ({error})")
+        return
+    for name, handler in sorted(handlers.items()):
+        try:
+            handler(root, run, platforms)
+        except Exception as error:
+            print(f"  fold: partial hook {name} failed ({error})")
 
 
 def _flush_deferred_measures(
