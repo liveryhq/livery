@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import secrets
 import shutil
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -427,6 +430,38 @@ def _bootstrap_docker_gitlab(target: Lodge, url: str) -> str:
     return token
 
 
+def _gitlab_runner_shell_path(path: Path) -> str:
+    r"""Format *path* for ``gitlab-runner`` with ``--shell bash``.
+
+    On Windows, ``gitlab-runner`` running the ``bash`` shell joins non-``/``
+    paths (such as ``C:\\...``) onto its working directory as relative POSIX
+    paths. Translating drive-rooted Windows paths to MSYS2 POSIX form
+    (``/c/...``) keeps ``builds_dir`` and ``cache_dir`` absolute.
+    """
+    raw = str(path)
+    if sys.platform == "win32" and len(raw) >= 2 and raw[1] == ":":
+        drive = raw[0].lower()
+        rest = raw[2:].replace("\\", "/")
+        return f"/{drive}{rest}"
+    return raw
+
+
+def _gitlab_builds_dir(home: Path) -> Path:
+    """Return the host ``gitlab-runner`` builds directory for runner *home*.
+
+    On Windows, ``gitlab-runner`` appends ``<token>/<concurrent>/<group>/<repo>``
+    beneath ``builds_dir``, and nested CMake/MSBuild ``.tlog`` paths easily
+    exceed Windows' 260-character ``MAX_PATH`` limit (``FTK1011``) when placed
+    under ``~/.local/share/footman/lodge/envs/<name>/runners/01/builds``.
+    Placing Windows builds under a short hashed directory in the temp folder
+    keeps MSBuild paths comfortably below ``MAX_PATH``.
+    """
+    if sys.platform == "win32":
+        digest = hashlib.sha256(str(home).encode("utf-8")).hexdigest()[:8]
+        return Path(tempfile.gettempdir()) / "lg" / digest
+    return home / "builds"
+
+
 def _start_host_gitlab_runner(
     target: Lodge,
     exe: Path,
@@ -451,6 +486,7 @@ def _start_host_gitlab_runner(
     footman_cache.mkdir(parents=True, exist_ok=True)
     uv_cache.mkdir(parents=True, exist_ok=True)
 
+    builds_dir = _gitlab_builds_dir(home)
     prefix = ["arch", "-x86_64"] if spec.emulated and spec.arch == "macos-x64" else []
     if not config_toml.is_file() or "url =" not in config_toml.read_text("utf-8"):
         registered = footman.run(
@@ -467,10 +503,12 @@ def _start_host_gitlab_runner(
                 footman.Secret(registration_token),
                 "--executor",
                 "shell",
+                "--shell",
+                "bash",
                 "--builds-dir",
-                str(home / "builds"),
+                _gitlab_runner_shell_path(builds_dir),
                 "--cache-dir",
-                str(caches / "actcache"),
+                _gitlab_runner_shell_path(caches / "actcache"),
                 "--env",
                 f"{directory_variable('DATA_DIR')}={footman_cache}",
                 "--env",
@@ -494,7 +532,7 @@ def _start_host_gitlab_runner(
 
     work_dir = home / "work"
     work_dir.mkdir(parents=True, exist_ok=True)
-    (home / "builds").mkdir(parents=True, exist_ok=True)
+    builds_dir.mkdir(parents=True, exist_ok=True)
     pid = SPAWN(
         [
             *prefix,
@@ -837,8 +875,16 @@ def down_docker(target: Lodge) -> list[str]:
 
 def remove_docker_resources(target: Lodge) -> list[str]:
     """Tear down compose containers, volumes, preview server, and host runners."""
+    from livery.lodge._proc import remove_tree
+
     lines = _stop_host_runner_pids(target)
     lines.extend(stop_preview(target))
+    if sys.platform == "win32" and target.runners_dir.is_dir():
+        for home in sorted(target.runners_dir.iterdir()):
+            if home.is_dir():
+                external = _gitlab_builds_dir(home)
+                if external.is_dir() and not external.is_relative_to(target.directory):
+                    remove_tree(external)
     if (target.directory / "compose.yaml").is_file():
         res = _compose(target, "down", "--volumes", "--remove-orphans")
         if res.code != 0:

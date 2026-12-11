@@ -660,3 +660,73 @@ def test_isolated_jobs_bootstrap_uv_on_gitea_and_gitlab() -> None:
         ci_host("gitlab-ci").render(unpinned)[".gitlab-ci.yml"]
     )
     assert "https://astral.sh/uv/install.sh" in gl_unpinned["govern"]["script"][0]
+
+
+def test_gitea_isolated_job_emits_bash_shell() -> None:
+    """Self-hosted/Gitea isolated jobs specify ``shell: bash`` for Windows runners."""
+    spec = _sample_spec()
+    gitea_doc = yaml.safe_load(
+        ci_host("gitea-actions").render(spec)[".gitea/workflows/ci.yml"]
+    )
+    run_steps = [s for s in gitea_doc["jobs"]["govern"]["steps"] if "run" in s]
+    assert len(run_steps) == 1
+    assert run_steps[0]["shell"] == "bash"
+
+
+def test_actions_posix_helper_steps_emit_bash_shell() -> None:
+    """POSIX helper steps (Fetch workshop-config, Verify ref) declare bash shell."""
+    spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("windows-latest",),
+        workshop_config_repo="acme/workshop-config",
+        triggers=(
+            CITriggerSpec(
+                name="release",
+                workflow="release.yml",
+                events=("workflow_dispatch",),
+                ref_input="ref",
+                jobs=(CIJobSpec(name="release", trigger="release"),),
+            ),
+        ),
+    )
+    for host_kind, path in (
+        ("github-actions", ".github/workflows/release.yml"),
+        ("gitea-actions", ".gitea/workflows/release.yml"),
+    ):
+        doc = yaml.safe_load(ci_host(host_kind).render(spec)[path])
+        by_name = {s.get("name"): s for s in doc["jobs"]["release"]["steps"]}
+        assert by_name["Fetch workshop-config"]["shell"] == "bash"
+        assert by_name["Verify ref is on default branch"]["shell"] == "bash"
+
+    # GitHub Actions isolated publish step with POSIX override also emits shell: bash.
+    pub_spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("windows-latest",),
+        triggers=(
+            CITriggerSpec(
+                name="release",
+                workflow="release.yml",
+                events=("workflow_dispatch",),
+                jobs=(
+                    CIJobSpec(
+                        name="publish",
+                        trigger="release",
+                        isolated_command=(
+                            "uv run --isolated --no-project -- python -I -m demo"
+                        ),
+                        isolated_override_env="WORKSHOP_DRIVER",
+                        isolated_override_command=(
+                            "uv run --isolated --no-project"
+                            ' --with "w==${WORKSHOP_DRIVER}"'
+                            " -- python -I -m demo"
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    gh_pub = yaml.safe_load(
+        ci_host("github-actions").render(pub_spec)[".github/workflows/release.yml"]
+    )
+    pub_runs = [s for s in gh_pub["jobs"]["publish"]["steps"] if "run" in s]
+    assert len(pub_runs) == 1 and pub_runs[0]["shell"] == "bash"

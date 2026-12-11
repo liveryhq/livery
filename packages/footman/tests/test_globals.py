@@ -441,6 +441,30 @@ def test_getcwd_is_silent_when_it_answers_correctly(capfd):
     assert "reads the process cwd" not in capfd.readouterr().err
 
 
+def test_getcwd_is_silent_when_spelling_differs_but_realpath_matches(
+    capfd, monkeypatch
+):
+    """Case-insensitive drive letters (e:\\ vs E:\\) and subst/symlink aliases
+    that resolve to the task's directory must not fire a false getcwd note."""
+    real_here = os.path.realpath(_globals.real_getcwd())
+    alias = real_here.swapcase() if os.name == "nt" else real_here + os.sep + "."
+
+    def tasks(reg):
+        @reg.task
+        def go():
+            os.getcwd()
+
+    monkeypatch.setattr(_globals, "_guard_saved", dict(_globals._guard_saved))
+    # Simulate orig_getcwd returning the alias spelling while ctx.cwd holds real_here.
+    orig_getcwd = _globals.real_getcwd
+    monkeypatch.setattr(os, "getcwd", lambda: alias)
+    try:
+        assert drive(tasks, "go", cwd=Path(real_here))[0].ok
+    finally:
+        monkeypatch.setattr(os, "getcwd", orig_getcwd)
+    assert "reads the process cwd" not in capfd.readouterr().err
+
+
 def test_putenv_is_a_taught_error():
     def tasks(reg):
         @reg.task

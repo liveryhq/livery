@@ -616,15 +616,40 @@ def run_test(
                     and any(p.test_selection == "on" for p in packages)
                     else None
                 )
-                if desk_item_runner is not None:
-                    failures = desk_item_runner(
-                        *pytest_args,
-                        dirs=dirs,
-                        root=root,
-                        env=runner_shaped(env),
-                        serial=_is_serial_args(pytest_args),
-                        sums_file=sums,
-                    )
+                if desk_item_runner is not None and item_dirs:
+                    desk_env = runner_shaped(env)
+                    if session_dirs:
+                        sums_items = Path(scratch) / "speed-items.json"
+                        sums_session = Path(scratch) / "speed-session.json"
+                        failures = desk_item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env={**desk_env, SPEED_FILE_VARIABLE: str(sums_items)},
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums_items,
+                        )
+                        metered = ("--cov", "--cov-report=") if measured else ()
+                        sess_env, sess_args = _apply_session_config(
+                            root,
+                            {**desk_env, SPEED_FILE_VARIABLE: str(sums_session)},
+                            pytest_args,
+                        )
+                        try:
+                            pytest.opts(in_process=False, env=sess_env)(
+                                *session_dirs, *metered, *sess_args
+                            )
+                        finally:
+                            _merge_speed_jsons((sums_items, sums_session), sums)
+                    else:
+                        failures = desk_item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env=desk_env,
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums,
+                        )
                     if failures:
                         joined = ", ".join(failures)
                         fail(f"pytest failed in {len(failures)} item(s): {joined}")

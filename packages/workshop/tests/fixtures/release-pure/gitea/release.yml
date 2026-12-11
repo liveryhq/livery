@@ -32,6 +32,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
       - name: Verify ref is on default branch
+        shell: bash
         env:
           TARGET_REF: ${{ inputs.ref }}
         run: >-
@@ -69,6 +70,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGE_TOKEN }}
       - name: Verify ref is on default branch
+        shell: bash
         env:
           TARGET_REF: ${{ inputs.ref }}
         run: >-
@@ -86,6 +88,7 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.UV_PUBLISH_TOKEN }}
           TARGET_REF: ${{ inputs.ref }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
+        shell: bash
         run: |
           if ! command -v uv >/dev/null 2>&1; then
             _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"
@@ -95,4 +98,4 @@ jobs:
             fi
             export PATH="$_uv_dir:$PATH"
           fi
-          if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi
+          if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry; fi

@@ -196,7 +196,7 @@ def isolated_command(
             if registry and registry.rstrip("/") != _PYPI_SIMPLE:
                 cmd.extend(["--extra-index-url", registry])
             cmd.extend(["--with", f"{package}=={version}"])
-    cmd.extend(["--", "python3", "-I", "-m", module, *args])
+    cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
 
 
@@ -232,7 +232,7 @@ def static_isolated_command(
             cmd.extend(["--with", f"./{rel_path}"])
     else:
         cmd.extend(["--with", package])
-    cmd.extend(["--", "python3", "-I", "-m", module, *args])
+    cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
 
 
@@ -258,7 +258,7 @@ def isolated_override_shell_command(
     version_var: str,
 ) -> str:
     """Render the single-line version-override command for ``--workshop`` runs."""
-    tail = shlex.join(["--", "python3", "-I", "-m", module, *args])
+    tail = shlex.join(["--", "python", "-I", "-m", module, *args])
     return (
         f'uv run --isolated --no-project --with "{package}==${{{version_var}}}" {tail}'
     )

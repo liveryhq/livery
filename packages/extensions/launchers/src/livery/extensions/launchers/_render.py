@@ -156,7 +156,13 @@ try {{
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {{
         $_dataBase = [Environment]::GetEnvironmentVariable({_ps_quote(data_var)})
         if (-not $_dataBase) {{
-            $_dataBase = Join-Path $env:LOCALAPPDATA 'footman'
+            $_xdgData = $env:XDG_DATA_HOME
+            if ($_xdgData) {{
+                $_dataBase = Join-Path $_xdgData 'footman'
+            }} else {{
+                $_localShare = Join-Path (Join-Path $HOME '.local') 'share'
+                $_dataBase = Join-Path $_localShare 'footman'
+            }}
         }}
         $_pinTag = if ($_pin) {{ $_pin }} else {{ 'any' }}
         $_uvDir = Join-Path (Join-Path $_dataBase 'uv') $_pinTag
@@ -230,7 +236,7 @@ def shell_pwsh_bat(root: Path) -> str | None:
             f"$_e = (& uv run --project $env:LIVERY_LAUNCHER_ROOT --no-sync "
             f"{prog} --quiet env.emit pwsh 2>$null); "
             "if ($LASTEXITCODE -eq 0 -and $_e) { "
-            '($_e -join "`n") | Invoke-Expression } } }'
+            "($_e -join [char]10) | Invoke-Expression } } }"
         )
     else:
         ps_cmd = (
@@ -238,8 +244,9 @@ def shell_pwsh_bat(root: Path) -> str | None:
             f"$_e = (& uv run --project $env:LIVERY_LAUNCHER_ROOT --no-sync "
             f"{prog} --quiet env.emit pwsh); "
             "if ($LASTEXITCODE -eq 0 -and $_e) { "
-            '($_e -join "`n") | Invoke-Expression }'
+            "($_e -join [char]10) | Invoke-Expression }"
         )
+    ps_cmd_wt = ps_cmd.replace(";", r"\;")
     header = _BAT_HEADER.format(prog=prog)
     body = f"""\
 setlocal
@@ -259,7 +266,7 @@ if not defined PS_EXE (
 where wt.exe >nul 2>&1
 if %ERRORLEVEL% equ 0 (
     start "" wt.exe -d "%ROOT%" --title "{title}" "%PS_EXE%" ^
-        -NoLogo -NoExit -ExecutionPolicy Bypass -Command "{ps_cmd}"
+        -NoLogo -NoExit -ExecutionPolicy Bypass -Command "{ps_cmd_wt}"
 ) else (
     start "{title}" /D "%ROOT%" "%PS_EXE%" ^
         -NoLogo -NoExit -ExecutionPolicy Bypass -Command "{ps_cmd}"
@@ -277,7 +284,8 @@ def shell_bash_bat(root: Path) -> str | None:
     prog = footman.prog()
     title = f"{cfg.workspace_name} (bash)"
     bash_cmd = (
-        'cd "$LIVERY_LAUNCHER_ROOT" || exit 1; '
+        "set -f; _oifs=$IFS; IFS=; cd -- $LIVERY_LAUNCHER_ROOT || exit 1; "
+        "IFS=$_oifs; set +f; "
         "if source ./setup.sh; then "
         f"exec {prog} shell bash; "
         "else "
@@ -286,12 +294,14 @@ def shell_bash_bat(root: Path) -> str | None:
         "exec bash -i; "
         "fi"
     )
+    bash_cmd_wt = bash_cmd.replace(";", r"\;")
     header = _BAT_HEADER.format(prog=prog)
     body = f"""\
 setlocal
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\\" set "ROOT=%ROOT:~0,-1%"
 set "LIVERY_LAUNCHER_ROOT=%ROOT%"
+set "CHERE_INVOKING=1"
 
 set "GIT_BASH="
 if defined CLAUDE_CODE_GIT_BASH_PATH (
@@ -326,7 +336,7 @@ if not defined GIT_BASH (
 where wt.exe >nul 2>&1
 if %ERRORLEVEL% equ 0 (
     start "" wt.exe -d "%ROOT%" --title "{title}" "%GIT_BASH%" ^
-        --login -i -c "{bash_cmd}"
+        --login -i -c "{bash_cmd_wt}"
 ) else (
     start "{title}" /D "%ROOT%" "%GIT_BASH%" --login -i -c "{bash_cmd}"
 )
@@ -348,7 +358,7 @@ def vscode_bat(root: Path) -> str | None:
             f"$_e = (& uv run --project $env:LIVERY_LAUNCHER_ROOT --no-sync "
             f"{prog} --quiet env.emit pwsh); "
             "if ($LASTEXITCODE -ne 0) { throw 'env.emit pwsh failed' }; "
-            '($_e -join "`n") | Invoke-Expression'
+            "($_e -join [char]10) | Invoke-Expression"
         )
     )
     ps_cmd = (

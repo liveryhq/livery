@@ -176,6 +176,30 @@ def test_emit_quotes_both_dialects_and_prepends_path_once() -> None:
     assert sum("PATH" in line for line in posix) == 1
 
 
+def test_emit_posix_converts_windows_drive_paths_to_msys_entries() -> None:
+    delta = EnvDelta(
+        values={"VIRTUAL_ENV": r"E:\work\repo\.venv"},
+        paths=(
+            r"E:\work\repo\.venv\Scripts",
+            r"C:\Users\alice\.local\share\footman\toolroom\tools\ruff@0.17.6",
+            "D:",
+        ),
+    )
+    posix = emit_lines(delta, "posix")
+    assert posix[0] == r"export VIRTUAL_ENV='E:\work\repo\.venv'"
+    assert posix[-1] == (
+        "export PATH='/e/work/repo/.venv/Scripts':"
+        "'/c/Users/alice/.local/share/footman/toolroom/tools/ruff@0.17.6':"
+        "'/d':\"$PATH\""
+    )
+    pwsh = emit_lines(delta, "pwsh")
+    assert pwsh[-1] == (
+        r"$env:PATH = 'E:\work\repo\.venv\Scripts;"
+        r"C:\Users\alice\.local\share\footman\toolroom\tools\ruff@0.17.6;"
+        r"D:;' + $env:PATH"
+    )
+
+
 def test_the_workspace_delta_carries_the_cascade_and_the_venv(
     tmp_path: Path,
 ) -> None:
@@ -376,7 +400,7 @@ def test_the_github_emission_with_a_target_persists_and_prints_the_shell_lines(
     assert f"ACME_HOME={tmp_path}/acme" in env_file.read_text().splitlines()
     assert "export " in out and "PATH+" not in out
     for line in path_file.read_text().splitlines():
-        assert line in out
+        assert _env_tasks._posix_path_entry(line) in out
 
 
 def test_the_tool_profile_derives_from_package_types(

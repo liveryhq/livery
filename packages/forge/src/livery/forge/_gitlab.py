@@ -2284,12 +2284,26 @@ class _GitlabReleases:
     def download_asset(self, tag: str, name: str) -> bytes:
         """The bytes behind the release link *name*.
 
-        The link points at the project's upload store on the same
-        host, which answers the lane's credential.
+        On GitLab 18.x, project markdown upload web URLs
+        (``/-/project/<id>/uploads/<secret>/<file>``) on private projects
+        redirect ``PRIVATE-TOKEN`` requests to ``/users/sign_in`` instead of
+        serving the file; rewriting them to the authenticated API route
+        ``/api/v4/projects/<id>/uploads/<secret>/<file>`` downloads the
+        exact bytes.
         """
         for asset in self.assets(tag):
             if asset.name == name:
-                return self._client.download(asset.url)
+                url = asset.url
+                matched = re.search(
+                    r"/-/project/(\d+)/uploads/([^/]+/[^/?#]+)$",
+                    url,
+                )
+                if matched:
+                    project_id, tail = matched.group(1), matched.group(2)
+                    url = (
+                        f"{self._client.api_base}/projects/{project_id}/uploads/{tail}"
+                    )
+                return self._client.download(url)
         raise ForgeError(f"release {tag} has no asset named {name}", status=404)
 
     def _released(self, tag: str) -> Release:

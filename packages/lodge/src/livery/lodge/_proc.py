@@ -6,6 +6,7 @@ import contextlib
 import errno
 import getpass
 import os
+import shutil
 import signal
 import socket
 import stat
@@ -63,13 +64,35 @@ def _is_sensitive_var(key: str) -> bool:
     return any(upper.startswith(prefix) for prefix in _SENSITIVE_PREFIXES)
 
 
+def _windows_git_bash_dirs(path_value: str) -> list[str]:
+    r"""Return Git for Windows ``bin`` and ``usr/bin`` directories when installed.
+
+    Windows machines with WSL have ``C:\\Windows\\System32\\bash.exe`` on ``PATH``,
+    which launches Linux WSL (dropping Windows CI variables like ``RUNNER_TEMP``)
+    when a runner executes ``bash setup.sh``. Prepending Git for Windows'
+    MSYS2 ``bin`` and ``usr/bin`` ensures ``bash`` and ``sh`` resolve to native
+    Git Bash with full Windows environment inheritance.
+    """
+    git_exe = shutil.which("git", path=path_value or None)
+    if not git_exe:
+        return []
+    git_root = Path(git_exe).resolve().parent.parent
+    return [
+        str(candidate)
+        for candidate in (git_root / "bin", git_root / "usr" / "bin")
+        if candidate.is_dir()
+    ]
+
+
 def daemon_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """Return a clean daemon environment stripped of checkout venvs and cloud tokens.
 
     Removes checkout-bound venv variables (``VIRTUAL_ENV``,
     ``UV_RUN_RECURSION_DEPTH``, and the venv's bin directory on ``PATH``) as
     well as user cloud, PyPI, and external forge tokens so lodge runners can
-    never touch production services.
+    never touch production services. On Windows, prepends Git for Windows'
+    ``bin`` and ``usr/bin`` directories to ``PATH`` ahead of ``System32`` so
+    ``bash``/``sh`` resolve to Git Bash rather than WSL.
     """
     cleaned = {
         key: value
@@ -77,11 +100,27 @@ def daemon_environment(environ: Mapping[str, str]) -> dict[str, str]:
         if key not in _CHECKOUT_VARIABLES and not _is_sensitive_var(key)
     }
     venv = environ.get("VIRTUAL_ENV", "")
-    if venv and cleaned.get("PATH"):
+    path_key = next((k for k in cleaned if k.upper() == "PATH"), "PATH")
+    if venv and cleaned.get(path_key):
         own = {str(Path(venv) / "bin"), str(Path(venv) / "Scripts")}
-        cleaned["PATH"] = os.pathsep.join(
-            entry for entry in cleaned["PATH"].split(os.pathsep) if entry not in own
+        cleaned[path_key] = os.pathsep.join(
+            entry for entry in cleaned[path_key].split(os.pathsep) if entry not in own
         )
+    if sys.platform == "win32":
+        current_path = cleaned.get(path_key, "")
+        git_dirs = _windows_git_bash_dirs(current_path)
+        if git_dirs:
+            existing = [entry for entry in current_path.split(os.pathsep) if entry]
+            lowered = {entry.lower() for entry in git_dirs}
+            rest = [entry for entry in existing if entry.lower() not in lowered]
+            cleaned[path_key] = os.pathsep.join([*git_dirs, *rest])
+        # Deep runner build directories on Windows (e.g. gitlab-runner builds +
+        # .venv site-packages templates) exceed the 260-character MAX_PATH limit
+        # during `git clean`; enable core.longpaths via Git's env config.
+        if "GIT_CONFIG_COUNT" not in cleaned:
+            cleaned["GIT_CONFIG_COUNT"] = "1"
+            cleaned["GIT_CONFIG_KEY_0"] = "core.longpaths"
+            cleaned["GIT_CONFIG_VALUE_0"] = "true"
     return cleaned
 
 
@@ -132,6 +171,8 @@ def stop(pid: int, *, timeout: float = 15.0) -> bool:
             [TASKKILL, "/F", "/T", "/PID", str(pid)],
             capture_output=True,
             check=False,
+            cwd=Path(sys.executable).parent,
+            env=dict(os.environ),
         )
     else:
         try:

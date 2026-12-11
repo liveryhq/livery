@@ -153,3 +153,16 @@ def test_gitea_driver_cleanup_cancels_active_runs_before_delete() -> None:
 
     driver.cleanup()
     assert order == [f"cancel:{run.id}", "delete:livery/conf-demo-1"]
+
+
+def test_lodge_envs_dir_matches_footman_data_dir_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lodge_envs_dir`` uses XDG_DATA_HOME / ~/.local/share even on Windows."""
+    from livery.forge.testing import lodge_envs_dir
+
+    xdg = tmp_path / "xdg"
+    local_app = tmp_path / "localappdata"
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    assert lodge_envs_dir() == xdg / "footman" / "lodge" / "envs"

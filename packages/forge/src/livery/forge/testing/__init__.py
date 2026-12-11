@@ -79,22 +79,16 @@ def lodge_envs_dir() -> Path:
     """Directory holding named lodge records (``<data_dir>/lodge/envs``).
 
     Reads the machine's own data directory directly (``XDG_DATA_HOME``
-    or ``~/.local/share`` on POSIX, ``LOCALAPPDATA`` on Windows) so
-    live conformance suites locate lodges created by ``fm lodge.up``
-    without depending on ``livery-lodge`` or being redirected by
-    footman's pytest isolation.
+    or ``~/.local/share``, matching ``footman.data_dir()`` across POSIX
+    and Windows) so live conformance suites locate lodges created by
+    ``fm lodge.up`` without depending on ``livery-lodge`` or being
+    redirected by footman's pytest isolation.
     """
     import os
-    import sys
 
-    if sys.platform == "win32":
-        base = Path(
-            os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        )
-    else:
-        base = Path(
-            os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-        )
+    base = Path(
+        os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    )
     return base / "footman" / "lodge" / "envs"
 
 

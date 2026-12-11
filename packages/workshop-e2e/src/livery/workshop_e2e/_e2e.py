@@ -397,6 +397,12 @@ def _lane(kind: str) -> Lane:
         )
     if CURRENT.mode == "host" and CURRENT.url:
         return replace(lane, alias=CURRENT.url)
+    if CURRENT.mode == "docker" and CURRENT.url:
+        from urllib.parse import urlparse
+
+        hostname = (urlparse(CURRENT.url).hostname or "").lower()
+        if hostname == "host.docker.internal":
+            return replace(lane, alias=CURRENT.url)
     return lane
 
 
@@ -4980,7 +4986,7 @@ def _born(pass_: Pass) -> None:
         for line in start_over(lane, lane_token, root, url=pass_.url, kind=forge):
             print(line)
     elif pass_.fresh and root.exists():
-        shutil.rmtree(root, ignore_errors=True)
+        _rmtree(root)
     if (root / ".git").is_dir() and _has_remote(root):
         # A resumed birth pushes before it returns, so an existing
         # workspace authenticated above; birth resets the remote, so

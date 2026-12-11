@@ -1971,6 +1971,13 @@ class FakeDriver:
     ) -> None:
         """The fake is immediately consistent."""
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """The fake's branch update is synchronous: only verify the SHA changed."""
+        pr = self.fake.repository(repo_owner, repo_name).pr.get(number)
+        assert pr is not None and pr.head_sha != previous_sha
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:

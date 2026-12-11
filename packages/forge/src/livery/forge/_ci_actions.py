@@ -400,6 +400,7 @@ class _ActionsHostBase:
         )
         return (
             "      - name: Fetch workshop-config\n"
+            "        shell: bash\n"
             "        env:\n"
             "          WORKSHOP_CONFIG_CACHE_DIR: ${{ runner.temp }}/workshop-config\n"
             f"          _WC_TOKEN: {token_expr}\n"
@@ -427,6 +428,7 @@ class _ActionsHostBase:
             return ""
         return (
             "      - name: Verify ref is on default branch\n"
+            "        shell: bash\n"
             "        env:\n"
             f"          TARGET_REF: ${{{{ inputs.{trigger.ref_input} }}}}\n"
             "        run: >-\n"
@@ -780,7 +782,8 @@ class _ActionsHostBase:
         return f"        run: {call}\n"
 
     def _isolated_run_line(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
-        if job.isolated_override_env and job.isolated_override_command:
+        has_override = bool(job.isolated_override_env and job.isolated_override_command)
+        if has_override:
             var = job.isolated_override_env
             cmd = (
                 f'if [ -n "${{{var}:-}}" ]; then '
@@ -790,7 +793,8 @@ class _ActionsHostBase:
         else:
             cmd = job.isolated_command
         if self.supports("action_caches"):
-            return f"        run: {cmd}\n"
+            shell = "        shell: bash\n" if has_override else ""
+            return f"{shell}        run: {cmd}\n"
         # Self-hosted / Gitea runners skip setup-uv and Tier-1 isolated jobs
         # never source setup.sh; bootstrap uv at the locked pin inline so each
         # job keeps one run step and works on bare runners.
@@ -802,6 +806,7 @@ class _ActionsHostBase:
         )
         uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (pin or "any")
         return (
+            "        shell: bash\n"
             "        run: |\n"
             "          if ! command -v uv >/dev/null 2>&1; then\n"
             f'            _uv_dir="{uv_dir}"\n'

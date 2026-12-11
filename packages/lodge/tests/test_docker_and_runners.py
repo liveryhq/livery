@@ -304,7 +304,9 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
     assert 'host = "gitlab-ci"' in config_text("gl-smoke")
     assert "concurrent = 4" in (gl.runner_dir(1) / "config.toml").read_text("utf-8")
     assert (gl.runner_dir(1) / "work").is_dir()
-    assert (gl.runner_dir(1) / "builds").is_dir()
+    assert docker_mod._gitlab_builds_dir(  # pyright: ignore[reportPrivateUsage]
+        gl.runner_dir(1)
+    ).is_dir()
 
     # Restart host gitlab-runner without touching GitLab container.
     restarted = restart("gl-smoke", runner=1)
@@ -401,3 +403,49 @@ def test_gitlab_compose_whitelists_monitoring_and_health_falls_back_to_sign_in(
         "http://localhost:8929/-/readiness",
         "http://localhost:8929/users/sign_in",
     ]
+
+
+def test_windows_runner_paths_git_bash_and_longpaths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows helpers format MSYS2 paths, prepend Git Bash, and enable longpaths."""
+    import os
+    import shutil
+    import sys
+
+    from livery.lodge import _proc as proc_mod
+
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    assert (
+        docker_mod._gitlab_runner_shell_path(  # pyright: ignore[reportPrivateUsage]
+            Path("C:\\Users\\demo\\builds")
+        )
+        == "/c/Users/demo/builds"
+    )
+    short_builds = docker_mod._gitlab_builds_dir(  # pyright: ignore[reportPrivateUsage]
+        tmp_path / "envs" / "very-long-lodge-name" / "runners" / "01"
+    )
+    assert short_builds.parent.name == "lg" and len(short_builds.name) == 8
+
+    git_root = tmp_path / "Git"
+    (git_root / "cmd").mkdir(parents=True)
+    (git_root / "bin").mkdir(parents=True)
+    (git_root / "usr" / "bin").mkdir(parents=True)
+    git_exe = git_root / "cmd" / "git.exe"
+    git_exe.write_text("", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: str(git_exe))
+
+    env = proc_mod.daemon_environment({"PATH": r"C:\Windows\System32"})
+    parts = env["PATH"].split(os.pathsep)
+    assert parts[0] == str(git_root / "bin")
+    assert parts[1] == str(git_root / "usr" / "bin")
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert env["GIT_CONFIG_KEY_0"] == "core.longpaths"
+    assert env["GIT_CONFIG_VALUE_0"] == "true"
+
+    # Missing git on PATH leaves PATH untouched while still setting longpaths.
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_kw: None)
+    no_git_env = proc_mod.daemon_environment({"PATH": r"C:\Windows\System32"})
+    assert no_git_env["PATH"] == r"C:\Windows\System32"
+    assert no_git_env["GIT_CONFIG_COUNT"] == "1"

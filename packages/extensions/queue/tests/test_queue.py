@@ -1686,7 +1686,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         assert wf_key in files
         text = files[wf_key]
         assert "uv run --isolated --no-project" in text
-        assert "python3 -I -m livery.extensions.queue._entry" in text
+        assert "python -I -m livery.extensions.queue._entry" in text
         assert "tomllib" not in text
 
         doc = yaml.safe_load(text)

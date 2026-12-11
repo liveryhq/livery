@@ -329,6 +329,18 @@ class GiteaConformanceDriver:
             time.sleep(1)
         raise AssertionError(f"{branch} existence never became {present} within 60s")
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """Poll until pull request *number*'s head SHA advances past *previous_sha*."""
+        pulls = self._gitea.repository(repo_owner, repo_name).pr
+
+        def advanced() -> bool:
+            pr = pulls.get(number)
+            return pr is not None and pr.head_sha != previous_sha
+
+        self._poll(advanced, subject=f"pull request {number} head to advance")
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:

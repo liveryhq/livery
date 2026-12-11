@@ -1413,7 +1413,18 @@ def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
     _backend._merge_speed_jsons((tmp_path / "missing.json", bad_json), empty_out)
     assert not empty_out.exists()
 
-    # 6. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
+    # 6. Desk run with mixed selection="on" + "off" splits item_dirs and session_dirs.
+    item_calls.clear()
+    session_calls.clear()
+    item_fail_list.clear()
+    monkeypatch.setattr(ci_context, "ci_run", lambda: None)
+    _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+    assert item_calls == [("packages/core/tests",)]
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
+
+    # 7. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
     monkeypatch.setattr("livery.workshop.answer", lambda root, query: None)
     e_out, a_out = _backend._apply_session_config(tmp_path, {"A": "1"}, ("-q",))
     assert e_out == {"A": "1"} and a_out == ("-q",)

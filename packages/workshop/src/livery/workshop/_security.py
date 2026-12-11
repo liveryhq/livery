@@ -379,7 +379,7 @@ def _isolated_block_ok(block: str, module: str) -> bool:
     return (
         module in block
         and "uv run --isolated --no-project" in block
-        and "python3 -I" in block
+        and ("python -I" in block or "python3 -I" in block)
         and "setup.sh" not in block
         and "tomllib" not in block
     )

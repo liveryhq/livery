@@ -163,6 +163,18 @@ class ForgeDriver(Protocol):
         """
         ...
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """Return once pull request *number*'s head SHA differs from *previous_sha*.
+
+        Server-side branch updates are asynchronous on GitLab (``PUT /rebase``
+        answers 202 and Sidekiq rebases in the background) and GitHub
+        (``PUT /update-branch`` answers 202); the fake is immediate, a real
+        driver polls.
+        """
+        ...
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:
@@ -625,6 +637,7 @@ def _pr_update_branch(driver: ForgeDriver) -> None:
     # Move base forward so the pull request falls behind.
     driver.push(repo.owner, repo.name, base)
     repo.pr.update_branch(pr.number)
+    driver.await_head_change(repo.owner, repo.name, pr.number, before)
     after = repo.pr.get(pr.number)
     assert after is not None
     assert after.head_sha != before

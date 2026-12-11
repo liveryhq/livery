@@ -266,6 +266,12 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
 ) -> None:
     root = _workspace(tmp_path / "win", '["launchers"]')
 
+    ps1 = _render.setup_ps1(root)
+    assert ps1 is not None
+    assert "XDG_DATA_HOME" in ps1
+    assert "'.local'" in ps1 and "'share'" in ps1
+    assert "LOCALAPPDATA" not in ps1
+
     pwsh_bat = _render.shell_pwsh_bat(root)
     assert pwsh_bat is not None
     assert "where pwsh.exe" in pwsh_bat
@@ -273,14 +279,29 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     assert "where wt.exe" in pwsh_bat
     assert "LIVERY_LAUNCHER_ROOT" in pwsh_bat
     assert "setup.ps1" in pwsh_bat
+    assert "[char]10" in pwsh_bat
+    assert '"`n"' not in pwsh_bat
+    # Windows Terminal parses `;` as a subcommand separator unless escaped.
+    wt_line = next(line for line in pwsh_bat.splitlines() if r"\;" in line)
+    fallback_line = next(
+        line
+        for line in pwsh_bat.splitlines()
+        if "-Command " in line and r"\;" not in line
+    )
+    assert "Set-Location" in wt_line
+    assert "Set-Location" in fallback_line
 
     bash_bat = _render.shell_bash_bat(root)
     assert bash_bat is not None
     assert "CLAUDE_CODE_GIT_BASH_PATH" in bash_bat
+    assert "CHERE_INVOKING=1" in bash_bat
     assert "where git.exe" in bash_bat
     assert r"Git\bin\bash.exe" in bash_bat
     assert "System32" not in bash_bat
     assert "source ./setup.sh" in bash_bat
+    assert "IFS=; cd -- $LIVERY_LAUNCHER_ROOT" in bash_bat
+    assert 'cd "$LIVERY_LAUNCHER_ROOT"' not in bash_bat
+    assert r"IFS=\;" in bash_bat
 
     vscode_bat = _render.vscode_bat(root)
     assert vscode_bat is not None
@@ -288,6 +309,112 @@ def test_windows_batch_launchers_cover_pwsh_fallback_and_git_bash(
     assert "where powershell.exe" in vscode_bat
     assert "Microsoft VS Code" in vscode_bat
     assert "setup.ps1" in vscode_bat
+
+    # setup-ps1 = false in vscode.bat and shell-pwsh.bat also avoids nested quotes.
+    (root / "workshop.toml").write_text(
+        CONTRACT + 'extensions = ["launchers"]\n[launchers]\nsetup-ps1 = false\n',
+        encoding="utf-8",
+    )
+    vscode_no_ps1 = _render.vscode_bat(root)
+    assert vscode_no_ps1 is not None
+    assert "[char]10" in vscode_no_ps1
+    assert '"`n"' not in vscode_no_ps1
+    pwsh_no_ps1 = _render.shell_pwsh_bat(root)
+    assert pwsh_no_ps1 is not None
+    assert "[char]10" in pwsh_no_ps1
+    assert '"`n"' not in pwsh_no_ps1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch execution test")
+def test_windows_launchers_execute_with_spaces_in_checkout_path(
+    tmp_path: Path,
+) -> None:
+    import re
+
+    from livery.workshop._shipped_files import deliver
+
+    root = _workspace(tmp_path / "my checkout", '["launchers"]')
+    deliver(root)
+
+    marker = tmp_path / "marker.txt"
+    (root / "setup.ps1").write_text(
+        f"Set-Content -LiteralPath '{marker}' -Value ((Get-Location).Path + '|ps1')\n",
+        encoding="utf-8",
+    )
+    (root / "setup.sh").write_text(
+        f'printf "%s|sh\\n" "$(pwd -W)" > "{marker.as_posix()}"\nreturn 0\n',
+        encoding="utf-8",
+    )
+
+    # Extract the unescaped fallback -Command payload from shell-pwsh.bat and
+    # execute it (without -NoExit) under both pwsh.exe and powershell.exe.
+    pwsh_bat = (root / "shell-pwsh.bat").read_text(encoding="utf-8")
+    pwsh_match = re.search(r'-Command "([^"\r\n]+)"', pwsh_bat.split(") else (")[1])
+    assert pwsh_match is not None
+    ps_payload = pwsh_match.group(1)
+    env = {**os.environ, "LIVERY_LAUNCHER_ROOT": str(root)}
+    for shell_exe in ("pwsh.exe", "powershell.exe"):
+        exe = shutil.which(shell_exe)
+        if exe is None:
+            continue
+        marker.unlink(missing_ok=True)
+        cmd_line = (
+            f'"{exe}" -NoLogo -NoProfile -ExecutionPolicy Bypass'
+            f' -Command "{ps_payload}"'
+        )
+        res = subprocess.run(
+            cmd_line,
+            cwd=str(tmp_path),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"{shell_exe}: {res.stderr}"
+        assert (
+            marker.read_text(encoding="utf-8").strip().lower() == f"{root}|ps1".lower()
+        )
+
+    # Extract the unescaped fallback -c payload from shell-bash.bat and execute
+    # it in Git Bash with a fake `fm` that records `shell bash` handoff.
+    git_exe = shutil.which("git.exe")
+    git_bash = (
+        Path(git_exe).parent.parent / "bin" / "bash.exe"
+        if git_exe is not None
+        else None
+    )
+    if git_bash is not None and git_bash.is_file():
+        fake_bin = tmp_path / "fake-bin"
+        fake_bin.mkdir()
+        fm_marker = tmp_path / "fm-marker.txt"
+        (fake_bin / "fm").write_text(
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "{fm_marker.as_posix()}"\n',
+            encoding="utf-8",
+        )
+        bash_bat = (root / "shell-bash.bat").read_text(encoding="utf-8")
+        bash_match = re.search(r'-c "([^"\r\n]+)"', bash_bat.split(") else (")[1])
+        assert bash_match is not None
+        bash_payload = bash_match.group(1)
+        marker.unlink(missing_ok=True)
+        bash_env = {
+            **env,
+            "CHERE_INVOKING": "1",
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+        }
+        res = subprocess.run(
+            f'"{git_bash}" --login -c "{bash_payload}"',
+            cwd=str(tmp_path),
+            env=bash_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        assert (
+            Path(marker.read_text(encoding="utf-8").strip().split("|")[0]).resolve()
+            == root.resolve()
+        )
+        assert fm_marker.read_text(encoding="utf-8").strip() == "shell bash"
 
 
 def test_posix_launchers_pass_bash_syntax_check(tmp_path: Path) -> None:
