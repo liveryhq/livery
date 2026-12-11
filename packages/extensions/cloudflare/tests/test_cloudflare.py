@@ -203,7 +203,7 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
 def test_cloudflare_extension_conformance(clause: Clause, tmp_path: Path) -> None:
     root = _write_workspace(tmp_path / "conf")
     _mount(root)
-    subject = Subject("livery.extensions.cloudflare", sets=(("python",),), steps=())
+    subject = Subject("livery.extensions.cloudflare", steps=())
     assert clause.judge(subject) == []
 
 

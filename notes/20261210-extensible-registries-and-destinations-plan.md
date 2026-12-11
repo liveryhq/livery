@@ -1,6 +1,6 @@
 # Extensible Registries and Unified Destinations Seam
 
-Status: Phases 1–4 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`, `feat/destinations-migrate-p3`, `feat/lodge-local-deploys-p4`); Phase 5 pending.
+Status: Complete 2026-12-11 — all five phases merged and gate-green (`#2132`, `#2137`, `#2138`, `#2140`, and Phase 5 audit).
 Follows `notes/20261209-lodges-plan.md` (complete 2026-12-10) and `notes/20261207-cloudflare-and-tools-index-plan.md`.
 Consolidates the open destination/deploy work and closes the registry-extensibility gap identified on 2026-12-10.
 
@@ -203,7 +203,7 @@ Wire `livery-lodge` to `livery-workshop`'s universal `deploy.mode = "local"` fol
 - `fm test.pytest -- packages/lodge/tests` green.
 - Live dogfood run in a disposable lodge proves `fm deploy` publishes both a `site` and a `bucket` to `<lodge>/deploys/`, serves them over HTTP 200 at the lodge preview URL, and never touches external networks or cloud credentials.
 
-### Phase 5: Audit test durations, coverage, and narrowing efficiency
+### Phase 5: Audit test durations, coverage, and narrowing efficiency (DONE 2026-12-11)
 
 Audit every new and modified test file across `forge`, `workshop`, `lodge`, `pages`, `cloudflare`, and `docs` to ensure the new seams introduce zero test-narrowing blow-up, no `unrecorded=True` regressions, healthy coverage headroom above each package's floor, and tight test wall times.
 
@@ -212,6 +212,28 @@ Audit every new and modified test file across `forge`, `workshop`, `lodge`, `pag
 - Inspect per-package test durations (`speed` lines) and optimize slow fixtures (e.g. redundant git/sync subprocesses or heavy imports at module top level).
 - Verify comfortable coverage headroom above each package's floor (`forge`, `workshop`, `lodge`, `pages`, `cloudflare`, `docs`, `python`, `conan`) across both isolated package runs and full `fm check`.
 - Fix any narrowing, duration, or coverage findings in place and record before/after metrics in the plan audit.
+
+**Audit findings & before/after metrics (2026-12-11):**
+- **Zero `unrecorded=True` regressions:** None of the new or modified test files across Phases 1–4 are `unrecorded=True`. `packages/lodge/tests/test_lodge_deploy.py` measured locally at `unrecorded=False`, `1.8s`, `111` files (`0` non-`extension.toml` foreign extension reads), and `packages/workshop/tests/test_workshop_destinations.py` has `0` non-`extension.toml` extension code reads.
+- **Four narrowing fixes applied in place (measured via isolated pytest observer):**
+
+  | Test file | Files (before → after) | Foreign non-TOML ext files (before → after) | Time (before → after) | Root cause fixed |
+  | --- | --- | --- | --- | --- |
+  | `packages/extensions/conan/tests/test_conan_publish.py` | 231 → 156 (-75) | 71 → 15 (`cmake`+`cpp` only) | 5.0s → 4.3s | Removed `project_facts(ROOT)` call that scanned every `workshop.toml` across 31 packages solely for 3 author/year strings |
+  | `packages/workshop/tests/test_workshop_registries.py` | 134 → 108 (-26) | 18 → 0 | 0.9s → 0.8s | Removed unnecessary `extensions = ["python", "conan", "docs"]` from temp `workshop.toml` fixtures now that `[registries.*]` contract keys register under `BASE` |
+  | `packages/extensions/pages/tests/test_pages.py` | 169 → 149 (-20) | 19 → 0 | 1.1s → 1.0s | Defaulted `_write_workspace` to `extensions=("pages",)` (and `no_pages` to `()`) instead of pulling in `docs`+`coverage`, and removed unnecessary `sets=(("python",),)` from `Subject(...)` |
+  | `packages/extensions/cloudflare/tests/test_cloudflare.py` | 165 → 153 (-12) | 10 → 0 | 2.7s → 2.7s | Removed unnecessary `sets=(("python",),)` from `Subject("livery.extensions.cloudflare", steps=())` |
+
+- **Per-package test durations & coverage headroom (isolated 8-package baseline run, 3,008 tests in 1m11s wall time):**
+  - `packages/extensions/cloudflare`: `5.7s` (31 tests), `100.0%` (floor `100.0%`)
+  - `packages/extensions/pages`: `2.4s` (24 tests), `100.0%` (floor `95.0%`, `+5.0%` headroom)
+  - `packages/lodge`: `6.5s` (42 tests), `83.1%` (floor `80.0%`, `+3.1%` headroom)
+  - `packages/forge`: `62.3s` (567 tests), `92.3%` (floor `87.0%`, `+5.3%` headroom)
+  - `packages/extensions/conan`: `28.8s` (118 tests), `99.4%` local / `100.0%` CI union (floor `100.0%`)
+  - `packages/extensions/docs`: `25.3s` (214 tests), `99.8%` local / `100.0%` CI union (floor `100.0%`)
+  - `packages/extensions/python`: `20.9s` (143 tests), `99.0%` local / `100.0%` CI union (floor `100.0%`)
+  - `packages/workshop`: `513.0s` CPU sum (1,869 tests; `test_workshop_destinations.py` + `test_workshop_registries.py` = `2.6s` over 46 tests), `86.9%` local / `>90%` CI union (floor `90.0%`)
+- **CI observation noted for follow-up (outside plan scope):** When `legs` shrinks `check-macos-latest-3.14` to 1 shard (e.g. on a small follow-up commit or merge-queue batch where `test.pytest` selects only a handful of items), `coverage.leg` still recomputes uncached closures serially inside that single shard (~15–25m on macOS when `packages/workshop` changed). Tracked separately from this plan.
 
 **Acceptance:**
 - `fm ci.narrowing` reports zero `unrecorded=True` regressions and clean package-scoped blast radii for every touched test file.
@@ -240,4 +262,4 @@ Audit every new and modified test file across `forge`, `workshop`, `lodge`, `pag
 
 ## Open
 
-None. Ready for Phase 1.
+None. All five phases are complete.
