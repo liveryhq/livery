@@ -44,8 +44,10 @@ from livery.workshop import (
     ItemReadSet,
     ItemSelection,
     Package,
+    Query,
     RunContext,
     active_escaped_packages,
+    answer,
     checkout_time,
     ci_run,
     detect_item_escapes,
@@ -578,14 +580,38 @@ def declared_test_reads(
     return present, tuple(sorted(absent - set(present))), dirs
 
 
+#: Query for extension-contributed per-package extra test read-set patterns.
+EXTRA_TEST_READS: Query[tuple[Callable[[Path, Package], tuple[str, ...]], ...]] = Query(
+    "python.test.extra-reads"
+)
+
+
+def _extension_test_reads(root: Path, package: Package) -> tuple[str, ...]:
+    """Extra read-set patterns listed extensions contribute for *package*."""
+    if not (root / "workshop.toml").is_file():
+        return ()
+    providers = answer(root, EXTRA_TEST_READS)
+    if not providers:
+        return ()
+    patterns: list[str] = []
+    for provider in providers:
+        for pattern in provider(root, package):
+            if pattern not in patterns:
+                patterns.append(pattern)
+    return tuple(patterns)
+
+
 def _merge_extra_reads(
     raw: RawReads, root: Path, item: str, *, package: Package | None = None
 ) -> ItemReadSet:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
-    if package is not None and package.test_reads:
+    patterns: tuple[str, ...] = ()
+    if package is not None:
+        patterns = (*package.test_reads, *_extension_test_reads(root, package))
+    if package is not None and patterns:
         decl_files, decl_absent, decl_dirs = declared_test_reads(
-            root, package.path, package.test_reads
+            root, package.path, patterns
         )
     else:
         decl_files, decl_absent, decl_dirs = {}, (), {}

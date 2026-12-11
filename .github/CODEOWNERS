@@ -16,6 +16,7 @@
 /packages/extensions/pages/ @willemkokke
 /packages/extensions/python/ @willemkokke
 /packages/extensions/queue/ @willemkokke
+/packages/extensions/scikit-build-core/ @willemkokke
 /packages/extensions/workflow/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke

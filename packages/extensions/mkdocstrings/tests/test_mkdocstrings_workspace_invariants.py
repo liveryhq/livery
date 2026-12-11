@@ -106,6 +106,7 @@ def test_this_workspaces_handler_reads_the_documented_members_and_toolrooms_stub
                 "packages/extensions/pytest/src",
                 "packages/extensions/python/src",
                 "packages/extensions/queue/src",
+                "packages/extensions/scikit-build-core/src",
                 "packages/extensions/workflow/src",
                 "packages/forge/src",
                 "packages/git/src",

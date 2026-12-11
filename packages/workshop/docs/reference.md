@@ -89,6 +89,7 @@ own, named `livery-extensions-<name>` after the name a contract lists:
 | `python` | `livery-extensions-python` |
 | `ruff` | `livery-extensions-ruff` |
 | `rumdl` | `livery-extensions-rumdl` |
+| `scikit-build-core` | `livery-extensions-scikit-build-core` |
 | `ty` | `livery-extensions-ty` |
 | `typos` | `livery-extensions-typos` |
 

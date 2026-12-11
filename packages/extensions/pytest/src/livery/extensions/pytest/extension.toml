@@ -69,6 +69,14 @@ value = ["pytest>=9.0", "pytest-xdist>=3.6"]
 level = "workspace"
 combine = "union"
 
+# Extra read-set patterns extensions contribute to a package's per-item
+# test read-sets (each answer is a callable ``(root, package) -> tuple[str, ...]``
+# returning package-relative or ``//``-prefixed root-relative patterns, for
+# example C/C++/CMake sources compiled into an extension module).
+[queries."python.test.extra-reads"]
+level = "workspace"
+combine = "union"
+
 # While coverage is listed, this extension measures every python suite
 # for it: the test step runs the suites metered, the sync writes the
 # root .coveragerc and the lines that ignore the meter's data, both

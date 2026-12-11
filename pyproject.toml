@@ -27,7 +27,7 @@ default-groups = ["dev", "docs"]
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cloudflare", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/issues", "packages/extensions/launchers", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pages", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/queue", "packages/extensions/ruff", "packages/extensions/rumdl", "packages/extensions/ty", "packages/extensions/typos", "packages/extensions/workflow", "packages/footman", "packages/forge", "packages/git", "packages/lodge", "packages/strongroom", "packages/toolroom", "packages/toolroom-env", "packages/toolroom-registry", "packages/workshop", "packages/workshop-e2e"]
+members = ["packages/extensions/agents", "packages/extensions/astro", "packages/extensions/basedpyright", "packages/extensions/changelog", "packages/extensions/clang-format", "packages/extensions/clang-tidy", "packages/extensions/cloudflare", "packages/extensions/cmake", "packages/extensions/conan", "packages/extensions/coverage", "packages/extensions/cpp", "packages/extensions/docs", "packages/extensions/issues", "packages/extensions/launchers", "packages/extensions/lfs", "packages/extensions/mkdocstrings", "packages/extensions/mypy", "packages/extensions/nanobind", "packages/extensions/pages", "packages/extensions/pyrefly", "packages/extensions/pytest", "packages/extensions/python", "packages/extensions/queue", "packages/extensions/ruff", "packages/extensions/rumdl", "packages/extensions/scikit-build-core", "packages/extensions/ty", "packages/extensions/typos", "packages/extensions/workflow", "packages/footman", "packages/forge", "packages/git", "packages/lodge", "packages/strongroom", "packages/toolroom", "packages/toolroom-env", "packages/toolroom-registry", "packages/workshop", "packages/workshop-e2e"]
 
 [tool.uv.sources]
 livery-extensions-agents = { workspace = true }
@@ -55,6 +55,7 @@ livery-extensions-python = { workspace = true }
 livery-extensions-queue = { workspace = true }
 livery-extensions-ruff = { workspace = true }
 livery-extensions-rumdl = { workspace = true }
+livery-extensions-scikit-build-core = { workspace = true }
 livery-extensions-ty = { workspace = true }
 livery-extensions-typos = { workspace = true }
 livery-extensions-workflow = { workspace = true }
@@ -109,6 +110,7 @@ dev = [
     "livery-extensions-queue",
     "livery-extensions-ruff",
     "livery-extensions-rumdl",
+    "livery-extensions-scikit-build-core",
     "livery-extensions-ty",
     "livery-extensions-typos",
     "livery-extensions-workflow",
