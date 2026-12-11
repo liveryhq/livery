@@ -106,6 +106,18 @@ doc = "the check branch protection requires before a merge; gate when absent, wh
 types = ["strs"]
 doc = "the runner labels the check legs fan out to, the first one running every single-runner job; ubuntu-latest when absent"
 
+[contract.root.ci.runner-env]
+types = ["table"]
+doc = "per-runner environment variables exported to CI entries running on that runner label (for example CMAKE_BUILD_PARALLEL_LEVEL on a constrained self-hosted runner); existing runner environment values win"
+
+[contract.root.ci.runner-env."*"]
+types = ["table"]
+doc = "mapping of environment variable name to string value for this runner label"
+
+[contract.root.ci.runner-env."*"."*"]
+types = ["str"]
+doc = "string value exported to CI entries running on this runner label"
+
 # A scheduled task entry; `every` takes the cadences
 # livery.workshop._points.CADENCES names, which a test holds equal.
 [contract.root.ci.tasks]

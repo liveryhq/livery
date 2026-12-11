@@ -146,6 +146,26 @@ def ci_timeout_minutes(root: Path) -> int | None:
     return raw
 
 
+def ci_runner_env(root: Path) -> dict[str, dict[str, str]]:
+    """Resolve optional ``[ci.runner-env.<runner>]`` env overrides for *root*."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return {}
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("runner-env")
+    if not raw:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for runner, table in raw.items():
+        vars_map = {
+            str(key).strip(): str(val) for key, val in table.items() if str(key).strip()
+        }
+        if vars_map:
+            out[str(runner)] = vars_map
+    return out
+
+
 #: Maximum permitted access levels per builtin trigger.
 ALLOWED_ACCESS_BY_TRIGGER: dict[str, tuple[AccessLevel, ...]] = {
     "pull-request": ("minimal",),
@@ -2850,6 +2870,16 @@ def run_point(
             remote_snapshot(state_store(root), publish=True)
         )
         env = {**os.environ, LEG_VARIABLE: label, TRIGGER_VARIABLE: resolved}
+        runner_envs = ci_runner_env(root)
+        if runner_envs:
+            runner_key = os_label
+            if not runner_key:
+                from livery.workshop._degrade import configured_runners
+
+                declared = configured_runners(root)
+                runner_key = declared[0] if declared else ""
+            for key, value in runner_envs.get(runner_key, {}).items():
+                env.setdefault(key, value)
         if (
             run is not None
             and run.forge == "github"

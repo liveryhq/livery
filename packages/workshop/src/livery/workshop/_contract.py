@@ -40,17 +40,27 @@ def kebab(key: str) -> str:
     return key.replace("_", "-")
 
 
+#: Contract tables whose child keys are external names (runner labels and
+#: environment variable names) rather than workshop keywords, so underscores
+#: inside them are valid.
+_RAW_KEY_TABLES: frozenset[str] = frozenset({"ci.runner-env"})
+
+
 def underscore_keys(table: dict[str, Any], *, prefix: str = "") -> list[str]:
     """The dotted paths of every key under *table* spelled with an underscore.
 
     Walks nested tables and arrays of tables, so ``[[depends]]``
-    entries and inline tables are judged like the top level.
+    entries and inline tables are judged like the top level. Tables
+    listed in ``_RAW_KEY_TABLES`` hold external identifiers (such as
+    runner labels and environment variable names) and are not walked.
     """
     found: list[str] = []
     for key, value in table.items():
         path = f"{prefix}{key}"
         if "_" in key:
             found.append(path)
+        if path in _RAW_KEY_TABLES:
+            continue
         if isinstance(value, dict):
             found += underscore_keys(value, prefix=f"{path}.")
         elif isinstance(value, list):
