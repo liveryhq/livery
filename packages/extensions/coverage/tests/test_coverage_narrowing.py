@@ -287,3 +287,299 @@ def test_coverage_batch_branch_reuses_member_bases_and_batch_member_fast_exits(
     )
     assert coverage_union.combine_union(work, discover_packages(work)) == ()
     assert "batch-member" in capsys.readouterr().out
+
+
+def test_closure_id_ignores_strict_dependency_tests_and_docs(tmp_path: Path) -> None:
+    """Editing a dependency's tests/ or docs/ leaves downstream closure_id unchanged."""
+    from livery.extensions.coverage import _record as coverage_record
+    from livery.workshop import Edge, Package
+
+    work, _store = _make_repo(tmp_path)
+    base_dir = work / "packages" / "base"
+    (base_dir / "src").mkdir(parents=True)
+    (base_dir / "tests").mkdir(parents=True)
+    (base_dir / "docs").mkdir(parents=True)
+    (base_dir / "src" / "core.py").write_text("X = 1\n", encoding="utf-8")
+    (base_dir / "tests" / "test_core.py").write_text("assert True\n", encoding="utf-8")
+    (base_dir / "docs" / "index.md").write_text("# base\n", encoding="utf-8")
+
+    app_dir = work / "packages" / "app"
+    (app_dir / "src").mkdir(parents=True)
+    (app_dir / "tests").mkdir(parents=True)
+    (app_dir / "src" / "app.py").write_text("Y = 2\n", encoding="utf-8")
+    (app_dir / "tests" / "test_app.py").write_text("assert True\n", encoding="utf-8")
+
+    only_tests_dep = work / "packages" / "tests-only"
+    (only_tests_dep / "tests").mkdir(parents=True)
+    (only_tests_dep / "tests" / "test_it.py").write_text("pass\n", encoding="utf-8")
+
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat: add base and app")
+
+    base_pkg = Package(
+        name="base", path="packages/base", directory=base_dir, depends=()
+    )
+    only_tests_pkg = Package(
+        name="tests-only",
+        path="packages/tests-only",
+        directory=only_tests_dep,
+        depends=(),
+    )
+    app_pkg = Package(
+        name="app",
+        path="packages/app",
+        directory=app_dir,
+        depends=(
+            Edge(path="packages/base", kind="runtime", floor="0.1.0"),
+            Edge(path="packages/tests-only", kind="runtime", floor="0.1.0"),
+        ),
+    )
+    pkgs = (base_pkg, only_tests_pkg, app_pkg)
+
+    base_before = coverage_record.closure_id(work, pkgs, base_pkg)
+    app_before = coverage_record.closure_id(work, pkgs, app_pkg)
+
+    # Editing base's tests/ and docs/ changes base's own closure_id, NOT app's!
+    (base_dir / "tests" / "test_core.py").write_text(
+        "assert 1 == 1\n", encoding="utf-8"
+    )
+    (base_dir / "docs" / "index.md").write_text("# updated\n", encoding="utf-8")
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "test: edit base tests and docs")
+    assert coverage_record.closure_id(work, pkgs, base_pkg) != base_before
+    assert coverage_record.closure_id(work, pkgs, app_pkg) == app_before
+
+    # Editing base's src/ DOES change app's closure_id!
+    (base_dir / "src" / "core.py").write_text("X = 2\n", encoding="utf-8")
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-q", "-m", "feat: change base src")
+    assert coverage_record.closure_id(work, pkgs, app_pkg) != app_before
+
+    # Missing strict dependency refuses cleanly.
+    ghost_dep = Package(
+        name="ghost",
+        path="packages/ghost",
+        directory=work / "packages/ghost",
+        depends=(),
+    )
+    bad_app = Package(
+        name="app",
+        path="packages/app",
+        directory=app_dir,
+        depends=(Edge(path="packages/ghost", kind="runtime", floor="0.1.0"),),
+    )
+    with pytest.raises(git.GitError, match="HEAD holds no packages/ghost"):
+        coverage_record.closure_id(work, (ghost_dep, bad_app), bad_app)
+
+
+def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """ci.fold.partial persists passing legs to PR branch record, never main/forks."""
+    import json
+
+    from livery.extensions.coverage import _format as coverage_format
+    from livery.extensions.coverage import _leg as coverage_leg
+    from livery.extensions.coverage import _record as coverage_record
+
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    sha = git.head_sha(work)
+    mac_leg = "check-macos-latest-3.14"
+
+    unit_path = "packages/site/tests/test_site.py"
+    part = coverage_format.Part(
+        unit=unit_path,
+        measurer=coverage_format.Measurer("pytest"),
+        files={
+            "packages/site/src/a.py": coverage_format.Entry(
+                digest="d" * 40,
+                statements=frozenset({1}),
+                counts={1: 1},
+            )
+        },
+        contexts=("test_a",),
+    )
+    stored_unit = coverage_leg._stored_unit([part], unit_path, "a" * 64, "100", sha)
+    cov_payload = {
+        "schema": 1,
+        "leg": mac_leg,
+        "scope": "affected",
+        "packages": ["packages/site"],
+        "run": "100",
+        "forge": "github",
+        "units": {unit_path: coverage_record.unit_fields(stored_unit)},
+        "facts": coverage_record.units_facts([stored_unit]),
+    }
+    leg_dir = work / ".workshop" / "run-legs" / git.slug(mac_leg)
+    leg_dir.mkdir(parents=True, exist_ok=True)
+    (leg_dir / coverage_record.RUN_FILE).write_text(
+        json.dumps(cov_payload), encoding="utf-8"
+    )
+
+    assert "coverage" in coverage_union.partial_persisters(work)
+
+    # Guardrails: main push and fork PR never write partial records.
+    main_run = RunContext("github", "100", "push", "refs/heads/main", sha)
+    fork_run = RunContext(
+        "github",
+        "100",
+        "pull_request",
+        "refs/pull/1/merge",
+        sha,
+        head_ref="feat/x",
+        is_fork_pr=True,
+    )
+    coverage_union.persist_partial_legs(work, main_run, (mac_leg,))
+    coverage_union.persist_partial_legs(work, fork_run, (mac_leg,))
+    assert coverage_record.recorded(work, leg=mac_leg, base="feat/x").units == {}
+
+    # PR branch persists passing macOS leg cleanly.
+    pr_run = RunContext(
+        "github",
+        "100",
+        "pull_request",
+        "refs/pull/1/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/x",
+        pull_request=1,
+    )
+    coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
+    out = capsys.readouterr().out
+    assert "coverage record (partial): feat/x/check-macos-latest-3.14: saved 1" in out
+    rec = coverage_record.recorded(work, leg=mac_leg, base="feat/x")
+    assert unit_path in rec.units and rec.units[unit_path].run == "100"
+
+    # Older run id (99 < 100) must NOT clobber newer run 100.
+    older_run = dataclasses.replace(pr_run, run_id="99")
+    coverage_union.persist_partial_legs(work, older_run, (mac_leg,))
+    assert (
+        coverage_record.recorded(work, leg=mac_leg, base="feat/x").units[unit_path].run
+        == "100"
+    )
+    assert coverage_union._should_persist_unit(rec, unit_path, "abc") is True
+
+    # Non-matching platform list or unreadable run_legs / own record / put failure.
+    coverage_union.persist_partial_legs(work, pr_run, ("check-ubuntu-latest-3.14",))
+    with monkeypatch.context() as mp:
+        mp.setattr(coverage_record, "run_legs", lambda _r, _run: ([], "boom"))
+        coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            coverage_record,
+            "recorded",
+            lambda _r, **_kw: coverage_record.Record({}, failed=True, reason="err"),
+        )
+        coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
+    with monkeypatch.context() as mp:
+        mp.setattr(coverage_record, "put_record", lambda *_a, **_kw: "push refused")
+        coverage_union.persist_partial_legs(work, pr_run, (mac_leg,))
+        assert "not written (push refused)" in capsys.readouterr().out
+
+
+def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ci.leg.extra-items reports uncached per-item units beyond gate selection."""
+    from livery.extensions.coverage import _leg as coverage_leg
+    from livery.workshop import Package
+
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    sha = git.head_sha(work)
+    mac_leg = "check-macos-latest-3.14"
+
+    pkg_dir = work / "packages" / "site"
+    (pkg_dir / "tests").mkdir(parents=True, exist_ok=True)
+    item_a = "packages/site/tests/test_a.py"
+    item_b = "packages/site/tests/test_b.py"
+    (work / item_a).write_text("def test_a(): pass\n", encoding="utf-8")
+    (work / item_b).write_text("def test_b(): pass\n", encoding="utf-8")
+    pkg = Package(
+        name="demo-site",
+        path="packages/site",
+        directory=pkg_dir,
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+
+    assert "coverage" in coverage_leg.extra_items_providers(work)
+    assert (
+        coverage_leg.planned_top_up_items(
+            work,
+            leg=mac_leg,
+            suites=(pkg,),
+            selected=frozenset(),
+            skipped_fingerprints={},
+            scope="full",
+            scope_packages=(),
+            run=None,
+            extra_bases=(),
+        )
+        == ()
+    )
+
+    pr_run = RunContext(
+        "github",
+        "200",
+        "pull_request",
+        "refs/pull/2/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/topup",
+        pull_request=2,
+    )
+    monkeypatch.setattr("livery.extensions.coverage._parts.native", lambda _p: False)
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda _r, _q: {"test.pytest": lambda _u: (item_a, item_b)},
+    )
+    # When all items are already selected, planned_top_up_items returns ().
+    assert (
+        coverage_leg.planned_top_up_items(
+            work,
+            leg=mac_leg,
+            suites=(pkg,),
+            selected=frozenset({item_a, item_b}),
+            skipped_fingerprints={},
+            scope="full",
+            scope_packages=(),
+            run=pr_run,
+            extra_bases=(),
+        )
+        == ()
+    )
+    # When item_b was skipped by proved but missing in coverage store, report it!
+    extra = coverage_leg.planned_top_up_items(
+        work,
+        leg=mac_leg,
+        suites=(pkg,),
+        selected=frozenset({item_a}),
+        skipped_fingerprints={item_b: "f" * 64},
+        scope="affected",
+        scope_packages=("packages/site",),
+        run=pr_run,
+        extra_bases=(),
+    )
+    assert extra == (item_b,)
+
+    # Queue branch & fork PR paths work cleanly too.
+    queue_run = RunContext(
+        "github", "201", "push", "refs/heads/livery-queue/batch-1", sha
+    )
+    assert coverage_leg.planned_top_up_items(
+        work,
+        leg=mac_leg,
+        suites=(pkg,),
+        selected=frozenset({item_a}),
+        skipped_fingerprints={item_b: "f" * 64},
+        scope="affected",
+        scope_packages=(),
+        run=queue_run,
+        extra_bases=(),
+    ) == (item_b,)

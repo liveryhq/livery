@@ -10,6 +10,7 @@ branch's record or main's.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -754,3 +755,99 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     if run.event == "pull_request" and run.head_ref and not run.is_fork_pr:
         return record_bases(run.head_ref), run.head_ref
     return (MAIN,), ""
+
+
+def _should_persist_unit(own: Record, path: str, run_id: str) -> bool:
+    """Whether *path* from *run_id* may be persisted without clobbering a newer run."""
+    existing = own.units.get(path)
+    if existing is None or not existing.run or not run_id:
+        return True
+    if existing.run.isdigit() and run_id.isdigit():
+        return int(existing.run) <= int(run_id)
+    return existing.run <= run_id
+
+
+def persist_partial_legs(
+    root: Path, run: RunContext, platforms: tuple[str, ...]
+) -> None:
+    """Save passing platforms' measured coverage to a branch record on partial failure.
+
+    Invoked by ``ci.fold`` via ``ci.fold.partial`` only when at least one other
+    platform failed to fold (so ``coverage.union`` will not run). Never writes
+    to ``main`` or fork pull requests, and never overwrites a unit already
+    recorded by a newer run id.
+    """
+    from livery.extensions.coverage._record import (
+        MAIN,
+        put_record,
+        recorded,
+        run_contexts,
+        run_legs,
+    )
+
+    bases, target = _record_bases(root, run)
+    if not target or target == MAIN or run.is_fork_pr:
+        return
+    legs, why = run_legs(root, run)
+    if why or not legs:
+        return
+    wanted = set(platforms)
+    passing = [
+        leg
+        for leg in sorted(legs, key=lambda item: item.key)
+        if leg.label in wanted and not leg.why and leg.units
+    ]
+    if not passing:
+        return
+    preloaded = _preload_records(root, passing, bases, target)
+    for leg in passing:
+        own = preloaded.get((target, leg.label)) or recorded(
+            root, leg=leg.label, base=target
+        )
+        if own.failed:
+            continue
+        fresh = {
+            path: unit
+            for path, unit in leg.units.items()
+            if _should_persist_unit(own, path, run.run_id)
+        }
+        if not fresh:
+            continue
+        held = {
+            base: preloaded[(base, leg.label)]
+            for base in bases
+            if (base, leg.label) in preloaded
+        }
+        like = _numbered_like(root, held, bases, target, leg.label)
+        named = run_contexts([fresh])
+        put_why = put_record(
+            root,
+            run,
+            leg=leg.label,
+            fresh=fresh,
+            remove=(),
+            base=target,
+            held=own,
+            numbered_like=like,
+            run_contexts=named,
+        )
+        if put_why:
+            print(
+                f"  coverage record (partial): {target}/{leg.label} not written"
+                f" ({put_why})"
+            )
+            continue
+        print(
+            f"  coverage record (partial): {target}/{leg.label}: saved"
+            f" {len(fresh)} measured unit(s) from passing leg"
+        )
+
+
+def partial_persisters(
+    root: Path,
+) -> dict[str, Callable[[Path, RunContext, tuple[str, ...]], None]]:
+    """Answer ``ci.fold.partial``: persist passing legs' coverage on partial failure."""
+    from livery.extensions.coverage._record import EXTENSION
+
+    del root
+    return {EXTENSION: persist_partial_legs}

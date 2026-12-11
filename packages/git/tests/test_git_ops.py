@@ -881,3 +881,25 @@ def test_behind_and_conflicts_accept_an_explicit_head_ref(
     assert git.behind_base(clone, "main", head=branch_sha) == 1
     assert not git.conflicts_with_base(clone, "main")
     assert git.conflicts_with_base(clone, "main", head=branch_sha)
+
+
+def test_tree_entries_reads_direct_children_and_omits_missing_or_blobs(
+    repo: tuple[Path, Path],
+) -> None:
+    clone, _ = repo
+    (clone / "pkg" / "src").mkdir(parents=True)
+    (clone / "pkg" / "tests").mkdir(parents=True)
+    (clone / "pkg" / "src" / "mod.py").write_text("x = 1\n")
+    (clone / "pkg" / "tests" / "test_mod.py").write_text("assert True\n")
+    (clone / "pkg" / "pyproject.toml").write_text("[project]\nname = 'p'\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "feat: add pkg tree")
+
+    assert git.tree_entries(clone, "HEAD", ()) == {}
+    entries = git.tree_entries(clone, "HEAD", ("pkg", "seed.txt", "does/not/exist"))
+    assert set(entries) == {"pkg"}
+    assert set(entries["pkg"]) == {"src", "tests", "pyproject.toml"}
+    ids = git.object_ids(clone, "HEAD", ("pkg/src", "pkg/tests", "pkg/pyproject.toml"))
+    assert entries["pkg"]["src"] == ids["pkg/src"]
+    assert entries["pkg"]["tests"] == ids["pkg/tests"]
+    assert entries["pkg"]["pyproject.toml"] == ids["pkg/pyproject.toml"]
