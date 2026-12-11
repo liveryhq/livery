@@ -1302,10 +1302,94 @@ def points(root: Path | None) -> tuple[Point, ...]:
     return everything
 
 
+def _destination_merge_jobs_and_entries(
+    root: Path,
+) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
+    """Synthesize merge-point deploy jobs/entries from ``[[destinations.*]]``."""
+    from livery.forge import ConcurrencySpec
+    from livery.workshop._contract import load_contract
+    from livery.workshop._destinations import resolve_destinations
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return (), ()
+    contract = load_contract(contract_path)
+    if not contract.get("destinations"):
+        return (), ()
+    resolved = resolve_destinations(root)
+    active = [item for item in resolved if item.mode != "skipped"]
+    if not active:
+        return (), ()
+
+    jobs: list[Job] = []
+    entries: list[Entry] = []
+
+    if any(item.mode == "local" for item in active):
+        jobs.append(
+            Job(
+                "deploy-local",
+                needs=("gate",),
+                always=True,
+                access="minimal",
+                deploy=True,
+                if_condition="needs.gate.result == 'success'",
+                note=(
+                    "Deploy resolved destinations through local providers"
+                    " after the merge gate passes."
+                ),
+            )
+        )
+        entries.append(
+            Entry("merge", "deploy-local", "deploy", source="livery.workshop")
+        )
+
+    isolated_groups: dict[tuple[str, str], list[Any]] = {}
+    for item in active:
+        if item.mode != "normal" or item.provider_spec is None:
+            continue
+        if item.provider_spec.isolated:
+            key = (item.provider_spec.name, item.environment)
+            isolated_groups.setdefault(key, []).append(item)
+
+    provider_counts: dict[str, int] = {}
+    for prov_name, _env in isolated_groups:
+        provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
+
+    for (prov_name, env), items in sorted(isolated_groups.items()):
+        spec = items[0].provider_spec
+        assert spec is not None
+        job_name = (
+            f"deploy-{prov_name}"
+            if provider_counts[prov_name] == 1 or not env
+            else f"deploy-{prov_name}-{env}"
+        )
+        jobs.append(
+            Job(
+                job_name,
+                needs=("gate",),
+                always=True,
+                access="write",
+                deploy=True,
+                environment=env,
+                if_condition="needs.gate.result == 'success'",
+                isolated=spec.isolated,
+                isolated_package=spec.isolated_package,
+                isolated_args=spec.isolated_args,
+                concurrency=ConcurrencySpec(group=job_name, cancel_in_progress=False),
+                note=(
+                    f"Deploy {prov_name} destination target(s) in Tier 1"
+                    " isolation after the merge gate passes."
+                ),
+            )
+        )
+    return tuple(jobs), tuple(entries)
+
+
 def emitted_points(root: Path) -> tuple[Point, ...]:
-    """`points`, plus derived jobs from ``[[ci.tasks]]`` by access and matrix."""
+    """`points`, plus derived jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
     everything = points(root)
     entries, derived_jobs = _resolve_declared_tasks(root, everything)
+    dest_jobs, _ = _destination_merge_jobs_and_entries(root)
     out: list[Point] = []
     for point in everything:
         names = {job.name for job in point.jobs} | {point.name}
@@ -1316,6 +1400,11 @@ def emitted_points(root: Path) -> tuple[Point, ...]:
             if derived.name not in names:
                 names.add(derived.name)
                 added.append(derived)
+        if point.name == "merge":
+            for djob in dest_jobs:
+                if djob.name not in names:
+                    names.add(djob.name)
+                    added.append(djob)
         for entry in entries:
             if entry.point != point.name or entry.job in names:
                 continue
@@ -2307,10 +2396,12 @@ def schedule(root: Path) -> tuple[Entry, ...]:
     Then the record each job of a point without a verdict job ends
     with (`recording`), after every entry the contract gave the job.
     """
+    _, dest_entries = _destination_merge_jobs_and_entries(root)
     scheduled = (
         builtin_schedule()
         + tuple(item.entry for item in contributed(root))
         + declared(root)
+        + dest_entries
     )
     return scheduled + recording(root, scheduled)
 

@@ -117,6 +117,7 @@ _UNMIRRORED = (
     "env",
     "credentials",
     "registries",
+    "destinations",
 )
 
 
@@ -211,9 +212,16 @@ def declarations(
     declaring one path refuse, naming both.
     """
     from livery.footman import installed_entry_points
-    from livery.workshop._declaration import contract_keys, registry_contract_keys
+    from livery.workshop._declaration import (
+        contract_keys,
+        destination_contract_keys,
+        destination_contract_keys_for_specs,
+        registry_contract_keys,
+    )
+    from livery.workshop._destinations import runtime_destination_kinds
 
     found: dict[tuple[ContractKind, str], _Owned] = {}
+    kind_owners: dict[tuple[ContractKind, str], tuple[Declared, str]] = {}
 
     def take(owner: str, items: tuple[Declared, ...]) -> None:
         for item in items:
@@ -225,6 +233,20 @@ def declarations(
                 )
             found[key] = _Owned(item, owner)
 
+    def take_shared(source_ext: str, items: tuple[Declared, ...]) -> None:
+        for item in items:
+            key = (item.contract, item.path)
+            prev = kind_owners.get(key)
+            if prev is not None and prev[1] != source_ext:
+                prev_decl, prev_ext = prev
+                if (prev_decl.types, prev_decl.values) != (item.types, item.values):
+                    fail(
+                        f"the {item.contract} contract key {item.path} has"
+                        f" conflicting declarations in {prev_ext} and {source_ext}"
+                    )
+            kind_owners[key] = (item, source_ext)
+            found[key] = _Owned(item, BASE)
+
     take(BASE, base_keys())
     take(TOOLROOM, toolroom_keys())
     for entry in installed_entry_points("workshop.extensions"):
@@ -232,6 +254,12 @@ def declarations(
             continue
         take(entry.name, contract_keys(entry.value))
         take(BASE, registry_contract_keys(entry.value))
+        take_shared(entry.name, destination_contract_keys(entry.value))
+    for spec in runtime_destination_kinds():
+        take_shared(
+            spec.extension or "runtime",
+            destination_contract_keys_for_specs((spec,)),
+        )
     return found
 
 

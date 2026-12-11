@@ -268,27 +268,37 @@ def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
     return tuple(str(label) for label in found)
 
 
-def _ci_deploy_enabled(root: Path | None) -> bool:
-    """Whether ``[ci] deploy`` allows deploy jobs (default True)."""
+def _deploy_mode(root: Path | None) -> str:
+    """Effective deploy mode ('normal', 'local', or 'off') for *root*."""
     if root is None or not (root / "workshop.toml").is_file():
-        return True
+        return "normal"
     from livery.workshop._contract import load_contract
+    from livery.workshop._destinations import read_deploy_policy
 
-    ci = load_contract(root / "workshop.toml").get("ci") or {}
-    return bool(ci.get("deploy", True))
+    return read_deploy_policy(load_contract(root / "workshop.toml")).mode
+
+
+def _ci_deploy_enabled(root: Path | None) -> bool:
+    """Whether ``[ci] deploy`` / ``[deploy] mode`` allows production deploy jobs."""
+    return _deploy_mode(root) == "normal"
 
 
 def _job_enabled(job: Job, root: Path | None) -> bool:
-    if job.deploy and not _ci_deploy_enabled(root):
-        return False
+    if job.deploy:
+        mode = _deploy_mode(root)
+        if mode == "off":
+            return False
+        if mode == "local" and job.name != "deploy-local":
+            return False
     if job.when is None or root is None:
         return True
     return job.when(root)
 
 
 def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
-    """Names of deploy jobs skipped because ``[ci] deploy = false``."""
-    if _ci_deploy_enabled(root):
+    """Names of deploy jobs skipped because deploy mode is 'off' or 'local'."""
+    mode = _deploy_mode(root)
+    if mode == "normal":
         return ()
     from livery.footman import Failed
     from livery.workshop._points import points as all_points
@@ -297,6 +307,8 @@ def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
     for point in all_points(root):
         for job in point.jobs:
             if not job.deploy:
+                continue
+            if mode == "local" and job.name == "deploy-local":
                 continue
             if job.when is not None:
                 try:

@@ -54,7 +54,7 @@ CACHE_DIR_ENV = "WORKSHOP_CONFIG_CACHE_DIR"
 #: Top-level tables inside ``[enforced]`` that replace the repository's table
 #: whole rather than deep-merging, so host-specific identity or registry entries
 #: from another forge cannot survive.
-_REPLACE_TABLES: frozenset[str] = frozenset({"forge", "registries"})
+_REPLACE_TABLES: frozenset[str] = frozenset({"forge", "registries", "deploy"})
 
 _HTTP_REMOTE_RE = re.compile(
     r"^(?P<scheme>https?)://(?:[^/@]*@)?(?P<netloc>[^/]+)/(?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?/?$",
