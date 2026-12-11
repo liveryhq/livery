@@ -453,14 +453,47 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     rec = coverage_record.recorded(work, leg=mac_leg, base="feat/x")
     assert unit_path in rec.units and rec.units[unit_path].run == "100"
 
-    # Older run id (99 < 100) must NOT clobber newer run 100.
+    # Same closure is skipped even for a newer run id (avoids redundant writes).
+    same_closure_newer = dataclasses.replace(pr_run, run_id="101")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            coverage_record,
+            "put_record",
+            lambda *_a, **_kw: pytest.fail("unchanged closure should not write"),
+        )
+        coverage_union.persist_partial_legs(work, same_closure_newer, (mac_leg,))
+    assert capsys.readouterr().out == ""
+
+    # Unit-level helper checks: missing, same closure, and run-id ordering.
+    newer_unit = dataclasses.replace(stored_unit, closure="b" * 64)
+    assert (
+        coverage_union._should_persist_unit(rec, unit_path, stored_unit, "101") is False
+    )
+    assert (
+        coverage_union._should_persist_unit(rec, unit_path, newer_unit, "abc") is True
+    )
+    assert coverage_union._should_persist_unit(rec, unit_path, newer_unit, "") is True
+    assert (
+        coverage_union._should_persist_unit(rec, unit_path, newer_unit, "99") is False
+    )
+    assert (
+        coverage_union._should_persist_unit(rec, unit_path, newer_unit, "101") is True
+    )
+
+    # Write a new closure payload on disk so older-run and put-refusal paths run.
+    cov_payload["units"] = {unit_path: coverage_record.unit_fields(newer_unit)}
+    cov_payload["facts"] = coverage_record.units_facts([newer_unit])
+    (leg_dir / coverage_record.RUN_FILE).write_text(
+        json.dumps(cov_payload), encoding="utf-8"
+    )
+
+    # Older run id (99 < 100) must NOT clobber newer run 100 even at a new closure.
     older_run = dataclasses.replace(pr_run, run_id="99")
     coverage_union.persist_partial_legs(work, older_run, (mac_leg,))
     assert (
         coverage_record.recorded(work, leg=mac_leg, base="feat/x").units[unit_path].run
         == "100"
     )
-    assert coverage_union._should_persist_unit(rec, unit_path, "abc") is True
 
     # Non-matching platform list or unreadable run_legs / own record / put failure.
     coverage_union.persist_partial_legs(work, pr_run, ("check-ubuntu-latest-3.14",))
@@ -583,3 +616,75 @@ def test_planned_top_up_items_reports_uncached_items_for_shard_sizing(
         run=queue_run,
         extra_bases=(),
     ) == (item_b,)
+
+
+def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """load_facts=False skips facts blob reads while still rejecting missing facts."""
+    from livery.extensions.coverage import _format as coverage_format
+    from livery.extensions.coverage import _leg as coverage_leg
+    from livery.extensions.coverage import _record as coverage_record
+
+    work, store = _make_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    sha = git.head_sha(work)
+    leg = "check-macos-latest-3.14"
+    run = RunContext(
+        "github",
+        "300",
+        "pull_request",
+        "refs/pull/3/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/facts",
+        pull_request=3,
+    )
+
+    unit_path = "packages/site/tests/test_site.py"
+    part = coverage_format.Part(
+        unit=unit_path,
+        measurer=coverage_format.Measurer("pytest"),
+        files={
+            "packages/site/src/a.py": coverage_format.Entry(
+                digest="d" * 40,
+                statements=frozenset({1, 2}),
+                counts={1: 1, 2: 0},
+            )
+        },
+        contexts=("test_a",),
+    )
+    stored_unit = coverage_leg._stored_unit([part], unit_path, "c" * 64, "300", sha)
+    assert (
+        coverage_record.put_record(
+            work, run, leg=leg, fresh={unit_path: stored_unit}, base="feat/facts"
+        )
+        == ""
+    )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            coverage_record,
+            "_read_facts",
+            lambda *_a, **_kw: pytest.fail("_read_facts should not run"),
+        )
+        rec = coverage_record.recorded(
+            work, leg=leg, base="feat/facts", load_facts=False
+        )
+    assert not rec.failed and not rec.skipped
+    assert rec.units[unit_path].closure == "c" * 64
+    assert rec.facts == {}
+    assert rec.held_facts
+
+    # Removing the facts blob from the git ref must still invalidate the row.
+    ref = coverage_record.record_ref(leg, "feat/facts")
+    assert (
+        git.put(store, ref, {}, message="drop facts", remove=list(rec.held_facts)) == ""
+    )
+    missing_rec = coverage_record.recorded(
+        work, leg=leg, base="feat/facts", load_facts=False
+    )
+    assert not missing_rec.failed
+    assert missing_rec.units == {}
+    assert len(missing_rec.skipped) == 1

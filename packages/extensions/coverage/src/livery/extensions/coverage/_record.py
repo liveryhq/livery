@@ -801,6 +801,7 @@ def recorded(
     leg: str,
     base: str = MAIN,
     before: datetime | None = None,
+    load_facts: bool = True,
 ) -> Record:
     """*base*'s record on *leg*, main's by default: every recorded unit, in one read.
 
@@ -874,11 +875,15 @@ def recorded(
                     continue
                 units[kept_unit.path] = kept_unit
                 break
-    why = _read_facts(series, store, facts, units.values())
-    if why:
-        return Record({}, failed=True, reason=why)
+    if load_facts:
+        why = _read_facts(series, store, facts, units.values())
+        if why:
+            return Record({}, failed=True, reason=why)
+        present_facts = set(facts)
+    else:
+        present_facts = {_facts_named_by(name) for name in held}
     for path, unit in sorted(units.items()):
-        missing = sorted(name for name in unit.named if name not in facts)
+        missing = sorted(name for name in unit.named if name not in present_facts)
         if missing:
             skipped.append(git.Skipped(row_name(path), _no_facts(unit, missing[0])))
             del units[path]
