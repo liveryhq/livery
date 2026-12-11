@@ -1022,6 +1022,7 @@ def create_package(
     pkg_exts = list(
         order_or_sorted(closure(listed, installed_declaration), installed_declaration)
     )
+    full["member_extensions"] = tuple(pkg_exts)
     owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))
     overrides = ownership_overrides(owners)
 

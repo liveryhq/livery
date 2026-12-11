@@ -21,6 +21,7 @@ from livery.extensions.scikit.build.core import _build, _ci, _editable, _tasks
 from livery.footman import Context, Failed
 from livery.footman import _registry as footman_registry
 from livery.workshop import (
+    COMPILE_COMMANDS,
     JOB_BUILT_MEMBERS,
     Package,
     PhaseContext,
@@ -724,10 +725,23 @@ def test_editable_freshness_auto_rebuild_and_pytest_extra_reads(
 def test_presets_create_scikit_build_module_and_python_cmake_library(
     mounted_ws: Path,
 ) -> None:
+    import importlib.util
+
+    # Enable cmake alongside scikit-build-core so python-cmake-library composes both.
+    ws_toml = mounted_ws / "workshop.toml"
+    ws_toml.write_text(
+        ws_toml.read_text("utf-8").replace(
+            '["python", "pytest", "scikit-build-core"]',
+            '["cmake", "python", "pytest", "scikit-build-core"]',
+        ),
+        encoding="utf-8",
+    )
+
     render_member(mounted_ws, "video-engine", "scikit-build-module")
     mod_dir = mounted_ws / "packages" / "video-engine"
-    assert (mod_dir / "pyproject.toml").is_file()
-    assert "scikit-build-core" in (mod_dir / "pyproject.toml").read_text("utf-8")
+    mod_pyproject = (mod_dir / "pyproject.toml").read_text("utf-8")
+    assert "scikit-build-core" in mod_pyproject
+    assert 'CMAKE_EXPORT_COMPILE_COMMANDS = "ON"' in mod_pyproject
     assert (mod_dir / "CMakeLists.txt").is_file()
     assert "Python_add_library(_native MODULE" in (
         mod_dir / "CMakeLists.txt"
@@ -746,26 +760,65 @@ def test_presets_create_scikit_build_module_and_python_cmake_library(
 
     render_member(mounted_ws, "scanner-native", "python-cmake-library")
     lib_dir = mounted_ws / "packages" / "scanner-native"
-    assert (lib_dir / "pyproject.toml").is_file()
-    assert "uv_build" in (lib_dir / "pyproject.toml").read_text("utf-8")
-    init_py = (
-        lib_dir / "src" / "demo" / "scanner" / "native" / "__init__.py"
-    ).read_text("utf-8")
-    assert "def include_dir()" in init_py and "def cmake_dir()" in init_py
-    assert (
-        lib_dir
-        / "src"
-        / "demo"
-        / "scanner"
-        / "native"
-        / "include"
-        / "native"
-        / "native.hpp"
-    ).is_file()
-    assert (
-        lib_dir / "src" / "demo" / "scanner" / "native" / "cmake" / "nativeConfig.cmake"
-    ).is_file()
+    lib_pyproject = (lib_dir / "pyproject.toml").read_text("utf-8")
+    assert "hatchling" in lib_pyproject
+    assert "[tool.hatch.build.targets.wheel.force-include]" in lib_pyproject
+    assert (lib_dir / "CMakeLists.txt").is_file()
+    assert (lib_dir / "CMakePresets.json").is_file()
+    assert (lib_dir / "include" / "native" / "native.hpp").is_file()
+    assert (lib_dir / "cmake" / "nativeConfig.cmake").is_file()
+    assert (lib_dir / "tests" / "test_native.cpp").is_file()
     assert (lib_dir / "tests" / "test_native_package.py").is_file()
     lib_contract = (lib_dir / "workshop.toml").read_text("utf-8")
-    assert 'extensions = ["scikit-build-core"]' in lib_contract
+    assert 'extensions = ["cmake", "scikit-build-core"]' in lib_contract
     assert 'kind = "library"' in lib_contract
+
+    # Editable checkout resolves include_dir() and cmake_dir() at the package root.
+    init_path = lib_dir / "src" / "demo" / "scanner" / "native" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("_test_scanner_native", init_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.include_dir() == (lib_dir / "include").resolve()
+    assert mod.cmake_dir() == (lib_dir / "cmake").resolve()
+
+    # Installed wheel layout (include/ and cmake/ beside __init__.py) wins directly.
+    pkg_include = init_path.parent / "include"
+    pkg_cmake = init_path.parent / "cmake"
+    pkg_include.mkdir()
+    pkg_cmake.mkdir()
+    assert mod.include_dir() == pkg_include.resolve()
+    assert mod.cmake_dir() == pkg_cmake.resolve()
+
+
+def test_compile_commands_query_for_modules_and_libraries(mounted_ws: Path) -> None:
+    by_member = {pkg.member: pkg for pkg in discover_packages(mounted_ws)}
+    my_ext = by_member["my-ext"]
+    native_lib = by_member["native-lib"]
+
+    # Non-module library returns None (so cmake owns compile-commands when listed).
+    assert _editable.compile_commands(native_lib) is None
+
+    # Module without any build directory yet returns None.
+    assert _editable.compile_commands(my_ext) is None
+    assert answer(my_ext, COMPILE_COMMANDS) is None
+
+    # Module with compile_commands.json under build/ or _skbuild/ returns the newest.
+    older = _write(my_ext.directory / "_skbuild" / "compile_commands.json", "[]\n")
+    newer = _write(
+        my_ext.directory / "build" / "cp314-cp314" / "compile_commands.json", "[]\n"
+    )
+    os.utime(older, (1000.0, 1000.0))
+    os.utime(newer, (2000.0, 2000.0))
+    assert _editable.compile_commands(my_ext) == newer
+    assert answer(my_ext, COMPILE_COMMANDS) == newer
+
+    # When cmake is also listed on the package, scikit-build-core yields to cmake.
+    with_cmake = Package(
+        directory=my_ext.directory,
+        path=my_ext.path,
+        name=my_ext.name,
+        depends=my_ext.depends,
+        extensions=("cmake", *my_ext.extensions),
+    )
+    assert _editable.compile_commands(with_cmake) is None

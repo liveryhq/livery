@@ -323,3 +323,26 @@ def extra_test_reads_provider(
     """Answer ``python.test.extra-reads`` with `extra_test_reads`."""
     del root
     return (extra_test_reads,)
+
+
+def compile_commands(package: Package) -> Path | None:
+    """Locate the editable ``compile_commands.json`` for *package*, or None.
+
+    Yields to ``cmake`` when the package also lists ``cmake`` (for example
+    ``python-cmake-library``), and returns ``None`` for non-compiled library
+    packages or before an editable build has generated a compilation database.
+    """
+    if "cmake" in package.extensions or not is_native_module(package):
+        return None
+    candidates: list[Path] = []
+    for root_name in ("build", "_skbuild"):
+        build_root = package.directory / root_name
+        if build_root.is_dir():
+            candidates.extend(
+                path
+                for path in build_root.rglob("compile_commands.json")
+                if path.is_file()
+            )
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.as_posix()))

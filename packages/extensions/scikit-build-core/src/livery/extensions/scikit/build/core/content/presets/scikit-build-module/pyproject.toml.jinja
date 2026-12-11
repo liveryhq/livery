@@ -32,4 +32,5 @@ cache-keys = [{ git = { commit = true } }]
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 build-dir = "build/{wheel_tag}"
+cmake.define.CMAKE_EXPORT_COMPILE_COMMANDS = "ON"
 wheel.packages = ["src/{{ namespace_package.split('.')[0] }}"]

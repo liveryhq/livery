@@ -20,6 +20,7 @@ requires = ["python", "cpp"]
 requires = ["cmake", "ninja"]
 
 [queries]
+compile-commands = "livery.extensions.scikit.build.core._editable:compile_commands"
 job-built-members = "livery.extensions.scikit.build.core._ci:job_built_members"
 
 [for.pytest.queries]
@@ -97,13 +98,13 @@ wheel-platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
 """
 
 [presets.python-cmake-library]
-doc = "shared C/C++ headers and CMake config packaged as a Python sibling library"
-extensions = ["scikit-build-core"]
+doc = "a C++ CMake library packaged as a Python wheel"
+extensions = ["cmake", "scikit-build-core"]
 extends = "python-library"
 fixes = { command = "" }
 contract = """
 [scikit-build-core]
-# Pure-Python distribution bundling shared C/C++ headers and Config.cmake;
+# C++ CMake library bundled as a pure-Python wheel (include/ + cmake/);
 # no platform wheel matrix is required.
 kind = "library"
 """

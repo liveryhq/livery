@@ -14,8 +14,10 @@ extensions = ["cmake", "conan"]
 ```
 
 It requires no language: a package can list cmake alone and build with
-the compilers and libraries the host provides. The conan extension's
-C++ templates list it beside conan.
+the compilers and libraries the host provides. Use
+`fm new.package.cmake-package <name>` for a Conan-free C++ package
+(`extensions = ["cmake", "cpp"]`), or `fm new.package.cpp-package` from
+the conan extension when Conan manages its dependencies and release.
 
 ## The gate build
 

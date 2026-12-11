@@ -1017,3 +1017,32 @@ def test_a_green_ctest_run_built_with_msvc_is_measured_by_microsoft_s_engine(
     _cmake.gate_build(package, tmp_path)
     with pytest.raises(_FAILURES, match=r"ctest failed \(1 of 1 test"):
         _cmake.test(package, tmp_path)
+
+
+@needs_toolchain
+def test_cmake_package_preset_builds_and_tests_without_conan(tmp_path: Path) -> None:
+    """cmake-package creates a Conan-free C++ package that passes ctest."""
+    from livery.workshop._seeds import create_package, derived
+
+    destination = tmp_path / "packages" / "pure"
+    data: dict[str, object] = {
+        **_FACTS,
+        "package_name": "acme-pure",
+        "package_description": "acme-pure: a Conan-free C++ library.",
+    }
+    data.update(derived(data))
+    with tempfile.TemporaryDirectory() as scratch:
+        (Path(scratch) / "workshop.toml").write_text(
+            _IDENTITY.replace('["cmake", "conan"]', '["cmake", "cpp"]'),
+            encoding="utf-8",
+        )
+        create_package(Path(scratch), destination, "cmake-package", data)
+    assert not (destination / "conanfile.py").exists()
+    assert "CMAKE_CONAN_PROVIDER" not in (destination / "CMakePresets.json").read_text(
+        encoding="utf-8"
+    )
+    package = _package(destination, "acme-pure", "cmake", "cpp")
+    _cmake.gate_build(package, tmp_path)
+    _cmake.test(package, tmp_path)
+    compile_db = _cmake.compile_commands(package)
+    assert compile_db is not None and compile_db.is_file()
