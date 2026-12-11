@@ -604,7 +604,7 @@ def test_enforced_deploy_in_workshop_config_overrides_repo_deploy(
         ],
         check=True,
     )
-    wc_dir = cache_root / "localhost_3000" / "acme" / "workshop-config"
+    wc_dir = cache_root / "LOCALHOST_3000" / "acme" / "workshop-config"
     wc_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         ["git", "init", "-q", "--initial-branch=main", str(wc_dir)], check=True
