@@ -316,13 +316,43 @@ def test_an_ssh_publish_refuses_a_failed_step_and_ships_once_the_host_is_ready(
 
 
 @pytest.mark.parametrize(
-    ("seam", "published"),
-    [("pages", []), ("none", []), ("ssh", ["ssh"]), ("container", ["container"])],
+    ("extra", "published"),
+    [
+        (
+            '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n',
+            [],
+        ),
+        (
+            '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\nenabled = false\n',
+            [],
+        ),
+        ("", []),
+        (
+            '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "docs-ssh"\n',
+            ["ssh"],
+        ),
+        (
+            '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "docs-container"\n',
+            ["container"],
+        ),
+    ],
 )
 def test_the_publish_goes_through_the_seam_the_contract_names(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam: str, published: list[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: str,
+    published: list[str],
 ) -> None:
-    root = _workspace(tmp_path, docs_table=f'[docs]\npublish = "{seam}"\n')
+    root = _workspace(tmp_path, docs_table="")
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "pages"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        f"{extra}",
+        encoding="utf-8",
+    )
     (root / "site").mkdir()
     (root / "site" / "index.html").write_text("<h1>site</h1>\n")
     calls: list[str] = []
@@ -332,7 +362,6 @@ def test_the_publish_goes_through_the_seam_the_contract_names(
     monkeypatch.setattr(_site, "_publish_ssh", lambda at: calls.append("ssh"))
     monkeypatch.chdir(root)
     _site.docs_publish()
-    # The pages seam is the forge's own deploy, and none publishes nothing.
     assert calls == published
 
 

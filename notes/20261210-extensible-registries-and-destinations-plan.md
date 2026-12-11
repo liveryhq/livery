@@ -1,6 +1,6 @@
 # Extensible Registries and Unified Destinations Seam
 
-Status: Phases 1–2 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`); Phases 3–5 pending.
+Status: Phases 1–3 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`, `feat/destinations-migrate-p3`); Phases 4–5 pending.
 Follows `notes/20261209-lodges-plan.md` (complete 2026-12-10) and `notes/20261207-cloudflare-and-tools-index-plan.md`.
 Consolidates the open destination/deploy work and closes the registry-extensibility gap identified on 2026-12-10.
 
@@ -162,7 +162,7 @@ Introduce the ecosystem-neutral destinations seam in `livery-workshop` with zero
 - `fm test.pytest -- packages/workshop/tests/test_workshop_destinations.py` green with `packages/workshop` coverage >= 90.0%.
 - `packages/workshop/tests/test_workshop_vocabulary.py` confirms zero concrete destination kind or provider names exist in `packages/workshop/src/`.
 
-### Phase 3: Migrate `pages`, `cloudflare`, and `docs` onto the destinations seam
+### Phase 3: Migrate `pages`, `cloudflare`, and `docs` onto the destinations seam (DONE 2026-12-11)
 
 Move all existing deploy extensions onto `[destinations.kinds.*]` and `[destinations.providers.*]`, fix `cloudflare._entry` bypassing `workshop-config`, and unify `docs` publishing onto `[[destinations.site]]`.
 

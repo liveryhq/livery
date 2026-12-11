@@ -127,10 +127,10 @@ def _render_r2_contract(
     lines.extend(
         [
             "",
-            "[[cloudflare.r2]]",
+            "[[destinations.bucket]]",
             'name = "tools-index"',
-            f"bucket = {_toml_str(bucket)}",
             f"path = {_toml_str(str(target_dir))}",
+            'provider = "cloudflare-r2"',
             'immutable = ["objects/*"]',
             f"last = [{_toml_str(KEYS_FILE)}, {_toml_str(POINTER)}]",
             f"delete-stale = {'true' if delete_stale else 'false'}",
@@ -138,6 +138,12 @@ def _render_r2_contract(
     )
     if prefix:
         lines.append(f"prefix = {_toml_str(prefix)}")
+    lines.extend(
+        [
+            "[destinations.bucket.options]",
+            f"bucket = {_toml_str(bucket)}",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 

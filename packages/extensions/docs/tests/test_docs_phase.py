@@ -484,7 +484,9 @@ def test_the_publish_runs_the_deploy_phase_first_and_a_failing_step_stops_it(
 ) -> None:
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n\n[docs]\npublish = "container"\n'
+        '[workspace]\nextensions = ["docs"]\n\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "docs-container"\n'
     )
     _mount(root)
     site = root / "site"

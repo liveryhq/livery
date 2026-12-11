@@ -51,7 +51,7 @@ from livery.extensions.docs._contract import (
     docs_table,
     generator_outputs,
     project_name,
-    publish_seam,
+    refuse_legacy_docs_publish,
 )
 from livery.extensions.docs._navblocks import (
     GENERATED,
@@ -1542,6 +1542,48 @@ def _publish_ssh(root: Path) -> None:
     print(f"  deployed to {destination}:{target}")
 
 
+def deploy_container_destination(
+    root: Path,
+    target: Any,
+    *,
+    dry_run: bool = False,
+) -> Any:
+    """Destination provider callable for ``docs-container``."""
+    from livery.workshop import DeployResult
+
+    if not dry_run:
+        _publish_container(root)
+    return DeployResult(
+        target_name=target.name,
+        kind=target.kind,
+        provider="docs-container",
+        mode=target.mode,
+        destination="container",
+        dry_run=dry_run,
+    )
+
+
+def deploy_ssh_destination(
+    root: Path,
+    target: Any,
+    *,
+    dry_run: bool = False,
+) -> Any:
+    """Destination provider callable for ``docs-ssh``."""
+    from livery.workshop import DeployResult
+
+    if not dry_run:
+        _publish_ssh(root)
+    return DeployResult(
+        target_name=target.name,
+        kind=target.kind,
+        provider="docs-ssh",
+        mode=target.mode,
+        destination="ssh",
+        dry_run=dry_run,
+    )
+
+
 #: The phase whose steps write the site's generated pages, which every
 #: docs verb runs before it assembles the config.
 DOCS_PHASE = "docs"
@@ -1915,21 +1957,27 @@ def require_site(root: Path) -> None:
 
 @docs_group.task(name="publish")
 def docs_publish() -> None:
-    """Run the deploy phase on the built site, then publish it through the seam.
+    """Run the deploy phase on the built site, then publish site destinations.
 
     The deploy phase's steps run first, the ones the listed extensions
     add in their ``[for.docs]`` tables, each drawing a page from what
     the merge left behind; a failing step stops the publish, naming the
     step. Each declared coverage report's tree then goes into the site
-    (`refresh_site_coverage`). Then the contract's seam: ``pages`` is
-    the forge workflow's own act and skips here; ``container`` pushes
-    the site image to the forge registry; ``ssh`` tars the site to the
-    configured host, skipping when unconfigured; ``none`` skips by
-    declaration.
+    (`refresh_site_coverage`). Then every declared ``[[destinations.site]]``
+    target dispatches through the neutral destinations seam: local targets
+    and providers declaring a ``main`` callable (such as ``docs-container``
+    and ``docs-ssh``) run here, while host-native or Tier-1 isolated
+    providers (such as ``pages``) are handled by their dedicated CI jobs.
     """
     root = _root()
-    from livery.workshop import ci_run, is_superseded_batch_member
+    from livery.workshop import (
+        ci_run,
+        deploy_destinations,
+        is_superseded_batch_member,
+        resolve_destinations,
+    )
 
+    refuse_legacy_docs_publish(root)
     active = ci_run()
     if active is not None:
         member_tree, superseded = is_superseded_batch_member(root, run=active)
@@ -1946,15 +1994,25 @@ def docs_publish() -> None:
     refreshed = refresh_site_coverage(root)
     if refreshed:
         print(f"  site refreshed for {', '.join(refreshed)}")
-    seam = publish_seam(root)
-    if seam == "container":
-        _publish_container(root)
-    elif seam == "ssh":
-        _publish_ssh(root)
-    elif seam == "pages":
-        print("  pages seam: the forge's own workflow deploys; nothing to do here")
-    else:
-        print("  publish seam is none: skipping by declaration")
+    resolved = resolve_destinations(root, kind="site")
+    if not resolved:
+        print("  no [[destinations.site]] target configured: skipping")
+        return
+    for item in resolved:
+        if item.mode == "skipped":
+            print(f"  destination {item.name}: skipped ({item.skip_reason})")
+            continue
+        if item.mode == "local" or (
+            item.provider_spec is not None
+            and item.provider_spec.main
+            and not item.provider_spec.isolated
+        ):
+            deploy_destinations(root, target=item.name, kind="site")
+            continue
+        print(
+            f"  {item.effective_provider} provider ({item.name}):"
+            " handled by dedicated CI job; nothing to do here"
+        )
 
 
 @docs_group.task(name="serve", infinite=True)

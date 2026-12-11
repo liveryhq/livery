@@ -583,7 +583,8 @@ def test_a_gitlab_site_published_elsewhere_runs_no_pages_job(tmp_path: Path) -> 
     contract = (root / "workshop.toml").read_text()
     (root / "workshop.toml").write_text(
         contract.replace("extensions = []", 'extensions = ["docs"]')
-        + '\n[docs]\npublish = "ssh"\n'
+        + '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "docs-ssh"\n'
     )
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
     assert "pages" not in jobs
