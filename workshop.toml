@@ -95,6 +95,11 @@ enabled = ["claude", "antigravity"]
 site-url = "https://docs.livery.sh/"
 description = "The livery ecosystem: one forge interface and the workshop that runs every project on it."
 
+[[destinations.site]]
+name = "docs"
+path = "site"
+provider = "pages"
+
 [forge]
 kind = "github"
 owner = "liveryhq"

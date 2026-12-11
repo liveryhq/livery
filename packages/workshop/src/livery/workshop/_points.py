@@ -1306,7 +1306,7 @@ def _destination_merge_jobs_and_entries(
     root: Path,
 ) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
     """Synthesize merge-point deploy jobs/entries from ``[[destinations.*]]``."""
-    from livery.forge import ConcurrencySpec
+    from livery.forge import ConcurrencySpec, CredentialSpec
     from livery.workshop._contract import load_contract
     from livery.workshop._destinations import resolve_destinations
 
@@ -1355,6 +1355,7 @@ def _destination_merge_jobs_and_entries(
     for prov_name, _env in isolated_groups:
         provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
 
+    all_creds = declared_credentials()
     for (prov_name, env), items in sorted(isolated_groups.items()):
         spec = items[0].provider_spec
         assert spec is not None
@@ -1363,6 +1364,32 @@ def _destination_merge_jobs_and_entries(
             if provider_counts[prov_name] == 1 or not env
             else f"deploy-{prov_name}-{env}"
         )
+        matched_creds: list[CredentialSpec] = []
+        seen_vars: set[str] = set()
+        for cname in spec.credentials:
+            hit = next(
+                (
+                    c
+                    for c in all_creds
+                    if c.name == cname or c.reads_as == cname or c.secret == cname
+                ),
+                None,
+            )
+            if hit is not None:
+                if hit.env_var not in seen_vars:
+                    matched_creds.append(hit)
+                    seen_vars.add(hit.env_var)
+            elif cname not in seen_vars:
+                matched_creds.append(
+                    CredentialSpec(
+                        name=cname.lower(),
+                        access="write",
+                        reads_as=cname,
+                        secret=cname,
+                        extension=spec.extension,
+                    )
+                )
+                seen_vars.add(cname)
         jobs.append(
             Job(
                 job_name,
@@ -1375,6 +1402,7 @@ def _destination_merge_jobs_and_entries(
                 isolated=spec.isolated,
                 isolated_package=spec.isolated_package,
                 isolated_args=spec.isolated_args,
+                credentials=tuple(matched_creds),
                 concurrency=ConcurrencySpec(group=job_name, cancel_in_progress=False),
                 note=(
                     f"Deploy {prov_name} destination target(s) in Tier 1"

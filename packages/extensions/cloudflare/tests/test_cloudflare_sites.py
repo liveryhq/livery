@@ -224,22 +224,47 @@ def _fake_sites_server(state: _FakeSitesState) -> Iterator[str]:
 
 
 def test_workers_and_pages_contract_refusals_and_parsing(tmp_path: Path) -> None:
-    # Workers refusals.
+    # Site destination refusals.
     with pytest.raises(Failed, match="expected an array of tables"):
-        parse_cloudflare_config({"cloudflare": {"workers": "bad"}})
+        parse_cloudflare_config({"destinations": {"site": "bad"}})
     with pytest.raises(Failed, match="expected a table"):
-        parse_cloudflare_config({"cloudflare": {"workers": ["bad"]}})
+        parse_cloudflare_config({"destinations": {"site": ["bad"]}})
     with pytest.raises(Failed, match="missing required 'script'"):
-        parse_cloudflare_config({"cloudflare": {"workers": [{"path": "dist"}]}})
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "site": [{"provider": "cloudflare-workers", "path": "dist"}]
+                }
+            }
+        )
     with pytest.raises(Failed, match="missing required 'path'"):
-        parse_cloudflare_config({"cloudflare": {"workers": [{"script": "s"}]}})
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-workers",
+                            "options": {"script": "s"},
+                        }
+                    ]
+                }
+            }
+        )
     with pytest.raises(Failed, match="duplicate Cloudflare Workers target name"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "workers": [
-                        {"script": "s", "path": "d1"},
-                        {"script": "s", "path": "d2"},
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-workers",
+                            "path": "d1",
+                            "options": {"script": "s"},
+                        },
+                        {
+                            "provider": "cloudflare-workers",
+                            "path": "d2",
+                            "options": {"script": "s"},
+                        },
                     ]
                 }
             }
@@ -247,60 +272,123 @@ def test_workers_and_pages_contract_refusals_and_parsing(tmp_path: Path) -> None
     with pytest.raises(Failed, match="expected a boolean"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "workers": [{"script": "s", "path": "d", "assets-only": "yes"}]
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-workers",
+                            "path": "d",
+                            "options": {"script": "s", "assets-only": "yes"},
+                        }
+                    ]
                 }
             }
         )
     with pytest.raises(Failed, match="must be one of"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "workers": [
-                        {"script": "s", "path": "d", "not-found-handling": "bogus"}
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-workers",
+                            "path": "d",
+                            "options": {"script": "s", "not-found-handling": "bogus"},
+                        }
                     ]
                 }
             }
         )
 
     # Pages refusals.
-    with pytest.raises(Failed, match="expected an array of tables"):
-        parse_cloudflare_config({"cloudflare": {"pages": "bad"}})
-    with pytest.raises(Failed, match="expected a table"):
-        parse_cloudflare_config({"cloudflare": {"pages": ["bad"]}})
     with pytest.raises(Failed, match="missing required 'project'"):
-        parse_cloudflare_config({"cloudflare": {"pages": [{"path": "site"}]}})
-    with pytest.raises(Failed, match="missing required 'path'"):
-        parse_cloudflare_config({"cloudflare": {"pages": [{"project": "p"}]}})
-    with pytest.raises(Failed, match="duplicate Cloudflare Pages target name"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "pages": [
-                        {"project": "p", "path": "s1"},
-                        {"project": "p", "path": "s2"},
+                "destinations": {
+                    "site": [{"provider": "cloudflare-pages", "path": "site"}]
+                }
+            }
+        )
+    with pytest.raises(Failed, match="missing required 'path'"):
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-pages",
+                            "options": {"project": "p"},
+                        }
                     ]
                 }
             }
         )
+    with pytest.raises(Failed, match="duplicate Cloudflare Pages target name"):
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "site": [
+                        {
+                            "provider": "cloudflare-pages",
+                            "path": "s1",
+                            "options": {"project": "p"},
+                        },
+                        {
+                            "provider": "cloudflare-pages",
+                            "path": "s2",
+                            "options": {"project": "p"},
+                        },
+                    ]
+                }
+            }
+        )
+
+    # Disabled and foreign site targets are ignored cleanly.
+    ignored = parse_cloudflare_config(
+        {
+            "destinations": {
+                "site": [
+                    {
+                        "name": "off",
+                        "provider": "cloudflare-workers",
+                        "path": "d",
+                        "enabled": False,
+                        "options": {"script": "s"},
+                    },
+                    {"name": "gh", "provider": "pages", "path": "site"},
+                ]
+            }
+        }
+    )
+    assert ignored.workers == () and ignored.pages == ()
 
     # Valid parsing of both workers and pages targets.
     root = _write_ws(
         tmp_path,
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-1"\n\n'
-            '[[cloudflare.workers]]\nscript = "livery-sh"\npath = "dist"\n\n'
-            '[[cloudflare.pages]]\nproject = "livery-docs"\n'
-            'path = "site"\nbranch = "main"\n'
+            '[[destinations.site]]\nname = "livery-sh"\npath = "dist"\n'
+            'provider = "cloudflare-workers"\n'
+            '[destinations.site.options]\nscript = "livery-sh"\n\n'
+            '[[destinations.site]]\nname = "livery-docs"\npath = "site"\n'
+            'provider = "cloudflare-pages"\n'
+            '[destinations.site.options]\nproject = "livery-docs"\nbranch = "main"\n'
         ),
     )
     cfg = parse_cloudflare_config(
         {
-            "cloudflare": {
-                "account-id": "acct-1",
-                "workers": [{"script": "livery-sh", "path": "dist"}],
-                "pages": [{"project": "livery-docs", "path": "site", "branch": "main"}],
-            }
+            "cloudflare": {"account-id": "acct-1"},
+            "destinations": {
+                "site": [
+                    {
+                        "provider": "cloudflare-workers",
+                        "path": "dist",
+                        "options": {"script": "livery-sh"},
+                    },
+                    {
+                        "provider": "cloudflare-pages",
+                        "path": "site",
+                        "options": {"project": "livery-docs", "branch": "main"},
+                    },
+                ]
+            },
         }
     )
     assert cfg.enabled is True
@@ -536,9 +624,9 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
 
     empty_root = _write_ws(tmp_path / "empty")
     assert entry_mod.deploy_workers_targets(empty_root, environ={}) == ()
-    assert "no [[cloudflare.workers]] targets" in capsys.readouterr().out
+    assert "no cloudflare-workers targets" in capsys.readouterr().out
     assert entry_mod.deploy_pages_targets(empty_root, environ={}) == ()
-    assert "no [[cloudflare.pages]] targets" in capsys.readouterr().out
+    assert "no cloudflare-pages targets" in capsys.readouterr().out
     assert entry_mod.deploy_all_targets(empty_root, environ={}) == ((), (), ())
     assert "no targets configured" in capsys.readouterr().out
     with pytest.raises(Failed, match="unknown Cloudflare destination kind"):
@@ -548,10 +636,12 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
         tmp_path / "full",
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-123"\n\n'
-            '[[cloudflare.workers]]\nname = "web"\nscript = "livery-sh"\n'
-            'path = "web-dist"\n\n'
-            '[[cloudflare.pages]]\nname = "docs"\nproject = "livery-docs"\n'
-            'path = "docs-dist"\nbranch = "main"\n'
+            '[[destinations.site]]\nname = "web"\npath = "web-dist"\n'
+            'provider = "cloudflare-workers"\n'
+            '[destinations.site.options]\nscript = "livery-sh"\n\n'
+            '[[destinations.site]]\nname = "docs"\npath = "docs-dist"\n'
+            'provider = "cloudflare-pages"\n'
+            '[destinations.site.options]\nproject = "livery-docs"\nbranch = "main"\n'
         ),
     )
     (root / "web-dist").mkdir()
@@ -620,8 +710,12 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
             tmp_path / "bad-dirs",
             extra_toml=(
                 '\n[cloudflare]\naccount-id = "acct-123"\n\n'
-                '[[cloudflare.workers]]\nscript = "s"\npath = "nope"\n\n'
-                '[[cloudflare.pages]]\nproject = "p"\npath = "nope"\n'
+                '[[destinations.site]]\nname = "s"\npath = "nope"\n'
+                'provider = "cloudflare-workers"\n'
+                '[destinations.site.options]\nscript = "s"\n\n'
+                '[[destinations.site]]\nname = "p"\npath = "nope"\n'
+                'provider = "cloudflare-pages"\n'
+                '[destinations.site.options]\nproject = "p"\n'
             ),
         )
         assert (
@@ -646,13 +740,25 @@ def test_entry_dispatch_and_tasks_for_workers_and_pages(
             )
             == 0
         )
-        assert "no [[cloudflare.r2]] targets" in capsys.readouterr().out
+        assert "no cloudflare-r2 targets" in capsys.readouterr().out
 
-        # Full all-target real deploy via CLI.
+        # Full all-target real deploy via CLI + deploy_destination for workers/pages.
         assert entry_mod.main(["--root", str(root), "--api-base", base_url]) == 0
         out = capsys.readouterr().out
         assert "workers web (livery-sh):" in out
         assert "pages docs (livery-docs@main):" in out
+
+        from livery.workshop import resolve_destinations
+
+        by_name = {item.name: item for item in resolve_destinations(root)}
+        dw = entry_mod.deploy_destination(
+            root, by_name["web"], api_base=base_url, dry_run=True
+        )
+        assert dw.destination == "worker:livery-sh"
+        dp = entry_mod.deploy_destination(
+            root, by_name["docs"], api_base=base_url, dry_run=True
+        )
+        assert dp.destination == "pages:livery-docs"
 
     # Tasks: status prints workers & pages; workers.deploy & pages.deploy delegate.
     with registry.capture():
@@ -747,7 +853,11 @@ def test_per_service_token_fallback_ladder_and_ci_wiring(
     # Missing account_id still fails cleanly when a scoped token IS set.
     no_acct_root = _write_ws(
         tmp_path / "no-acct",
-        extra_toml='\n[[cloudflare.workers]]\nscript = "s"\npath = "dist"\n',
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "s"\npath = "dist"\n'
+            'provider = "cloudflare-workers"\n'
+            '[destinations.site.options]\nscript = "s"\n'
+        ),
     )
     (no_acct_root / "dist").mkdir()
     (no_acct_root / "dist" / "index.html").write_text("hi", "utf-8")
@@ -761,10 +871,13 @@ def test_per_service_token_fallback_ladder_and_ci_wiring(
         tmp_path / "scoped",
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-123"\n\n'
-            '[[cloudflare.workers]]\nname = "web"\nscript = "livery-sh"\n'
-            'path = "web"\n\n'
-            '[[cloudflare.pages]]\nname = "docs"\nproject = "livery-docs"\n'
-            'path = "docs"\ntoken-env = "CUSTOM_PAGES_TOKEN"\n'
+            '[[destinations.site]]\nname = "web"\npath = "web"\n'
+            'provider = "cloudflare-workers"\n'
+            '[destinations.site.options]\nscript = "livery-sh"\n\n'
+            '[[destinations.site]]\nname = "docs"\npath = "docs"\n'
+            'provider = "cloudflare-pages"\n'
+            '[destinations.site.options]\nproject = "livery-docs"\n'
+            'token-env = "CUSTOM_PAGES_TOKEN"\n'
         ),
     )
     (root / "web").mkdir()
@@ -817,25 +930,33 @@ def test_per_service_token_fallback_ladder_and_ci_wiring(
     assert creds["cloudflare-workers"].optional is True
     assert creds["cloudflare-pages"].optional is True
     ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
-    run_step = next(
+    w_step = next(
         step
-        for step in ci["jobs"]["cloudflare"]["steps"]
+        for step in ci["jobs"]["deploy-cloudflare-workers"]["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
     assert (
-        run_step["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"
-    )
-    assert (
-        run_step["env"]["CLOUDFLARE_WORKERS_TOKEN"]
+        w_step["env"]["CLOUDFLARE_WORKERS_TOKEN"]
         == "${{ secrets.CLOUDFLARE_WORKERS_TOKEN }}"
     )
     assert (
-        run_step["env"]["CLOUDFLARE_PAGES_TOKEN"]
+        w_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+    )
+    assert "CLOUDFLARE_R2_TOKEN" not in w_step["env"]
+
+    p_step = next(
+        step
+        for step in ci["jobs"]["deploy-cloudflare-pages"]["steps"]
+        if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
+    )
+    assert (
+        p_step["env"]["CLOUDFLARE_PAGES_TOKEN"]
         == "${{ secrets.CLOUDFLARE_PAGES_TOKEN }}"
     )
     assert (
-        run_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
+        p_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
+    assert "CLOUDFLARE_WORKERS_TOKEN" not in p_step["env"]
 
     # fm cloudflare.status distinguishes direct token vs fallback vs unset.
     with registry.capture():

@@ -7,13 +7,15 @@ description = "Cloudflare destination extension: pure-stdlib incremental R2 publ
 api-version = 1
 plugin = "livery.extensions.cloudflare"
 
+# Account-level Cloudflare defaults (targets live under [[destinations.bucket]]
+# and [[destinations.site]]).
 [contract.root.cloudflare]
 types = ["table"]
-doc = "Cloudflare publishing destination settings (account ID, environment, and targets)"
+doc = "Cloudflare account-level defaults (account ID and default deployment environment)"
 
 [contract.root.cloudflare.enabled]
 types = ["bool"]
-doc = "whether Cloudflare CI deployment renders when targets are configured; true when absent and at least one target is declared"
+doc = "whether Cloudflare targets are enabled; true when absent"
 
 [contract.root.cloudflare.account-id]
 types = ["str"]
@@ -23,54 +25,107 @@ doc = "Cloudflare account ID; falls back to CLOUDFLARE_ACCOUNT_ID at runtime whe
 types = ["str"]
 doc = "default deployment environment name for Cloudflare CI jobs; \"cloudflare\" when absent"
 
-[contract.root.cloudflare.r2]
-types = ["list"]
-doc = "Cloudflare R2 bucket sync targets ([[cloudflare.r2]])"
+# Destination kinds and providers on the unified [[destinations.<kind>]] seam.
+[destinations.kinds.site]
+doc = "static site deployment target"
 
-[contract.root.cloudflare."r2[]"]
-types = ["table"]
-doc = "one Cloudflare R2 incremental sync target"
-name = { types = ["str"], doc = "unique logical target name; defaults to the bucket name when absent" }
-bucket = { types = ["str"], doc = "target Cloudflare R2 bucket name" }
-path = { types = ["str"], doc = "local directory to upload to the R2 bucket" }
-prefix = { types = ["str"], doc = "optional key prefix inside the R2 bucket (no leading slash)" }
-immutable = { types = ["list"], doc = "relative path globs or prefixes treated as immutable content-addressed objects (skipped when already present)" }
-last = { types = ["list"], doc = "relative paths uploaded strictly last in declared order after all other uploads succeed (e.g. [\"keys.json\", \"pointer.json\"])" }
-cache-immutable = { types = ["str"], doc = "Cache-Control header for immutable objects; \"public, max-age=31536000, immutable\" when absent" }
-cache-mutable = { types = ["str"], doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-age=60\" when absent" }
-delete-stale = { types = ["bool"], doc = "whether remote keys under prefix absent from the local directory are deleted after new uploads succeed; false when absent" }
-token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_R2_TOKEN then CLOUDFLARE_API_TOKEN" }
-environment = { types = ["str"], doc = "optional deployment environment override for this target" }
+[destinations.kinds.bucket]
+doc = "object-storage bucket incremental sync target"
 
-[contract.root.cloudflare.workers]
-types = ["list"]
-doc = "Cloudflare Workers Static Assets targets ([[cloudflare.workers]])"
+[destinations.kinds.bucket.fields.prefix]
+types = ["str"]
+doc = "optional key prefix inside the bucket (no leading slash)"
 
-[contract.root.cloudflare."workers[]"]
-types = ["table"]
-doc = "one Cloudflare Workers Static Assets deployment target"
-name = { types = ["str"], doc = "unique logical target name; defaults to the script name when absent" }
-script = { types = ["str"], doc = "target Cloudflare Worker script name" }
-path = { types = ["str"], doc = "local static assets directory to deploy" }
-compatibility-date = { types = ["str"], doc = "Workers compatibility date (YYYY-MM-DD); \"2025-01-01\" when absent" }
-assets-only = { types = ["bool"], doc = "whether to deploy an assets-only Worker; true when absent" }
-not-found-handling = { types = ["str"], values = ["none", "404-page", "single-page-application"], doc = "static assets not-found routing mode; \"404-page\" when absent" }
-token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_WORKERS_TOKEN then CLOUDFLARE_API_TOKEN" }
-environment = { types = ["str"], doc = "optional deployment environment override for this target" }
+[destinations.kinds.bucket.fields.immutable]
+types = ["strs"]
+doc = "relative path globs or prefixes treated as immutable content-addressed objects (skipped when already present)"
 
-[contract.root.cloudflare.pages]
-types = ["list"]
-doc = "Cloudflare Pages Direct Upload targets ([[cloudflare.pages]])"
+[destinations.kinds.bucket.fields.last]
+types = ["strs"]
+doc = "relative paths uploaded strictly last in declared order after all other uploads succeed"
 
-[contract.root.cloudflare."pages[]"]
-types = ["table"]
-doc = "one Cloudflare Pages Direct Upload deployment target"
-name = { types = ["str"], doc = "unique logical target name; defaults to the project name when absent" }
-project = { types = ["str"], doc = "target Cloudflare Pages project name" }
-path = { types = ["str"], doc = "local built static site directory to deploy" }
-branch = { types = ["str"], doc = "optional deployment branch name (omitted to deploy to the project's default production branch)" }
-token-env = { types = ["str"], doc = "optional environment variable override for this target's Cloudflare API token; falls back to CLOUDFLARE_PAGES_TOKEN then CLOUDFLARE_API_TOKEN" }
-environment = { types = ["str"], doc = "optional deployment environment override for this target" }
+[destinations.kinds.bucket.fields.cache-immutable]
+types = ["str"]
+doc = "Cache-Control header for immutable objects; \"public, max-age=31536000, immutable\" when absent"
+
+[destinations.kinds.bucket.fields.cache-mutable]
+types = ["str"]
+doc = "Cache-Control header for mutable and last-uploaded files; \"public, max-age=60\" when absent"
+
+[destinations.kinds.bucket.fields.delete-stale]
+types = ["bool"]
+doc = "whether remote keys under prefix absent locally are deleted after new uploads succeed; false when absent"
+
+[destinations.providers.cloudflare-r2]
+kind = "bucket"
+doc = "Cloudflare R2 incremental object sync over Cloudflare REST API v4"
+main = "livery.extensions.cloudflare._entry:deploy_destination"
+isolated = "livery.extensions.cloudflare._entry"
+isolated-package = "livery-extensions-cloudflare"
+isolated-args = ["--kind=r2"]
+environment = "cloudflare"
+credentials = ["cloudflare-r2", "cloudflare"]
+
+[destinations.providers.cloudflare-r2.options.bucket]
+types = ["str"]
+doc = "target Cloudflare R2 bucket name"
+
+[destinations.providers.cloudflare-r2.options.token-env]
+types = ["str"]
+doc = "optional environment variable override for this target's Cloudflare API token"
+
+[destinations.providers.cloudflare-workers]
+kind = "site"
+doc = "Cloudflare Workers Static Assets deployment over Cloudflare REST API v4"
+main = "livery.extensions.cloudflare._entry:deploy_destination"
+isolated = "livery.extensions.cloudflare._entry"
+isolated-package = "livery-extensions-cloudflare"
+isolated-args = ["--kind=workers"]
+environment = "cloudflare"
+credentials = ["cloudflare-workers", "cloudflare"]
+
+[destinations.providers.cloudflare-workers.options.script]
+types = ["str"]
+doc = "target Cloudflare Worker script name"
+
+[destinations.providers.cloudflare-workers.options.compatibility-date]
+types = ["str"]
+doc = "Workers compatibility date (YYYY-MM-DD); \"2025-01-01\" when absent"
+
+[destinations.providers.cloudflare-workers.options.assets-only]
+types = ["bool"]
+doc = "whether to deploy an assets-only Worker; true when absent"
+
+[destinations.providers.cloudflare-workers.options.not-found-handling]
+types = ["str"]
+values = ["none", "404-page", "single-page-application"]
+doc = "static assets not-found routing mode; \"404-page\" when absent"
+
+[destinations.providers.cloudflare-workers.options.token-env]
+types = ["str"]
+doc = "optional environment variable override for this target's Cloudflare API token"
+
+[destinations.providers.cloudflare-pages]
+kind = "site"
+doc = "Cloudflare Pages Direct Upload deployment over Cloudflare REST API v4"
+main = "livery.extensions.cloudflare._entry:deploy_destination"
+isolated = "livery.extensions.cloudflare._entry"
+isolated-package = "livery-extensions-cloudflare"
+isolated-args = ["--kind=pages"]
+environment = "cloudflare"
+credentials = ["cloudflare-pages", "cloudflare"]
+
+[destinations.providers.cloudflare-pages.options.project]
+types = ["str"]
+doc = "target Cloudflare Pages project name"
+
+[destinations.providers.cloudflare-pages.options.branch]
+types = ["str"]
+doc = "optional deployment branch name (omitted for default production branch)"
+
+[destinations.providers.cloudflare-pages.options.token-env]
+types = ["str"]
+doc = "optional environment variable override for this target's Cloudflare API token"
 
 # Scoped Cloudflare API token credentials (managed via `fm credential.status`
 # and `fm credential.setup`). Each service prefers its narrowly scoped token
@@ -84,7 +139,7 @@ secret = "CLOUDFLARE_API_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
 
 [credentials.cloudflare-r2]
-doc = "narrowly scoped Cloudflare API token for [[cloudflare.r2]] (falls back to CLOUDFLARE_API_TOKEN)"
+doc = "narrowly scoped Cloudflare API token for cloudflare-r2 targets (falls back to CLOUDFLARE_API_TOKEN)"
 access = "write"
 optional = true
 reads-as = "CLOUDFLARE_R2_TOKEN"
@@ -92,7 +147,7 @@ secret = "CLOUDFLARE_R2_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
 
 [credentials.cloudflare-workers]
-doc = "narrowly scoped Cloudflare API token for [[cloudflare.workers]] (falls back to CLOUDFLARE_API_TOKEN)"
+doc = "narrowly scoped Cloudflare API token for cloudflare-workers targets (falls back to CLOUDFLARE_API_TOKEN)"
 access = "write"
 optional = true
 reads-as = "CLOUDFLARE_WORKERS_TOKEN"
@@ -100,25 +155,9 @@ secret = "CLOUDFLARE_WORKERS_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
 
 [credentials.cloudflare-pages]
-doc = "narrowly scoped Cloudflare API token for [[cloudflare.pages]] (falls back to CLOUDFLARE_API_TOKEN)"
+doc = "narrowly scoped Cloudflare API token for cloudflare-pages targets (falls back to CLOUDFLARE_API_TOKEN)"
 access = "write"
 optional = true
 reads-as = "CLOUDFLARE_PAGES_TOKEN"
 secret = "CLOUDFLARE_PAGES_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
-
-# Dedicated Tier-1 isolated merge deploy job: runs `python3 -I -m
-# livery.extensions.cloudflare._entry` holding only CLOUDFLARE_API_TOKEN in the
-# protected `cloudflare` environment.
-[ci.jobs.merge.cloudflare]
-needs = ["gate"]
-access = "write"
-always = true
-deploy = true
-if = "needs.gate.result == 'success'"
-environment = "cloudflare"
-concurrency = { group = "cloudflare", cancel-in-progress = false }
-when = "livery.extensions.cloudflare._contract:cloudflare_enabled"
-isolated = "livery.extensions.cloudflare._entry"
-isolated-package = "livery-extensions-cloudflare"
-note = "Deploy configured Cloudflare destinations in Tier 1 isolation after the merge gate passes."

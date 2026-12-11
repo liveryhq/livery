@@ -445,37 +445,48 @@ def test_the_nav_carries_releases_and_changelogs(tmp_path: Path) -> None:
 # Phase 5: the publish seams. Fallbacks first.
 
 
-def test_the_seam_defaults_by_forge_kind(tmp_path: Path) -> None:
-    from livery.extensions.docs._contract import publish_seam
-
-    root = _workspace(tmp_path)
-    # No [forge] table at all: nothing to publish to.
-    assert publish_seam(root) == "none"
-    for kind, seam in (
-        ("github", "pages"),
-        ("gitlab", "pages"),
-        ("gitea", "container"),
-    ):
-        (root / "workshop.toml").write_text(
-            f'[workspace]\n[forge]\nkind = "{kind}"\nowner = "acme"\n'
-        )
-        assert publish_seam(root) == seam
-
-
-def test_a_declared_seam_wins_and_garbage_refuses(tmp_path: Path) -> None:
+def test_legacy_docs_publish_refuses_with_migration_message(tmp_path: Path) -> None:
     import pytest
 
-    from livery.extensions.docs._contract import publish_seam
+    from livery.extensions.docs._contract import refuse_legacy_docs_publish
 
-    root = _workspace(tmp_path, docs_table='[docs]\npublish = "ssh"\n')
-    assert publish_seam(root) == "ssh"
+    root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "carrier-pigeon"\n'
+        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "ssh"\n'
     )
-    with pytest.raises(
-        BaseException, match=r"docs\.publish is 'carrier-pigeon'; it takes one of pages"
-    ):
-        publish_seam(root)
+    with pytest.raises(BaseException, match=r"\[docs\] publish has been replaced"):
+        refuse_legacy_docs_publish(root)
+
+
+def test_docs_destination_providers_dry_run_and_execute(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    from livery.extensions.docs._site import (
+        deploy_container_destination,
+        deploy_ssh_destination,
+    )
+    from livery.workshop import ResolvedDestination
+
+    root = _workspace(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "livery.extensions.docs._site._publish_container",
+        lambda _r: calls.append("container"),
+    )
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "livery.extensions.docs._site._publish_ssh",
+        lambda _r: calls.append("ssh"),
+    )
+    t_c = ResolvedDestination(
+        "docs", "site", "site", "docs-container", "docs-container", "normal"
+    )
+    t_s = ResolvedDestination("docs", "site", "site", "docs-ssh", "docs-ssh", "normal")
+    assert deploy_container_destination(root, t_c, dry_run=True).dry_run is True
+    assert deploy_ssh_destination(root, t_s, dry_run=True).dry_run is True
+    assert calls == []
+    deploy_container_destination(root, t_c)
+    deploy_ssh_destination(root, t_s)
+    assert calls == ["container", "ssh"]
 
 
 def test_the_ssh_seam_skips_unconfigured(
@@ -516,8 +527,10 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     pages = text.split("\n  pages:\n")[1]
     assert "deploy-pages" in pages and "github-pages" in pages
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n[docs]\npublish = "none"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "pages"\nenabled = false\n'
     )
     files = generate(root)
     assert ".github/workflows/docs.yml" not in files
@@ -1377,7 +1390,7 @@ def test_on_a_push_the_page_frames_a_tree_the_gate_job_renders_later(
     assert placed.read_text() == "<h1>report</h1>\n"
     out = capsys.readouterr().out
     assert out.count("  site refreshed for core\n") == 2
-    assert "  publish seam is none: skipping by declaration\n" in out
+    assert "  no [[destinations.site]] target configured: skipping\n" in out
 
 
 #: A workspace listing the site and the extension that draws its
@@ -1581,9 +1594,7 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / "docs" / "index.md").write_text("# Home\n")
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n'
-        '[docs]\npublish = "pages"\n'
+        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
     )
     # The fallback first: nothing declared, nothing plumbed, the
     # deploy still triggers on push.
@@ -1600,9 +1611,7 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n'
-        '[docs]\npublish = "pages"\n'
+        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]

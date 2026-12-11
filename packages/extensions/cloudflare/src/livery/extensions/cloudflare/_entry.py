@@ -2,9 +2,9 @@
 
 Invoked as ``python3 -I -m livery.extensions.cloudflare._entry`` inside an
 isolated environment holding pinned ``livery-extensions-cloudflare`` alone.
-Never imports workspace packages or ``tasks.py``; reads ``workshop.toml``
-strictly as TOML data and publishes configured R2, Workers Static Assets, and
-Pages targets over Cloudflare's REST API v4 using ``CLOUDFLARE_API_TOKEN``.
+Never imports workspace packages or ``tasks.py``; loads ``workshop.toml``
+through ``load_contract_unjudged`` so forge ``workshop-config`` enforcement
+(such as ``[enforced.deploy] mode = "local"`` or ``"off"``) is always honoured.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TypeVar
@@ -42,19 +41,35 @@ from livery.extensions.cloudflare._workers import (
     deploy_workers_assets,
 )
 from livery.footman import Failed, fail
+from livery.workshop import (
+    DeployResult,
+    ResolvedDestination,
+    load_contract_unjudged,
+    read_deploy_policy,
+)
 
 _TargetT = TypeVar("_TargetT", R2Target, WorkersTarget, PagesTarget)
 
 
 def _read_raw_contract(root: Path) -> dict[str, object]:
-    """Read *root*'s ``workshop.toml`` strictly as TOML data without judging."""
+    """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        return tomllib.loads(path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        return load_contract_unjudged(path)
+    except (Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
+
+
+def _deploy_blocked_reason(contract: Mapping[str, object]) -> str:
+    """Return a non-empty reason when deploy policy forbids Cloudflare API calls."""
+    policy = read_deploy_policy(contract)
+    if policy.mode == "off":
+        return "deploy disabled ([deploy] mode = 'off')"
+    if policy.mode == "local":
+        return "deploy redirected to local mode ([deploy] mode = 'local')"
+    return ""
 
 
 def _resolve_dir(root: Path, raw_path: str) -> Path:
@@ -107,12 +122,17 @@ def deploy_r2_targets(
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
 ) -> tuple[R2SyncResult, ...]:
-    """Deploy configured ``[[cloudflare.r2]]`` targets from *root*'s contract."""
+    """Deploy configured ``cloudflare-r2`` targets from *root*'s contract."""
     env = os.environ if environ is None else environ
-    cfg = parse_cloudflare_config(_read_raw_contract(root), environ=env)
+    raw = _read_raw_contract(root)
+    blocked = _deploy_blocked_reason(raw)
+    if blocked:
+        print(f"  cloudflare: skipping R2 deploy ({blocked})")
+        return ()
+    cfg = parse_cloudflare_config(raw, environ=env)
     targets = _select_targets(cfg.r2, target_name, label="R2")
     if not targets:
-        print("  cloudflare: no [[cloudflare.r2]] targets configured")
+        print("  cloudflare: no cloudflare-r2 targets configured")
         return ()
 
     results: list[R2SyncResult] = []
@@ -158,12 +178,17 @@ def deploy_workers_targets(
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
 ) -> tuple[WorkersDeployResult, ...]:
-    """Deploy configured ``[[cloudflare.workers]]`` Static Assets targets."""
+    """Deploy configured ``cloudflare-workers`` Static Assets targets."""
     env = os.environ if environ is None else environ
-    cfg = parse_cloudflare_config(_read_raw_contract(root), environ=env)
+    raw = _read_raw_contract(root)
+    blocked = _deploy_blocked_reason(raw)
+    if blocked:
+        print(f"  cloudflare: skipping Workers deploy ({blocked})")
+        return ()
+    cfg = parse_cloudflare_config(raw, environ=env)
     targets = _select_targets(cfg.workers, target_name, label="Workers")
     if not targets:
-        print("  cloudflare: no [[cloudflare.workers]] targets configured")
+        print("  cloudflare: no cloudflare-workers targets configured")
         return ()
 
     results: list[WorkersDeployResult] = []
@@ -207,12 +232,17 @@ def deploy_pages_targets(
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
 ) -> tuple[PagesDeployResult, ...]:
-    """Deploy configured ``[[cloudflare.pages]]`` Direct Upload targets."""
+    """Deploy configured ``cloudflare-pages`` Direct Upload targets."""
     env = os.environ if environ is None else environ
-    cfg = parse_cloudflare_config(_read_raw_contract(root), environ=env)
+    raw = _read_raw_contract(root)
+    blocked = _deploy_blocked_reason(raw)
+    if blocked:
+        print(f"  cloudflare: skipping Pages deploy ({blocked})")
+        return ()
+    cfg = parse_cloudflare_config(raw, environ=env)
     targets = _select_targets(cfg.pages, target_name, label="Pages")
     if not targets:
-        print("  cloudflare: no [[cloudflare.pages]] targets configured")
+        print("  cloudflare: no cloudflare-pages targets configured")
         return ()
 
     results: list[PagesDeployResult] = []
@@ -246,6 +276,79 @@ def deploy_pages_targets(
                 f" skipped {result.skipped_files}{url_note}"
             )
     return tuple(results)
+
+
+def deploy_destination(
+    root: Path,
+    target: ResolvedDestination,
+    *,
+    dry_run: bool = False,
+    environ: Mapping[str, str] | None = None,
+    api_base: str = API_BASE,
+    opener: HttpOpener | None = None,
+) -> DeployResult:
+    """Provider callable registered for ``fm deploy`` on Cloudflare providers."""
+    provider = target.effective_provider
+    if provider == "cloudflare-r2":
+        (res,) = deploy_r2_targets(
+            root,
+            target_name=target.name,
+            dry_run=dry_run,
+            environ=environ,
+            api_base=api_base,
+            opener=opener,
+        )
+        return DeployResult(
+            target_name=target.name,
+            kind=target.kind,
+            provider=provider,
+            mode=target.mode,
+            destination=f"r2://{res.bucket}",
+            files_written=res.planned_uploads if dry_run else len(res.uploaded),
+            files_skipped=len(res.skipped),
+            files_deleted=res.planned_deletes if dry_run else len(res.deleted),
+            dry_run=dry_run,
+        )
+    if provider == "cloudflare-workers":
+        (wres,) = deploy_workers_targets(
+            root,
+            target_name=target.name,
+            dry_run=dry_run,
+            environ=environ,
+            api_base=api_base,
+            opener=opener,
+        )
+        return DeployResult(
+            target_name=target.name,
+            kind=target.kind,
+            provider=provider,
+            mode=target.mode,
+            destination=f"worker:{wres.script}",
+            files_written=wres.planned_uploads if dry_run else wres.uploaded_files,
+            files_skipped=wres.skipped_files,
+            dry_run=dry_run,
+        )
+    if provider == "cloudflare-pages":
+        (pres,) = deploy_pages_targets(
+            root,
+            target_name=target.name,
+            dry_run=dry_run,
+            environ=environ,
+            api_base=api_base,
+            opener=opener,
+        )
+        return DeployResult(
+            target_name=target.name,
+            kind=target.kind,
+            provider=provider,
+            mode=target.mode,
+            destination=f"pages:{pres.project}",
+            preview_url=pres.deployment_url,
+            files_written=pres.planned_uploads if dry_run else pres.uploaded_files,
+            files_skipped=pres.skipped_files,
+            dry_run=dry_run,
+        )
+    fail(f"unsupported Cloudflare destination provider {provider!r}")
 
 
 def deploy_all_targets(
@@ -309,7 +412,12 @@ def deploy_all_targets(
         )
 
     env = os.environ if environ is None else environ
-    cfg = parse_cloudflare_config(_read_raw_contract(root), environ=env)
+    raw = _read_raw_contract(root)
+    blocked = _deploy_blocked_reason(raw)
+    if blocked:
+        print(f"  cloudflare: skipping deploy ({blocked})")
+        return (), (), ()
+    cfg = parse_cloudflare_config(raw, environ=env)
     if not (cfg.r2 or cfg.workers or cfg.pages):
         print("  cloudflare: no targets configured")
         return (), (), ()

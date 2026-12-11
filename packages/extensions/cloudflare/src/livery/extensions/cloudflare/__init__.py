@@ -1,9 +1,8 @@
 """Cloudflare publishing destination extension for the livery workshop.
 
 [livery.extensions.cloudflare.read_cloudflare_config][] reads ``[cloudflare]``,
-``[[cloudflare.r2]]``, ``[[cloudflare.workers]]``, and ``[[cloudflare.pages]]``
-from ``workshop.toml`` into a
-[livery.extensions.cloudflare.CloudflareConfig][];
+``[[destinations.bucket]]``, and ``[[destinations.site]]`` from
+``workshop.toml`` into a [livery.extensions.cloudflare.CloudflareConfig][];
 [livery.extensions.cloudflare.sync_r2_directory][],
 [livery.extensions.cloudflare.deploy_workers_assets][], and
 [livery.extensions.cloudflare.deploy_pages_directory][] perform pure-stdlib
