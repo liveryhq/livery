@@ -1505,12 +1505,19 @@ def publish_wheels(
         # receipts, --json, and recordings as well.
         command += ["--token", footman.Secret(token)]
     command += [str(path) for path in sorted((package.directory / "dist").glob("*"))]
-    # CI renders UV_PUBLISH_TOKEN from a secret that may be absent, and
-    # an absent secret arrives as an empty string. uv treats a set but
-    # empty token as a credential rather than as none: trusted
-    # publishing is skipped and the index refuses the empty token. The
-    # child sees the variable only when it carries a value.
-    env = {k: v for k, v in os.environ.items() if k != "UV_PUBLISH_TOKEN" or v}
+    # CI renders UV_PUBLISH_* from secrets that may be absent, and an
+    # absent secret arrives as an empty string. uv treats a set but
+    # empty credential variable as present rather than absent, skipping
+    # trusted publishing or failing auth. When an explicit --token is
+    # passed, also drop UV_PUBLISH_USERNAME/PASSWORD because uv refuses
+    # combining --token with username/password.
+    auth_vars = ("UV_PUBLISH_TOKEN", "UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if (k not in auth_vars or v)
+        and not (token and k in ("UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD"))
+    }
     result = tools.uv.opts(cwd=package.directory, nofail=True, recorded=False, env=env)(
         *command
     )
@@ -1554,8 +1561,10 @@ def _index_args(root: Path) -> tuple[str, ...]:
         url = str(entry.get("url") or "")
         if not url:
             continue
+        name = str(entry.get("name") or "").strip()
+        value = f"{name}={url}" if name else url
         args.append("--default-index" if entry.get("default") else "--index")
-        args.append(url)
+        args.append(value)
     return tuple(args)
 
 

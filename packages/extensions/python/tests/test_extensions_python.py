@@ -539,17 +539,30 @@ def test_an_empty_publish_token_variable_never_reaches_uv(
 
     monkeypatch.setattr(tools, "uv", SimpleNamespace(opts=_opts))
     monkeypatch.setenv("UV_PUBLISH_TOKEN", "")
+    monkeypatch.setenv("UV_PUBLISH_USERNAME", "")
+    monkeypatch.setenv("UV_PUBLISH_PASSWORD", "")
     assert publish_wheels(package, index_url="https://index.test/upload") is True
     env = cast("dict[str, str]", seen[-1][0])
     assert "UV_PUBLISH_TOKEN" not in env
+    assert "UV_PUBLISH_USERNAME" not in env
+    assert "UV_PUBLISH_PASSWORD" not in env
     assert "--token" not in seen[-1][1]
+    monkeypatch.setenv("UV_PUBLISH_USERNAME", "ci-bot")
+    monkeypatch.setenv("UV_PUBLISH_PASSWORD", "secret-pw")
+    publish_wheels(package, index_url="https://index.test/upload")
+    env = cast("dict[str, str]", seen[-1][0])
+    assert env["UV_PUBLISH_USERNAME"] == "ci-bot"
+    assert env["UV_PUBLISH_PASSWORD"] == "secret-pw"
     monkeypatch.setenv("UV_PUBLISH_TOKEN", "carried")
     publish_wheels(package, index_url="https://index.test/upload")
     env = cast("dict[str, str]", seen[-1][0])
     assert env["UV_PUBLISH_TOKEN"] == "carried"
     publish_wheels(package, index_url="https://index.test/upload", token="given")
+    env = cast("dict[str, str]", seen[-1][0])
     args = seen[-1][1]
     assert args[args.index("--token") + 1] == "given"
+    assert "UV_PUBLISH_USERNAME" not in env
+    assert "UV_PUBLISH_PASSWORD" not in env
 
 
 def test_every_index_wording_of_a_duplicate_upload_is_walked_past(
