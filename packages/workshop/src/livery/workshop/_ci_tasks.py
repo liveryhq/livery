@@ -36,6 +36,7 @@ one write of its row.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -1315,15 +1316,94 @@ def _narrowed_plan(root: Path | None, run_id: str) -> object | None:
     return narrowed
 
 
+#: Seconds between polls when a needed job still reports non-completed.
+_VERDICT_SETTLE_INTERVAL = 5.0
+
+#: Maximum seconds ``ci.verdict`` waits for stale non-completed job status to settle.
+_VERDICT_SETTLE_TIMEOUT = 60.0
+
+
+def _judge_jobs(
+    repo: Repository,
+    forge_run: Run,
+    jobs: tuple[Job, ...],
+    *,
+    needs: tuple[str, ...],
+    job: str,
+    require_legs: bool,
+    check_skipped: bool,
+    docs_skipped: bool,
+) -> tuple[list[str], tuple[str, ...]]:
+    """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
+
+    ``unsettled_needed_names`` is non-empty only when every red line is a
+    needed job (or ``legs`` when required) still reporting a non-terminal
+    status (``running`` or ``queued``). Any terminal failure or missing job
+    clears it so the caller stops immediately rather than polling.
+    """
+    red: list[str] = []
+    unsettled: list[str] = []
+    terminal_red = False
+
+    def _record(found: Job, *, allow_skipped: bool = False) -> None:
+        nonlocal terminal_red
+        if found.status != "completed":
+            unsettled.append(found.name)
+            red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
+            return
+        allowed = ("success", "skipped") if allow_skipped else ("success",)
+        if found.conclusion not in allowed:
+            terminal_red = True
+            red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
+
+    if require_legs:
+        legs_jobs = [j for j in jobs if j.name == "legs"]
+        if not legs_jobs:
+            terminal_red = True
+            red.append("legs: not among the run's jobs")
+        for found in legs_jobs:
+            _record(found)
+    for needed in needs:
+        matching = [
+            j
+            for j in jobs
+            if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
+        ]
+        if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
+            for found in matching:
+                _record(found, allow_skipped=True)
+            continue
+        if not matching:
+            terminal_red = True
+            red.append(f"{needed}: not among the run's jobs")
+        for found in matching:
+            _record(found)
+    for found in jobs:
+        if found.name == job or any(line.startswith(found.name) for line in red):
+            continue
+        if found.status == "completed" and found.conclusion not in (
+            "success",
+            "skipped",
+        ):
+            terminal_red = True
+            red.append(f"{found.name}: {found.conclusion}")
+    return red, () if terminal_red else tuple(unsettled)
+
+
 def _evaluate_verdict(
     repo: Repository,
     *,
     needs: tuple[str, ...],
     job: str,
     root: Path | None = None,
+    settle_interval: float = _VERDICT_SETTLE_INTERVAL,
+    settle_timeout: float = _VERDICT_SETTLE_TIMEOUT,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
     """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
-    from livery.workshop._ci_context import run_context
+    from livery.workshop._ci_context import is_main_push, run_context
+    from livery.workshop._points import main_check_policy
     from livery.workshop._shard import NarrowedPlan, VerifiedPlan
 
     run = run_context()
@@ -1343,10 +1423,6 @@ def _evaluate_verdict(
             False,
             None,
         )
-    jobs = tuple(repo.checks.jobs(forge_run.id))
-    from livery.workshop._ci_context import is_main_push
-    from livery.workshop._points import main_check_policy
-
     main_check_never = (
         root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
@@ -1364,43 +1440,46 @@ def _evaluate_verdict(
     require_legs = (verified_skip and not main_check_never) or (
         narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
     )
-    red: list[str] = []
-    if require_legs:
-        legs_jobs = [j for j in jobs if j.name == "legs"]
-        if not legs_jobs:
-            red.append("legs: not among the run's jobs")
-        for found in legs_jobs:
-            if found.status != "completed" or found.conclusion != "success":
-                red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
-    for needed in needs:
-        matching = [
-            j
-            for j in jobs
-            if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
-        ]
-        if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
-            for found in matching:
-                if found.status != "completed" or found.conclusion not in (
-                    "success",
-                    "skipped",
-                ):
-                    red.append(
-                        f"{found.name}: {_conclusion_words(repo, forge_run, found)}"
-                    )
-            continue
-        if not matching:
-            red.append(f"{needed}: not among the run's jobs")
-        for found in matching:
-            if found.status != "completed" or found.conclusion != "success":
-                red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
-    for found in jobs:
-        if found.name == job or any(line.startswith(found.name) for line in red):
-            continue
-        if found.status == "completed" and found.conclusion not in (
-            "success",
-            "skipped",
-        ):
-            red.append(f"{found.name}: {found.conclusion}")
+    last_red: list[str] = []
+    last_jobs: tuple[Job, ...] = ()
+
+    def _poll() -> tuple[list[str], tuple[Job, ...]] | Pending:
+        nonlocal last_red, last_jobs
+        jobs = tuple(repo.checks.jobs(forge_run.id))
+        red, unsettled = _judge_jobs(
+            repo,
+            forge_run,
+            jobs,
+            needs=needs,
+            job=job,
+            require_legs=require_legs,
+            check_skipped=check_skipped,
+            docs_skipped=docs_skipped,
+        )
+        last_red, last_jobs = red, jobs
+        if unsettled and settle_timeout > 0:
+            listed = ", ".join(unsettled)
+            return Pending(
+                "  verdict: waiting for forge to settle completed job status: "
+                f"{listed}",
+                key=f"unsettled:{listed}",
+            )
+        return red, jobs
+
+    try:
+        red, jobs = follow(
+            repo if hasattr(repo, "rate_budget") else None,
+            _poll,
+            subject="ci.verdict",
+            interval=settle_interval,
+            timeout=settle_timeout,
+            quiet=None,
+            retried=(),
+            clock=clock,
+            sleep=sleep,
+        )
+    except FollowTimedOut:
+        red, jobs = last_red, last_jobs
     return red, jobs, verified_skip, narrowed
 
 
@@ -1410,6 +1489,10 @@ def verdict_flow(
     needs: tuple[str, ...],
     job: str,
     root: Path | None = None,
+    settle_interval: float = _VERDICT_SETTLE_INTERVAL,
+    settle_timeout: float = _VERDICT_SETTLE_TIMEOUT,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> list[str]:
     """The red jobs of this run among *needs*, and any other red job; empty is green.
 
@@ -1420,10 +1503,21 @@ def verdict_flow(
     ``plan/<run_id>`` carries a verified-tree early-out or PR narrowing
     plan matching HEAD's tree, ``legs`` must have succeeded and the
     narrowed jobs (``check`` and, for ``notes-only`` PRs, ``docs``) may
-    be skipped.
+    be skipped. When no terminal failure is present and one or more
+    needed jobs still report a non-terminal status, polls via
+    [livery.workshop.follow][] for up to *settle_timeout* seconds so a
+    stale forge listing after a completed job or rerun settles before
+    declaring red.
     """
     red, _jobs, _verified, _narrowed = _evaluate_verdict(
-        repo, needs=needs, job=job, root=root
+        repo,
+        needs=needs,
+        job=job,
+        root=root,
+        settle_interval=settle_interval,
+        settle_timeout=settle_timeout,
+        clock=clock,
+        sleep=sleep,
     )
     return red
 

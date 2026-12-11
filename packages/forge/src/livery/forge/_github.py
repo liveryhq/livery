@@ -153,6 +153,38 @@ def _steps(raw: list[dict[str, Any]]) -> tuple[Step, ...]:
     return tuple(steps)
 
 
+def _job_from_entry(entry: dict[str, Any]) -> Job:
+    """One GitHub Actions job payload parsed into the protocol's ``Job``."""
+    status, conclusion = _run_state(
+        str(entry.get("status", "")), str(entry.get("conclusion") or "")
+    )
+    return Job(
+        id=int(entry["id"]),
+        name=str(entry.get("name", "")),
+        status=status,
+        conclusion=conclusion,
+        started_at=str(entry.get("started_at") or ""),
+        completed_at=str(entry.get("completed_at") or ""),
+        steps=_steps(entry.get("steps") or []),
+    )
+
+
+def _job_looks_stale(job: Job) -> bool:
+    """Whether a listed GitHub job reports non-completed after ``Complete job`` ended.
+
+    GitHub's ``/actions/runs/{run}/jobs`` listing can serve a stale replica
+    snapshot where a finished job still reports ``status: "in_progress"``
+    even though its ``Complete job`` step already carries a ``completed_at``
+    timestamp. Re-reading that job by id hits the single-job endpoint
+    without touching genuinely running jobs.
+    """
+    if job.status == "completed":
+        return False
+    return any(
+        step.name == "Complete job" and bool(step.completed_at) for step in job.steps
+    )
+
+
 class GithubForge:
     """One GitHub server, spoken to through livery.forge.Forge's verbs.
 
@@ -1695,20 +1727,15 @@ class _GithubChecks:
         )
         jobs = []
         for entry in raw:
-            status, conclusion = _run_state(
-                str(entry.get("status", "")), str(entry.get("conclusion") or "")
-            )
-            jobs.append(
-                Job(
-                    id=int(entry["id"]),
-                    name=str(entry.get("name", "")),
-                    status=status,
-                    conclusion=conclusion,
-                    started_at=str(entry.get("started_at") or ""),
-                    completed_at=str(entry.get("completed_at") or ""),
-                    steps=_steps(entry.get("steps") or []),
+            job = _job_from_entry(entry)
+            if _job_looks_stale(job):
+                fresh = self._client.request(
+                    f"{self._base}/actions/jobs/{job.id}",
+                    none_on=(404,),
                 )
-            )
+                if fresh:
+                    job = _job_from_entry(fresh)
+            jobs.append(job)
         return tuple(jobs)
 
     def job_log(self, job: int) -> str:

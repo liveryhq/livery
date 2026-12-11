@@ -136,6 +136,12 @@ class Faults:
             before reporting the pull request's true mergeability
             state, as GitHub does briefly after a push or workflow
             completion while asynchronously recomputing mergeability.
+        stale_job_reads: The next N calls to livery.forge.Checks.jobs
+            report jobs as still ``"running"`` with an empty
+            ``conclusion`` and ``completed_at`` before reporting their
+            true state, as GitHub's ``/actions/runs/{run}/jobs`` listing
+            can do after a job finishes and unlocks downstream ``needs:``
+            jobs (especially after a ``--failed`` rerun).
     """
 
     lose_arm_schedule: int = 0
@@ -146,6 +152,7 @@ class Faults:
     rate_limited: int = 0
     rate_limit_reset: float | None = None
     computing_mergeability: int = 0
+    stale_job_reads: int = 0
 
     def drop(self, endpoint: str) -> None:
         """Raise the armed poll fault: a spent budget first, then a dropped one."""
@@ -1467,6 +1474,20 @@ class _FakeChecks:
     def jobs(self, run: int) -> tuple[Job, ...]:
         """Every job of run *run*: one, in this fake."""
         run_state = self._fake._require_run(self._state(), run)
+        if self._fake.faults.stale_job_reads > 0:
+            self._fake.faults.stale_job_reads -= 1
+            return (
+                Job(
+                    id=run_state.job_id,
+                    name="gate",
+                    status="running",
+                    conclusion="",
+                    started_at=run_state.started_at,
+                    completed_at="",
+                    steps=run_state.steps,
+                    failure_reason="",
+                ),
+            )
         return (
             Job(
                 id=run_state.job_id,
