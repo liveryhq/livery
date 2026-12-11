@@ -134,6 +134,21 @@ class Lodge:
         return self.directory / ".toolenv"
 
     @property
+    def deploys_dir(self) -> Path:
+        """Local deploy sink directory (``deploys/``) served by the preview server."""
+        return self.directory / "deploys"
+
+    @property
+    def preview_pid_file(self) -> Path:
+        """PID file for the detached static preview server."""
+        return self.directory / "preview.pid"
+
+    @property
+    def preview_log_file(self) -> Path:
+        """Log file for the detached static preview server."""
+        return self.directory / "preview.log"
+
+    @property
     def gitea_dir(self) -> Path:
         """Gitea work directory (config, data, logs) for host mode."""
         return self.directory / "gitea"
@@ -216,6 +231,17 @@ class Lodge:
         """Primary HTTP port, 0 before first ``up``."""
         raw = self.meta().get("port", 0)
         return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    @property
+    def preview_port(self) -> int:
+        """Static deploy preview HTTP port, 0 when unset."""
+        raw = self.meta().get("preview_port", 0)
+        return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+    @property
+    def preview_url(self) -> str:
+        """Static deploy preview base URL, or empty when unset."""
+        return f"http://localhost:{self.preview_port}" if self.preview_port else ""
 
     @property
     def org(self) -> str:

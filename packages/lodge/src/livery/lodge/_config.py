@@ -58,13 +58,17 @@ def render_workshop_config(
     owner: str,
     runners: Sequence[str],
     hosts: Sequence[str],
+    local_root: str = "",
+    local_url: str = "",
 ) -> str:
-    """Render ``config.toml`` enforcing this lodge's forge, CI, and registries.
+    """Render ``config.toml`` enforcing this lodge's forge, CI, deploys, and registries.
 
     Produces a strict ``workshop-config/config.toml`` that:
     - replaces ``[forge]`` whole (stripping external GitHub App identities),
-    - enforces local ``[ci]`` host, runner labels, and ``deploy = false`` so
-      production deploy extensions never fire inside a lodge,
+    - enforces local ``[ci]`` host and runner labels,
+    - enforces ``[enforced.deploy] mode = "local"`` pointing to the lodge's
+      ``deploys/`` folder sink and static preview server URL (failing closed
+      for non-file destination kinds without a ``local = true`` provider),
     - sets ``[toolroom] hosts`` to match the lodge's runner architecture(s), and
     - enforces ``[enforced.registries] source = "forge"`` with ``oidc = false``
       on Gitea (automatically routing every extension-declared registry kind to
@@ -76,6 +80,16 @@ def render_workshop_config(
     runner_list = list(runners) or [f"{lodge_name}-host-01"]
     pr_runners = [runner_list[0]]
     host_list = list(dict.fromkeys(hosts)) or ["macos-arm"]
+
+    deploy_lines = [
+        "[enforced.deploy]\n",
+        'mode = "local"\n',
+    ]
+    if local_root:
+        deploy_lines.append(f"local-root = {_quote(local_root)}\n")
+    if local_url:
+        deploy_lines.append(f"local-url = {_quote(local_url.rstrip('/'))}\n")
+    deploy_block = "".join(deploy_lines)
 
     if forge_kind == "gitlab":
         read_url, publish_url = _gitlab_python_registry_urls(base_url, owner)
@@ -107,8 +121,9 @@ def render_workshop_config(
         f"pull-request-runners = {_toml_list(pr_runners)}\n"
         "shards = {}\n"
         "pull-request-shards = {}\n"
-        "deploy = false\n"
         "environments = {}\n"
+        "\n"
+        f"{deploy_block}"
         "\n"
         "[enforced.toolroom]\n"
         f"hosts = {_toml_list(host_list)}\n"

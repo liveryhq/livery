@@ -82,13 +82,25 @@ def lodge_open(
     browser: Annotated[
         bool, doc("open the URL in the default browser (--no-browser prints only)")
     ] = True,
+    preview: Annotated[
+        bool, doc("open the local deploy preview server URL instead of the forge UI")
+    ] = False,
 ) -> None:
-    """Open lodge *name*'s web UI and print its URL and login credentials."""
+    """Open lodge *name*'s web or preview UI and print URLs and login credentials."""
     from livery.lodge import _lifecycle
+    from livery.lodge._paths import lodge, resolve_lodge_name
+    from livery.lodge._preview import list_deployed_targets
 
-    url, user, password = _lifecycle.open_lodge(name, open_browser=browser)
-    print(f"  url:   {url}")
-    print(f"  login: {user} / {password}")
+    url, user, password = _lifecycle.open_lodge(
+        name, open_browser=browser, preview=preview
+    )
+    target = lodge(resolve_lodge_name(name))
+    print(f"  url:     {url}")
+    print(f"  login:   {user} / {password}")
+    if target.preview_url and not preview:
+        print(f"  preview: {target.preview_url}")
+    for item in list_deployed_targets(target):
+        print(f"  deploy:  {item.repo}/{item.name} ({item.kind}) -> {item.url}")
 
 
 @lodge_group.task(name="logs")
@@ -96,7 +108,9 @@ def lodge_logs(
     name: Annotated[
         Arg[str], doc("lodge name (inferred from current checkout if omitted)")
     ] = "",
-    service: Annotated[str, doc("which logs to show: all, forge, or runner")] = "all",
+    service: Annotated[
+        str, doc("which logs to show: all, forge, runner, or preview")
+    ] = "all",
     lines: Annotated[int, doc("number of trailing lines to show")] = 50,
     follow: Annotated[bool, doc("stream new log lines until interrupted")] = False,
 ) -> None:

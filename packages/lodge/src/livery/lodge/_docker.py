@@ -17,6 +17,7 @@ from livery.footman import directory_variable, fail
 from livery.forge import Forge, ForgeError, GiteaForge, GitlabForge
 from livery.lodge._config import render_workshop_config, seed_workshop_config
 from livery.lodge._paths import ADMIN_USER, CACHES, DEFAULT_ORG, Lodge, cache_dir
+from livery.lodge._preview import start_preview, stop_preview
 from livery.lodge._proc import (
     ALIVE,
     SPAWN,
@@ -311,6 +312,7 @@ def render_compose_yaml(
                 f"      - {vol}:{vol_mount}\n",
                 f"      - {footman_cache}:/cache/footman\n",
                 f"      - {uv_cache}:/cache/uv\n",
+                f"      - {target.deploys_dir}:{target.deploys_dir}\n",
             ]
         )
         if with_docker:
@@ -659,6 +661,7 @@ def up_docker(
     )
 
     target.directory.mkdir(parents=True, exist_ok=True)
+    target.deploys_dir.mkdir(parents=True, exist_ok=True)
     compose_text = render_compose_yaml(
         target,
         forge_kind=forge_kind,
@@ -759,6 +762,8 @@ def up_docker(
                 )
                 start_host_gitea_runner(target, exe, num, url, reg, spec=spec)
 
+    preview_url, preview_port, _preview_pid = start_preview(target)
+
     labels = [label for _num, _spec, label in indexed_labels]
     hosts = tuple(dict.fromkeys(spec.arch for spec in specs)) or (this_host(),)
     target.write_meta(
@@ -767,6 +772,7 @@ def up_docker(
             "mode": "docker",
             "forge": forge_kind,
             "port": chosen_port,
+            "preview_port": preview_port,
             "url": url,
             "org": org,
             "runners": [spec.raw for spec in specs],
@@ -783,9 +789,14 @@ def up_docker(
             owner=org,
             runners=labels,
             hosts=hosts,
+            local_root=str(target.deploys_dir),
+            local_url=preview_url,
         )
         seed_workshop_config(target, forge, config_toml, push_remote=push_config)
-    print(f"  {target.name}: {forge_kind} {url}, docker mode, {len(labels)} runner(s)")
+    print(
+        f"  {target.name}: {forge_kind} {url}, preview {preview_url},"
+        f" docker mode, {len(labels)} runner(s)"
+    )
     for label in labels:
         print(f"  {target.name}: runner {label}")
     return forge
@@ -808,8 +819,9 @@ def _stop_host_runner_pids(target: Lodge) -> list[str]:
 
 
 def down_docker(target: Lodge) -> list[str]:
-    """Stop Docker containers and any host runners of *target*, keeping volumes."""
+    """Stop Docker containers, preview server, and host runners of *target*."""
     lines = _stop_host_runner_pids(target)
+    lines.extend(stop_preview(target))
     if (target.directory / "compose.yaml").is_file():
         res = _compose(target, "stop")
         if res.code != 0:
@@ -824,8 +836,9 @@ def down_docker(target: Lodge) -> list[str]:
 
 
 def remove_docker_resources(target: Lodge) -> list[str]:
-    """Tear down compose containers and volumes for *target* (plus any host runners)."""
+    """Tear down compose containers, volumes, preview server, and host runners."""
     lines = _stop_host_runner_pids(target)
+    lines.extend(stop_preview(target))
     if (target.directory / "compose.yaml").is_file():
         res = _compose(target, "down", "--volumes", "--remove-orphans")
         if res.code != 0:

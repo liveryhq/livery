@@ -170,8 +170,10 @@ def read_pid(path: Path) -> int:
 
 
 def pid_files(target: Lodge) -> list[Path]:
-    """Every PID file held by *target*, forge first then runners."""
+    """Every PID file held by *target*, forge first, then preview, then runners."""
     found = [target.directory / "gitea.pid"]
+    if target.preview_pid_file.is_file():
+        found.append(target.preview_pid_file)
     if target.runners_dir.is_dir():
         found += sorted(target.runners_dir.glob("*/runner.pid"))
     return found

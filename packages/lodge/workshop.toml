@@ -25,6 +25,11 @@ path = "packages/toolroom-env"
 kind = "runtime"
 floor = "0.5.1"
 
+[[depends]]
+path = "packages/workshop"
+kind = "test"
+floor = "0.12.0"
+
 [coverage]
 floor = 80
 

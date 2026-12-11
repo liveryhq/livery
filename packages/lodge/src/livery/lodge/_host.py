@@ -20,6 +20,7 @@ from livery.lodge._paths import (
     Lodge,
     cache_dir,
 )
+from livery.lodge._preview import start_preview
 from livery.lodge._proc import (
     ALIVE,
     SPAWN,
@@ -436,6 +437,8 @@ def up_host(
             gitea_runner_version=versions.get("gitea_runner", ""),
         )
 
+    preview_url, preview_port, _preview_pid = start_preview(target)
+
     hosts = tuple(dict.fromkeys(spec.arch for spec in runners)) or (this_host(),)
     target.write_meta(
         {
@@ -443,6 +446,7 @@ def up_host(
             "mode": "host",
             "forge": "gitea",
             "port": chosen_port,
+            "preview_port": preview_port,
             "url": url,
             "org": org,
             "runners": [spec.raw for spec in runners],
@@ -459,9 +463,14 @@ def up_host(
             owner=org,
             runners=labels,
             hosts=hosts,
+            local_root=str(target.deploys_dir),
+            local_url=preview_url,
         )
         seed_workshop_config(target, forge, config_toml, push_remote=push_config)
-    print(f"  {target.name}: gitea {url}, host mode, {len(labels)} runner(s)")
+    print(
+        f"  {target.name}: gitea {url}, preview {preview_url},"
+        f" host mode, {len(labels)} runner(s)"
+    )
     for label in labels:
         print(f"  {target.name}: runner {label}")
     return forge
@@ -474,7 +483,12 @@ def down_host(target: Lodge) -> list[str]:
         pid = read_pid(pid_file)
         if pid and ALIVE(pid):
             went = STOP(pid)
-            what = "runner" if pid_file.name == "runner.pid" else "gitea"
+            if pid_file.name == "runner.pid":
+                what = "runner"
+            elif pid_file.name == "preview.pid":
+                what = "preview"
+            else:
+                what = "gitea"
             lines.append(
                 f"  {target.name}: {what} {pid} {'stopped' if went else 'did not stop'}"
             )
