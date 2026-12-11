@@ -1,6 +1,6 @@
 # Extensible Registries and Unified Destinations Seam
 
-Status: Phase 1 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`); Phases 2–5 pending.
+Status: Phases 1–2 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`); Phases 3–5 pending.
 Follows `notes/20261209-lodges-plan.md` (complete 2026-12-10) and `notes/20261207-cloudflare-and-tools-index-plan.md`.
 Consolidates the open destination/deploy work and closes the registry-extensibility gap identified on 2026-12-10.
 
@@ -143,7 +143,7 @@ Move registry kind ownership out of `livery-workshop` core into the extensions t
 - `fm drift.check` green.
 - `fm test.pytest -- packages/forge/tests packages/workshop/tests/test_workshop_registries.py packages/lodge/tests` proves: a synthetic custom `npm` extension declaring `[registries.npm]` resolves against `GiteaForge.registry_url("npm", owner)` under `[enforced.registries] source = "forge"` without touching `livery-workshop`, `livery-forge`, or `livery-lodge`, and refuses cleanly when the forge does not support the protocol.
 
-### Phase 2: Neutral destinations contract, provider registry, and `fm deploy` in `livery-workshop`
+### Phase 2: Neutral destinations contract, provider registry, and `fm deploy` in `livery-workshop` (DONE 2026-12-11)
 
 Introduce the ecosystem-neutral destinations seam in `livery-workshop` with zero concrete kinds or providers in core.
 

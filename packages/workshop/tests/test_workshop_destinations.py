@@ -1,0 +1,885 @@
+"""Neutral deployment destinations ([[destinations.<kind>]]): refusals first."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from livery.footman import Failed
+from livery.forge.testing import FakeForge
+from livery.workshop import (
+    LOCAL_FOLDER_PROVIDER,
+    DeployPolicy,
+    DeployResult,
+    DestinationFieldSpec,
+    DestinationKindSpec,
+    DestinationProviderSpec,
+    ResolvedDestination,
+    deploy_destinations,
+    read_deploy_policy,
+    register_destination_kind,
+    register_destination_provider,
+    resolve_destinations,
+    skipped_destinations,
+)
+from livery.workshop._ci_generate import generate
+from livery.workshop._declaration import (
+    DeclarationError,
+    destination_contract_keys_of,
+    destination_specs_of,
+)
+from livery.workshop._deploy_tasks import deploy_default, deploy_status
+from livery.workshop._destinations import deploy_local_folder
+from livery.workshop._doctor import forge_findings
+from livery.workshop._forge_config import CACHE_DIR_ENV
+
+_FAILURES = (Failed, SystemExit)
+
+
+def _write_ws(tmp_path: Path, body: str) -> Path:
+    root = tmp_path / "ws"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "workshop.toml").write_text(body, encoding="utf-8")
+    return root
+
+
+def _register_sample_kind_and_provider() -> None:
+    register_destination_kind(
+        DestinationKindSpec(
+            kind="bundle",
+            doc="static bundle target",
+            fields=(
+                DestinationFieldSpec(name="prefix", types=("str",), doc="prefix"),
+                DestinationFieldSpec(
+                    name="immutable", types=("strs",), doc="immutable globs"
+                ),
+                DestinationFieldSpec(name="last", types=("strs",), doc="pointer files"),
+                DestinationFieldSpec(
+                    name="delete-stale", types=("bool",), doc="delete stale files"
+                ),
+            ),
+            extension="sample",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="cloud-a",
+            kind="bundle",
+            doc="production provider A",
+            hosts=("github-actions",),
+            isolated="sample._entry:deploy",
+            isolated_package="sample-ext",
+            isolated_args=("--strict",),
+            environment="production",
+            credentials=("CLOUD_A_TOKEN",),
+            options=(
+                DestinationFieldSpec(name="zone", types=("str",), doc="zone name"),
+                DestinationFieldSpec(
+                    name="tier",
+                    types=("str",),
+                    values=("standard", "premium"),
+                    doc="service tier",
+                ),
+                DestinationFieldSpec(
+                    name="regions",
+                    types=("strs",),
+                    values=("eu", "us"),
+                    doc="target regions",
+                ),
+                DestinationFieldSpec(name="retries", types=("int",), doc="retry count"),
+                DestinationFieldSpec(name="weight", types=("number",), doc="weight"),
+                DestinationFieldSpec(name="purge", types=("bool",), doc="purge cache"),
+                DestinationFieldSpec(name="tags", types=("list",), doc="raw tags"),
+                DestinationFieldSpec(name="meta", types=("table",), doc="metadata"),
+                DestinationFieldSpec(name="extra", types=("any",), doc="arbitrary"),
+            ),
+            extension="sample",
+        )
+    )
+
+
+# 1. Declaration parsing refusals and happy paths.
+
+
+def test_declaration_refuses_redeclaring_core_envelope_field(tmp_path: Path) -> None:
+    path = tmp_path / "extension.toml"
+    data = {
+        "destinations": {
+            "kinds": {
+                "widget": {
+                    "fields": {"name": {"types": ["str"], "doc": "bad override"}}
+                }
+            }
+        }
+    }
+    with pytest.raises(DeclarationError, match="cannot redeclare core envelope"):
+        destination_specs_of(data, path)
+
+
+def test_declaration_refuses_unknown_field_type_and_missing_provider_kind(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "extension.toml"
+    bad_field = {
+        "destinations": {"kinds": {"widget": {"fields": {"bad": {"types": ["bogus"]}}}}}
+    }
+    with pytest.raises(DeclarationError, match="types must list"):
+        destination_specs_of(bad_field, path)
+
+    bad_provider = {"destinations": {"providers": {"p1": {"doc": "no kind"}}}}
+    with pytest.raises(DeclarationError, match="must set 'kind'"):
+        destination_specs_of(bad_provider, path)
+
+
+def test_declaration_parses_kinds_providers_and_contract_keys(tmp_path: Path) -> None:
+    path = tmp_path / "extension.toml"
+    data = {
+        "destinations": {
+            "kinds": {
+                "widget": {
+                    "doc": "widget artifact",
+                    "fields": {
+                        "prefix": {"types": ["str"], "doc": "target prefix"},
+                        "mode": {
+                            "types": ["str"],
+                            "values": ["fast", "safe"],
+                            "doc": "sync mode",
+                        },
+                    },
+                }
+            },
+            "providers": {
+                "widget-cloud": {
+                    "kind": "widget",
+                    "doc": "cloud upload",
+                    "local": False,
+                    "hosts": ["github-actions", "gitlab-ci"],
+                    "main": "ext.mod:run",
+                    "isolated": "ext.entry:run",
+                    "isolated-package": "ext-pkg",
+                    "isolated-args": ["--flag"],
+                    "environment": "widget-prod",
+                    "credentials": ["WIDGET_TOKEN"],
+                    "options": {"region": {"types": ["str"], "doc": "cloud region"}},
+                }
+            },
+        }
+    }
+    kinds, providers = destination_specs_of(data, path, extension="widget-ext")
+    assert len(kinds) == 1
+    assert kinds[0].kind == "widget"
+    assert kinds[0].extension == "widget-ext"
+    assert [f.name for f in kinds[0].fields] == ["prefix", "mode"]
+    assert len(providers) == 1
+    prov = providers[0]
+    assert prov.name == "widget-cloud"
+    assert prov.hosts == ("github-actions", "gitlab-ci")
+    assert prov.isolated == "ext.entry:run"
+    assert prov.isolated_package == "ext-pkg"
+    assert prov.isolated_args == ("--flag",)
+    assert prov.credentials == ("WIDGET_TOKEN",)
+
+    keys = {item.path: item for item in destination_contract_keys_of(data, path)}
+    assert "destinations.widget" in keys
+    assert "destinations.widget[].name" in keys
+    assert "destinations.widget[].options.*" in keys
+    assert keys["destinations.widget[].prefix"].types == ("str",)
+    assert keys["destinations.widget[].mode"].values == ("fast", "safe")
+
+
+# 2. Registration conflict refusals.
+
+
+def test_identical_kind_schemas_merge_but_conflicting_schemas_refuse() -> None:
+    s1 = DestinationKindSpec(
+        kind="artifact",
+        fields=(DestinationFieldSpec(name="prefix", types=("str",)),),
+        extension="ext-a",
+    )
+    s2 = DestinationKindSpec(
+        kind="artifact",
+        fields=(DestinationFieldSpec(name="prefix", types=("str",)),),
+        extension="ext-b",
+    )
+    conflict = DestinationKindSpec(
+        kind="artifact",
+        fields=(DestinationFieldSpec(name="prefix", types=("int",)),),
+        extension="ext-c",
+    )
+    register_destination_kind(s1)
+    register_destination_kind(s2)
+    with pytest.raises(_FAILURES, match="conflicting schemas"):
+        register_destination_kind(conflict)
+
+
+def test_duplicate_provider_across_extensions_refuses() -> None:
+    register_destination_provider(
+        DestinationProviderSpec(name="dup-prov", kind="a", extension="ext-a")
+    )
+    with pytest.raises(_FAILURES, match="declared by both"):
+        register_destination_provider(
+            DestinationProviderSpec(name="dup-prov", kind="a", extension="ext-b")
+        )
+
+
+# 3. Resolution refusals.
+
+
+def test_resolution_refuses_unknown_kind_missing_name_duplicate_and_bad_provider(
+    tmp_path: Path,
+) -> None:
+    _register_sample_kind_and_provider()
+
+    # Unknown kind caught by contract judge.
+    root_unknown = _write_ws(
+        tmp_path / "u",
+        '[[destinations.nope]]\nname = "x"\n',
+    )
+    with pytest.raises(_FAILURES):
+        resolve_destinations(root_unknown)
+
+    # Missing name.
+    root_noname = _write_ws(
+        tmp_path / "nn",
+        '[[destinations.bundle]]\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    with pytest.raises(_FAILURES, match="missing required 'name'"):
+        resolve_destinations(root_noname)
+
+    # Duplicate (kind, name).
+    root_dup = _write_ws(
+        tmp_path / "dup",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n',
+    )
+    with pytest.raises(_FAILURES, match="duplicate destination name 'web'"):
+        resolve_destinations(root_dup)
+
+    # Unknown provider.
+    root_prov = _write_ws(
+        tmp_path / "up",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "missing"\n',
+    )
+    with pytest.raises(_FAILURES, match="unknown provider 'missing'"):
+        resolve_destinations(root_prov)
+
+    # Provider serving wrong kind.
+    register_destination_provider(
+        DestinationProviderSpec(name="other-kind-prov", kind="other", extension="ext-x")
+    )
+    root_wrong = _write_ws(
+        tmp_path / "wk",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "other-kind-prov"\n',
+    )
+    with pytest.raises(_FAILURES, match="serves kind 'other', not 'bundle'"):
+        resolve_destinations(root_wrong)
+
+
+def test_resolution_refuses_unsupported_ci_host_and_invalid_options(
+    tmp_path: Path,
+) -> None:
+    _register_sample_kind_and_provider()
+
+    root_host = _write_ws(
+        tmp_path / "host",
+        '[forge]\nkind = "gitea"\nowner = "acme"\n'
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n',
+    )
+    with pytest.raises(_FAILURES, match="not supported on CI host 'gitea-actions'"):
+        resolve_destinations(root_host)
+
+    # Unknown provider option.
+    root_opt = _write_ws(
+        tmp_path / "opt",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        '[destinations.bundle.options]\nbogus = "x"\n',
+    )
+    with pytest.raises(_FAILURES, match="unknown option 'bogus'"):
+        resolve_destinations(root_opt)
+
+    # Wrong option type.
+    root_type = _write_ws(
+        tmp_path / "type",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        '[destinations.bundle.options]\nretries = "three"\n',
+    )
+    with pytest.raises(_FAILURES, match="expected int, got str"):
+        resolve_destinations(root_type)
+
+    # Disallowed string enum value.
+    root_val = _write_ws(
+        tmp_path / "val",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        '[destinations.bundle.options]\ntier = "ultra"\n',
+    )
+    with pytest.raises(_FAILURES, match="not one of standard, premium"):
+        resolve_destinations(root_val)
+
+    # Disallowed list enum value.
+    root_lval = _write_ws(
+        tmp_path / "lval",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        '[destinations.bundle.options]\nregions = ["eu", "ap"]\n',
+    )
+    with pytest.raises(_FAILURES, match="entries must be in eu, us"):
+        resolve_destinations(root_lval)
+
+    # Valid complex options of every supported type pass cleanly.
+    root_ok = _write_ws(
+        tmp_path / "ok",
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n'
+        "[destinations.bundle.options]\n"
+        'zone = "z1"\ntier = "standard"\nregions = ["eu"]\n'
+        "retries = 2\nweight = 1.5\npurge = true\n"
+        'tags = [1, "a"]\nextra = "anything"\n'
+        '[destinations.bundle.options.meta]\nk = "v"\n',
+    )
+    (target,) = resolve_destinations(root_ok)
+    assert target.options["retries"] == 2
+    assert target.options["purge"] is True
+
+
+def test_resolution_refuses_ambiguous_or_missing_provider_and_bad_local_override(
+    tmp_path: Path,
+) -> None:
+    _register_sample_kind_and_provider()
+    register_destination_provider(
+        DestinationProviderSpec(name="cloud-b", kind="bundle", extension="sample")
+    )
+    root_ambig = _write_ws(
+        tmp_path / "ambig",
+        '[[destinations.bundle]]\nname = "web"\n',
+    )
+    with pytest.raises(_FAILURES, match="multiple providers serve 'bundle'"):
+        resolve_destinations(root_ambig)
+
+    # Under mode="local", [deploy.providers] pointing to non-local provider refuses.
+    root_nonlocal = _write_ws(
+        tmp_path / "nl",
+        '[deploy]\nmode = "local"\n'
+        '[deploy.providers]\nbundle = "cloud-a"\n'
+        '[[destinations.bundle]]\nname = "web"\npath = "out"\n',
+    )
+    with pytest.raises(_FAILURES, match="not marked local = true"):
+        resolve_destinations(root_nonlocal)
+
+    # Under mode="local", multiple local providers without override refuse.
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="local-a", kind="bundle", local=True, extension="ext-a"
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="local-b", kind="bundle", local=True, extension="ext-b"
+        )
+    )
+    root_multilocal = _write_ws(
+        tmp_path / "ml",
+        '[deploy]\nmode = "local"\n'
+        '[[destinations.bundle]]\nname = "web"\npath = "out"\n',
+    )
+    with pytest.raises(_FAILURES, match="multiple local providers registered"):
+        resolve_destinations(root_multilocal)
+
+
+def test_read_deploy_policy_refuses_invalid_mode_and_honours_ci_deploy_false() -> None:
+    with pytest.raises(_FAILURES, match="must be one of normal, local, off"):
+        read_deploy_policy({"deploy": {"mode": "turbo"}})
+    assert read_deploy_policy({"ci": {"deploy": False}}) == DeployPolicy(mode="off")
+    assert read_deploy_policy({}) == DeployPolicy(mode="normal")
+
+
+# 4. Local folder sink (universal built-in provider) and portable fields.
+
+
+def test_universal_local_folder_sink_copies_with_prefix_immutable_last_and_stale(
+    tmp_path: Path,
+) -> None:
+    _register_sample_kind_and_provider()
+    local_root = tmp_path / "deploys"
+    root = _write_ws(
+        tmp_path,
+        '[workspace]\nname = "demo"\n'
+        f'[deploy]\nmode = "local"\nlocal-root = "{local_root.as_posix()}"\n'
+        'local-url = "http://localhost:8090"\n'
+        "[[destinations.bundle]]\n"
+        'name = "tools"\n'
+        'path = "build"\n'
+        'provider = "cloud-a"\n'
+        'prefix = "v1"\n'
+        'immutable = ["packs/**"]\n'
+        'last = ["index.json"]\n'
+        "delete-stale = true\n"
+        "[destinations.bundle.options]\n"
+        'zone = "ignored-in-local-mode"\n'
+        'bogus-prod-only = "also-ignored"\n',
+    )
+    src = root / "build"
+    (src / "packs").mkdir(parents=True)
+    (src / "packs" / "a.tar").write_text("v1-pack", encoding="utf-8")
+    (src / "index.json").write_text('{"v": 1}\n', encoding="utf-8")
+    (src / "readme.txt").write_text("hello", encoding="utf-8")
+
+    # Dry run does not write anything.
+    (dry,) = deploy_destinations(root, dry_run=True)
+    assert dry.dry_run is True
+    assert dry.provider == LOCAL_FOLDER_PROVIDER
+    assert dry.files_written == 3
+    assert not (local_root / "demo" / "tools").exists()
+
+    # First real deploy copies all 3 files and writes receipt manifest.
+    (res1,) = deploy_destinations(root)
+    assert res1.mode == "local"
+    assert res1.files_written == 3
+    assert res1.files_skipped == 0
+    assert res1.files_deleted == 0
+    assert res1.preview_url == "http://localhost:8090/demo/tools/"
+    dest = local_root / "demo" / "tools" / "v1"
+    assert (dest / "packs" / "a.tar").read_text("utf-8") == "v1-pack"
+    assert (dest / "index.json").read_text("utf-8") == '{"v": 1}\n'
+    manifest_file = local_root / ".manifests" / "demo" / "tools.json"
+    manifest = json.loads(manifest_file.read_text("utf-8"))
+    assert manifest["order_last"] == ["index.json"]
+    assert manifest["files_written"] == 3
+
+    # Second deploy: immutable pack is NOT overwritten, index updated, stale deleted.
+    (src / "packs" / "a.tar").write_text("TAMPERED", encoding="utf-8")
+    (src / "index.json").write_text('{"v": 2}\n', encoding="utf-8")
+    (src / "readme.txt").unlink()
+    (res2,) = deploy_destinations(root)
+    assert res2.files_skipped == 1
+    assert res2.files_written == 1
+    assert res2.files_deleted == 1
+    assert (dest / "packs" / "a.tar").read_text("utf-8") == "v1-pack"
+    assert (dest / "index.json").read_text("utf-8") == '{"v": 2}\n'
+    assert not (dest / "readme.txt").exists()
+
+
+def test_local_folder_sink_single_file_and_refusals(tmp_path: Path) -> None:
+    _register_sample_kind_and_provider()
+    local_root = tmp_path / "deploys"
+    root = _write_ws(
+        tmp_path,
+        '[workspace]\nname = "single"\n'
+        f'[deploy]\nmode = "local"\nlocal-root = "{local_root.as_posix()}"\n'
+        '[[destinations.bundle]]\nname = "bin"\npath = "out/app.bin"\n',
+    )
+    (root / "out").mkdir()
+    (root / "out" / "app.bin").write_bytes(b"ELF")
+    (res,) = deploy_destinations(root)
+    assert res.files_written == 1
+    assert (local_root / "single" / "bin" / "app.bin").read_bytes() == b"ELF"
+
+    # Missing source path refuses.
+    (root / "out" / "app.bin").unlink()
+    with pytest.raises(_FAILURES, match="source path does not exist"):
+        deploy_destinations(root)
+
+    # Path traversal in prefix refuses.
+    bad_target = ResolvedDestination(
+        name="bad",
+        kind="bundle",
+        path="out",
+        declared_provider="",
+        effective_provider=LOCAL_FOLDER_PROVIDER,
+        mode="local",
+        fields={"prefix": "../escape"},
+        local_dest=local_root / "single" / "bad",
+    )
+    with pytest.raises(_FAILURES, match="must not contain"):
+        deploy_local_folder(root, bad_target)
+
+
+# 5. Synthetic custom kind + local=true provider takeover & fail-closed skip.
+
+
+def test_custom_local_provider_takes_over_and_non_file_kind_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, bool]] = []
+    mod = types.ModuleType("_test_synth_deploy")
+
+    def _run_local(
+        root: Path, target: ResolvedDestination, *, dry_run: bool = False
+    ) -> DeployResult:
+        calls.append((target.name, dry_run))
+        return DeployResult(
+            target_name=target.name,
+            kind=target.kind,
+            provider="synth-local",
+            mode="local",
+            destination=str(root / "local-synth"),
+            files_written=1,
+            dry_run=dry_run,
+        )
+
+    mod.run_local = _run_local  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_test_synth_deploy", mod)
+
+    register_destination_kind(DestinationKindSpec(kind="webhook", extension="synth"))
+    register_destination_kind(DestinationKindSpec(kind="dns", extension="synth"))
+    register_destination_provider(
+        DestinationProviderSpec(name="webhook-prod", kind="webhook", extension="synth")
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="synth-local",
+            kind="webhook",
+            local=True,
+            main="_test_synth_deploy:run_local",
+            extension="synth",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(name="dns-prod", kind="dns", extension="synth")
+    )
+
+    root = _write_ws(
+        tmp_path,
+        '[deploy]\nmode = "local"\n'
+        '[[destinations.webhook]]\nname = "hook-a"\nprovider = "webhook-prod"\n'
+        '[[destinations.dns]]\nname = "apex"\nprovider = "dns-prod"\n',
+    )
+    resolved = {item.name: item for item in resolve_destinations(root)}
+    assert resolved["hook-a"].mode == "local"
+    assert resolved["hook-a"].effective_provider == "synth-local"
+    assert resolved["apex"].mode == "skipped"
+    assert "no local provider for kind 'dns'" in resolved["apex"].skip_reason
+
+    results = deploy_destinations(root)
+    assert len(results) == 2
+    assert calls == [("hook-a", False)]
+    by_name = {r.target_name: r for r in results}
+    assert by_name["hook-a"].provider == "synth-local"
+    assert by_name["apex"].mode == "skipped"
+
+
+def test_ci_only_provider_and_unknown_selector_refuse(tmp_path: Path) -> None:
+    _register_sample_kind_and_provider()
+    root = _write_ws(
+        tmp_path,
+        '[[destinations.bundle]]\nname = "web"\nprovider = "cloud-a"\n',
+    )
+    with pytest.raises(_FAILURES, match="runs only on CI"):
+        deploy_destinations(root)
+    with pytest.raises(_FAILURES, match="no declared destination matches"):
+        deploy_destinations(root, target="nope")
+
+
+# 6. Forge workshop-config [enforced.deploy] override.
+
+
+def test_enforced_deploy_in_workshop_config_overrides_repo_deploy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register_sample_kind_and_provider()
+    local_root = tmp_path / "lodge-deploys"
+    cache_root = tmp_path / "wc-cache"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(cache_root))
+    root = _write_ws(
+        tmp_path,
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "gitea"\nowner = "acme"\nurl = "http://localhost:3000"\n'
+        '[deploy]\nmode = "normal"\n'
+        '[[destinations.bundle]]\nname = "site"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(root)], check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "remote",
+            "add",
+            "origin",
+            "http://localhost:3000/acme/app.git",
+        ],
+        check=True,
+    )
+    wc_dir = cache_root / "localhost_3000" / "acme" / "workshop-config"
+    wc_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(wc_dir)], check=True
+    )
+    subprocess.run(["git", "-C", str(wc_dir), "config", "user.name", "T"], check=True)
+    subprocess.run(
+        ["git", "-C", str(wc_dir), "config", "user.email", "t@e.invalid"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(wc_dir), "config", "commit.gpgsign", "false"], check=True
+    )
+    (wc_dir / "config.toml").write_text(
+        "[enforced.deploy]\n"
+        'mode = "local"\n'
+        f'local-root = "{local_root.as_posix()}"\n'
+        'local-url = "http://localhost:3001"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(wc_dir), "add", "config.toml"], check=True)
+    subprocess.run(["git", "-C", str(wc_dir), "commit", "-q", "-m", "seed"], check=True)
+    (target,) = resolve_destinations(root)
+    assert target.mode == "local"
+    assert target.effective_provider == LOCAL_FOLDER_PROVIDER
+    assert target.preview_url == "http://localhost:3001/app/site/"
+
+
+# 7. CI workflow generation honours destinations and deploy.mode.
+
+
+def test_ci_generation_emits_deploy_jobs_for_normal_local_and_off(
+    tmp_path: Path,
+) -> None:
+    _register_sample_kind_and_provider()
+
+    # Normal mode emits Tier-1 isolated deploy-cloud-a on merge.
+    root_normal = _write_ws(
+        tmp_path / "n",
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    files_normal = generate(root_normal)
+    ci_normal = files_normal[".github/workflows/ci.yml"]
+    assert "deploy-cloud-a:" in ci_normal
+    assert "environment: production" in ci_normal
+    assert "deploy-local:" not in ci_normal
+
+    # Local mode suppresses production deploy and emits deploy-local.
+    root_local = _write_ws(
+        tmp_path / "l",
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[deploy]\nmode = "local"\nlocal-root = "/srv/deploys"\n'
+        '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    files_local = generate(root_local)
+    ci_local = files_local[".github/workflows/ci.yml"]
+    assert "deploy-local:" in ci_local
+    assert "fm ci.run --trigger=merge --job=deploy-local" in ci_local
+    assert "deploy-cloud-a:" not in ci_local
+
+    # Off mode emits neither.
+    root_off = _write_ws(
+        tmp_path / "o",
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[deploy]\nmode = "off"\n'
+        '[[destinations.bundle]]\nname = "web"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    files_off = generate(root_off)
+    ci_off = files_off[".github/workflows/ci.yml"]
+    assert "deploy-cloud-a:" not in ci_off
+    assert "deploy-local:" not in ci_off
+
+
+# 8. Footman verbs (fm deploy / fm deploy.status) and doctor findings.
+
+
+def test_deploy_tasks_and_doctor_findings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _register_sample_kind_and_provider()
+    local_root = tmp_path / "deploys"
+    root = _write_ws(
+        tmp_path,
+        '[workspace]\nname = "app"\n'
+        f'[deploy]\nmode = "local"\nlocal-root = "{local_root.as_posix()}"\n'
+        'local-url = "http://localhost:8090"\n'
+        '[[destinations.bundle]]\nname = "site"\npath = "dist"\nprovider = "cloud-a"\n'
+        '[[destinations.bundle]]\nname = "no-path"\nprovider = "cloud-a"\n',
+    )
+    (root / "dist").mkdir()
+    (root / "dist" / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    monkeypatch.chdir(root)
+
+    deploy_status()
+    out_status = capsys.readouterr().out
+    assert "Deploy policy: mode=local" in out_status
+    assert "bundle/site: local via cloud-a -> local-folder" in out_status
+    assert "http://localhost:8090/app/site/" in out_status
+    assert "bundle/no-path: skipped" in out_status
+
+    deploy_default()
+    out_deploy = capsys.readouterr().out
+    assert "bundle/site (local-folder, local): 1 written" in out_deploy
+    assert "skip bundle/no-path:" in out_deploy
+
+    skipped = skipped_destinations(root)
+    assert [item.name for item in skipped] == ["no-path"]
+
+    findings = [f.what for f in forge_findings(FakeForge(), root)]
+    assert any("deploy policy: mode=local" in line for line in findings)
+    assert any("destination skipped: bundle/no-path" in line for line in findings)
+
+    # Empty workspace status & deploy output.
+    empty = _write_ws(tmp_path / "empty", '[workspace]\nname = "empty"\n')
+    monkeypatch.chdir(empty)
+    deploy_status()
+    assert "(none declared)" in capsys.readouterr().out
+    deploy_default()
+    assert "no [[destinations.*]] targets declared" in capsys.readouterr().out
+
+    # Outside a workspace refuses cleanly.
+    outside = tmp_path / "no-ws"
+    outside.mkdir()
+    monkeypatch.chdir(outside)
+    with pytest.raises(_FAILURES, match="no workspace"):
+        deploy_default()
+    with pytest.raises(_FAILURES, match="no workspace"):
+        deploy_status()
+
+
+def test_extra_branches_disabled_off_local_override_callable_and_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.workshop._destinations import with_extension_tag
+
+    _register_sample_kind_and_provider()
+    local_root = tmp_path / "deploys"
+    mod = types.ModuleType("_test_extra_deploy")
+
+    def _run_plain(
+        root: Path, target: ResolvedDestination, *, dry_run: bool = False
+    ) -> object:
+        del root, target, dry_run
+        return None
+
+    mod.run_plain = _run_plain  # type: ignore[attr-defined]
+    mod.not_callable = 123  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_test_extra_deploy", mod)
+
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="local-override",
+            kind="bundle",
+            local=True,
+            main="_test_extra_deploy:run_plain",
+            extension="ext-lo",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="bad-ref",
+            kind="bundle",
+            main="not_a_ref",
+            extension="ext-br",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="bad-call",
+            kind="bundle",
+            main="_test_extra_deploy:not_callable",
+            extension="ext-bc",
+        )
+    )
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="wrong-local",
+            kind="other",
+            local=True,
+            extension="ext-wl",
+        )
+    )
+
+    # Disabled target + off mode.
+    root_off = _write_ws(
+        tmp_path / "off",
+        '[workspace]\nname = "app"\n'
+        '[deploy]\nmode = "off"\n'
+        '[[destinations.bundle]]\nname = "a"\nenabled = false\n'
+        '[[destinations.bundle]]\nname = "b"\nprovider = "cloud-a"\n',
+    )
+    res_off = {r.name: r for r in resolve_destinations(root_off)}
+    assert "enabled = false" in res_off["a"].skip_reason
+    assert "mode = 'off'" in res_off["b"].skip_reason
+
+    # Local mode with explicit [deploy.providers] override + non-DeployResult return.
+    root_lo = _write_ws(
+        tmp_path / "lo",
+        '[workspace]\nname = "app"\n'
+        f'[deploy]\nmode = "local"\nlocal-root = "{local_root.as_posix()}"\n'
+        '[deploy.providers]\nbundle = "local-override"\n'
+        '[[destinations.bundle]]\nname = "a"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    monkeypatch.chdir(root_lo)
+    deploy_status()
+    assert str(local_root / "app" / "a") in capsys.readouterr().out
+    (res_lo,) = deploy_destinations(root_lo)
+    assert res_lo.provider == "local-override"
+
+    # [deploy.providers] in local mode: unknown provider and wrong-kind provider.
+    root_bad_p = _write_ws(
+        tmp_path / "bp",
+        '[deploy]\nmode = "local"\n[deploy.providers]\nbundle = "ghost"\n'
+        '[[destinations.bundle]]\nname = "a"\n',
+    )
+    with pytest.raises(_FAILURES, match="unknown provider 'ghost'"):
+        resolve_destinations(root_bad_p)
+
+    root_wrong_p = _write_ws(
+        tmp_path / "wp",
+        '[deploy]\nmode = "local"\n[deploy.providers]\nbundle = "wrong-local"\n'
+        '[[destinations.bundle]]\nname = "a"\n',
+    )
+    with pytest.raises(_FAILURES, match="serves kind 'other', not 'bundle'"):
+        resolve_destinations(root_wrong_p)
+
+    # Normal status prints [env: production].
+    root_norm = _write_ws(
+        tmp_path / "norm",
+        '[workspace]\nname = "app"\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.bundle]]\nname = "a"\npath = "dist"\nprovider = "cloud-a"\n',
+    )
+    monkeypatch.chdir(root_norm)
+    deploy_status()
+    assert "[env: production]" in capsys.readouterr().out
+
+    # Invalid callable ref & non-callable ref refuse cleanly.
+    root_br = _write_ws(
+        tmp_path / "br",
+        '[[destinations.bundle]]\nname = "a"\nprovider = "bad-ref"\n',
+    )
+    with pytest.raises(_FAILURES, match="invalid deploy provider callable"):
+        deploy_destinations(root_br)
+    root_bc = _write_ws(
+        tmp_path / "bc",
+        '[[destinations.bundle]]\nname = "a"\nprovider = "bad-call"\n',
+    )
+    with pytest.raises(_FAILURES, match="is not callable"):
+        deploy_destinations(root_bc)
+
+    # deploy_local_folder guards: missing path and missing local_dest.
+    with pytest.raises(_FAILURES, match="no 'path' declared"):
+        deploy_local_folder(
+            tmp_path,
+            ResolvedDestination("x", "bundle", "", "", LOCAL_FOLDER_PROVIDER, "local"),
+        )
+    with pytest.raises(_FAILURES, match="local-root is not configured"):
+        deploy_local_folder(
+            tmp_path,
+            ResolvedDestination(
+                "x", "bundle", "out", "", LOCAL_FOLDER_PROVIDER, "local"
+            ),
+        )
+
+    # with_extension_tag attaches extension names.
+    ks, ps = with_extension_tag(
+        (DestinationKindSpec(kind="k"),),
+        (DestinationProviderSpec(name="p", kind="k"),),
+        "my-ext",
+    )
+    assert ks[0].extension == "my-ext" and ps[0].extension == "my-ext"

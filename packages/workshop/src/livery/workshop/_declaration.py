@@ -99,6 +99,11 @@ if TYPE_CHECKING:
         TrustLevel,
     )
     from livery.workshop._contract_keys import ContractKind, Declared, Type
+    from livery.workshop._destinations import (
+        DestinationFieldSpec,
+        DestinationKindSpec,
+        DestinationProviderSpec,
+    )
     from livery.workshop._governance import GovernanceContribution
     from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
@@ -197,6 +202,8 @@ class Additions:
     oidc: tuple[OidcAudience, ...] = ()
     hosts: tuple[HostContribution, ...] = ()
     registries: tuple[RegistryKindSpec, ...] = ()
+    destination_kinds: tuple[DestinationKindSpec, ...] = ()
+    destination_providers: tuple[DestinationProviderSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -761,6 +768,11 @@ class _Reader:
         oidc = (*cred_oidc, *self.ci_oidc(data, prefix))
         hosts = self.ci_hosts(data, prefix)
         registries = registry_specs_of(data, self.path) if not prefix else ()
+        dest_kinds, dest_providers = (
+            destination_specs_of(data, self.path, extension=self.extension)
+            if not prefix
+            else ((), ())
+        )
         extra_triggers = {item.point.name: item.point for item in triggers}
         jobs: list[JobContribution] = []
         for point, named in data.get("ci", {}).get("jobs", {}).items():
@@ -783,6 +795,8 @@ class _Reader:
             oidc=oidc,
             hosts=hosts,
             registries=registries,
+            destination_kinds=dest_kinds,
+            destination_providers=dest_providers,
         )
 
     def ci_triggers(
@@ -2971,6 +2985,277 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                 )
             )
     return found
+
+
+def _parse_field_specs(
+    raw: object, *, where: str, path: Path
+) -> tuple[DestinationFieldSpec, ...]:
+    from livery.workshop._contract_keys import TYPES
+    from livery.workshop._destinations import DestinationFieldSpec
+
+    if not raw:
+        return ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: {where} must be a table")
+    specs: list[DestinationFieldSpec] = []
+    for field_name, table in raw.items():
+        name = str(field_name).strip()
+        if not name or "." in name:
+            raise DeclarationError(f"{path}: {where}.{name}: invalid field name")
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: field declaration must be a table"
+            )
+        types = table.get("types")
+        if not (
+            isinstance(types, list) and types and all(item in TYPES for item in types)
+        ):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: types must list one or more of"
+                f" {', '.join(TYPES)}"
+            )
+        values = table.get("values", [])
+        doc = table.get("doc", "")
+        if not isinstance(values, list) or not isinstance(doc, str):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: values must be a list of strings, doc a str"
+            )
+        specs.append(
+            DestinationFieldSpec(
+                name=name,
+                types=tuple(str(item) for item in types),
+                values=tuple(str(item) for item in values),
+                doc=doc,
+            )
+        )
+    return tuple(specs)
+
+
+def destination_specs(
+    package: str, *, extension: str = ""
+) -> tuple[tuple[DestinationKindSpec, ...], tuple[DestinationProviderSpec, ...]]:
+    """The ``[destinations]`` kinds and providers declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return (), ()
+    return destination_specs_of(
+        _parsed(path, path.read_text("utf-8")), path, extension=extension
+    )
+
+
+def destination_specs_of(
+    data: dict[str, Any], path: Path, *, extension: str = ""
+) -> tuple[tuple[DestinationKindSpec, ...], tuple[DestinationProviderSpec, ...]]:
+    """Parse ``[destinations.kinds.*]`` and ``[destinations.providers.*]``."""
+    from livery.workshop._destinations import (
+        ENVELOPE_KEYS,
+        DestinationKindSpec,
+        DestinationProviderSpec,
+    )
+
+    raw = data.get("destinations")
+    if not raw:
+        return (), ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: [destinations] must be a table")
+
+    kinds: list[DestinationKindSpec] = []
+    raw_kinds = raw.get("kinds") or {}
+    if not isinstance(raw_kinds, dict):
+        raise DeclarationError(f"{path}: [destinations.kinds] must be a table")
+    for kind_name, table in raw_kinds.items():
+        kind = str(kind_name).strip()
+        if not kind or "." in kind:
+            raise DeclarationError(f"{path}: [destinations.kinds.{kind}]: invalid name")
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: [destinations.kinds.{kind}] must be a table"
+            )
+        fields_specs = _parse_field_specs(
+            table.get("fields"),
+            where=f"[destinations.kinds.{kind}.fields]",
+            path=path,
+        )
+        overlap = sorted({item.name for item in fields_specs} & ENVELOPE_KEYS)
+        if overlap:
+            raise DeclarationError(
+                f"{path}: [destinations.kinds.{kind}.fields] cannot redeclare"
+                f" core envelope key(s): {', '.join(overlap)}"
+            )
+        kinds.append(
+            DestinationKindSpec(
+                kind=kind,
+                doc=str(table.get("doc", "") or "").strip(),
+                fields=fields_specs,
+                extension=extension,
+            )
+        )
+
+    providers: list[DestinationProviderSpec] = []
+    raw_providers = raw.get("providers") or {}
+    if not isinstance(raw_providers, dict):
+        raise DeclarationError(f"{path}: [destinations.providers] must be a table")
+    for prov_name, table in raw_providers.items():
+        name = str(prov_name).strip()
+        if not name or "." in name:
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}]: invalid name"
+            )
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}] must be a table"
+            )
+        target_kind = str(table.get("kind", "") or "").strip()
+        if not target_kind:
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}] must set 'kind'"
+            )
+        hosts_raw = table.get("hosts", ())
+        hosts = (
+            tuple(str(item) for item in hosts_raw)
+            if isinstance(hosts_raw, list)
+            else ()
+        )
+        iso_args_raw = table.get("isolated-args", ())
+        iso_args = (
+            tuple(str(item) for item in iso_args_raw)
+            if isinstance(iso_args_raw, list)
+            else ()
+        )
+        creds_raw = table.get("credentials", ())
+        creds = (
+            tuple(str(item) for item in creds_raw)
+            if isinstance(creds_raw, list)
+            else ()
+        )
+        opt_specs = _parse_field_specs(
+            table.get("options"),
+            where=f"[destinations.providers.{name}.options]",
+            path=path,
+        )
+        providers.append(
+            DestinationProviderSpec(
+                name=name,
+                kind=target_kind,
+                doc=str(table.get("doc", "") or "").strip(),
+                local=bool(table.get("local", False)),
+                hosts=hosts,
+                main=str(table.get("main", "") or "").strip(),
+                isolated=str(table.get("isolated", "") or "").strip(),
+                isolated_package=str(table.get("isolated-package", "") or "").strip(),
+                isolated_args=iso_args,
+                environment=str(table.get("environment", "") or "").strip(),
+                credentials=creds,
+                options=opt_specs,
+                extension=extension,
+            )
+        )
+    return tuple(kinds), tuple(providers)
+
+
+def destination_contract_keys(package: str) -> tuple[Declared, ...]:
+    """Root ``[[destinations.<kind>]]`` contract keys declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return destination_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def destination_contract_keys_for_specs(
+    kinds: tuple[DestinationKindSpec, ...],
+) -> tuple[Declared, ...]:
+    """Generate root ``[[destinations.<kind>]]`` contract keys from *kinds*."""
+    from livery.workshop._contract_keys import Declared
+
+    if not kinds:
+        return ()
+    found: list[Declared] = []
+    for spec in kinds:
+        kind = spec.kind
+        list_doc = (
+            spec.doc or f"declared {kind} deployment targets ([[destinations.{kind}]])"
+        )
+        prefix = f"destinations.{kind}[]"
+        found.extend(
+            [
+                Declared("root", f"destinations.{kind}", ("list",), (), list_doc),
+                Declared(
+                    "root",
+                    prefix,
+                    ("table",),
+                    (),
+                    f"one {kind} deployment target",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.name",
+                    ("str",),
+                    (),
+                    "unique logical target name",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.path",
+                    ("str",),
+                    (),
+                    "local built output directory or file to deploy",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.provider",
+                    ("str",),
+                    (),
+                    "deployment provider name handling this target in normal mode",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.environment",
+                    ("str",),
+                    (),
+                    "optional protected CI deployment environment override",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.enabled",
+                    ("bool",),
+                    (),
+                    "whether this target is active; true when absent",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.options",
+                    ("table",),
+                    (),
+                    "provider-specific options (ignored in local mode)",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.options.*",
+                    ("any",),
+                    (),
+                    "provider-specific option key validated by the selected provider",
+                ),
+            ]
+        )
+        for field_spec in spec.fields:
+            found.append(
+                Declared(
+                    "root",
+                    f"{prefix}.{field_spec.name}",
+                    cast("tuple[Type, ...]", field_spec.types),
+                    field_spec.values,
+                    field_spec.doc,
+                )
+            )
+    return tuple(found)
+
+
+def destination_contract_keys_of(
+    data: dict[str, Any], path: Path
+) -> tuple[Declared, ...]:
+    """Generate root ``[[destinations.<kind>]]`` contract keys from *data*."""
+    kinds, _ = destination_specs_of(data, path)
+    return destination_contract_keys_for_specs(kinds)
 
 
 def registry_contract_keys(package: str) -> tuple[Declared, ...]:

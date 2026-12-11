@@ -1127,6 +1127,10 @@ def register_declared(
     """
     from dataclasses import replace
 
+    from livery.workshop._destinations import (
+        register_destination_kind,
+        register_destination_provider,
+    )
     from livery.workshop._points import (
         contribute_host,
         contribute_trigger,
@@ -1138,6 +1142,10 @@ def register_declared(
 
     for reg_spec in additions.registries:
         register_registry_kind(reg_spec)
+    for kind_spec in additions.destination_kinds:
+        register_destination_kind(replace(kind_spec, extension=extension))
+    for prov_spec in additions.destination_providers:
+        register_destination_provider(replace(prov_spec, extension=extension))
     for record in additions.steps:
         if not record.enabled and record.name not in enabled:
             continue

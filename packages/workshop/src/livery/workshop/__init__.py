@@ -240,6 +240,41 @@ if TYPE_CHECKING:
         parse_degraded_runners as parse_degraded_runners,
     )
     from livery.workshop._degrade import parse_duration as parse_duration
+    from livery.workshop._destinations import (
+        LOCAL_FOLDER_PROVIDER as LOCAL_FOLDER_PROVIDER,
+    )
+    from livery.workshop._destinations import DeployPolicy as DeployPolicy
+    from livery.workshop._destinations import DeployResult as DeployResult
+    from livery.workshop._destinations import (
+        DestinationFieldSpec as DestinationFieldSpec,
+    )
+    from livery.workshop._destinations import (
+        DestinationKindSpec as DestinationKindSpec,
+    )
+    from livery.workshop._destinations import (
+        DestinationProviderSpec as DestinationProviderSpec,
+    )
+    from livery.workshop._destinations import (
+        ResolvedDestination as ResolvedDestination,
+    )
+    from livery.workshop._destinations import (
+        deploy_destinations as deploy_destinations,
+    )
+    from livery.workshop._destinations import (
+        read_deploy_policy as read_deploy_policy,
+    )
+    from livery.workshop._destinations import (
+        register_destination_kind as register_destination_kind,
+    )
+    from livery.workshop._destinations import (
+        register_destination_provider as register_destination_provider,
+    )
+    from livery.workshop._destinations import (
+        resolve_destinations as resolve_destinations,
+    )
+    from livery.workshop._destinations import (
+        skipped_destinations as skipped_destinations,
+    )
     from livery.workshop._diagnostics import DIAGNOSTICS_SERIES as DIAGNOSTICS_SERIES
     from livery.workshop._diagnostics import record_diagnostic as record_diagnostic
     from livery.workshop._env_tasks import START_PATH_VARIABLE as START_PATH_VARIABLE
@@ -589,6 +624,7 @@ __all__ = [
     "GOVERNED_PATHS",
     "HUMAN",
     "JOB_BUILT_MEMBERS",
+    "LOCAL_FOLDER_PROVIDER",
     "LOOP",
     "MAX_DEGRADE_HOURS",
     "METRICS_SERIES",
@@ -639,6 +675,11 @@ __all__ = [
     "DeclaredLabel",
     "DeclaredProtection",
     "DegradedRunner",
+    "DeployPolicy",
+    "DeployResult",
+    "DestinationFieldSpec",
+    "DestinationKindSpec",
+    "DestinationProviderSpec",
     "Edge",
     "Escape",
     "FollowTimedOut",
@@ -666,6 +707,7 @@ __all__ = [
     "ReleaseNotes",
     "ReleasePlan",
     "RequirementWriter",
+    "ResolvedDestination",
     "RunContext",
     "Shard",
     "ShardMarker",
@@ -716,6 +758,7 @@ __all__ = [
     "declaration",
     "declare_edge",
     "declared_variables",
+    "deploy_destinations",
     "derive_version",
     "detect_item_escapes",
     "dir_listing_digest",
@@ -804,6 +847,7 @@ __all__ = [
     "read_batch_provenance",
     "read_contract",
     "read_degraded_runners",
+    "read_deploy_policy",
     "read_durations",
     "read_leg_json",
     "read_manifest",
@@ -825,12 +869,15 @@ __all__ = [
     "record_selection_measure",
     "record_stack",
     "refresh_forge_config",
+    "register_destination_kind",
+    "register_destination_provider",
     "registry",
     "release_notes",
     "release_pathspecs",
     "release_tag",
     "render_member",
     "required_context_string",
+    "resolve_destinations",
     "resolve_registry",
     "restack",
     "root_set",
@@ -853,6 +900,7 @@ __all__ = [
     "shadow_select_items",
     "shard_of",
     "shipped_content",
+    "skipped_destinations",
     "sources",
     "speed_marks",
     "stack",
@@ -914,6 +962,11 @@ _EXPORTS: dict[str, str] = {
     "DeclaredLabel": "livery.workshop._governance",
     "DeclaredProtection": "livery.workshop._governance",
     "DegradedRunner": "livery.workshop._degrade",
+    "DeployPolicy": "livery.workshop._destinations",
+    "DeployResult": "livery.workshop._destinations",
+    "DestinationFieldSpec": "livery.workshop._destinations",
+    "DestinationKindSpec": "livery.workshop._destinations",
+    "DestinationProviderSpec": "livery.workshop._destinations",
     "EVERY_RUNNER_LABEL": "livery.workshop._points",
     "EXECUTABLES": "livery.workshop._queries",
     "EXIT_BEHIND": "livery.workshop._verdict",
@@ -937,6 +990,7 @@ _EXPORTS: dict[str, str] = {
     "ItemSelection": "livery.workshop._proved",
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "JobWatch": "livery.workshop._verdict",
+    "LOCAL_FOLDER_PROVIDER": "livery.workshop._destinations",
     "LOOP": "livery.workshop._series",
     "MAX_DEGRADE_HOURS": "livery.workshop._degrade",
     "LegScope": "livery.workshop._scope",
@@ -978,6 +1032,7 @@ _EXPORTS: dict[str, str] = {
     "ReleaseNotes": "livery.workshop._release_notes",
     "ReleasePlan": "livery.workshop._publish",
     "RequirementWriter": "livery.workshop._queries",
+    "ResolvedDestination": "livery.workshop._destinations",
     "RunContext": "livery.workshop._ci_context",
     "SCHEDULE_PREFIX": "livery.workshop._governance",
     "SELF": "livery.workshop._extensions",
@@ -1041,6 +1096,7 @@ _EXPORTS: dict[str, str] = {
     "declaration": "livery.workshop._extensions",
     "declare_edge": "livery.workshop._packages",
     "declared_variables": "livery.workshop._variables",
+    "deploy_destinations": "livery.workshop._destinations",
     "derive_version": "livery.workshop._versions",
     "detect_item_escapes": "livery.workshop._proved",
     "dir_listing_digest": "livery.workshop._proved",
@@ -1129,6 +1185,7 @@ _EXPORTS: dict[str, str] = {
     "read_batch_provenance": "livery.workshop._proved",
     "read_contract": "livery.workshop._contract",
     "read_degraded_runners": "livery.workshop._shard",
+    "read_deploy_policy": "livery.workshop._destinations",
     "read_durations": "livery.workshop._shard",
     "read_leg_json": "livery.workshop._metrics",
     "read_manifest": "livery.workshop._publish",
@@ -1150,12 +1207,15 @@ _EXPORTS: dict[str, str] = {
     "record_selection_measure": "livery.workshop._proved",
     "record_stack": "livery.workshop._stack",
     "refresh_forge_config": "livery.workshop._forge_config",
+    "register_destination_kind": "livery.workshop._destinations",
+    "register_destination_provider": "livery.workshop._destinations",
     "registry": "livery.workshop._registries",
     "release_notes": "livery.workshop._release_notes",
     "release_pathspecs": "livery.workshop._versions",
     "release_tag": "livery.workshop._packages",
     "render_member": "livery.workshop._templates",
     "required_context_string": "livery.workshop._governance",
+    "resolve_destinations": "livery.workshop._destinations",
     "resolve_registry": "livery.workshop._registries",
     "restack": "livery.workshop._sync",
     "root_set": "livery.workshop._extensions",
@@ -1178,6 +1238,7 @@ _EXPORTS: dict[str, str] = {
     "shadow_select_items": "livery.workshop._proved",
     "shard_of": "livery.workshop._shard",
     "shipped_content": "livery.workshop._extensions",
+    "skipped_destinations": "livery.workshop._destinations",
     "sources": "livery.workshop._tools",
     "speed_marks": "livery.workshop._speed",
     "stack": "livery.workshop._stack",

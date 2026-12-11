@@ -146,6 +146,7 @@ def test_for_a_target_takes_every_table_again() -> None:
             "env",
             "credentials",
             "registries",
+            "destinations",
         }
     ]
     assert mirrored
@@ -164,6 +165,7 @@ def test_for_a_target_takes_every_table_again() -> None:
         "env",
         "credentials",
         "registries",
+        "destinations",
     ):
         assert f"for.*.{table}" not in keys, table
     assert not any(path.startswith("for.*.for") for path in keys)
@@ -183,6 +185,8 @@ def test_every_base_key_carries_a_doc() -> None:
         ("extension", "env.*"),
         ("extension", "credentials.*"),
         ("extension", "registries.*"),
+        ("extension", "destinations.kinds.*"),
+        ("extension", "destinations.providers.*"),
     }
     missing = [
         (item.contract, item.path)

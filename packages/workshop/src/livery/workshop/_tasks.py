@@ -18,6 +18,7 @@ from livery.workshop import (  # noqa: F401
     _ci_tasks,
     _clean,
     _credentials,
+    _deploy_tasks,
     _env_tasks,
     _graph,
     _new_project,

@@ -42,6 +42,10 @@ def forge_findings(forge: Forge, root: Path | None) -> list[Finding]:
     findings: list[Finding] = []
     if root is not None:
         from livery.workshop._ci_generate import disabled_deploy_jobs
+        from livery.workshop._destinations import (
+            read_deploy_policy,
+            skipped_destinations,
+        )
         from livery.workshop._forge_config import active_forge_config
         from livery.workshop._governance import unknown_owners
         from livery.workshop._tokens import admin_token
@@ -77,6 +81,25 @@ def forge_findings(forge: Forge, root: Path | None) -> list[Finding]:
             )
 
         contract = load_contract(root / "workshop.toml")
+        deploy_policy = read_deploy_policy(contract)
+        if deploy_policy.mode != "normal":
+            findings.append(
+                Finding(
+                    f"deploy policy: mode={deploy_policy.mode}"
+                    + (
+                        f" (local-root={deploy_policy.local_root})"
+                        if deploy_policy.local_root
+                        else ""
+                    )
+                )
+            )
+        for skipped_dest in skipped_destinations(root):
+            findings.append(
+                Finding(
+                    f"destination skipped: {skipped_dest.kind}/{skipped_dest.name}"
+                    f" ({skipped_dest.skip_reason})"
+                )
+            )
         owner = str((contract.get("forge") or {}).get("owner", ""))
         kind = str((contract.get("forge") or {}).get("kind", ""))
         url = str((contract.get("forge") or {}).get("url", ""))

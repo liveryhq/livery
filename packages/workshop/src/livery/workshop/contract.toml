@@ -203,6 +203,35 @@ types = ["str"]
 doc = "where a Windows check leg keeps its temporary files: runner on the runner's working drive, system on the system's; runner on GitHub and system elsewhere when absent"
 values = ["runner", "system"]
 
+[contract.root.deploy]
+types = ["table"]
+doc = "workspace- or forge-wide deployment policy (normal, local folder sink, or off)"
+
+[contract.root.deploy.mode]
+types = ["str"]
+values = ["normal", "local", "off"]
+doc = "how declared destinations deploy: 'normal' uses declared providers, 'local' routes through local providers or the built-in folder sink, 'off' skips all deployments"
+
+[contract.root.deploy.local-root]
+types = ["str"]
+doc = "base directory where the built-in local folder sink writes deployed targets under mode = 'local'"
+
+[contract.root.deploy.local-url]
+types = ["str"]
+doc = "optional base preview URL corresponding to local-root for fm deploy.status and local previews"
+
+[contract.root.deploy.providers]
+types = ["table"]
+doc = "optional per-kind provider overrides (mapping destination kind name to provider name)"
+
+[contract.root.deploy.providers."*"]
+types = ["str"]
+doc = "explicit provider name for this destination kind (must be local = true when mode = 'local')"
+
+[contract.root.destinations]
+types = ["table"]
+doc = "declared deployment targets by kind ([[destinations.<kind>]] arrays of tables declared by extensions)"
+
 [contract.root.forge]
 types = ["table"]
 doc = "where the repository lives: the forge's kind, its owner and its server"
@@ -1038,6 +1067,85 @@ doc = "whether this kind falls back to forge releases when the forge hosts no de
 [contract.extension.registries."*".prerelease]
 types = ["bool"]
 doc = "whether [[registries.<kind>]] entries accept the prerelease policy key; false when absent"
+
+[contract.extension.destinations]
+types = ["table"]
+doc = "deployment destination kinds and providers declared by this extension"
+
+[contract.extension.destinations.kinds]
+types = ["table"]
+doc = "destination kinds declared by this extension (generating [[destinations.<kind>]] in root workshop.toml)"
+
+[contract.extension.destinations.kinds."*"]
+types = ["table"]
+
+[contract.extension.destinations.kinds."*".doc]
+types = ["str"]
+doc = "human-readable description for [[destinations.<kind>]]"
+
+[contract.extension.destinations.kinds."*".fields]
+types = ["table"]
+doc = "portable kind-level keys allowed directly on [[destinations.<kind>]] entries"
+
+[contract.extension.destinations.kinds."*".fields."*"]
+types = ["any"]
+doc = "one portable field declaration ({ types = [...], values = [...], doc = '...' })"
+
+[contract.extension.destinations.providers]
+types = ["table"]
+doc = "deployment providers registered by this extension for one or more destination kinds"
+
+[contract.extension.destinations.providers."*"]
+types = ["table"]
+
+[contract.extension.destinations.providers."*".kind]
+types = ["str"]
+doc = "destination kind this provider serves (or '*' for a universal provider)"
+
+[contract.extension.destinations.providers."*".doc]
+types = ["str"]
+doc = "human-readable description of this deployment provider"
+
+[contract.extension.destinations.providers."*".local]
+types = ["bool"]
+doc = "whether this provider is sandbox-safe (local filesystem / localhost only, zero external network calls or cloud credentials); false when absent"
+
+[contract.extension.destinations.providers."*".hosts]
+types = ["strs"]
+values = ["github-actions", "gitlab-ci", "gitea-actions"]
+doc = "optional list of CI hosts supported by this provider; all hosts when absent"
+
+[contract.extension.destinations.providers."*".main]
+types = ["str"]
+doc = "in-process callable reference 'module:function' invoked by fm deploy"
+
+[contract.extension.destinations.providers."*".isolated]
+types = ["str"]
+doc = "Tier-1 isolated entry module run in merge CI via python3 -I -m <module>"
+
+[contract.extension.destinations.providers."*".isolated-package]
+types = ["str"]
+doc = "distribution name installed via --with for Tier-1 isolated execution"
+
+[contract.extension.destinations.providers."*".isolated-args]
+types = ["strs"]
+doc = "optional CLI arguments appended to the Tier-1 isolated entry command"
+
+[contract.extension.destinations.providers."*".environment]
+types = ["str"]
+doc = "default protected CI deployment environment name for this provider"
+
+[contract.extension.destinations.providers."*".credentials]
+types = ["strs"]
+doc = "credential names declared under [credentials.*] required by this provider in normal mode"
+
+[contract.extension.destinations.providers."*".options]
+types = ["table"]
+doc = "provider-specific option declarations allowed inside [destinations.<kind>.options] in normal mode"
+
+[contract.extension.destinations.providers."*".options."*"]
+types = ["any"]
+doc = "one provider-specific option declaration ({ types = [...], values = [...], doc = '...' })"
 
 [contract.extension.contract]
 types = ["table"]
