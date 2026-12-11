@@ -95,6 +95,7 @@ def machine_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
     """Every seam of the lodge replaced: Gitea takes port 43210 and seeds token-abc."""
     from livery.lodge import _host as host_mod
     from livery.lodge import _lifecycle as lifecycle_mod
+    from livery.lodge import _preview as preview_mod
     from livery.lodge import _proc as proc_mod
 
     fake = Machine()
@@ -106,6 +107,12 @@ def machine_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Machine:
     monkeypatch.setattr(host_mod, "FORGE_FACTORY", lambda url, token: fake.forge)
     monkeypatch.setattr(host_mod, "this_host", lambda: "macos-arm")
     monkeypatch.setattr(lifecycle_mod, "ALIVE", fake.alive)
+    monkeypatch.setattr(preview_mod, "SPAWN", fake.spawn)
+    monkeypatch.setattr(preview_mod, "ALIVE", fake.alive)
+    monkeypatch.setattr(preview_mod, "STOP", fake.stop)
+    monkeypatch.setattr(preview_mod, "HEALTHY", lambda url: True)
+    monkeypatch.setattr(preview_mod, "port_in_use", lambda port, **_kw: False)
+    monkeypatch.setattr(preview_mod, "free_port", lambda: 43211)
     monkeypatch.setattr(proc_mod, "ALIVE", fake.alive)
     monkeypatch.setattr(proc_mod, "STOP", fake.stop)
     binaries = tmp_path / "bin"

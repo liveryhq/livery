@@ -1,6 +1,6 @@
 # Extensible Registries and Unified Destinations Seam
 
-Status: Phases 1–3 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`, `feat/destinations-migrate-p3`); Phases 4–5 pending.
+Status: Phases 1–4 complete and gate-green 2026-12-11 (`feat/extensible-registries-p1`, `feat/destinations-seam-p2`, `feat/destinations-migrate-p3`, `feat/lodge-local-deploys-p4`); Phase 5 pending.
 Follows `notes/20261209-lodges-plan.md` (complete 2026-12-10) and `notes/20261207-cloudflare-and-tools-index-plan.md`.
 Consolidates the open destination/deploy work and closes the registry-extensibility gap identified on 2026-12-10.
 
@@ -184,7 +184,7 @@ Move all existing deploy extensions onto `[destinations.kinds.*]` and `[destinat
 - `fm deploy.status` in the monorepo lists `livery`'s `site` destination(s) cleanly.
 - `fm test.pytest -- packages/extensions/pages/tests packages/extensions/cloudflare/tests packages/extensions/docs/tests` proves `cloudflare._entry` honours `[enforced.deploy]` from `workshop-config` and never runs against production when `mode = "local"` or `"off"` is enforced.
 
-### Phase 4: Lodge local deploys and static preview server
+### Phase 4: Lodge local deploys and static preview server (DONE 2026-12-11)
 
 Wire `livery-lodge` to `livery-workshop`'s universal `deploy.mode = "local"` folder sink with a lightweight static preview server and Docker runner bind-mount, replacing `[enforced.ci] deploy = false` with real end-to-end local deploys.
 

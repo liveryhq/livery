@@ -13,6 +13,7 @@ from livery.forge.testing import FakeForge
 from livery.lodge import _docker as docker_mod
 from livery.lodge import _host as host_mod
 from livery.lodge import _lifecycle as lifecycle_mod
+from livery.lodge import _preview as preview_mod
 from livery.lodge import _proc as proc_mod
 from livery.lodge import _runners as runners_mod
 from livery.lodge._docker import (
@@ -132,6 +133,10 @@ def docker_lodge_env(
 
     monkeypatch.setattr(lifecycle_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(proc_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(preview_mod, "SPAWN", _fake_spawn)
+    monkeypatch.setattr(preview_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(preview_mod, "STOP", _fake_stop)
+    monkeypatch.setattr(preview_mod, "HEALTHY", lambda _url: True)
     return fake_forge, docker_calls, spawned
 
 
@@ -294,7 +299,8 @@ def test_docker_gitea_and_gitlab_host_runner_lifecycle(
     assert gl.mode == "docker"
     assert gl.forge_kind == "gitlab"
     assert gl.runner_labels == ("gl-smoke-macos-arm-01",)
-    assert len(spawned) == 1
+    # gt-dk preview + gl-smoke host runner + gl-smoke preview.
+    assert len(spawned) == 3
     assert 'host = "gitlab-ci"' in config_text("gl-smoke")
     assert "concurrent = 4" in (gl.runner_dir(1) / "config.toml").read_text("utf-8")
     assert (gl.runner_dir(1) / "work").is_dir()

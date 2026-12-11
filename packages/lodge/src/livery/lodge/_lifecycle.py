@@ -36,7 +36,7 @@ from livery.lodge._proc import (
 )
 
 #: Valid ``--service`` values for ``fm lodge.logs``.
-LOG_SERVICES: tuple[str, ...] = ("all", "forge", "runner")
+LOG_SERVICES: tuple[str, ...] = ("all", "forge", "runner", "preview")
 
 #: Testable seam replacing ``webbrowser.open`` in unit tests.
 OPEN_BROWSER: Callable[[str], bool] = webbrowser.open
@@ -122,6 +122,8 @@ def up(
     user, password = web_login(target)
     if target.web_url:
         print(f"  {target.name}: web {target.web_url} (login: {user} / {password})")
+    if target.preview_url:
+        print(f"  {target.name}: preview {target.preview_url}")
     if open_browser and target.web_url:
         OPEN_BROWSER(target.web_url)
     return target
@@ -192,6 +194,8 @@ def create(
     print(f"  {lodge_name}: ready at {checkout}")
     if target.web_url:
         print(f"  {lodge_name}: web {target.web_url} (login: {user} / {password})")
+    if target.preview_url:
+        print(f"  {lodge_name}: preview {target.preview_url}")
     if open_browser and target.web_url:
         OPEN_BROWSER(target.web_url)
     return checkout
@@ -344,16 +348,18 @@ def open_lodge(
     name: str = "",
     *,
     open_browser: bool = True,
+    preview: bool = False,
 ) -> tuple[str, str, str]:
-    """Return ``(url, username, password)`` for *name* and open its web UI."""
+    """Return ``(url, username, password)`` for *name* and open its UI."""
     resolved = resolve_lodge_name(name)
     target = lodge(resolved)
     if not target.exists:
         fail(_missing_lodge(resolved))
-    url = target.web_url
+    url = target.preview_url if preview else target.web_url
     if not url:
+        kind_label = "preview URL" if preview else "web URL"
         fail(
-            f"{resolved}: no web URL recorded yet;"
+            f"{resolved}: no {kind_label} recorded yet;"
             f" run `{footman.prog()} lodge.up --name={resolved}`"
         )
     user, password = web_login(target)
@@ -368,6 +374,8 @@ def _host_log_files(target: Lodge, service: str) -> list[tuple[str, Path]]:
         gitea_log = target.gitea_dir / "gitea.log"
         if gitea_log.is_file():
             found.append(("forge", gitea_log))
+    if service in ("all", "preview") and target.preview_log_file.is_file():
+        found.append(("preview", target.preview_log_file))
     if service in ("all", "runner") and target.runners_dir.is_dir():
         for child in sorted(target.runners_dir.iterdir()):
             runner_log = child / "runner.log"
@@ -393,7 +401,7 @@ def lodge_logs(
     if not target.exists:
         fail(_missing_lodge(resolved))
     output: list[str] = []
-    if target.mode == "docker" or _has_compose(target):
+    if (target.mode == "docker" or _has_compose(target)) and service != "preview":
         from livery.lodge._docker import docker_logs
 
         output.extend(docker_logs(target, service=service, lines=lines, follow=follow))
@@ -437,6 +445,7 @@ def describe(target: Lodge) -> str:
     labels = ",".join(target.runner_labels)
     checkout = f", checkout {target.checkout}" if target.checkout else ""
     runners_part = f", runners {labels}" if labels else ""
+    preview_part = f", preview {target.preview_url}" if target.preview_url else ""
     if target.mode == "docker":
         from livery.lodge._docker import docker_running_summary
 
@@ -447,7 +456,7 @@ def describe(target: Lodge) -> str:
         status = f"{running}/{len(files)} process(es) running"
     return (
         f"  {target.name}: {target.mode}/{target.forge_kind}, {target.url},"
-        f" {status}{runners_part}{checkout}"
+        f" {status}{preview_part}{runners_part}{checkout}"
     )
 
 

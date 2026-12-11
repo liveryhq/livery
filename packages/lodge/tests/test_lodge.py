@@ -22,6 +22,7 @@ from livery.forge.testing import FakeForge
 from livery.lodge import _host as host_mod
 from livery.lodge import _lifecycle as lifecycle_mod
 from livery.lodge import _populate as populate_mod
+from livery.lodge import _preview as preview_mod
 from livery.lodge import _proc as proc_mod
 from livery.lodge import _sweep as sweep_mod
 from livery.lodge._config import CONFIG_FILE, render_workshop_config
@@ -131,6 +132,10 @@ def isolated_lodge_env(
     monkeypatch.setattr("livery.lodge._runners.this_host", lambda: "macos-arm")
     monkeypatch.setattr(lifecycle_mod, "ALIVE", _fake_alive)
     monkeypatch.setattr(proc_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(preview_mod, "SPAWN", _fake_spawn)
+    monkeypatch.setattr(preview_mod, "ALIVE", _fake_alive)
+    monkeypatch.setattr(preview_mod, "STOP", _fake_stop)
+    monkeypatch.setattr(preview_mod, "HEALTHY", lambda _url: True)
     monkeypatch.setattr("livery.lodge._host.footman.run", _fake_footman_run)
     return data_root, fake_forge, spawned
 
@@ -340,7 +345,8 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     }
     assert "identity" not in enforced["forge"]
     assert enforced["ci"]["host"] == "gitea-actions"
-    assert enforced["ci"]["deploy"] is False
+    assert "deploy" not in enforced["ci"]
+    assert enforced["deploy"] == {"mode": "local"}
     assert enforced["ci"]["environments"] == {}
     assert enforced["ci"]["shards"] == {}
     assert enforced["ci"]["pull-request-shards"] == {}
@@ -390,19 +396,24 @@ def test_up_ls_config_restart_down_rm_and_cache_survival(
     for name in CACHES:
         assert (cache_dir() / name).is_dir()
     cfg = config_text("smoke")
+    parsed_cfg = tomllib.loads(cfg)
     assert 'kind = "gitea"' in cfg
-    assert "deploy = false" in cfg
+    assert "[enforced.deploy]" in cfg
+    assert 'mode = "local"' in cfg
+    assert parsed_cfg["enforced"]["deploy"]["local-root"] == str(target.deploys_dir)
+    assert parsed_cfg["enforced"]["deploy"]["local-url"] == target.preview_url
 
     # Idempotent re-run keeps the same PIDs without spawning duplicates.
     before_count = len(spawned)
     up("smoke", runners="host*2", push_config=False)
     assert len(spawned) == before_count
 
-    # Listing & description include mode, URL, runners.
+    # Listing & description include mode, URL, preview URL, runners.
     assert [item.name for item in lodges()] == ["smoke"]
     line = describe(target)
     assert "smoke: host/gitea" in line
-    assert "3/3 process(es) running" in line
+    assert f"preview {target.preview_url}" in line
+    assert "4/4 process(es) running" in line
 
     # Restart single runner and refuse invalid runner index.
     restarted = restart("smoke", runner=2)
@@ -441,9 +452,9 @@ def test_up_ls_config_restart_down_rm_and_cache_survival(
     assert any("lodges: 1 environment(s)" in item for item in report)
     assert any("lodge cache:" in item for item in report)
 
-    # Down stops processes while keeping directory.
+    # Down stops processes while keeping directory (gitea + preview + 2 runners).
     stopped = down("smoke")
-    assert len(stopped) == 3
+    assert len(stopped) == 4
     assert target.exists
 
     # Remove deletes envs/smoke and its cached workshop-config, keeping shared cache.
@@ -925,8 +936,9 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     # with stdin piped (proving interactive=True passes footman's stdin guard).
     mount_mod.lodge_open(browser=False)
     open_out = capsys.readouterr().out
-    assert f"url:   {target.url}/livery/src-repo" in open_out
-    assert f"login: {ADMIN_USER} / {ADMIN_PASSWORD}" in open_out
+    assert f"url:     {target.url}/livery/src-repo" in open_out
+    assert f"login:   {ADMIN_USER} / {ADMIN_PASSWORD}" in open_out
+    assert f"preview: {target.preview_url}" in open_out
     mount_mod.lodge_logs(service="forge", lines=1)
     assert "g3" in capsys.readouterr().out
 
