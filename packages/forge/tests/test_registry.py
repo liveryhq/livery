@@ -161,3 +161,68 @@ def test_a_named_user_rides_in_the_basic_credential(
     ).versions("livery-forge")
     credential = base64.b64encode(b"livery-admin:t").decode()
     assert requests[0].get_header("Authorization") == f"Basic {credential}"
+
+
+def test_forge_registry_url_open_protocols() -> None:
+    """Forge.registry_url accepts open protocol names and refuses unsupported ones."""
+    from livery.forge import GiteaForge, GithubForge, GitlabForge, Unsupported
+    from livery.forge.testing import FakeForge
+
+    gitea = GiteaForge(api_base="http://localhost:3000/api/v1", token="t")
+    github = GithubForge("https://api.github.com", token="t")
+    ghe = GithubForge("https://git.corp.example/api/v3", token="t")
+    gitlab = GitlabForge("https://gitlab.com/api/v4", token="t")
+    fake = FakeForge()
+
+    # Refusals first: unknown protocols, enterprise GitHub, and GitLab decline cleanly.
+    with pytest.raises(Unsupported, match="no 'bogus' package registry"):
+        gitea.registry_url("bogus", "acme")
+    with pytest.raises(Unsupported, match="no 'bogus' package registry"):
+        gitea.admin.list_packages("acme", kind="bogus")
+    with pytest.raises(Unsupported, match="no 'bogus' package registry"):
+        gitea.admin.delete_package_version("acme", "bogus", "pkg", "1.0.0")
+    with pytest.raises(Unsupported, match="hosts no python registry"):
+        github.registry_url("python", "acme")
+    with pytest.raises(Unsupported, match="enterprise install"):
+        ghe.registry_url("oci", "acme")
+    with pytest.raises(Unsupported, match="not derivable"):
+        gitlab.registry_url("npm", "acme")
+    with pytest.raises(Unsupported, match="does not support"):
+        gitlab.admin.list_packages("acme", kind="bogus", repo="demo")
+    with pytest.raises(Unsupported, match="must not be empty"):
+        fake.registry_url("  ", "acme")
+
+    # Gitea serves standard aliases and every Gitea package protocol uniformly.
+    assert (
+        gitea.registry_url("python", "acme")
+        == "http://localhost:3000/api/packages/acme/pypi"
+    )
+    assert (
+        gitea.registry_url("pypi", "acme")
+        == "http://localhost:3000/api/packages/acme/pypi"
+    )
+    assert (
+        gitea.registry_url("npm", "acme")
+        == "http://localhost:3000/api/packages/acme/npm"
+    )
+    assert (
+        gitea.registry_url("cargo", "acme")
+        == "http://localhost:3000/api/packages/acme/cargo"
+    )
+    assert (
+        gitea.registry_url("nuget", "acme")
+        == "http://localhost:3000/api/packages/acme/nuget"
+    )
+    assert gitea.registry_url("container", "acme") == "localhost:3000/acme"
+    assert gitea.registry_url("oci", "acme") == "localhost:3000/acme"
+
+    # GitHub serves OCI (ghcr.io) and npm on github.com.
+    assert github.registry_url("container", "acme") == "ghcr.io/acme"
+    assert github.registry_url("oci", "acme") == "ghcr.io/acme"
+    assert github.registry_url("npm", "acme") == "https://npm.pkg.github.com"
+
+    # FakeForge answers deterministic URLs for arbitrary protocol names.
+    assert fake.registry_url("oci", "acme") == "registry.fake.example/acme"
+    assert (
+        fake.registry_url("npm", "acme") == "https://fake.example/api/packages/acme/npm"
+    )

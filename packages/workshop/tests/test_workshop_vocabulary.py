@@ -87,15 +87,14 @@ def _words() -> set[str]:
     """The words the base never names: extensions composing a package, registry kinds.
 
     Each installed extension that composes something in a package, and
-    each kind of registry an artifact is published to.
+    each registry kind declared by installed extensions (plus deferred
+    ecosystem kinds such as cargo/container).
     """
-    from typing import get_args
-
-    from livery.forge import RegistryKind
     from livery.workshop._extensions import composes_per_package, installed_extensions
+    from livery.workshop._registries import all_registry_specs
 
     extensions = {name for name in installed_extensions() if composes_per_package(name)}
-    return extensions | set(get_args(RegistryKind))
+    return extensions | set(all_registry_specs()) | {"cargo", "container"}
 
 
 def _counts(

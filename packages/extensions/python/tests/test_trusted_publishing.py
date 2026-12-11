@@ -27,42 +27,42 @@ def _workspace(tmp_path: Path, toml_text: str) -> Path:
     return root
 
 
-def test_python_and_cargo_trusted_publishing_wire_oidc_and_refuse_on_gitea(
+def test_python_and_conan_trusted_publishing_wire_oidc_and_refuse_on_gitea(
     tmp_path: Path,
 ) -> None:
     gh_root = _workspace(
         tmp_path / "gh",
-        '[workspace]\nextensions = ["python"]\n\n'
+        '[workspace]\nextensions = ["python", "conan"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         "[python]\ntrusted-publishing = true\n\n"
-        '[[registries.cargo]]\nurl = "https://index.crates.io/"\n'
-        'publish = "https://crates.io"\noidc = true\n',
+        '[[registries.conan]]\nurl = "https://conan.example/"\n'
+        'oidc = true\naudience = "conan-remote"\n',
     )
     audiences = trusted_publishing_audiences(gh_root)
     assert {(a.audience, a.reads_as) for a in audiences} == {
         ("pypi", "PYPI_ID_TOKEN"),
-        ("crates-io", "CARGO_REGISTRY_ID_TOKEN"),
+        ("conan-remote", "CONAN_ID_TOKEN"),
     }
     py_target = resolve_registries(gh_root, "python")[0]
     assert py_target.oidc is True
     assert py_target.audience == "pypi"
 
-    # GitLab CI renders id_tokens entries for both pypi and crates-io.
+    # GitLab CI renders id_tokens entries for both pypi and conan-remote.
     gl_root = _workspace(
         tmp_path / "gl",
-        '[workspace]\nextensions = ["python"]\n\n'
+        '[workspace]\nextensions = ["python", "conan"]\n\n'
         '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
         "[python]\ntrusted-publishing = true\n\n"
-        '[[registries.cargo]]\nurl = "https://index.crates.io/"\n'
-        'publish = "https://crates.io"\noidc = true\n',
+        '[[registries.conan]]\nurl = "https://conan.example/"\n'
+        'oidc = true\naudience = "conan-remote"\n',
     )
     gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
     assert gl_doc["publish"]["id_tokens"] == {
         "PYPI_ID_TOKEN": {"aud": "pypi"},
-        "CARGO_REGISTRY_ID_TOKEN": {"aud": "crates-io"},
+        "CONAN_ID_TOKEN": {"aud": "conan-remote"},
     }
 
-    # Gitea refuses OIDC trusted publishing for both Python and Cargo.
+    # Gitea refuses OIDC trusted publishing for both Python and Conan entries.
     gt_py = _workspace(
         tmp_path / "gt-py",
         '[workspace]\nextensions = ["python"]\n\n'
@@ -72,14 +72,14 @@ def test_python_and_cargo_trusted_publishing_wire_oidc_and_refuse_on_gitea(
     with pytest.raises(Failed, match="OIDC trusted publishing is not supported"):
         trusted_publishing_audiences(gt_py)
 
-    gt_cargo = _workspace(
-        tmp_path / "gt-cargo",
-        "[workspace]\nextensions = []\n\n"
+    gt_conan = _workspace(
+        tmp_path / "gt-conan",
+        '[workspace]\nextensions = ["conan"]\n\n'
         '[forge]\nkind = "gitea"\nowner = "acme"\n\n'
-        '[[registries.cargo]]\nurl = "https://crates.io"\noidc = true\n',
+        '[[registries.conan]]\nurl = "https://conan.example/"\noidc = true\n',
     )
     with pytest.raises(Failed, match="OIDC trusted publishing is not supported"):
-        resolve_registries(gt_cargo, "cargo")
+        resolve_registries(gt_conan, "conan")
 
 
 def test_publish_wheels_oidc_flag_and_releases_store_upload(

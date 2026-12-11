@@ -569,10 +569,30 @@ class GitlabForge:
         return self.repository(fork_owner, fork_name)
 
 
-_GITLAB_PACKAGE_TYPES: dict[RegistryKind, str] = {
+_GITLAB_PROTOCOL_ALIASES: dict[str, str] = {
     "python": "pypi",
-    "conan": "conan",
+    "go": "golang",
 }
+
+#: Package types accepted by GitLab's project packages REST API.
+_GITLAB_PACKAGE_TYPES: frozenset[str] = frozenset(
+    {
+        "composer",
+        "conan",
+        "debian",
+        "generic",
+        "golang",
+        "helm",
+        "maven",
+        "ml_model",
+        "npm",
+        "nuget",
+        "pypi",
+        "rpm",
+        "rubygems",
+        "terraform_module",
+    }
+)
 
 
 def _norm_pkg_name(name: str) -> str:
@@ -773,8 +793,9 @@ class _GitlabAdmin:
         return self._forge.repository(owner, name)
 
     def _gitlab_package_type(self, kind: RegistryKind) -> str:
-        mapped = _GITLAB_PACKAGE_TYPES.get(kind)
-        if mapped is None:
+        cleaned = kind.strip().lower()
+        mapped = _GITLAB_PROTOCOL_ALIASES.get(cleaned, cleaned)
+        if mapped not in _GITLAB_PACKAGE_TYPES:
             raise Unsupported(
                 f"gitlab packages API does not support {kind} package listing/deletion"
             )
