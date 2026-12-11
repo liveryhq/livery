@@ -1,0 +1,28 @@
+# Seeded from the python-cmake-library template at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+"""{{ package_description }}
+
+Shared C/C++ headers and CMake package configuration distributed as a
+workspace Python sibling dependency. Dependent ``scikit-build-core`` modules
+locate this package's CMake config via `cmake_dir` (and headers via
+`include_dir`).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+__all__ = ("__version__", "cmake_dir", "include_dir")
+
+__version__ = "0.0.0"
+
+
+def include_dir() -> Path:
+    """Return the directory holding this package's public C/C++ headers."""
+    return Path(__file__).resolve().parent / "include"
+
+
+def cmake_dir() -> Path:
+    """Return the directory holding ``{{ project_slug }}Config.cmake``."""
+    return Path(__file__).resolve().parent / "cmake"

@@ -1,0 +1,109 @@
+# scikit-build-core: a Python package whose extension module is built with
+# scikit-build-core and CMake, without requiring Conan or nanobind. A package
+# lists scikit-build-core and holds python and cpp beside it. What this
+# extension adds is:
+# - toolroom cmake + ninja and deferred setup.sh install via job-built-members,
+# - pre-test editable freshness checking and auto-rebuild across the package
+#   and its declared workspace dependencies,
+# - per-item pytest read-set invalidation when native sources change,
+# - isolated release builds supporting cibuildwheel or host wheel building and
+#   optional pure-Python fallbacks,
+# - two presets: scikit-build-module and python-cmake-library.
+
+[extension]
+description = "A Python package with a C/C++ extension module built via scikit-build-core and CMake (no Conan required): deferred toolroom installs, dependency-aware editable rebuilds and test narrowing, host or cibuildwheel wheel releases, and optional pure fallbacks."
+api-version = 1
+plugin = "livery.extensions.scikit.build.core"
+requires = ["python", "cpp"]
+
+[toolroom]
+requires = ["cmake", "ninja"]
+
+[queries]
+job-built-members = "livery.extensions.scikit.build.core._ci:job_built_members"
+
+[for.pytest.queries]
+"python.test.extra-reads" = "livery.extensions.scikit.build.core._editable:extra_test_reads_provider"
+
+# Tree-side gate build: verifies each scikit-build-core member's editable
+# extension is fresh against its own native/CMake sources and those of its
+# declared workspace sibling dependencies, rebuilding automatically by default.
+[phases.build.scikit-build-core-editable]
+main = "livery.extensions.scikit.build.core._editable:ensure_fresh"
+isolated = false
+tests-only = true
+
+[phases.build.scikit-build-core-editable.options.auto-rebuild]
+type = "bool"
+default = true
+doc = "rebuild stale editable extensions automatically before tests; false refuses loudly"
+
+# Isolated release build: builds platform wheels (cibuildwheel or host) and
+# sdist, winning python-distributions over python because scikit-build-core
+# requires python.
+[phases.build.scikit-build-core]
+main = "livery.extensions.scikit.build.core._build:build"
+isolated = true
+reads = ["epoch"]
+provides = { "python-distributions" = "path" }
+
+[contract.package.scikit-build-core]
+types = ["table"]
+doc = "how a scikit-build-core package builds its platform wheels"
+
+[contract.package.scikit-build-core.kind]
+types = ["str"]
+values = ["module", "library"]
+doc = "module (default): compiled C/C++ extension module built into platform wheels; library: pure-Python sibling package bundling shared C/C++ headers and Config.cmake"
+
+[contract.package.scikit-build-core.wheel-platforms]
+types = ["strs"]
+doc = "the runner labels that build the package's platform wheels, one leg of the release's scikit-build-wheels job each; required in a package that holds scikit-build-core"
+
+[contract.package.scikit-build-core.wheel-builder]
+types = ["str"]
+values = ["cibuildwheel", "host"]
+doc = "how platform wheels are built: cibuildwheel (default) or host (uv build --wheel)"
+
+[contract.package.scikit-build-core.allow-pure-fallback]
+types = ["bool"]
+doc = "whether a pure none-any fallback wheel is accepted when an optional native toolchain (such as CUDA) is unavailable; default false"
+
+[ci.jobs.release.scikit-build-wheels]
+entries = ["scikit-build-core.wheels"]
+labels = "livery.extensions.scikit.build.core._ci:wheel_runners"
+fetch = "full"
+publishes = "scikit-build-wheels"
+paths = ["packages/*/dist/*", "packages/*/*/dist/*"]
+note = """\
+Platform wheels for scikit-build-core packages, built before the wave: the \
+matrix feeds the publish job through artifacts without requiring Conan."""
+
+[ci.jobs.release.publish]
+collects = "scikit-build-wheels"
+needs = ["scikit-build-wheels"]
+when = "livery.extensions.scikit.build.core._ci:has_wheel_runners"
+
+[presets.scikit-build-module]
+doc = "a C/C++ Python extension module built with CMake (no Conan required)"
+extensions = ["scikit-build-core"]
+extends = "python-library"
+fixes = { command = "" }
+contract = """
+[scikit-build-core]
+# The runner labels that build this package's platform wheels, one leg
+# of the release's scikit-build-wheels job each.
+wheel-platforms = ["ubuntu-latest", "macos-latest", "windows-latest"]
+"""
+
+[presets.python-cmake-library]
+doc = "shared C/C++ headers and CMake config packaged as a Python sibling library"
+extensions = ["scikit-build-core"]
+extends = "python-library"
+fixes = { command = "" }
+contract = """
+[scikit-build-core]
+# Pure-Python distribution bundling shared C/C++ headers and Config.cmake;
+# no platform wheel matrix is required.
+kind = "library"
+"""

@@ -1,0 +1,9 @@
+# Seeded from the python-cmake-library template at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+if(NOT TARGET {{ project_slug }}::{{ project_slug }})
+  add_library({{ project_slug }}::{{ project_slug }} INTERFACE IMPORTED)
+  set_target_properties({{ project_slug }}::{{ project_slug }} PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../include"
+  )
+endif()

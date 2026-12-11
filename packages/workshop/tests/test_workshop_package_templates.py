@@ -384,9 +384,9 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
         "workshop-extension",
     ]
     # A package's list joins the installed set, and its set's templates
-    # are offered with it: nanobind requires python and conan, and astro
-    # adds astro-site.
-    _workspace_lists(root, "astro", "python")
+    # are offered with it: nanobind requires python and conan, astro adds
+    # astro-site, and scikit-build-core adds its module and library presets.
+    _workspace_lists(root, "astro", "python", "scikit-build-core")
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
     (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
@@ -589,8 +589,10 @@ def test_fm_new_package_alone_is_a_group_naming_each_template_s_verb(
     from livery.footman.testing import Runner
     from livery.workshop._seeds import installed_templates
 
-    # astro, cmake and nanobind take in every extension the templates need.
-    root = _workspace(tmp_path / "acme", "astro", "cmake", "nanobind")
+    # astro, cmake, nanobind and scikit-build-core take in every extension.
+    root = _workspace(
+        tmp_path / "acme", "astro", "cmake", "nanobind", "scikit-build-core"
+    )
     tree = _mounted(root)
     # The refusal first: a group runs nothing, and names its verbs.
     result = Runner().invoke("new.package", tasks=tree, cwd=root)
@@ -1142,7 +1144,17 @@ AVAILABLE = {
     "astro-site": ("astro", ("astro",), ""),
     "cpp-package": ("conan", ("cmake", "conan"), ""),
     "nanobind-module": ("nanobind", ("nanobind",), "python-library"),
+    "python-cmake-library": (
+        "scikit-build-core",
+        ("scikit-build-core",),
+        "python-library",
+    ),
     "python-library": ("python", ("python",), ""),
+    "scikit-build-module": (
+        "scikit-build-core",
+        ("scikit-build-core",),
+        "python-library",
+    ),
     "workshop-extension": ("livery.workshop", ("python",), "python-library"),
 }
 
@@ -1167,13 +1179,15 @@ OPTIONS = {
         {},
     ),
     "nanobind-module": ({}, {"command": ""}),
+    "python-cmake-library": ({}, {"command": ""}),
     "python-library": ({"command": ((), "str", "")}, {}),
+    "scikit-build-module": ({}, {"command": ""}),
     "workshop-extension": ({"app": ((), "str", "")}, {"command": ""}),
 }
 
 
 def test_the_available_templates_are_these() -> None:
-    skip_unless_installed("nanobind")
+    skip_unless_installed("nanobind", "scikit-build-core")
     from livery.workshop._seeds import available_templates
 
     found = {
@@ -1186,7 +1200,7 @@ def test_the_available_templates_are_these() -> None:
 
 
 def test_the_available_templates_take_these_options() -> None:
-    skip_unless_installed("nanobind")
+    skip_unless_installed("nanobind", "scikit-build-core")
     from livery.workshop._seeds import (
         available_templates,
         chain_options,
@@ -1247,7 +1261,9 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
         "astro-site": ("astro-site",),
         "cpp-package": ("cpp-package",),
         "nanobind-module": ("python-library", "nanobind-module"),
+        "python-cmake-library": ("python-library", "python-cmake-library"),
         "python-library": ("python-library",),
+        "scikit-build-module": ("python-library", "scikit-build-module"),
         "workshop-extension": ("python-library", "workshop-extension"),
     }
 
