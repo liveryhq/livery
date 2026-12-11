@@ -37,7 +37,7 @@ def _write_workspace(
     forge_kind: str = "github",
     extra_toml: str = "",
     ci_extra: str = "",
-    extensions: tuple[str, ...] = ("docs", "pages"),
+    extensions: tuple[str, ...] = ("pages",),
 ) -> Path:
     root = tmp_path / f"ws-{forge_kind}"
     root.mkdir(parents=True)
@@ -64,7 +64,7 @@ def test_pages_extension_conformance(clause: Clause, tmp_path: Path) -> None:
         tmp_path / "conf", forge_kind="github", extensions=("pages",)
     )
     _mount(root)
-    subject = Subject("livery.extensions.pages", sets=(("python",),), steps=())
+    subject = Subject("livery.extensions.pages", steps=())
     assert clause.judge(subject) == []
 
 
@@ -248,7 +248,7 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
         no_pages = _write_workspace(
             tmp_path / "render-no-pages",
             forge_kind="github",
-            extensions=("docs",),
+            extensions=(),
         )
         _mount(no_pages)
         no_pages_ci = yaml.safe_load(generate(no_pages)[".github/workflows/ci.yml"])

@@ -37,7 +37,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _workspace(
     tmp_path: Path,
-    contract: str = '[workspace]\nextensions = ["python", "conan", "docs"]\n',
+    contract: str = "[workspace]\n",
 ) -> Path:
     root = tmp_path / "ws"
     root.mkdir(parents=True, exist_ok=True)
@@ -90,16 +90,14 @@ def test_legacy_bare_string_and_single_table_declarations_refuse_showing_array_f
 ) -> None:
     root1 = _workspace(
         tmp_path / "str",
-        '[workspace]\nextensions = ["conan"]\n'
-        '[registries]\nconan = "https://artifactory.example/conan"\n',
+        '[workspace]\n[registries]\nconan = "https://artifactory.example/conan"\n',
     )
     with pytest.raises(_FAILURES, match=r"registries\.conan.*list"):
         resolve_registries(root1, "conan")
 
     root2 = _workspace(
         tmp_path / "tbl",
-        '[workspace]\nextensions = ["python"]\n'
-        '[registries.python]\nurl = "https://idx.example/simple"\n',
+        '[workspace]\n[registries.python]\nurl = "https://idx.example/simple"\n',
     )
     with pytest.raises(_FAILURES, match=r"registries\.python.*list"):
         resolve_registries(root2, "python")
@@ -124,7 +122,7 @@ def test_the_contract_array_declares_any_host_and_preserves_order(
     )
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python", "conan", "docs"]\n'
+        "[workspace]\n"
         '[[registries.python]]\nurl = "https://one.example/simple"\n'
         'publish = "https://one.example/upload"\ntoken-env = "CUSTOM_TOK_1"\n'
         '[[registries.python]]\nurl = "https://two.example/simple"\n'
@@ -160,14 +158,13 @@ def test_the_kinds_variable_serves_one_entry_and_not_two(
     monkeypatch.setenv("PYTHON_REGISTRY_TOKEN", "kind-tok")
     one = _workspace(
         tmp_path / "one",
-        '[workspace]\nextensions = ["python"]\n'
-        '[[registries.python]]\nurl = "https://one.example/simple"\n',
+        '[workspace]\n[[registries.python]]\nurl = "https://one.example/simple"\n',
     )
     assert resolve_registries(one, "python")[0].token == "kind-tok"
 
     two = _workspace(
         tmp_path / "two",
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[[registries.python]]\nurl = "https://one.example/simple"\n'
         '[[registries.python]]\nurl = "https://two.example/simple"\n',
     )
@@ -179,7 +176,7 @@ def test_store_and_address_conflict_and_foreign_release_is_read_only(
 ) -> None:
     both = _workspace(
         tmp_path / "both",
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[[registries.python]]\nstore = "releases"\nurl = "https://idx.example"\n',
     )
     with pytest.raises(_FAILURES, match="cannot combine store"):
@@ -187,14 +184,14 @@ def test_store_and_address_conflict_and_foreign_release_is_read_only(
 
     bad_store = _workspace(
         tmp_path / "bad-store",
-        '[workspace]\nextensions = ["python"]\n[[registries.python]]\nstore = "s3"\n',
+        '[workspace]\n[[registries.python]]\nstore = "s3"\n',
     )
     with pytest.raises(_FAILURES, match=r"releases"):
         resolve_registries(bad_store, "python")
 
     foreign = _workspace(
         tmp_path / "foreign",
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[forge]\nkind = "github"\nowner = "acme"\n'
         '[[registries.python]]\nstore = "releases"\nrepository = "other/widgets"\n',
     )
@@ -209,15 +206,13 @@ def test_a_folder_declaration_is_first_class(tmp_path: Path) -> None:
     share = tmp_path / "share" / "registry"
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["conan"]\n'
-        f"[[registries.conan]]\nurl = {toml_string(str(share))}\n",
+        f"[workspace]\n[[registries.conan]]\nurl = {toml_string(str(share))}\n",
     )
     target = resolve_registry(root, "conan")
     assert target.local and target.url == str(share)
     root2 = _workspace(
         tmp_path / "two",
-        '[workspace]\nextensions = ["docs"]\n'
-        '[[registries.container]]\nurl = "file:///mnt/registry/acme"\n',
+        '[workspace]\n[[registries.container]]\nurl = "file:///mnt/registry/acme"\n',
     )
     target2 = resolve_registry(root2, "container")
     assert target2.local and target2.url == "/mnt/registry/acme"
@@ -228,7 +223,7 @@ def test_the_env_declaration_wins_and_replaces_declared_list(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["conan"]\n'
+        "[workspace]\n"
         '[[registries.conan]]\nurl = "https://committed-1.example/conan"\n'
         '[[registries.conan]]\nurl = "https://committed-2.example/conan"\n',
     )
@@ -254,8 +249,7 @@ def test_the_forge_rung_serves_when_nothing_is_declared(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python", "docs"]\n'
-        '[forge]\nkind = "gitea"\nowner = "acme"\n',
+        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n',
     )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge", lambda _root: FakeForge()
@@ -286,8 +280,7 @@ def test_the_forge_rung_carries_the_lane_token(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
-        '[forge]\nkind = "gitea"\nowner = "acme"\n',
+        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n',
     )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge", lambda _root: FakeForge()
@@ -303,8 +296,7 @@ def test_the_forge_rung_carries_the_connections_credential(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
-        '[forge]\nkind = "gitea"\nowner = "acme"\n',
+        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n',
     )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge",
@@ -320,7 +312,7 @@ def test_a_declared_forge_address_keeps_the_lane_token(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[forge]\nkind = "gitea"\nowner = "acme"\n'
         "[[registries.python]]\n"
         'url = "https://fake.example/api/packages/acme/pypi/simple"\n'
@@ -340,7 +332,7 @@ def test_a_foreign_declared_address_never_inherits_the_lane_token(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[forge]\nkind = "gitea"\nowner = "acme"\n'
         "[[registries.python]]\n"
         'url = "https://mirror.example/simple"\n',
@@ -357,8 +349,7 @@ def test_the_declared_token_wins_over_the_lane(
 ) -> None:
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
-        '[forge]\nkind = "gitea"\nowner = "acme"\n',
+        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n',
     )
     monkeypatch.setattr(
         "livery.workshop._forge_lane.this_forge", lambda _root: FakeForge()
@@ -377,8 +368,7 @@ def test_an_unreachable_forge_is_a_silent_rung_not_a_failure(
         monkeypatch.delenv(name, raising=False)
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
-        '[forge]\nkind = "gitea"\nowner = "acme"\n',
+        '[workspace]\n[forge]\nkind = "gitea"\nowner = "acme"\n',
     )
     target = resolve_registry(root, "python")
     assert target.url == "https://pypi.org/simple"
@@ -423,7 +413,7 @@ def test_custom_extension_registry_and_forge_source_policy_fail_closed(
 
     root = _workspace(
         tmp_path,
-        '[workspace]\nextensions = ["python"]\n'
+        "[workspace]\n"
         '[forge]\nkind = "gitea"\nowner = "livery"\nurl = "http://localhost:51234"\n'
         "[registries]\n"
         'source = "forge"\n'
