@@ -705,8 +705,15 @@ def _uv_publish_dists(
     if token:
         command += ["--token", token]
     command += [str(path) for path in dist_files]
-    # Drop an empty UV_PUBLISH_TOKEN so uv stays on OIDC trusted publishing.
-    env = {k: v for k, v in os.environ.items() if k != "UV_PUBLISH_TOKEN" or v}
+    # Drop empty UV_PUBLISH_* vars so uv stays on OIDC trusted publishing,
+    # and drop username/password when explicit --token is passed (uv refuses both).
+    auth_vars = ("UV_PUBLISH_TOKEN", "UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if (k not in auth_vars or v)
+        and not (token and k in ("UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD"))
+    }
     result = subprocess.run(
         command,
         cwd=package.directory,
