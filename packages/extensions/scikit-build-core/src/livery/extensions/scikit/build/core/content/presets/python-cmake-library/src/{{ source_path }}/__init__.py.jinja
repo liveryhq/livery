@@ -3,10 +3,9 @@
 # nothing rewrites it.
 """{{ package_description }}
 
-Shared C/C++ headers and CMake package configuration distributed as a
-workspace Python sibling dependency. Dependent ``scikit-build-core`` modules
-locate this package's CMake config via `cmake_dir` (and headers via
-`include_dir`).
+C++ CMake library distributed as a Python wheel for workspace and isolated
+``scikit-build-core`` builds. Dependent modules locate this package's CMake
+config via `cmake_dir` (and headers via `include_dir`).
 """
 
 from __future__ import annotations
@@ -18,11 +17,24 @@ __all__ = ("__version__", "cmake_dir", "include_dir")
 __version__ = "0.0.0"
 
 
+def _data_dir(name: str) -> Path:
+    """Resolve *name* inside the installed wheel or at the editable package root."""
+    here = Path(__file__).resolve().parent
+    packaged = here / name
+    if packaged.is_dir():
+        return packaged
+    for ancestor in here.parents:
+        candidate = ancestor / name
+        if candidate.is_dir() and (ancestor / "pyproject.toml").is_file():
+            return candidate
+    return packaged
+
+
 def include_dir() -> Path:
     """Return the directory holding this package's public C/C++ headers."""
-    return Path(__file__).resolve().parent / "include"
+    return _data_dir("include")
 
 
 def cmake_dir() -> Path:
     """Return the directory holding ``{{ project_slug }}Config.cmake``."""
-    return Path(__file__).resolve().parent / "cmake"
+    return _data_dir("cmake")

@@ -385,8 +385,9 @@ def test_the_listed_templates_are_the_bases_and_the_installed_sets(
     ]
     # A package's list joins the installed set, and its set's templates
     # are offered with it: nanobind requires python and conan, astro adds
-    # astro-site, and scikit-build-core adds its module and library presets.
-    _workspace_lists(root, "astro", "python", "scikit-build-core")
+    # astro-site, cmake adds cmake-package, and scikit-build-core adds its
+    # module and library presets.
+    _workspace_lists(root, "astro", "cmake", "python", "scikit-build-core")
     member = root / "packages" / "ext"
     member.mkdir(parents=True)
     (member / "workshop.toml").write_text('extensions = ["nanobind"]\n', "utf-8")
@@ -1142,11 +1143,12 @@ def test_the_generator_remakes_a_changed_verb_and_keeps_a_task_it_did_not_make(
 #: the template it extends.
 AVAILABLE = {
     "astro-site": ("astro", ("astro",), ""),
+    "cmake-package": ("cmake", ("cmake", "cpp"), ""),
     "cpp-package": ("conan", ("cmake", "conan"), ""),
     "nanobind-module": ("nanobind", ("nanobind",), "python-library"),
     "python-cmake-library": (
         "scikit-build-core",
-        ("scikit-build-core",),
+        ("cmake", "scikit-build-core"),
         "python-library",
     ),
     "python-library": ("python", ("python",), ""),
@@ -1162,6 +1164,22 @@ AVAILABLE = {
 #: its default, and the answers its chain fixes.
 OPTIONS = {
     "astro-site": ({}, {}),
+    "cmake-package": (
+        {
+            "package-type": (
+                (
+                    "library",
+                    "application",
+                    "header-library",
+                    "static-library",
+                    "shared-library",
+                ),
+                "str",
+                "library",
+            )
+        },
+        {},
+    ),
     "cpp-package": (
         {
             "package-type": (
@@ -1259,6 +1277,7 @@ def test_the_chain_runs_from_the_template_extended_to_the_one_born() -> None:
     }
     assert chains == {
         "astro-site": ("astro-site",),
+        "cmake-package": ("cmake-package",),
         "cpp-package": ("cpp-package",),
         "nanobind-module": ("python-library", "nanobind-module"),
         "python-cmake-library": ("python-library", "python-cmake-library"),
@@ -1519,3 +1538,45 @@ def test_trace_backed_options_are_read_back_without_storing_in_answers(
     )
     assert not (root / "packages" / "lib" / "src" / "lib.cpp").exists()
     assert not (root / "packages" / "lib" / "src" / "main.cpp").exists()
+
+
+def test_cmake_package_and_python_cmake_library_compose_and_sync_cleanly(
+    tmp_path: Path,
+) -> None:
+    from livery.workshop._shipped_files import deliver, shipped_drift
+
+    skip_unless_installed("cmake", "python", "scikit-build-core")
+    root = _workspace(tmp_path / "acme", "cmake", "python", "scikit-build-core")
+    render_member(root, "core-cpp", "cmake-package", {"package_type": "header-library"})
+    render_member(root, "native-wheel", "python-cmake-library")
+
+    core_cpp = root / "packages" / "core-cpp"
+    assert not (core_cpp / "conanfile.py").exists()
+    assert not (core_cpp / "src" / "cpp.cpp").exists()
+    assert (core_cpp / "CMakeLists.txt").is_file()
+    assert (core_cpp / "LICENSE").is_file()
+    assert (core_cpp / "README.md").is_file()
+    assert "CMAKE_CONAN_PROVIDER" not in (core_cpp / "CMakePresets.json").read_text(
+        encoding="utf-8"
+    )
+
+    native_wheel = root / "packages" / "native-wheel"
+    assert (native_wheel / "CMakeLists.txt").is_file()
+    assert (native_wheel / "CMakePresets.json").is_file()
+    assert "CMAKE_CONAN_PROVIDER" not in (native_wheel / "CMakePresets.json").read_text(
+        encoding="utf-8"
+    )
+    assert (native_wheel / "include" / "wheel" / "wheel.hpp").is_file()
+    assert (native_wheel / "cmake" / "wheelConfig.cmake").is_file()
+    assert (native_wheel / "tests" / "test_wheel.cpp").is_file()
+    assert (native_wheel / "tests" / "test_wheel_package.py").is_file()
+    assert (native_wheel / "LICENSE").is_file()
+    assert (native_wheel / "README.md").is_file()
+    # Both cmake and scikit-build-core compose cleanly into .gitignore.
+    gitignore = (native_wheel / ".gitignore").read_text(encoding="utf-8")
+    assert "CMakeUserPresets.json" in gitignore
+    assert "_skbuild/" in gitignore
+    # Delivering again succeeds without LICENSE/README.md/C++ starter collisions.
+    deliver(root)
+    assert shipped_drift(root) == []
+    assert not (native_wheel / "src" / "wheel.hpp").exists()

@@ -2,8 +2,8 @@
 # birth; this file is the workspace's own. Edit it directly:
 # nothing rewrites it.
 [build-system]
-requires = ["uv_build>=0.11,<0.14"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
 [project]
 name = "{{ package_name }}"
@@ -26,7 +26,19 @@ classifiers = [
 {%- set web_root = forge_url.rstrip('/') if forge_url else public_host[forge_kind] %}
 Repository = "{{ web_root }}/{{ forge_owner }}/{{ project_name }}"
 
-[tool.uv.build-backend]
-# PEP 420 namespace: the importable package is {{ import_path }} and
-# there is no {{ namespace_package.split('.')[0] }}/__init__.py anywhere in this repository.
-module-name = "{{ import_path }}"
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{ namespace_package.split('.')[0] }}"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"include" = "{{ source_path }}/include"
+"cmake" = "{{ source_path }}/cmake"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "CMakeLists.txt",
+    "CMakePresets.json",
+    "cmake/**",
+    "include/**",
+    "src/**",
+    "tests/**",
+]

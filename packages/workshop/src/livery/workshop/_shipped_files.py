@@ -440,17 +440,17 @@ def _packaged(
     injected = package_injections(root) if packages else {}
     data: dict[str, dict[str, Any]] = {}
     for package in packages:
+        member_exts = extension_set(package)
         facts = {
             **package_facts(root, package.directory),
             **injected,
+            "member_extensions": member_exts,
             "release_baseline": _release_baseline(package.directory),
             "release_exclude": _release_exclude(package.directory),
         }
         facts.update(derived(facts))
         facts.update(
-            package_option_answers(
-                package.directory, extension_set(package), within=order
-            )
+            package_option_answers(package.directory, member_exts, within=order)
         )
         data[package.path] = facts
     return fragments, paths, data
