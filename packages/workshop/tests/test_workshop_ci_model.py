@@ -919,3 +919,93 @@ def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
     gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
     assert gl_doc["check"]["timeout"] == "45m"
     assert gl_doc["gate"]["timeout"] == "45m"
+
+
+def test_ci_runner_env_validates_and_injects_per_runner_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[ci.runner-env.<runner>] validates values and injects env into ci.run entries."""
+    from livery.workshop._points import ci_runner_env, run_point
+
+    # Missing contract returns empty.
+    assert ci_runner_env(tmp_path / "missing") == {}
+
+    # Non-string value refuses via contract judge.
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[ci.runner-env."macos-mini"]\n'
+        "LIVERY_TEST_WORKERS = 2\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="runner-env"):
+        ci_runner_env(bad)
+
+    # Valid per-runner env injects into ci.run entries and lets existing env win.
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitea"\nowner = "acme"\n\n'
+        "[ci]\n"
+        'runners = ["macos-mini", "windows-host"]\n'
+        'python-versions = ["3.14"]\n'
+        "timing = false\n\n"
+        '[ci.runner-env."macos-mini"]\n'
+        'LIVERY_TEST_WORKERS = "2"\n'
+        'CUSTOM_TAG = "m1"\n\n'
+        '[ci.runner-env."windows-host"]\n'
+        'LIVERY_TEST_WORKERS = "7"\n',
+        encoding="utf-8",
+    )
+    assert ci_runner_env(root) == {
+        "macos-mini": {"LIVERY_TEST_WORKERS": "2", "CUSTOM_TAG": "m1"},
+        "windows-host": {"LIVERY_TEST_WORKERS": "7"},
+    }
+
+    seen_envs: list[dict[str, str]] = []
+
+    def _spawn(_argv: list[str], env: dict[str, str]) -> int:
+        seen_envs.append(dict(env))
+        return 0
+
+    monkeypatch.delenv("LIVERY_TEST_WORKERS", raising=False)
+    monkeypatch.delenv("CUSTOM_TAG", raising=False)
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="macos-mini",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
+    assert seen_envs[-1]["CUSTOM_TAG"] == "m1"
+
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="windows-host",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "7"
+    assert "CUSTOM_TAG" not in seen_envs[-1]
+
+    # Single-runner job (empty os_label) falls back to first configured runner.
+    run_point(root, "pull-request", "check", os_label="", python="3.14", spawn=_spawn)
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
+
+    # Explicit host/CLI env variable overrides [ci.runner-env].
+    monkeypatch.setenv("LIVERY_TEST_WORKERS", "9")
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="macos-mini",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "9"
