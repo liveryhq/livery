@@ -396,11 +396,12 @@ def test_up_ls_config_restart_down_rm_and_cache_survival(
     for name in CACHES:
         assert (cache_dir() / name).is_dir()
     cfg = config_text("smoke")
+    parsed_cfg = tomllib.loads(cfg)
     assert 'kind = "gitea"' in cfg
     assert "[enforced.deploy]" in cfg
     assert 'mode = "local"' in cfg
-    assert str(target.deploys_dir) in cfg
-    assert target.preview_url in cfg
+    assert parsed_cfg["enforced"]["deploy"]["local-root"] == str(target.deploys_dir)
+    assert parsed_cfg["enforced"]["deploy"]["local-url"] == target.preview_url
 
     # Idempotent re-run keeps the same PIDs without spawning duplicates.
     before_count = len(spawned)
