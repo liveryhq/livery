@@ -103,6 +103,7 @@ jobs:
       - name: Govern
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
+        shell: bash
         run: |
           if ! command -v uv >/dev/null 2>&1; then
             _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"
@@ -112,4 +113,4 @@ jobs:
             fi
             export PATH="$_uv_dir:$PATH"
           fi
-          uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._govern_entry --if-changed
+          uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed

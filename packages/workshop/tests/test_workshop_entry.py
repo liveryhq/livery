@@ -175,7 +175,19 @@ def test_the_matrix_leg_selects_its_interpreter_through_the_entry(
 
 # --- the script itself, driven by bash --------------------------------------
 
-BASH = shutil.which("bash")
+
+def _find_bash() -> str | None:
+    if sys.platform == "win32":
+        git_exe = shutil.which("git")
+        if git_exe:
+            candidate = Path(git_exe).resolve().parent.parent / "bin" / "bash.exe"
+            if candidate.is_file():
+                return str(candidate)
+        return None
+    return shutil.which("bash")
+
+
+BASH = _find_bash()
 
 
 #: An extension declaring a variable in a directory of its own, as a
@@ -204,7 +216,9 @@ def _script_home(tmp_path: Path, listed: str = "") -> tuple[Path, Path, dict[str
     from livery.workshop._ci_generate import generate
 
     root = _contract_root(tmp_path, "github", listed=listed)
-    (root / "setup.sh").write_text(generate(root)["setup.sh"])
+    (root / "setup.sh").write_text(
+        generate(root)["setup.sh"], encoding="utf-8", newline="\n"
+    )
     bin_dir = tmp_path / "stub-bin"
     bin_dir.mkdir(exist_ok=True)
     home = tmp_path / "stub-home"
@@ -221,9 +235,14 @@ def _script_home(tmp_path: Path, listed: str = "") -> tuple[Path, Path, dict[str
     # running this suite sets them for its own job.
     runner_temp = tmp_path / "runner-temp"
     runner_temp.mkdir(exist_ok=True)
+    path_dirs = [str(bin_dir), "/usr/bin", "/bin"]
+    if sys.platform == "win32" and BASH is not None:
+        git_usr_bin = Path(BASH).resolve().parent.parent / "usr" / "bin"
+        if git_usr_bin.is_dir():
+            path_dirs.append(str(git_usr_bin))
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+        "PATH": os.pathsep.join(path_dirs),
         "HOME": str(home),
         "RUNNER_TEMP": str(runner_temp),
         "CI_PROJECT_DIR": str(root),
@@ -242,7 +261,7 @@ _CI_JOBS = {
 
 
 def _stub(path: Path, body: str) -> None:
-    path.write_text(body)
+    path.write_text(body, encoding="utf-8", newline="\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
@@ -540,7 +559,7 @@ def test_a_native_member_is_left_to_the_workshop_sync(tmp_path: Path) -> None:
     )
     (member / "pyproject.toml").write_text('[project]\nname = "acme-ext"\n')
     assert native_members(root) == ("acme-ext",)
-    (root / "setup.sh").write_text(entry_script(root))
+    (root / "setup.sh").write_text(entry_script(root), encoding="utf-8", newline="\n")
     calls = tmp_path / "uv-calls"
     _uv_stub(
         bin_dir / "uv",
@@ -582,7 +601,7 @@ def test_sourcing_the_entry_enters_without_persisting(
     from livery.workshop._entry import entry_script
 
     root, bin_dir, env = _script_home(tmp_path, declaring)
-    (root / "setup.sh").write_text(entry_script(root))
+    (root / "setup.sh").write_text(entry_script(root), encoding="utf-8", newline="\n")
     calls = tmp_path / "uv-calls"
     _uv_stub(
         bin_dir / "uv",
@@ -919,7 +938,9 @@ def test_the_entry_holds_each_declared_variable_rendered_from_its_declaration(
     # the value naming a directory of its own is not set off a CI job.
     shown = 'echo "$ACME_MODE|${ACME_HOME-unset}"'
     prelude = script.split("# Any uv on PATH bootstraps")[0]
-    (tmp_path / "prelude.sh").write_text(prelude + shown + "\n")
+    (tmp_path / "prelude.sh").write_text(
+        prelude + shown + "\n", encoding="utf-8", newline="\n"
+    )
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("ACME_")
     }
@@ -959,3 +980,33 @@ def test_the_entry_places_the_uv_cache_before_its_sync_on_a_github_job(
     assert script.index(f'{data_var}="') < script.index("sync --locked >&2")
     assert script.count(f"export UV_CACHE_DIR {data_var}\n") == 1
     assert "__DATA_DIR_VAR__" not in script
+
+
+@pytest.mark.skipif(BASH is None, reason="no bash on this machine")
+def test_entry_propagates_env_emit_failure_and_guards_empty_runner_temp(
+    tmp_path: Path,
+) -> None:
+    root, bin_dir, env = _script_home(tmp_path)
+    calls = tmp_path / "uv-calls"
+    _uv_stub(
+        bin_dir / "uv",
+        f'#!/bin/sh\necho "$@ UV_CACHE_DIR=${{UV_CACHE_DIR-unset}}" >> "{calls}"\n'
+        'case "$*" in *"env.emit"*) echo "emit boom" >&2; exit 1 ;; esac\n'
+        f'mkdir -p "{root}/.venv"\nexit 0\n',
+    )
+    env_no_temp = {
+        k: v for k, v in env.items() if k not in ("RUNNER_TEMP", "UV_CACHE_DIR")
+    }
+    done = subprocess.run(
+        [str(BASH), "setup.sh", "github"],
+        cwd=root,
+        env=env_no_temp,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 1
+    assert "env.emit posix --github failed" in done.stderr
+    # With RUNNER_TEMP unset, UV_CACHE_DIR must not become "/uv-cache".
+    assert all(
+        "UV_CACHE_DIR=/uv-cache" not in line for line in calls.read_text().splitlines()
+    )

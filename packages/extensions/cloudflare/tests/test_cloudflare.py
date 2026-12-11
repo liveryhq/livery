@@ -475,7 +475,7 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
         for step in cf_job["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
-    assert "python3 -I" in run_step["run"]
+    assert "python -I" in run_step["run"]
     assert "--kind=r2" in run_step["run"]
     assert (
         run_step["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"

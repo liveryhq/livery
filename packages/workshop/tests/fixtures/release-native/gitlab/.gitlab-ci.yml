@@ -98,7 +98,7 @@ govern:
     - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
   script:
     - 'if ! command -v uv >/dev/null 2>&1; then _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"; [ -x "$_uv_dir/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; export PATH="$_uv_dir:$PATH"; fi'
-    - uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._govern_entry --if-changed
+    - uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed
 
 # A verification checks the tree out at a release tag. A pull request a
 # scheduled task opens with the default job token starts no workflow and
@@ -202,5 +202,5 @@ publish:
     - git fetch --tags
     - git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${GITLAB_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
     - 'if ! command -v uv >/dev/null 2>&1; then _uv_dir="${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/any"; [ -x "$_uv_dir/uv" ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; export PATH="$_uv_dir:$PATH"; fi'
-    - 'if [ -n "${workshop:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${workshop}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi'
+    - 'if [ -n "${workshop:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${workshop}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry; fi'
 

@@ -270,3 +270,16 @@ def test_a_docker_pass_runs_conan_with_the_docker_environment_s_own_home(
     assert (_e2e.CURRENT.name, _e2e.CURRENT.mode) == ("dev", "docker")
     assert Path(os.environ["CONAN_HOME"]) == docker.directory / "conan"
     assert Path(pass_environment["CONAN_HOME"]) == docker.directory / "conan"
+
+
+def test_docker_gitlab_lane_uses_host_docker_internal_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Docker GitLab lodges on ``host.docker.internal`` need no /etc/hosts alias."""
+    monkeypatch.setattr(
+        _e2e,
+        "CURRENT",
+        _e2e.Current("gl", "docker", "http://host.docker.internal:62897", "tok"),
+    )
+    lane = _e2e._lane("gitlab")  # pyright: ignore[reportPrivateUsage]
+    assert lane.alias == "http://host.docker.internal:62897"

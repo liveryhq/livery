@@ -320,7 +320,7 @@ def test_the_gitea_shell_is_one_verb_per_job_and_only_event_filters(
         verbs = [run for run in runs if "ci.run" in run]
         if name == "govern":
             assert verbs == []
-            assert len(runs) == 1 and "python3 -I" in runs[0]
+            assert len(runs) == 1 and "python -I" in runs[0]
             assert "livery.workshop._govern_entry" in runs[0]
         else:
             assert len(verbs) == 1, name
@@ -413,7 +413,7 @@ def test_the_github_shell_is_one_verb_per_job_for_the_gate_point(
         # directly and the pages deploy runs no verb at all.
         if name == "govern":
             assert verbs == []
-            assert len(runs) == 1 and "python3 -I" in runs[0]
+            assert len(runs) == 1 and "python -I" in runs[0]
             assert "livery.workshop._govern_entry" in runs[0]
         else:
             assert len(verbs) == (0 if name == "pages" else 1), name

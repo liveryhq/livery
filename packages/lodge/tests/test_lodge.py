@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tomllib
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import livery.footman as footman
 import livery.lodge as lodge_pkg
 from livery import git
 from livery.footman import Failed, Result
@@ -607,6 +609,23 @@ def test_mount_tasks_and_proc_utilities(
     assert pid > 0
     assert stop(pid, timeout=5.0) is True
     assert stop(pid, timeout=1.0) is True  # already dead is idempotent
+
+    # Windows taskkill passes explicit cwd and env so footman never flags popen-inject.
+    recorded: list[dict[str, Any]] = []
+    alive_checks = iter([True, False])
+    with monkeypatch.context() as mp:
+        mp.setattr(sys, "platform", "win32")
+        mp.setattr(footman, "alive", lambda _pid: next(alive_checks))
+
+        def _fake_run(cmd: list[str], **kw: Any) -> Any:
+            recorded.append({"cmd": cmd, **kw})
+            return None
+
+        mp.setattr(subprocess, "run", _fake_run)
+        assert stop(4242, timeout=1.0) is True
+    assert recorded and recorded[0]["cmd"][0] == proc_mod.TASKKILL
+    assert recorded[0].get("cwd") is not None
+    assert isinstance(recorded[0].get("env"), dict)
 
     # remove_tree removes nested tree and reports error when unlink fails.
     tree = tmp_path / "tree"

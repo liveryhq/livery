@@ -496,12 +496,17 @@ def _install_os_guards() -> None:
         # compare against the already-resolved ctx.cwd, because getcwd can be
         # polled in a loop where chdir can afford a realpath.
         if guarded and ctx.cwd is not None and str(ctx.cwd) != here:
-            _note(
-                "getcwd",
-                f"task {ctx.task or '?'} reads the process cwd, which is not "
-                f"this task's directory ({ctx.cwd}) — a parallel run never "
-                f"chdirs. cwd() is the directory you want.",
-            )
+            with internal():
+                same = os.path.normcase(os.path.realpath(here)) == os.path.normcase(
+                    str(ctx.cwd)
+                )
+            if not same:
+                _note(
+                    "getcwd",
+                    f"task {ctx.task or '?'} reads the process cwd, which is not "
+                    f"this task's directory ({ctx.cwd}) — a parallel run never "
+                    f"chdirs. cwd() is the directory you want.",
+                )
         return here
 
     setattr(os, "getcwd", getcwd)

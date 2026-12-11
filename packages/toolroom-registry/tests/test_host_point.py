@@ -189,7 +189,11 @@ def test_a_tool_that_installs_runs_and_reads_passes_and_the_verb_counts(
 
 
 def test_the_real_run_helper_reports_the_exit_and_the_last_line():
-    code, tail = _tasks._run_entry(["sh", "-c", "echo one; echo two; exit 3"])
+    import sys
+
+    code, tail = _tasks._run_entry(
+        [sys.executable, "-c", "print('one'); print('two'); raise SystemExit(3)"]
+    )
     assert (code, tail) == (3, "two")
 
 

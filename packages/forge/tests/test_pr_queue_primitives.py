@@ -1532,3 +1532,34 @@ def test_branch_sha_is_fork_and_head_ref_conformance() -> None:
     assert fork_pr.is_fork is True
     fetched_fork = upstream.pr.get(fork_pr.number)
     assert fetched_fork is not None and fetched_fork.is_fork is True
+
+
+def test_gitlab_download_asset_rewrites_project_upload_web_url_to_api_route() -> None:
+    """GitLab 18.x private upload web URLs rewrite to the authenticated API route."""
+    base = f"{_GL}/projects/acme%2Fws"
+    tag = "packages/forge/v0.0.2"
+    enc_tag = "packages%2Fforge%2Fv0.0.2"
+    web_url = "http://gl.invalid/-/project/46/uploads/4fdd2813/notes.txt"
+    api_url = f"{_GL}/projects/46/uploads/4fdd2813/notes.txt"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET",
+                    f"{base}/releases/{enc_tag}",
+                    200,
+                    '{"tag_name": "packages/forge/v0.0.2"}',
+                ),
+                _exchange(
+                    "GET",
+                    f"{base}/releases/{enc_tag}/assets/links",
+                    200,
+                    json.dumps([{"name": "notes.txt", "url": web_url}]),
+                ),
+                _exchange("GET", api_url, 200, "the notes"),
+            ]
+        )
+    )
+    repo = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws")
+    assert repo.release.download_asset(tag, "notes.txt") == b"the notes"
+    opener.verify_exhausted()

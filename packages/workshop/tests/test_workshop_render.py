@@ -119,7 +119,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         **{name: [] for name in pages},
     }
     govern_runs = "\n".join(str(s.get("run", "")) for s in jobs["govern"]["steps"])
-    assert "python3 -I" in govern_runs
+    assert "python -I" in govern_runs
     assert "livery.workshop._govern_entry" in govern_runs
     assert "setup.sh" not in govern_runs
     # The needs and the only conditions: event filters and the
@@ -483,7 +483,7 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     # livery.workshop._publish_entry directly under python3 -I.
     assert _calls(publish) == []
     publish_runs = "\n".join(str(s.get("run", "")) for s in publish["steps"])
-    assert "python3 -I" in publish_runs
+    assert "python -I" in publish_runs
     assert "livery.workshop._publish_entry" in publish_runs
     assert "setup.sh" not in publish_runs
     assert not [step for step in publish["steps"] if "if" in step]

@@ -290,6 +290,21 @@ def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _posix_path_entry(entry: str) -> str:
+    r"""Convert a Windows drive path ``C:\foo`` to MSYS ``/c/foo`` for POSIX PATH."""
+    if (
+        len(entry) >= 3
+        and entry[0].isalpha()
+        and entry[1] == ":"
+        and entry[2] in ("\\", "/")
+    ):
+        rest = entry[2:].replace("\\", "/")
+        return f"/{entry[0].lower()}{rest}"
+    if len(entry) == 2 and entry[0].isalpha() and entry[1] == ":":
+        return f"/{entry[0].lower()}"
+    return entry
+
+
 @dataclass(frozen=True)
 class Toolenv:
     """A tool environment at *directory*, backed by the machine's shared store.
@@ -394,7 +409,7 @@ class Toolenv:
         lines: list[str] = []
         if shell == "posix":
             if paths:
-                joined = ":".join(paths)
+                joined = ":".join(_posix_path_entry(p) for p in paths)
                 lines.append(f'export PATH={shlex.quote(joined)}:"$PATH"')
             for key, value in sorted(env.items()):
                 lines.append(f"export {key}={shlex.quote(value)}")
