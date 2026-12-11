@@ -378,4 +378,6 @@ def test_preview_lifecycle_docker_bind_mount_open_and_logs(
     monkeypatch.setattr(
         preview_mod, "make_preview_server", lambda *_a, **_kw: _FakeServer()
     )
-    assert preview_mod.main(["--root", str(empty_lodge.deploys_dir), "--port", "0"]) == 0
+    assert (
+        preview_mod.main(["--root", str(empty_lodge.deploys_dir), "--port", "0"]) == 0
+    )
