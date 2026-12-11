@@ -100,15 +100,16 @@ Capability: TypeAlias = Literal[
   support this; GitHub declines by name.
 """
 
-RegistryKind: TypeAlias = Literal["python", "conan", "container", "cargo"]
-"""The artifact registries the ecosystem speaks, by protocol.
+RegistryKind: TypeAlias = str
+"""A package or artifact registry protocol name.
 
-``python`` is the simple index and its upload endpoint; ``conan``
-is a conan 2 remote; ``container`` is an OCI distribution registry;
-``cargo`` is a Cargo sparse/crate registry.
-The handles that speak these protocols are host-generic: any server
-or folder speaking the protocol works. A forge answers which of
-them it hosts through livery.forge.Forge.registry_url.
+Common protocol identifiers include ``pypi`` (aliased as ``python``),
+``conan``, ``cargo``, ``oci`` (aliased as ``container``), ``npm``,
+``go``, ``nuget``, ``maven``, ``helm``, ``rubygems``, ``composer``, and
+``generic``. The handles that speak these protocols are host-generic:
+any server or folder speaking the protocol works. A forge answers which
+protocols it hosts through livery.forge.Forge.registry_url and raises
+Unsupported for protocols it does not serve or cannot derive.
 """
 
 CheckState: TypeAlias = Literal["none", "pending", "success", "failure"]

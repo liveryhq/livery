@@ -354,10 +354,13 @@ class FakeForge:
         return self._version
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """A deterministic registry root per kind, for tests."""
-        if kind == "container":
+        """A deterministic registry root per protocol kind, for tests."""
+        cleaned = kind.strip().lower()
+        if not cleaned:
+            raise Unsupported("registry kind must not be empty")
+        if cleaned in ("container", "oci"):
             return f"registry.fake.example/{owner}"
-        return f"https://fake.example/api/packages/{owner}/{kind}"
+        return f"https://fake.example/api/packages/{owner}/{cleaned}"
 
     def supports(self, capability: Capability) -> bool:
         """Whether *capability* was granted at construction."""

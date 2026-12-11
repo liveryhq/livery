@@ -116,6 +116,7 @@ _UNMIRRORED = (
     "presets",
     "env",
     "credentials",
+    "registries",
 )
 
 
@@ -210,7 +211,7 @@ def declarations(
     declaring one path refuse, naming both.
     """
     from livery.footman import installed_entry_points
-    from livery.workshop._declaration import contract_keys
+    from livery.workshop._declaration import contract_keys, registry_contract_keys
 
     found: dict[tuple[ContractKind, str], _Owned] = {}
 
@@ -230,6 +231,7 @@ def declarations(
         if within is not None and entry.name not in within:
             continue
         take(entry.name, contract_keys(entry.value))
+        take(BASE, registry_contract_keys(entry.value))
     return found
 
 

@@ -8,6 +8,13 @@ api-version = 1
 # The footman plugin that carries the site's verbs.
 plugin = "livery.extensions.docs"
 
+# Container registry metadata (hosted here until a dedicated container/docker
+# extension lands): generates [[registries.container]] in root workshop.toml.
+[registries.container]
+protocol = "oci"
+doc = "ordered container registry destinations ([[registries.container]]); ghcr.io/<owner> on GitHub and the forge's own on Gitea when absent"
+env-vars = ["CONTAINER_REGISTRY"]
+
 # The site's address, its title, its description, and where it publishes.
 [contract.root.docs]
 types = ["table"]

@@ -321,68 +321,16 @@ doc = "whether the step registers, for a step its extension declares enabled = f
 
 [contract.root.registries]
 types = ["table"]
-doc = "where each kind of artifact is read and published: cargo, conan, container, python (as [[registries.<kind>]] arrays of tables); an environment variable for a kind wins over its entries here"
+doc = "where each artifact kind is read and published ([[registries.<kind>]] arrays of tables declared by extensions), plus workspace/forge-wide resolution policy"
 
-[contract.root.registries.cargo]
-types = ["list"]
-doc = "ordered cargo registry destinations ([[registries.cargo]]); the forge's cargo registry, else crates.io, when absent"
+[contract.root.registries.source]
+types = ["str"]
+values = ["default", "forge"]
+doc = "registry resolution policy: 'default' runs the full ladder; 'forge' forces every kind onto this forge's own hosted registry (or forge releases when releases-fallback is true) and never falls through to public ecosystem defaults"
 
-[contract.root.registries."cargo[]"]
-types = ["table"]
-doc = "one cargo registry destination: an address, a local folder, or store = 'releases'"
-audience = { types = ["str"], doc = "OIDC token audience override when oidc = true; crates-io when absent" }
-oidc = { types = ["bool"], doc = "whether this cargo destination authenticates with OIDC trusted publishing; refuses on Gitea" }
-publish = { types = ["str"], doc = "upload endpoint for this cargo registry; defaults to url when absent" }
-repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
-store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
-token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
-url = { types = ["str"], doc = "registry index address or local folder" }
-
-[contract.root.registries.conan]
-types = ["list"]
-doc = "ordered conan remote destinations ([[registries.conan]]); the forge's conan registry, else its releases, when absent"
-
-[contract.root.registries."conan[]"]
-types = ["table"]
-doc = "one conan destination: a remote URL, a local folder, or store = 'releases'"
-audience = { types = ["str"], doc = "OIDC token audience override when oidc = true" }
-oidc = { types = ["bool"], doc = "whether this destination authenticates with OIDC; refuses on Gitea" }
-publish = { types = ["str"], doc = "conan remote address when url is absent" }
-repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
-store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
-token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
-url = { types = ["str"], doc = "conan remote address: a URL or a local folder" }
-
-[contract.root.registries.container]
-types = ["list"]
-doc = "ordered container registry destinations ([[registries.container]]); ghcr.io/<owner> on GitHub and the forge's own on Gitea when absent"
-
-[contract.root.registries."container[]"]
-types = ["table"]
-doc = "one container registry destination: a reference prefix, local folder, or store = 'releases'"
-audience = { types = ["str"], doc = "OIDC token audience override when oidc = true" }
-oidc = { types = ["bool"], doc = "whether this destination authenticates with OIDC; refuses on Gitea" }
-publish = { types = ["str"], doc = "registry reference prefix when url is absent" }
-repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
-store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
-token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
-url = { types = ["str"], doc = "registry reference prefix, such as ghcr.io/<owner>" }
-
-[contract.root.registries.python]
-types = ["list"]
-doc = "ordered python index destinations ([[registries.python]]); the forge's own on Gitea, else pypi.org, when absent"
-
-[contract.root.registries."python[]"]
-types = ["table"]
-doc = "one python destination: an index table, a local folder, or store = 'releases'"
-audience = { types = ["str"], doc = "OIDC token audience override when oidc = true; pypi when absent" }
-oidc = { types = ["bool"], doc = "whether this python destination authenticates with OIDC trusted publishing; refuses on Gitea" }
-prerelease = { types = ["str"], values = ["disallow", "allow", "if-necessary", "explicit", "if-necessary-or-explicit"], doc = "uv's prerelease policy for the workspace's resolution; uv's own when absent" }
-publish = { types = ["str"], doc = "where the release uploads its wheels; required for a declared HTTP index" }
-repository = { types = ["str"], doc = "owner/repo for a read-only release store when store = 'releases'; this repository when absent" }
-store = { types = ["str"], values = ["releases"], doc = "use forge releases as the artifact store; cannot be combined with url or publish" }
-token-env = { types = ["str"], doc = "environment variable carrying this entry's credential" }
-url = { types = ["str"], doc = "index read address (or local folder); defaults to publish when absent" }
+[contract.root.registries.oidc]
+types = ["bool"]
+doc = "workspace- or forge-wide OIDC override: setting oidc = false disables OIDC trusted publishing across all registry entries"
 
 [contract.root.release]
 types = ["table"]
@@ -1039,6 +987,57 @@ doc = "optional OIDC token audience paired with this credential"
 [contract.extension.credentials."*".oidc-reads-as]
 types = ["str"]
 doc = "optional OIDC JWT environment variable name (used on GitLab CI)"
+
+[contract.extension.registries]
+types = ["table"]
+doc = "artifact registry kinds declared by this extension (generating [[registries.<kind>]] in root workshop.toml)"
+
+[contract.extension.registries."*"]
+types = ["table"]
+
+[contract.extension.registries."*".doc]
+types = ["str"]
+doc = "human-readable description for [[registries.<kind>]]"
+
+[contract.extension.registries."*".protocol]
+types = ["str"]
+doc = "forge package registry protocol name (e.g. 'pypi', 'conan', 'oci', 'npm'); defaults to the registry kind name when absent"
+
+[contract.extension.registries."*".env-vars]
+types = ["strs"]
+doc = "environment variables overriding this kind's read (and optional publish) address"
+
+[contract.extension.registries."*".credential-var]
+types = ["str"]
+doc = "environment variable carrying this kind's fallback token"
+
+[contract.extension.registries."*".ecosystem-read]
+types = ["str"]
+doc = "default public ecosystem read index URL, when one exists"
+
+[contract.extension.registries."*".ecosystem-publish]
+types = ["str"]
+doc = "default public ecosystem publish endpoint URL, when one exists"
+
+[contract.extension.registries."*".oidc-audience]
+types = ["str"]
+doc = "default OIDC token audience for trusted publishing on this kind"
+
+[contract.extension.registries."*".oidc-reads-as]
+types = ["str"]
+doc = "default environment variable carrying the OIDC JWT on GitLab CI"
+
+[contract.extension.registries."*".forge-simple-suffix]
+types = ["bool"]
+doc = "whether the forge registry's read URL appends /simple while publish uses the base URL; false when absent"
+
+[contract.extension.registries."*".releases-fallback]
+types = ["bool"]
+doc = "whether this kind falls back to forge releases when the forge hosts no dedicated registry; false when absent"
+
+[contract.extension.registries."*".prerelease]
+types = ["bool"]
+doc = "whether [[registries.<kind>]] entries accept the prerelease policy key; false when absent"
 
 [contract.extension.contract]
 types = ["table"]

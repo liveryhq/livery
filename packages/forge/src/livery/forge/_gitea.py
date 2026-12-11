@@ -251,23 +251,20 @@ class GiteaForge:
         return self._version
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """Gitea hosts all four: its package registry serves them.
+        """Resolve *owner*'s hosted package registry URL for *kind* on Gitea.
 
-        ``python`` answers the pypi registry base (its ``/simple``
-        child is the read index, the base itself takes uploads);
-        ``conan`` the conan remote; ``cargo`` the Cargo sparse registry;
-        ``container`` the image reference prefix, which on Gitea is the
-        web host itself.
+        Accepts any package protocol supported by Gitea's Package Registry
+        (``pypi``/``python``, ``conan``, ``cargo``, ``oci``/``container``,
+        ``npm``, ``go``, ``nuget``, ``maven``, ``helm``, ``rubygems``,
+        ``composer``, ``generic``, etc.) and raises Unsupported for unknown
+        protocol names.
         """
         host = self._web_root
-        if kind == "python":
-            return f"{host}/api/packages/{owner}/pypi"
-        if kind == "conan":
-            return f"{host}/api/packages/{owner}/conan"
-        if kind == "cargo":
-            return f"{host}/api/packages/{owner}/cargo"
-        bare = host.split("://", 1)[-1]
-        return f"{bare}/{owner}"
+        pkg_type = _gitea_package_type(kind)
+        if pkg_type == "container":
+            bare = host.split("://", 1)[-1]
+            return f"{bare}/{owner}"
+        return f"{host}/api/packages/{owner}/{pkg_type}"
 
     def supports(self, capability: Capability) -> bool:
         """Gitea offers every named capability."""
@@ -450,12 +447,46 @@ class GiteaForge:
             )
 
 
-_GITEA_PACKAGE_TYPES: dict[RegistryKind, str] = {
+_GITEA_PROTOCOL_ALIASES: dict[str, str] = {
     "python": "pypi",
-    "conan": "conan",
-    "container": "container",
-    "cargo": "cargo",
+    "oci": "container",
 }
+
+#: Package protocols natively hosted by Gitea's Package Registry.
+_GITEA_PACKAGE_PROTOCOLS: frozenset[str] = frozenset(
+    {
+        "alpine",
+        "arch",
+        "cargo",
+        "chef",
+        "composer",
+        "conan",
+        "conda",
+        "container",
+        "cran",
+        "debian",
+        "generic",
+        "go",
+        "helm",
+        "maven",
+        "npm",
+        "nuget",
+        "pub",
+        "pypi",
+        "rpm",
+        "rubygems",
+        "swift",
+        "vagrant",
+    }
+)
+
+
+def _gitea_package_type(kind: RegistryKind) -> str:
+    cleaned = kind.strip().lower()
+    pkg_type = _GITEA_PROTOCOL_ALIASES.get(cleaned, cleaned)
+    if pkg_type not in _GITEA_PACKAGE_PROTOCOLS:
+        raise Unsupported(f"gitea hosts no {kind!r} package registry")
+    return pkg_type
 
 
 class _GiteaAdmin:
@@ -593,7 +624,7 @@ class _GiteaAdmin:
         repo: str = "",
     ) -> tuple[PackageVersion, ...]:
         del repo
-        pkg_type = _GITEA_PACKAGE_TYPES[kind]
+        pkg_type = _gitea_package_type(kind)
         try:
             rows = self._client.paginate(
                 lambda page: self._client.request(
@@ -623,7 +654,7 @@ class _GiteaAdmin:
         repo: str = "",
     ) -> bool:
         del repo
-        pkg_type = _GITEA_PACKAGE_TYPES[kind]
+        pkg_type = _gitea_package_type(kind)
         result = self._client.request(
             f"/packages/{quote(owner)}/{pkg_type}"
             f"/{quote(name, safe='')}/{quote(version, safe='')}",

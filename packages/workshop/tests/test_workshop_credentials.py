@@ -379,11 +379,11 @@ def test_credential_status_and_setup_across_core_and_extensions(
         "[workspace]\nextensions = []\n\n"
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[forge.identity.automation]\nsource = "app"\napp-id = 77\n\n'
-        '[[registries.cargo]]\nurl = "https://crates.example"\n'
-        'token-env = "CARGO_TOK"\n',
+        '[[registries.conan]]\nurl = "https://conan.example"\n'
+        'token-env = "CONAN_TOK"\n',
     )
     creds = {c.name: c for c in all_credentials(root)}
-    assert {"automation", "admin", "org", "registry-cargo"} <= set(creds)
+    assert {"automation", "admin", "org", "registry-conan"} <= set(creds)
     assert creds["automation"].source == "app"
     assert creds["automation"].secret == "FORGE_APP_KEY"
 
@@ -597,8 +597,8 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
         tmp_path / "manifest-opts",
         '[workspace]\nname = "demo"\nextensions = []\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
-        '[[registries.cargo]]\nurl = "https://crates.example"\n'
-        'token-env = "CARGO_TOK"\n',
+        '[[registries.conan]]\nurl = "https://conan.example"\n'
+        'token-env = "CONAN_TOK"\n',
     )
 
     # Dry-run prints preview and changes nothing.
@@ -615,7 +615,7 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
             root, "automation", manifest=True, org="acme", personal=True, dry_run=True
         )
     with pytest.raises(Failed, match="only supported for forge identity roles"):
-        setup_credential(root, "registry-cargo", manifest=True, dry_run=True)
+        setup_credential(root, "registry-conan", manifest=True, dry_run=True)
     gl_root = _workspace(
         tmp_path / "manifest-gl",
         '[workspace]\nextensions = []\n\n[forge]\nkind = "gitlab"\nowner = "acme"\n',

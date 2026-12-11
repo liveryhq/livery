@@ -263,27 +263,25 @@ class GithubForge:
         return str(data.get("installed_version") or "github.com")
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """GitHub hosts a container registry; the others decline.
+        """GitHub hosts container (ghcr.io) and npm registries on github.com.
 
-        ``container`` answers the ghcr prefix on github.com (an
-        enterprise install's registry host is not derivable from the
-        API base, so it declines there too, and the contract's own
-        declaration is the path). ``python`` declines: GitHub hosts
-        no python index, and pypi.org is the resolution ladder's
-        ecosystem default, not this forge's registry. ``conan``
-        declines: GitHub has no conan registry at all.
+        ``container`` / ``oci`` answers the ghcr prefix on github.com, and
+        ``npm`` answers ``https://npm.pkg.github.com`` (an enterprise install's
+        registry host is not derivable from the API base, so it declines there
+        too, and the contract's own declaration is the path).
         """
-        if kind == "container" and self._web_root == "https://github.com":
-            return f"ghcr.io/{owner}"
-        raise Unsupported(
-            f"github hosts no {kind} registry"
-            + (
+        cleaned = kind.strip().lower()
+        if cleaned in ("container", "oci"):
+            if self._web_root == "https://github.com":
+                return f"ghcr.io/{owner}"
+            raise Unsupported(
+                f"github hosts no {kind} registry"
                 " (an enterprise install's registry host is not derivable;"
                 " declare it in the contract)"
-                if kind == "container"
-                else ""
             )
-        )
+        if cleaned == "npm" and self._web_root == "https://github.com":
+            return "https://npm.pkg.github.com"
+        raise Unsupported(f"github hosts no {kind} registry")
 
     def supports(self, capability: Capability) -> bool:
         """Honest per-install: ``ci_secrets`` needs the extra installed."""

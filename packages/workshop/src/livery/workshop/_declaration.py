@@ -108,6 +108,7 @@ if TYPE_CHECKING:
         TriggerContribution,
     )
     from livery.workshop._queries import QuerySpec
+    from livery.workshop._registries import RegistryKindSpec
     from livery.workshop._steps import StepRecord
     from livery.workshop._words import Words
 
@@ -195,6 +196,7 @@ class Additions:
     credentials: tuple[CredentialSpec, ...] = ()
     oidc: tuple[OidcAudience, ...] = ()
     hosts: tuple[HostContribution, ...] = ()
+    registries: tuple[RegistryKindSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -758,6 +760,7 @@ class _Reader:
         credentials, cred_oidc = self.ci_credentials(data, prefix)
         oidc = (*cred_oidc, *self.ci_oidc(data, prefix))
         hosts = self.ci_hosts(data, prefix)
+        registries = registry_specs_of(data, self.path) if not prefix else ()
         extra_triggers = {item.point.name: item.point for item in triggers}
         jobs: list[JobContribution] = []
         for point, named in data.get("ci", {}).get("jobs", {}).items():
@@ -779,6 +782,7 @@ class _Reader:
             credentials=credentials,
             oidc=oidc,
             hosts=hosts,
+            registries=registries,
         )
 
     def ci_triggers(
@@ -2811,6 +2815,179 @@ def _group_assigned(
     return None
 
 
+def registry_specs(package: str) -> tuple[RegistryKindSpec, ...]:
+    """The ``[registries.<kind>]`` specs declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return registry_specs_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def registry_specs_of(data: dict[str, Any], path: Path) -> tuple[RegistryKindSpec, ...]:
+    """Parse ``[registries.<kind>]`` declarations from parsed *data*."""
+    from livery.workshop._registries import RESERVED_REGISTRY_KEYS, RegistryKindSpec
+
+    raw = data.get("registries")
+    if not raw:
+        return ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: [registries] must be a table")
+    specs: list[RegistryKindSpec] = []
+    for kind_name, table in raw.items():
+        kind = str(kind_name).strip()
+        if not kind or kind in RESERVED_REGISTRY_KEYS:
+            raise DeclarationError(
+                f"{path}: [registries.{kind}] uses a reserved policy key name;"
+                f" reserved: {', '.join(sorted(RESERVED_REGISTRY_KEYS))}"
+            )
+        if not isinstance(table, dict):
+            raise DeclarationError(f"{path}: [registries.{kind}] must be a table")
+        env_raw = table.get("env-vars", ())
+        env_vars = (
+            tuple(str(item) for item in env_raw) if isinstance(env_raw, list) else ()
+        )
+        specs.append(
+            RegistryKindSpec(
+                kind=kind,
+                env_vars=env_vars,
+                protocol=str(table.get("protocol", "") or "").strip(),
+                doc=str(table.get("doc", "") or "").strip(),
+                credential_var=str(table.get("credential-var", "") or "").strip(),
+                ecosystem_read=str(table.get("ecosystem-read", "") or "").strip(),
+                ecosystem_publish=str(table.get("ecosystem-publish", "") or "").strip(),
+                oidc_audience=str(table.get("oidc-audience", "") or "").strip(),
+                oidc_reads_as=str(table.get("oidc-reads-as", "") or "").strip(),
+                forge_simple_suffix=bool(table.get("forge-simple-suffix", False)),
+                releases_fallback=bool(table.get("releases-fallback", False)),
+                prerelease=bool(table.get("prerelease", False)),
+            )
+        )
+    return tuple(specs)
+
+
+def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declared]:
+    """Generate root ``[[registries.<kind>]]`` contract keys from *specs*."""
+    from livery.workshop._contract_keys import Declared
+
+    found: list[Declared] = []
+    for spec in specs:
+        kind = spec.kind
+        list_doc = (
+            spec.doc or f"ordered {kind} registry destinations ([[registries.{kind}]])"
+        )
+        found.append(Declared("root", f"registries.{kind}", ("list",), (), list_doc))
+        found.append(
+            Declared(
+                "root",
+                f"registries.{kind}[]",
+                ("table",),
+                (),
+                (
+                    f"one {kind} registry destination: a URL, local folder,"
+                    " or store = 'releases'"
+                ),
+            )
+        )
+        prefix = f"registries.{kind}[]"
+        found.extend(
+            [
+                Declared(
+                    "root",
+                    f"{prefix}.audience",
+                    ("str",),
+                    (),
+                    "OIDC token audience override when oidc = true",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.oidc",
+                    ("bool",),
+                    (),
+                    (
+                        f"whether this {kind} destination authenticates with"
+                        " OIDC trusted publishing"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.publish",
+                    ("str",),
+                    (),
+                    (
+                        f"upload endpoint for this {kind} registry;"
+                        " defaults to url when absent"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.repository",
+                    ("str",),
+                    (),
+                    "owner/repo for a read-only release store when store = 'releases'",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.store",
+                    ("str",),
+                    ("releases",),
+                    (
+                        "use forge releases as the artifact store;"
+                        " cannot be combined with url or publish"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.token-env",
+                    ("str",),
+                    (),
+                    "environment variable carrying this entry's credential",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.url",
+                    ("str",),
+                    (),
+                    f"{kind} registry read address or local folder",
+                ),
+            ]
+        )
+        if spec.prerelease:
+            found.append(
+                Declared(
+                    "root",
+                    f"{prefix}.prerelease",
+                    ("str",),
+                    (
+                        "disallow",
+                        "allow",
+                        "if-necessary",
+                        "explicit",
+                        "if-necessary-or-explicit",
+                    ),
+                    (
+                        "prerelease resolution policy for this registry;"
+                        " tool default when absent"
+                    ),
+                )
+            )
+    return found
+
+
+def registry_contract_keys(package: str) -> tuple[Declared, ...]:
+    """Root ``[[registries.<kind>]]`` contract keys declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return registry_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def registry_contract_keys_of(data: dict[str, Any], path: Path) -> tuple[Declared, ...]:
+    """Generate root ``[[registries.<kind>]]`` contract keys from *data*."""
+    if not data.get("registries"):
+        return ()
+    return tuple(_registry_contract_keys(registry_specs_of(data, path)))
+
+
 def contract_keys(package: str) -> tuple[Declared, ...]:
     """The contract keys the declaration beside *package* owns; empty without one.
 
@@ -2830,12 +3007,7 @@ def contract_keys(package: str) -> tuple[Declared, ...]:
 def contract_keys_of(
     data: dict[str, Any], path: Path, *, contracts: tuple[str, ...] = CONTRACTS
 ) -> tuple[Declared, ...]:
-    """The contract keys *data*'s ``[contract]`` tables declare, judged.
-
-    *contracts* are the contracts the file may declare keys in: a
-    workspace's for an extension; the base's own file declares the keys
-    of ``extension.toml`` as well.
-    """
+    """The contract keys *data*'s ``[contract]`` tables declare, judged."""
     found: list[Declared] = []
     for contract, table in data.get("contract", {}).items():
         if contract not in contracts:

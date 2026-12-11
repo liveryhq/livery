@@ -1133,8 +1133,11 @@ def register_declared(
         register_credentials,
         register_oidc,
     )
+    from livery.workshop._registries import register_registry_kind
     from livery.workshop._steps import register_step
 
+    for reg_spec in additions.registries:
+        register_registry_kind(reg_spec)
     for record in additions.steps:
         if not record.enabled and record.name not in enabled:
             continue

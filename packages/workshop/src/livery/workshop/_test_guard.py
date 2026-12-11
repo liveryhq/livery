@@ -33,6 +33,7 @@ from contextlib import AbstractContextManager
 MOUNT_MODULES = (
     "livery.workshop._extensions",
     "livery.workshop._points",
+    "livery.workshop._registries",
     "livery.workshop._steps",
 )
 
@@ -68,11 +69,12 @@ def _mount_loaded() -> bool:
 
 def _mount_reset() -> None:
     """Put the mount's registries back as a process starts with them."""
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop import _extensions, _points, _registries, _steps
 
     _steps.restore(_steps.snapshot(initial=True))
     _points.restore(_points.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
+    _registries.restore(_registries.snapshot(initial=True))
 
 
 @contextlib.contextmanager
@@ -106,12 +108,13 @@ def mount_state_stays() -> Generator[None, None, None]:
                 if _mount_loaded():
                     _mount_reset()
             return
-        from livery.workshop import _extensions, _points, _steps
+        from livery.workshop import _extensions, _points, _registries, _steps
 
-        steps, jobs, record = (
+        steps, jobs, record, regs = (
             _steps.snapshot(),
             _points.snapshot(),
             _extensions.snapshot(),
+            _registries.snapshot(),
         )
         try:
             yield
@@ -119,6 +122,7 @@ def mount_state_stays() -> Generator[None, None, None]:
             _steps.restore(steps)
             _points.restore(jobs)
             _extensions.restore(record)
+            _registries.restore(regs)
     finally:
         for name in trigger_vars:
             if name in saved_triggers:

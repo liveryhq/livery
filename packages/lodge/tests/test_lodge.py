@@ -347,13 +347,10 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     assert enforced["ci"]["runners"] == ["smoke-macos-arm-01", "smoke-macos-arm-02"]
     assert enforced["ci"]["pull-request-runners"] == ["smoke-macos-arm-01"]
     assert enforced["toolroom"]["hosts"] == ["macos-arm"]
-    assert enforced["registries"]["python"] == [
-        {
-            "url": "http://localhost:51234/api/packages/livery/pypi/simple/",
-            "publish": "http://localhost:51234/api/packages/livery/pypi",
-            "oidc": False,
-        }
-    ]
+    assert enforced["registries"] == {
+        "source": "forge",
+        "oidc": False,
+    }
 
     gitlab_toml = render_workshop_config(
         "gl",
@@ -365,6 +362,7 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     )
     gl_parsed = tomllib.loads(gitlab_toml)
     assert gl_parsed["enforced"]["ci"]["host"] == "gitlab-ci"
+    assert gl_parsed["enforced"]["registries"]["oidc"] is False
     assert (
         "/api/v4/groups/livery/-/packages/pypi"
         in (gl_parsed["enforced"]["registries"]["python"][0]["publish"])
