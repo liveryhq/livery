@@ -22,6 +22,7 @@ from livery.extensions.coverage._leg import (
     suites_that_ran,
     units_of,
 )
+from livery.extensions.coverage._record import recorded as _DEFAULT_RECORDED
 from livery.footman import fail
 
 if TYPE_CHECKING:
@@ -641,23 +642,35 @@ def _numbered_like(
     return found
 
 
+def _read_for_preload(root: Path, *, leg: str, base: str, load_facts: bool) -> Record:
+    from livery.extensions.coverage import _record
+
+    if load_facts or _record.recorded is not _DEFAULT_RECORDED:
+        return _record.recorded(root, leg=leg, base=base)
+    return _record.recorded(root, leg=leg, base=base, load_facts=False)
+
+
 def _preload_records(
     root: Path,
     legs: list[Leg],
     bases: tuple[str, ...],
     target: str,
+    *,
+    always: bool = False,
+    load_facts: bool = True,
 ) -> dict[tuple[str, str], Record]:
     """Pre-read every leg's coverage records concurrently from the local snapshot.
 
     Fetches any missing prefixes once on the calling thread, then parses the
-    per-platform JSON trees in parallel across worker threads. Only active when
-    more than one leg is present so single-leg runs pay no thread-pool overhead.
+    per-platform JSON trees in parallel across worker threads. Skips thread-pool
+    overhead on single-leg union runs unless *always* is true (for example
+    partial persistence, which still benefits from a single batched fetch).
     """
-    from livery.extensions.coverage._record import EXTENSION, recorded
+    from livery.extensions.coverage._record import EXTENSION
     from livery.workshop import proved_parts_prefixes, state_store
 
     labels = [leg.label for leg in legs if leg.label and not leg.why]
-    if len(labels) <= 1:
+    if not labels or (not always and len(labels) <= 1):
         return {}
     wanted_bases = tuple(dict.fromkeys((*bases, *([target] if target else ()))))
     pairs = [(base, label) for label in labels for base in wanted_bases]
@@ -669,7 +682,9 @@ def _preload_records(
     ):
         loaded = list(
             pool.map(
-                lambda pair: recorded(root, leg=pair[1], base=pair[0]),
+                lambda pair: _read_for_preload(
+                    root, leg=pair[1], base=pair[0], load_facts=load_facts
+                ),
                 pairs,
             )
         )
@@ -757,10 +772,14 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     return (MAIN,), ""
 
 
-def _should_persist_unit(own: Record, path: str, run_id: str) -> bool:
-    """Whether *path* from *run_id* may be persisted without clobbering a newer run."""
+def _should_persist_unit(own: Record, path: str, unit: Unit, run_id: str) -> bool:
+    """Whether *unit* from *run_id* should be written to *own* on partial failure."""
     existing = own.units.get(path)
-    if existing is None or not existing.run or not run_id:
+    if existing is None:
+        return True
+    if existing.closure == unit.closure:
+        return False
+    if not existing.run or not run_id:
         return True
     if existing.run.isdigit() and run_id.isdigit():
         return int(existing.run) <= int(run_id)
@@ -780,7 +799,6 @@ def persist_partial_legs(
     from livery.extensions.coverage._record import (
         MAIN,
         put_record,
-        recorded,
         run_contexts,
         run_legs,
     )
@@ -799,17 +817,19 @@ def persist_partial_legs(
     ]
     if not passing:
         return
-    preloaded = _preload_records(root, passing, bases, target)
+    preloaded = _preload_records(
+        root, passing, bases, target, always=True, load_facts=False
+    )
     for leg in passing:
-        own = preloaded.get((target, leg.label)) or recorded(
-            root, leg=leg.label, base=target
+        own = preloaded.get((target, leg.label)) or _read_for_preload(
+            root, leg=leg.label, base=target, load_facts=False
         )
         if own.failed:
             continue
         fresh = {
             path: unit
             for path, unit in leg.units.items()
-            if _should_persist_unit(own, path, run.run_id)
+            if _should_persist_unit(own, path, unit, run.run_id)
         }
         if not fresh:
             continue

@@ -33,6 +33,7 @@ from livery.extensions.coverage._format import (
     facts_text,
     stored,
 )
+from livery.extensions.coverage._record import recorded as _DEFAULT_RECORDED
 from livery.footman import fail
 from livery.workshop import WORKSPACE_TESTS
 
@@ -623,8 +624,8 @@ def gather_leg(
 def _load_records(
     root: Path, run: RunContext, bases: tuple[str, ...]
 ) -> dict[str, Record]:
-    """Load *bases*'s coverage records on *run*'s leg, bounded on sharded legs."""
-    from livery.extensions.coverage._record import recorded
+    """Load *bases*'s coverage records on *run*'s leg without parsing facts blobs."""
+    from livery.extensions.coverage import _record
     from livery.workshop import checkout_time
 
     bound = None
@@ -633,14 +634,16 @@ def _load_records(
             bound = checkout_time(root)
         except git.GitError:
             bound = None
-    return {
-        base: (
-            recorded(root, leg=run.leg, base=base, before=bound)
-            if bound is not None
-            else recorded(root, leg=run.leg, base=base)
-        )
-        for base in bases
-    }
+    unpatched = _record.recorded is _DEFAULT_RECORDED
+    out: dict[str, Record] = {}
+    for base in bases:
+        kwargs: dict[str, Any] = {"leg": run.leg, "base": base}
+        if bound is not None:
+            kwargs["before"] = bound
+        if unpatched:
+            kwargs["load_facts"] = False
+        out[base] = _record.recorded(root, **kwargs)
+    return out
 
 
 def _missing_states(
