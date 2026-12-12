@@ -382,6 +382,15 @@ types = ["strs"]
 values = ["floor", "latest", "head"]
 doc = "the resolutions a release tests each member at, each at most once: floor at the lowest versions its requirements allow, latest at the newest, head at the workspace lock's; a member's own list wins; floor and latest when absent"
 
+[contract.root.tests]
+types = ["table"]
+doc = "workspace-wide test selection and recording defaults"
+
+[contract.root.tests.unrecorded-fallback]
+types = ["str"]
+values = ["closure", "tree", "never"]
+doc = "fallback invalidation scope for unrecorded pytest items whose child process lost the observer hook: closure (default: package tree plus transitive declared dependencies excluding tests and docs, root lock and config, and installed distributions; full tree for root tests), tree (full workspace tree), or never (always re-run unrecorded items)"
+
 [contract.root.workspace]
 types = ["table"]
 doc = "the workspace's identity and stack: its name, description, namespace, authors, extensions and hosts"

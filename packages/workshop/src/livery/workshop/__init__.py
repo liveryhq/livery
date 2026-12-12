@@ -391,6 +391,9 @@ if TYPE_CHECKING:
     from livery.workshop._proved import PROVED_PARTS as PROVED_PARTS
     from livery.workshop._proved import QUEUE_BATCHES as QUEUE_BATCHES
     from livery.workshop._proved import QUEUE_BRANCH_PREFIX as QUEUE_BRANCH_PREFIX
+    from livery.workshop._proved import (
+        UNRECORDED_FALLBACK_MODES as UNRECORDED_FALLBACK_MODES,
+    )
     from livery.workshop._proved import BatchProvenance as BatchProvenance
     from livery.workshop._proved import Escape as Escape
     from livery.workshop._proved import ItemReadSet as ItemReadSet
@@ -437,6 +440,12 @@ if TYPE_CHECKING:
     from livery.workshop._proved import shadow_select_items as shadow_select_items
     from livery.workshop._proved import (
         stamp_batch_proved_trees as stamp_batch_proved_trees,
+    )
+    from livery.workshop._proved import (
+        unrecorded_fallback_fingerprint as unrecorded_fallback_fingerprint,
+    )
+    from livery.workshop._proved import (
+        unrecorded_fallback_mode as unrecorded_fallback_mode,
     )
     from livery.workshop._proved import (
         write_batch_provenance as write_batch_provenance,
@@ -659,6 +668,7 @@ __all__ = [
     "SYNC_BRANCH_HOOK",
     "TEST_ITEMS",
     "TRIGGER_VARIABLE",
+    "UNRECORDED_FALLBACK_MODES",
     "VERSION_FILES",
     "WHOLE",
     "WORKSPACE_TESTS",
@@ -922,6 +932,8 @@ __all__ = [
     "this_repository",
     "tool_receipts",
     "undeployed",
+    "unrecorded_fallback_fingerprint",
+    "unrecorded_fallback_mode",
     "venv_python",
     "verified_branch",
     "verify_package",
@@ -1052,6 +1064,7 @@ _EXPORTS: dict[str, str] = {
     "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
     "ToolReceipt": "livery.workshop._tools",
     "Transient": "livery.workshop._verdict",
+    "UNRECORDED_FALLBACK_MODES": "livery.workshop._proved",
     "UnitRow": "livery.workshop._proved",
     "VERSION_FILES": "livery.workshop._queries",
     "Verdict": "livery.workshop._verdict",
@@ -1259,6 +1272,8 @@ _EXPORTS: dict[str, str] = {
     "this_repository": "livery.workshop._forge_lane",
     "tool_receipts": "livery.workshop._tools",
     "undeployed": "livery.workshop._tools",
+    "unrecorded_fallback_fingerprint": "livery.workshop._proved",
+    "unrecorded_fallback_mode": "livery.workshop._proved",
     "venv_python": "livery.workshop._pythons",
     "verified_branch": "livery.workshop._scope",
     "verify_package": "livery.workshop._lifecycle",

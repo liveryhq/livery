@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from livery import git
+from livery.workshop._shipped_files import PROJECT_FILE
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
@@ -151,6 +152,27 @@ def current_platform(
 #: Blob directory holding deduplicated per-item read-sets on a proved ref.
 READS_PREFIX = "reads/"
 
+#: Valid values for root ``[tests] unrecorded-fallback``.
+UNRECORDED_FALLBACK_MODES: tuple[str, ...] = ("closure", "tree", "never")
+
+#: Workspace-root lock and contract files pinned into unrecorded fallback digests.
+_FALLBACK_ROOT_PINS: tuple[str, ...] = (
+    PROJECT_FILE,
+    "uv.lock",
+    "workshop.toml",
+)
+
+#: Top-level root config suffixes pinned into unrecorded closure fallbacks.
+_FALLBACK_ROOT_CONFIG_SUFFIXES: tuple[str, ...] = (
+    ".toml",
+    ".lock",
+    ".cfg",
+    ".ini",
+)
+
+#: Top-level directories excluded from transitive dependency packages in closure mode.
+_FALLBACK_DEP_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
+
 
 @dataclass(frozen=True)
 class ItemReadSet:
@@ -169,6 +191,10 @@ class ItemReadSet:
             while the item ran.
         unrecorded: ``True`` when a child process lost the observer hook, so
             the recorded reads cannot prove the item on their own.
+        fallback_fingerprint: Coarse SHA-256 fallback digest recorded when
+            ``unrecorded`` is True (package closure or full tree plus root
+            lock/config and installed distributions). Empty on recorded items
+            and legacy unrecorded records.
     """
 
     files: Mapping[str, str]
@@ -177,10 +203,11 @@ class ItemReadSet:
     dists: Mapping[str, str] = field(default_factory=dict)
     native_tools: tuple[str, ...] = ()
     unrecorded: bool = False
+    fallback_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a canonical JSON-compatible dictionary."""
-        return {
+        out: dict[str, Any] = {
             "absent": sorted(self.absent),
             "dirs": dict(sorted(self.dirs.items())),
             "dists": dict(sorted(self.dists.items())),
@@ -188,6 +215,9 @@ class ItemReadSet:
             "native-tools": sorted(self.native_tools),
             "unrecorded": self.unrecorded,
         }
+        if self.fallback_fingerprint:
+            out["fallback-fingerprint"] = self.fallback_fingerprint
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ItemReadSet:
@@ -214,6 +244,7 @@ class ItemReadSet:
             if isinstance(raw_tools, list)
             else (),
             unrecorded=bool(data.get("unrecorded", False)),
+            fallback_fingerprint=str(data.get("fallback-fingerprint", "")),
         )
 
     def fingerprint(self) -> str:
@@ -291,18 +322,200 @@ def dir_listing_digest(root: Path, relative: str) -> str:
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
+def unrecorded_fallback_mode(root: Path) -> str:
+    """Read ``[tests] unrecorded-fallback`` from root ``workshop.toml``."""
+    import tomllib
+
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return "closure"
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return "closure"
+    tests = data.get("tests")
+    if not isinstance(tests, Mapping):
+        return "closure"
+    raw = tests.get("unrecorded-fallback")
+    if isinstance(raw, str) and raw in UNRECORDED_FALLBACK_MODES:
+        return raw
+    return "closure"
+
+
+def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
+    """Sorted repo-relative regular files in *root*, respecting ``.gitignore``."""
+    if (root / ".git").exists():
+        res = git.call(
+            root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+        )
+        if res.code == 0:
+            found: list[str] = []
+            for raw in res.stdout.split("\0"):
+                if not raw:
+                    continue
+                rel = raw.replace("\\", "/").lstrip("./")
+                if any(_is_ignored_dir_entry(part) for part in rel.split("/")):
+                    continue
+                if (root / rel).is_file():
+                    found.append(rel)
+            return tuple(sorted(set(found)))
+
+    extra_ignored = _gitignore_dir_names(root)
+    files: list[str] = []
+    for current, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not _is_ignored_dir_entry(d) and d not in extra_ignored
+        )
+        cur_path = Path(current)
+        for name in sorted(filenames):
+            if _is_ignored_dir_entry(name):
+                continue
+            target = cur_path / name
+            if target.is_file():
+                files.append(target.relative_to(root).as_posix())
+    return tuple(sorted(files))
+
+
+def _owning_package(item: str, packages: Sequence[Package]) -> Package | None:
+    """The workspace package owning *item* by longest path prefix, or None."""
+    norm = item.replace("\\", "/").lstrip("./")
+    best: Package | None = None
+    for pkg in packages:
+        if norm.startswith(pkg.path + "/") and (
+            best is None or len(pkg.path) > len(best.path)
+        ):
+            best = pkg
+    return best
+
+
+def _transitive_depends(
+    packages: Sequence[Package], package: Package
+) -> tuple[Package, ...]:
+    """Strict transitive ``[[depends]]`` packages of *package*, sorted by path."""
+    by_path = {pkg.path: pkg for pkg in packages}
+    seen: dict[str, Package] = {}
+    pending = [by_path[edge.path] for edge in package.depends if edge.path in by_path]
+    while pending:
+        current = pending.pop()
+        if current.path == package.path or current.path in seen:
+            continue
+        seen[current.path] = current
+        pending.extend(
+            by_path[edge.path] for edge in current.depends if edge.path in by_path
+        )
+    return tuple(seen[path] for path in sorted(seen))
+
+
+def unrecorded_fallback_fingerprint(
+    root: Path,
+    item: str,
+    *,
+    mode: str = "closure",
+    packages: Sequence[Package] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+    file_cache: dict[str, str] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
+) -> str:
+    """Compute the coarse fallback SHA-256 digest for an unrecorded test *item*.
+
+    Under ``"closure"``, an item belonging to package ``P`` hashes ``P``'s
+    full directory tree, each transitive ``[[depends]]`` package's directory
+    tree excluding ``tests/`` and ``docs/``, workspace root lock/config files,
+    and installed distributions. Items outside any package (such as root
+    ``tests/``) or under ``"tree"`` hash the full non-ignored workspace tree
+    plus root pins and installed distributions. Under ``"never"``, returns
+    ``""`` so unrecorded items always re-run.
+    """
+    if mode == "never":
+        return ""
+    if mode not in UNRECORDED_FALLBACK_MODES:
+        return ""
+    pkgs: tuple[Package, ...]
+    if packages is not None:
+        pkgs = tuple(packages)
+    elif (root / "packages").is_dir():
+        from livery.workshop._packages import discover_packages
+
+        try:
+            pkgs = discover_packages(root)
+        except (ValueError, OSError):
+            pkgs = ()
+    else:
+        pkgs = ()
+    owner = _owning_package(item, pkgs) if mode == "closure" else None
+    effective_mode = "closure" if (mode == "closure" and owner is not None) else "tree"
+    cache_key = f"{effective_mode}:{owner.path if owner is not None else '.'}"
+    if fallback_cache is not None and cache_key in fallback_cache:
+        return fallback_cache[cache_key]
+
+    all_files = (
+        _workspace_nonignored_files(root)
+        if workspace_files is None
+        else tuple(workspace_files)
+    )
+    f_cache = {} if file_cache is None else file_cache
+    versions = (
+        _installed_distributions() if installed_dists is None else installed_dists
+    )
+
+    selected_paths: set[str] = set(_FALLBACK_ROOT_PINS)
+    if effective_mode == "closure" and owner is not None:
+        own_prefix = owner.path + "/"
+        dep_prefixes = tuple(dep.path + "/" for dep in _transitive_depends(pkgs, owner))
+        for rel in all_files:
+            if "/" not in rel and (
+                rel.endswith(_FALLBACK_ROOT_CONFIG_SUFFIXES) or rel.startswith(".")
+            ):
+                selected_paths.add(rel)
+                continue
+            if rel.startswith(own_prefix):
+                selected_paths.add(rel)
+                continue
+            for dp in dep_prefixes:
+                if rel.startswith(dp):
+                    rest = rel[len(dp) :]
+                    top = rest.split("/", 1)[0]
+                    if top not in _FALLBACK_DEP_IGNORED:
+                        selected_paths.add(rel)
+                    break
+    else:
+        selected_paths.update(all_files)
+
+    parts: list[str] = [f"mode={effective_mode}"]
+    for rel in sorted(selected_paths):
+        digest = f_cache.get(rel)
+        if digest is None:
+            digest = _file_digest(root, rel)
+            f_cache[rel] = digest
+        parts.append(f"file:{rel}={digest}")
+    for dist, ver in sorted(versions.items()):
+        parts.append(f"dist:{dist}={ver}")
+    result = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    if fallback_cache is not None:
+        fallback_cache[cache_key] = result
+    return result
+
+
 def item_read_set_matches(
     read_set: ItemReadSet,
     root: Path,
     *,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
     installed_dists: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Whether *read_set* still matches *root* on disk, and the first mismatch.
 
-    Refuses an ``unrecorded`` read-set first, then checks opened files,
-    absent paths (a created file invalidates the item), listed
-    directories (an added or removed entry invalidates the item), and
-    imported third-party distributions.
+    For an ``unrecorded`` read-set, checks the recorded coarse fallback
+    fingerprint when *item* is given, ``fallback_fingerprint`` is non-empty,
+    and ``unrecorded_fallback != "never"``; fails closed otherwise. For
+    recorded read-sets, checks opened files, absent paths (a created file
+    invalidates the item), listed directories, and imported third-party
+    distributions.
     """
     return _item_read_set_matches_cached(
         read_set,
@@ -310,6 +523,9 @@ def item_read_set_matches(
         file_cache={},
         dir_cache={},
         installed_dists=installed_dists,
+        item=item,
+        unrecorded_fallback=unrecorded_fallback,
+        packages=packages,
     )
 
 
@@ -321,9 +537,33 @@ def _item_read_set_matches_cached(
     dir_cache: dict[str, str],
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Cached implementation of `item_read_set_matches` shared across items."""
     if read_set.unrecorded:
+        mode = (
+            unrecorded_fallback_mode(root)
+            if unrecorded_fallback is None
+            else unrecorded_fallback
+        )
+        if mode != "never" and read_set.fallback_fingerprint and item:
+            current = unrecorded_fallback_fingerprint(
+                root,
+                item,
+                mode=mode,
+                packages=packages,
+                installed_dists=installed_dists,
+                file_cache=file_cache,
+                workspace_files=workspace_files,
+                fallback_cache=fallback_cache,
+            )
+            if current and current == read_set.fallback_fingerprint:
+                return True, ""
+            return False, f"unrecorded ({mode} changed)"
         return False, "unrecorded (child lost observer hook)"
     for path, expected in sorted(read_set.files.items()):
         actual = file_cache.get(path)
@@ -1863,6 +2103,7 @@ def collect_flaky_records(
                     dir_cache=dir_cache,
                     installed_dists=installed_dists,
                     check_missing_dists=False,
+                    item=bucket.target,
                 )
                 reason = "" if active else mismatch
         else:
@@ -2889,6 +3130,11 @@ def _check_item_proved(
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
 ) -> tuple[bool, str, str]:
     """Check *candidates* for a test item; returns ``(proved, reason, fingerprint)``."""
     if not candidates:
@@ -2935,6 +3181,11 @@ def _check_item_proved(
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
                     check_missing_dists=check_missing_dists,
+                    item=item,
+                    unrecorded_fallback=unrecorded_fallback,
+                    packages=packages,
+                    workspace_files=workspace_files,
+                    fallback_cache=fallback_cache,
                 )[0]
             ):
                 matched_red = True
@@ -2949,6 +3200,11 @@ def _check_item_proved(
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
                     check_missing_dists=check_missing_dists,
+                    item=item,
+                    unrecorded_fallback=unrecorded_fallback,
+                    packages=packages,
+                    workspace_files=workspace_files,
+                    fallback_cache=fallback_cache,
                 )[0]
             ):
                 matched_red = True
@@ -2965,6 +3221,11 @@ def _check_item_proved(
             dir_cache=d_cache,
             installed_dists=installed_dists,
             check_missing_dists=check_missing_dists,
+            item=item,
+            unrecorded_fallback=unrecorded_fallback,
+            packages=packages,
+            workspace_files=workspace_files,
+            fallback_cache=fallback_cache,
         )
         if ok:
             if not matched_green_fp:
@@ -2992,13 +3253,17 @@ def is_item_proved(
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
 ) -> tuple[bool, str]:
     """Whether *candidates* prove a test item on *root* and *platform*.
 
     Refuses absence, platform mismatch, flaky fingerprints (both green and
-    red observed across refs), missing or unrecorded read-sets, non-green
-    verdicts, and any changed file, created absent path, modified listed
-    directory, or moved third-party distribution.
+    red observed across refs), missing read-sets, unrecorded read-sets whose
+    coarse fallback does not match (or under ``"never"`` / legacy records),
+    non-green verdicts, and any changed file, created absent path, modified
+    listed directory, or moved third-party distribution.
     """
     proved, reason, _fp = _check_item_proved(
         candidates,
@@ -3009,6 +3274,9 @@ def is_item_proved(
         dir_cache=dir_cache,
         installed_dists=installed_dists,
         check_missing_dists=check_missing_dists,
+        item=item,
+        unrecorded_fallback=unrecorded_fallback,
+        packages=packages,
     )
     return proved, reason
 
@@ -3038,6 +3306,8 @@ def shadow_select_items(
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -3086,6 +3356,33 @@ def shadow_select_items(
     dists_memo = (
         _installed_distributions() if installed_dists is None else installed_dists
     )
+    fallback_mode = (
+        unrecorded_fallback_mode(root)
+        if unrecorded_fallback is None
+        else unrecorded_fallback
+    )
+    has_unrecorded = any(
+        rs.unrecorded and bool(rs.fallback_fingerprint)
+        for cands in rows_by_unit.values()
+        for _row, rs_map in cands
+        for rs in rs_map.values()
+    )
+    pkgs_memo: tuple[Package, ...] | None = None
+    ws_files_memo: tuple[str, ...] | None = None
+    fallback_memo: dict[str, str] = {}
+    if has_unrecorded and fallback_mode != "never":
+        if packages is not None:
+            pkgs_memo = tuple(packages)
+        elif (root / "packages").is_dir():
+            from livery.workshop._packages import discover_packages
+
+            try:
+                pkgs_memo = discover_packages(root)
+            except (ValueError, OSError):
+                pkgs_memo = ()
+        else:
+            pkgs_memo = ()
+        ws_files_memo = _workspace_nonignored_files(root)
     selected: list[str] = []
     skipped: list[str] = []
     reasons: dict[str, str] = {}
@@ -3100,6 +3397,11 @@ def shadow_select_items(
             dir_cache=dirs_memo,
             installed_dists=dists_memo,
             check_missing_dists=check_missing_dists,
+            item=item,
+            unrecorded_fallback=fallback_mode,
+            packages=pkgs_memo,
+            workspace_files=ws_files_memo,
+            fallback_cache=fallback_memo,
         )
         reasons[item] = reason
         if proved:

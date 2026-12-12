@@ -59,6 +59,8 @@ from livery.workshop import (
     record_ran_items,
     record_selection_measure,
     shadow_select_items,
+    unrecorded_fallback_fingerprint,
+    unrecorded_fallback_mode,
 )
 
 if TYPE_CHECKING:
@@ -293,6 +295,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
     dists: dict[str, str] = {}
     tools: set[str] = set()
     unrecorded = False
+    fallback_fp = ""
     for rs in read_sets:
         files.update(rs.files)
         absent.update(rs.absent)
@@ -300,6 +303,8 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         dists.update(rs.dists)
         tools.update(rs.native_tools)
         unrecorded = unrecorded or rs.unrecorded
+        if rs.fallback_fingerprint and not fallback_fp:
+            fallback_fp = rs.fallback_fingerprint
     return ItemReadSet(
         files=files,
         absent=tuple(sorted(absent - set(files))),
@@ -307,6 +312,7 @@ def _union_read_sets(read_sets: Sequence[ItemReadSet]) -> ItemReadSet:
         dists=dists,
         native_tools=tuple(sorted(tools)),
         unrecorded=unrecorded,
+        fallback_fingerprint=fallback_fp if unrecorded else "",
     )
 
 
@@ -602,7 +608,14 @@ def _extension_test_reads(root: Path, package: Package) -> tuple[str, ...]:
 
 
 def _merge_extra_reads(
-    raw: RawReads, root: Path, item: str, *, package: Package | None = None
+    raw: RawReads,
+    root: Path,
+    item: str,
+    *,
+    package: Package | None = None,
+    packages: Sequence[Package] | None = None,
+    fallback_mode: str = "closure",
+    fallback_cache: dict[str, str] | None = None,
 ) -> ItemReadSet:
     """Combine hook-observed *raw* reads with runner configs and ``[tests] reads``."""
     cfg_files, cfg_absent = runner_config_reads(root, item, package=package)
@@ -620,6 +633,17 @@ def _merge_extra_reads(
         sorted((set(raw.absent) | set(cfg_absent) | set(decl_absent)) - set(files))
     )
     dirs = {**raw.dirs, **decl_dirs}
+    fallback_fp = (
+        unrecorded_fallback_fingerprint(
+            root,
+            item,
+            mode=fallback_mode,
+            packages=packages,
+            fallback_cache=fallback_cache,
+        )
+        if raw.unrecorded
+        else ""
+    )
     return ItemReadSet(
         files=files,
         absent=absent,
@@ -627,6 +651,7 @@ def _merge_extra_reads(
         dists=raw.dists,
         native_tools=raw.native_tools,
         unrecorded=raw.unrecorded,
+        fallback_fingerprint=fallback_fp,
     )
 
 
@@ -653,6 +678,9 @@ def _run_one_item(
     on_start: Callable[[str], None] | None,
     profile_dir: Path | None = None,
     package: Package | None = None,
+    packages: Sequence[Package] | None = None,
+    fallback_mode: str = "closure",
+    fallback_cache: dict[str, str] | None = None,
     hash_seed: str | None = None,
     coverage_file: Path | None = None,
 ) -> tuple[ItemOutcome, Path]:
@@ -719,7 +747,15 @@ def _run_one_item(
         )
 
     raw = collect_raw_reads(obs_out, root, item)
-    read_set = _merge_extra_reads(raw, root, item, package=package)
+    read_set = _merge_extra_reads(
+        raw,
+        root,
+        item,
+        package=package,
+        packages=packages,
+        fallback_mode=fallback_mode,
+        fallback_cache=fallback_cache,
+    )
     verdict = "green" if completed.returncode == 0 else "red"
     return (
         ItemOutcome(
@@ -819,10 +855,16 @@ def run_items(
         except (ValueError, OSError):
             packages = ()
 
+    fallback_mode = unrecorded_fallback_mode(root)
     selection: ItemSelection | None = None
     if shadow or select or audit:
         selection, shadow_why = shadow_select_items(
-            root, ordered, step=step, store=store
+            root,
+            ordered,
+            step=step,
+            store=store,
+            unrecorded_fallback=fallback_mode,
+            packages=packages,
         )
         if shadow_why:
             print(f"  proved (shadow items): {shadow_why}")
@@ -899,6 +941,7 @@ def run_items(
         else max(1, min(len(jobs), effective_worker_limit(base_env)))
     )
 
+    fallback_cache: dict[str, str] = {}
     runs_by_index: dict[int, list[tuple[int, ItemOutcome]]] = {}
     speed_files: list[Path] = []
     outer_profile = base_env.get(PROFILE_DIR_VARIABLE, "").strip()
@@ -919,6 +962,9 @@ def run_items(
                     on_start=on_start,
                     profile_dir=item_profile,
                     package=_package_for_item(item, packages),
+                    packages=packages,
+                    fallback_mode=fallback_mode,
+                    fallback_cache=fallback_cache,
                     hash_seed=seed,
                     coverage_file=item_cov_files.get(item),
                 )
@@ -949,6 +995,9 @@ def run_items(
                         on_start=on_start,
                         profile_dir=item_profile,
                         package=_package_for_item(item, packages),
+                        packages=packages,
+                        fallback_mode=fallback_mode,
+                        fallback_cache=fallback_cache,
                         hash_seed=seed,
                         coverage_file=item_cov_files.get(item),
                     )

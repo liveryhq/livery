@@ -248,3 +248,108 @@ def test_shadow_item_selection_runs_all_items_and_records_measures(
     assert row["items-ratio"] == 0.5
     assert row["seconds-total"] > 0
     assert row["reasons"] == {"data/a.txt": 1}
+
+
+def test_run_items_skips_unrecorded_item_on_second_run_when_closure_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unrecorded item records a fallback digest and skips on consecutive runs."""
+    from livery import git
+
+    for marker in (
+        "CI",
+        "GITHUB_ACTIONS",
+        "GITEA_ACTIONS",
+        "GITLAB_CI",
+        "WORKSHOP_SNAPSHOT",
+    ):
+        monkeypatch.delenv(marker, raising=False)
+    _, clone = _bare_and_clone(tmp_path)
+    (clone / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n', encoding="utf-8"
+    )
+    pkg = clone / "packages" / "alpha"
+    (pkg / "src").mkdir(parents=True)
+    (pkg / "tests").mkdir(parents=True)
+    (pkg / "workshop.toml").write_text(
+        'name = "demo-alpha"\nextensions = []\n\n[tests]\nselection = "on"\n',
+        encoding="utf-8",
+    )
+    (pkg / "src" / "alpha.py").write_text("ALPHA = 1\n", encoding="utf-8")
+    (pkg / "tests" / "test_isolated_child.py").write_text(
+        "import os, subprocess, sys\n\n"
+        "def test_isolated_flag() -> None:\n"
+        "    clean = {'PATH': os.environ.get('PATH', '')}\n"
+        "    res = subprocess.run(\n"
+        "        [sys.executable, '-S', '-c', 'pass'], env=clean, check=True\n"
+        "    )\n"
+        "    assert res.returncode == 0\n",
+        encoding="utf-8",
+    )
+    other = clone / "packages" / "beta"
+    (other / "src").mkdir(parents=True)
+    (other / "workshop.toml").write_text(
+        'name = "demo-beta"\nextensions = []\n', encoding="utf-8"
+    )
+    (other / "src" / "beta.py").write_text("BETA = 1\n", encoding="utf-8")
+    git.run(clone, "add", ".")
+    git.run(clone, "commit", "-m", "chore: seed alpha and beta")
+    git.run(clone, "push", "origin", "main")
+
+    store = git.StateStore(
+        clone,
+        in_ci=False,
+        identity=_ci_store(clone).identity,
+        snapshot_variable="WORKSHOP_SNAPSHOT",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+    item = "packages/alpha/tests/test_isolated_child.py"
+
+    # First run: executes, marks unrecorded=True, and records fallback_fingerprint.
+    outcomes1 = _runner.run_items(
+        clone,
+        [item],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        record=True,
+        select=True,
+        local=True,
+        store=store,
+    )
+    assert len(outcomes1) == 1
+    assert outcomes1[0].verdict == "green"
+    assert outcomes1[0].read_set is not None
+    assert outcomes1[0].read_set.unrecorded is True
+    assert outcomes1[0].read_set.fallback_fingerprint
+
+    # Second run (even after editing unrelated packages/beta): skips with 0 re-runs!
+    (other / "src" / "beta.py").write_text("BETA = 2\n", encoding="utf-8")
+    capsys.readouterr()
+    outcomes2 = _runner.run_items(
+        clone,
+        [item],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        record=True,
+        select=True,
+        local=True,
+        store=store,
+    )
+    assert outcomes2 == ()
+    assert "skipping 1 proved item(s)" in capsys.readouterr().out
+
+    # Editing packages/alpha itself invalidates the closure fallback and re-runs!
+    (pkg / "src" / "alpha.py").write_text("ALPHA = 2\n", encoding="utf-8")
+    outcomes3 = _runner.run_items(
+        clone,
+        [item],
+        pytest_args=("-o", "addopts="),
+        max_workers=1,
+        record=True,
+        select=True,
+        local=True,
+        store=store,
+    )
+    assert len(outcomes3) == 1 and outcomes3[0].verdict == "green"
