@@ -1354,10 +1354,11 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
     assert "deploy-ssh" not in ci_local_doc["jobs"]
     local_job = ci_local_doc["jobs"]["deploy-local"]
     assert "gate" in local_job["needs"]
-    assert "docs" in local_job["needs"]
-    assert any(
-        "download-artifact" in str(step.get("uses", ""))
-        and step.get("with", {}).get("pattern") == "site*"
-        and step.get("with", {}).get("path") == "site"
-        for step in local_job["steps"]
-    )
+    if installed_declaration("docs") is not None:
+        assert "docs" in local_job["needs"]
+        assert any(
+            "download-artifact" in str(step.get("uses", ""))
+            and step.get("with", {}).get("pattern") == "site*"
+            and step.get("with", {}).get("path") == "site"
+            for step in local_job["steps"]
+        )
