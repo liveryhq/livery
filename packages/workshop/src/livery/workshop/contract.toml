@@ -386,6 +386,11 @@ types = ["strs"]
 values = ["floor", "latest", "head"]
 doc = "the resolutions a release tests each member at, each at most once: floor at the lowest versions its requirements allow, latest at the newest, head at the workspace lock's; a member's own list wins; floor and latest when absent"
 
+[contract.root.release.sign]
+types = ["str"]
+values = ["none", "ssh", "sigstore", "both"]
+doc = "signing scheme for release manifests attached to store = 'releases' targets: 'none' (default, unsigned integrity-only manifest), 'ssh' (OpenSSH SSHSIG via RELEASE_SIGNING_KEY), 'sigstore' (opt-in keyless OIDC via livery-workshop[sigstore]), or 'both'"
+
 [contract.root.tests]
 types = ["table"]
 doc = "workspace-wide test selection and recording defaults"

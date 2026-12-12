@@ -24,13 +24,17 @@ across Python, Conan, and any future language extension:
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
-from livery.footman import Failed, fail
+from livery.footman import Failed, Secret, fail
 from livery.strongroom import ALGORITHMS, SHA256, Digest, FormatError, digest_of
 
 if TYPE_CHECKING:
@@ -41,6 +45,18 @@ if TYPE_CHECKING:
 
 #: Filename of the bound manifest asset attached last to every forge release.
 RELEASE_MANIFEST_ASSET = "livery-release-manifest.json"
+
+#: Filename of the OpenSSH SSHSIG signature sidecar over `RELEASE_MANIFEST_ASSET`.
+SSH_SIG_ASSET = f"{RELEASE_MANIFEST_ASSET}.ssh.sig"
+
+#: OpenSSH SSHSIG namespace used for release-manifest signatures.
+RELEASE_SSHSIG_NAMESPACE = "livery-release"
+
+#: Environment variable carrying the SSH private key (or key file path) for signing.
+RELEASE_SIGNING_KEY_ENV = "RELEASE_SIGNING_KEY"
+
+#: Allowed values of ``[release] sign`` in ``workshop.toml``.
+RELEASE_SIGN_MODES: tuple[str, ...] = ("none", "ssh", "sigstore", "both")
 
 #: Current JSON schema version of `RELEASE_MANIFEST_ASSET`.
 MANIFEST_SCHEMA = 1
@@ -55,6 +71,291 @@ def _is_permitted_sidecar(name: str) -> bool:
         name == f"{RELEASE_MANIFEST_ASSET}{suffix}"
         for suffix in PERMITTED_SIDECAR_SUFFIXES
     )
+
+
+def release_sign_mode(root: Path) -> str:
+    """Return the workspace's ``[release] sign`` mode (default ``"none"``)."""
+    from livery.workshop._contract import load_contract
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return "none"
+    contract = load_contract(contract_path)
+    release_table = contract.get("release") or {}
+    mode = (
+        str(release_table.get("sign") or "none").strip()
+        if isinstance(release_table, Mapping)
+        else "none"
+    ) or "none"
+    if mode not in RELEASE_SIGN_MODES:
+        allowed = ", ".join(RELEASE_SIGN_MODES)
+        fail(f"[release] sign = {mode!r} is not supported; use one of {allowed}")
+    return mode
+
+
+def _ssh_keygen_program() -> str:
+    """Locate OpenSSH ``ssh-keygen`` on PATH or fail loudly."""
+    program = shutil.which("ssh-keygen")
+    if not program:
+        fail(
+            "ssh-keygen is not on PATH; install OpenSSH to sign or verify"
+            " release manifests"
+        )
+    return program
+
+
+def _redact_secret(text: str, secret: Secret | None) -> str:
+    """Scrub *secret* and any multi-character lines of it from *text*."""
+    if secret is None:
+        return text
+    raw = secret.reveal()
+    if not raw:
+        return text
+    cleaned = text.replace(raw, "***")
+    for line in raw.splitlines():
+        token = line.strip()
+        if len(token) >= 8 and not token.startswith("-----"):
+            cleaned = cleaned.replace(token, "***")
+    return cleaned
+
+
+def _lock_private_key_permissions(key_path: Path) -> None:
+    """Restrict *key_path* to owner-only access (POSIX ``0o600`` / Windows ACL)."""
+    if os.name != "nt":
+        key_path.chmod(0o600)
+        return
+    icacls = shutil.which("icacls")
+    if not icacls:
+        return
+    user = os.environ.get("USERNAME", "").strip()
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    principal = f"{domain}\\{user}" if domain and user else user
+    if not principal:
+        return
+    # Strip inherited NTFS ACEs (including S-1-3-4 OWNER RIGHTS) and grant only
+    # the owner full control so Win32-OpenSSH accepts it and cleanup can unlink.
+    subprocess.run(
+        [icacls, str(key_path), "/inheritance:r", "/grant:r", f"{principal}:F"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+
+
+def sign_manifest_ssh(
+    manifest_bytes: bytes,
+    *,
+    key: Secret | str | Path | None = None,
+    namespace: str = RELEASE_SSHSIG_NAMESPACE,
+) -> bytes:
+    """Sign *manifest_bytes* with OpenSSH ``ssh-keygen -Y sign``.
+
+    Reads ``RELEASE_SIGNING_KEY`` as a `Secret` when *key* is omitted. Accepts
+    either inline PEM private key material (written to a mode-``0o600``
+    temporary file deleted in ``finally``) or a path to an existing key file.
+    Raw key material is never printed in output or error diagnostics.
+    """
+    program = _ssh_keygen_program()
+    secret_obj: Secret | None = None
+    existing_path: Path | None = None
+
+    if isinstance(key, Path):
+        if not key.is_file():
+            fail(f"release signing key file does not exist: {key}")
+        existing_path = key
+    else:
+        raw_value = (
+            os.environ.get(RELEASE_SIGNING_KEY_ENV, "") if key is None else str(key)
+        )
+        if not raw_value.strip():
+            fail(
+                f"release signing requires {RELEASE_SIGNING_KEY_ENV} to be set"
+                " (SSH private key or path to a key file)"
+            )
+        secret_obj = key if isinstance(key, Secret) else Secret(raw_value)
+        revealed = secret_obj.reveal()
+        if "-----BEGIN " not in revealed:
+            stripped = revealed.strip()
+            candidate = Path(stripped).expanduser() if "\n" not in stripped else None
+            if candidate is not None and candidate.is_file():
+                existing_path = candidate
+            else:
+                fail(
+                    f"{RELEASE_SIGNING_KEY_ENV} is neither a PEM private key"
+                    " nor an existing key file"
+                )
+
+    env = dict(os.environ)
+    env["SSH_ASKPASS_REQUIRE"] = "never"
+
+    with tempfile.TemporaryDirectory(prefix="livery-release-sign-") as tmpdir:
+        tmp_path = Path(tmpdir)
+        if existing_path is not None:
+            key_path = existing_path
+        else:
+            assert secret_obj is not None
+            key_path = tmp_path / "release_signing_key"
+            normalised = secret_obj.reveal().replace("\r\n", "\n")
+            if not normalised.endswith("\n"):
+                normalised += "\n"
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, normalised.encode("utf-8"))
+            finally:
+                os.close(fd)
+            _lock_private_key_permissions(key_path)
+
+        payload_path = tmp_path / RELEASE_MANIFEST_ASSET
+        payload_path.write_bytes(manifest_bytes)
+        proc = subprocess.run(
+            [
+                program,
+                "-Y",
+                "sign",
+                "-f",
+                str(key_path),
+                "-n",
+                namespace,
+                str(payload_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            cwd=tmpdir,
+            env=env,
+        )
+        if proc.returncode != 0:
+            raw_detail = (
+                (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()
+            )
+            detail = _redact_secret(raw_detail, secret_obj)
+            fail(
+                f"ssh-keygen -Y sign failed (exit {proc.returncode}):"
+                f" {detail or 'no output'}"
+            )
+        sig_path = Path(f"{payload_path}.sig")
+        if sig_path.is_file():
+            sig_bytes = sig_path.read_bytes()
+        elif b"-----BEGIN SSH SIGNATURE-----" in proc.stdout:
+            sig_bytes = proc.stdout
+        else:
+            fail("ssh-keygen -Y sign produced no SSH signature output")
+        if b"-----BEGIN SSH SIGNATURE-----" not in sig_bytes:
+            fail("ssh-keygen -Y sign did not produce an SSHSIG armor block")
+        return sig_bytes
+
+
+def verify_manifest_ssh(
+    manifest_bytes: bytes,
+    signature_bytes: bytes,
+    *,
+    allowed_signers: Path,
+    principal: str = "",
+    namespace: str = RELEASE_SSHSIG_NAMESPACE,
+) -> str:
+    """Verify *signature_bytes* over *manifest_bytes* with ``ssh-keygen -Y verify``.
+
+    Reads *allowed_signers* strictly from the local consumer path (never from
+    the release). Returns the verified signer principal name.
+    """
+    if not allowed_signers.is_file():
+        fail(
+            f"release verification policy requires allowed_signers file at"
+            f" {allowed_signers}, which does not exist"
+        )
+    program = _ssh_keygen_program()
+    with tempfile.TemporaryDirectory(prefix="livery-release-verify-") as tmpdir:
+        sig_path = Path(tmpdir) / SSH_SIG_ASSET
+        sig_path.write_bytes(signature_bytes)
+
+        expected_principal = principal.strip()
+        if not expected_principal:
+            find_proc = subprocess.run(
+                [
+                    program,
+                    "-Y",
+                    "find-principals",
+                    "-f",
+                    str(allowed_signers),
+                    "-s",
+                    str(sig_path),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=False,
+            )
+            if find_proc.returncode != 0:
+                detail = (
+                    (find_proc.stderr or find_proc.stdout)
+                    .decode("utf-8", errors="replace")
+                    .strip()
+                )
+                fail(
+                    f"ssh signature verification failed: signer is not trusted"
+                    f" by {allowed_signers}: {detail or 'no matching principal'}"
+                )
+            lines = [
+                line.strip()
+                for line in find_proc.stdout.decode(
+                    "utf-8", errors="replace"
+                ).splitlines()
+                if line.strip()
+            ]
+            if not lines:
+                fail(
+                    f"ssh signature verification failed: no principal in"
+                    f" {allowed_signers} matched the release signature"
+                )
+            expected_principal = lines[0]
+
+        verify_proc = subprocess.run(
+            [
+                program,
+                "-Y",
+                "verify",
+                "-f",
+                str(allowed_signers),
+                "-I",
+                expected_principal,
+                "-n",
+                namespace,
+                "-s",
+                str(sig_path),
+            ],
+            input=manifest_bytes,
+            capture_output=True,
+            check=False,
+        )
+        if verify_proc.returncode != 0:
+            detail = (
+                (verify_proc.stderr or verify_proc.stdout)
+                .decode("utf-8", errors="replace")
+                .strip()
+            )
+            fail(
+                f"ssh signature verification failed for principal"
+                f" {expected_principal!r} (namespace {namespace!r},"
+                f" allowed_signers {allowed_signers}): {detail or 'invalid signature'}"
+            )
+        return expected_principal
+
+
+def _resolve_allowed_signers(root: Path, entry: RegistryTarget, *, tag: str) -> Path:
+    """Resolve the consumer's ``allowed_signers`` path (never from the release)."""
+    if entry.verify_signers:
+        candidate = Path(entry.verify_signers).expanduser()
+        signers_path = candidate if candidate.is_absolute() else (root / candidate)
+    else:
+        configured = git.config_get(root, "gpg.ssh.allowedSignersFile").strip()
+        if not configured:
+            fail(
+                f"release {tag}: verify-scheme = 'ssh' requires verify-signers"
+                " in workshop.toml or git config gpg.ssh.allowedSignersFile"
+            )
+        signers_path = Path(configured).expanduser()
+    if not signers_path.is_file():
+        fail(f"release {tag}: allowed_signers file does not exist at {signers_path}")
+    return signers_path
 
 
 @dataclass(frozen=True)
@@ -375,27 +676,38 @@ def upload_release_assets(
     repository: Repository | None = None,
     repo_slug: str = "",
     content_types: Mapping[str, str] | None = None,
+    sign: str | None = None,
+    signing_key: Secret | str | Path | None = None,
 ) -> bool:
-    """Upload *files* and a sealed `RELEASE_MANIFEST_ASSET` to *package*'s release.
+    """Upload *files*, optional signatures, and `RELEASE_MANIFEST_ASSET` to a release.
 
     Write-once immutable semantics:
     - Computes every file's strongroom ``sha256`` once from its in-memory buffer.
-    - Walks past an already-attached asset only when its digest matches; refuses
-      loudly when an already-attached asset has different bytes.
-    - Uploads all package assets first, then uploads `RELEASE_MANIFEST_ASSET`
-      **very last** as the atomic seal. If the manifest is already attached with
-      identical bytes, walks past; if it differs, refuses loudly rather than
-      mutating a sealed release.
+    - Signs the in-memory manifest bytes (when ``[release] sign`` is enabled)
+      before touching the forge so misconfigured credentials fail cleanly.
+    - Walks past an already-attached asset or signature only when its digest
+      matches; refuses loudly when an already-attached asset has different bytes.
+    - Uploads all package assets first, signature sidecars next, and
+      `RELEASE_MANIFEST_ASSET` **very last** as the atomic seal. If the
+      manifest is already attached with identical bytes, walks past; if it
+      differs, refuses loudly rather than mutating a sealed release.
 
     Returns:
-        True if any asset or manifest was uploaded; False if everything was
-        already attached with identical digests.
+        True if any asset, signature, or manifest was uploaded; False if
+        everything was already attached with identical digests.
     """
     from livery.forge import ForgeError
 
     tag = f"{package.path}/v{version}"
     if not files:
         fail(f"{package.name}: no release files to attach to {tag}")
+    sign_mode = release_sign_mode(root) if sign is None else (sign.strip() or "none")
+    if sign_mode not in RELEASE_SIGN_MODES:
+        allowed = ", ".join(RELEASE_SIGN_MODES)
+        fail(
+            f"{package.name}: release sign mode {sign_mode!r} is not supported;"
+            f" use one of {allowed}"
+        )
     ordered_files = sorted(files, key=lambda item: item.name)
     buffers: list[tuple[str, bytes, Digest]] = []
     seen_names: set[str] = set()
@@ -428,6 +740,13 @@ def upload_release_assets(
         assets={name: digest for name, _raw, digest in buffers},
     )
     manifest_digest = digest_of(manifest_bytes)
+
+    sidecars: list[tuple[str, bytes, Digest, str]] = []
+    if sign_mode in ("ssh", "both"):
+        ssh_sig_bytes = sign_manifest_ssh(manifest_bytes, key=signing_key)
+        sidecars.append(
+            (SSH_SIG_ASSET, ssh_sig_bytes, digest_of(ssh_sig_bytes), "text/plain")
+        )
 
     uploaded = False
     try:
@@ -463,6 +782,33 @@ def upload_release_assets(
             )
             repo.release.upload_asset(tag, name, raw, content_type=ctype)
             print(f"  {package.name}: {name} attached to {tag}")
+            uploaded = True
+
+        for sidecar_name, sidecar_bytes, sidecar_digest, sidecar_ctype in sidecars:
+            existing_sidecar = attached.get(sidecar_name)
+            if existing_sidecar is not None:
+                remote_sidecar_digest = _remote_asset_digest(
+                    repo,
+                    tag,
+                    existing_sidecar,
+                    algorithm=sidecar_digest.algorithm,
+                )
+                if remote_sidecar_digest != sidecar_digest:
+                    fail(
+                        f"{package.name}: release {tag} already carries"
+                        f" {sidecar_name} with different bytes"
+                        f" (remote {remote_sidecar_digest}, local {sidecar_digest});"
+                        " releases are immutable"
+                    )
+                print(
+                    f"  {package.name}: {sidecar_name} already attached"
+                    " (digest matches); walking past"
+                )
+                continue
+            repo.release.upload_asset(
+                tag, sidecar_name, sidecar_bytes, content_type=sidecar_ctype
+            )
+            print(f"  {package.name}: {sidecar_name} attached to {tag}")
             uploaded = True
 
         existing_manifest = attached.get(RELEASE_MANIFEST_ASSET)
@@ -703,6 +1049,7 @@ def restore_release_assets(
 
     tried: list[str] = []
     chosen_repo: Repository | None = None
+    chosen_entry: RegistryTarget | None = None
     chosen_tag = ""
     chosen_slug = ""
     manifest_bytes: bytes | None = None
@@ -730,14 +1077,51 @@ def restore_release_assets(
         if located is not None:
             chosen_tag, manifest_bytes = located
             chosen_repo = repo
+            chosen_entry = entry
             chosen_slug = slug
             break
 
-    if chosen_repo is None or manifest_bytes is None:
+    if chosen_repo is None or chosen_entry is None or manifest_bytes is None:
         fail(
             f"{package_name} {version}: no release store serves a sealed"
             f" release for it (tried: {', '.join(tried)})"
         )
+
+    attached_list = chosen_repo.release.assets(chosen_tag)
+    attached = {asset.name: asset for asset in attached_list}
+
+    # Verify manifest signature BEFORE parsing manifest contents or trusting digests.
+    scheme = chosen_entry.verify_scheme.strip()
+    if not scheme:
+        print(
+            f"  {kind}: {chosen_tag}: integrity only (no verification policy declared)"
+        )
+    elif scheme == "ssh":
+        signers_path = _resolve_allowed_signers(root, chosen_entry, tag=chosen_tag)
+        if SSH_SIG_ASSET not in attached:
+            fail(
+                f"release {chosen_tag}: verification policy requires ssh"
+                f" signature ({SSH_SIG_ASSET}), which is not attached to"
+                " the release"
+            )
+        sig_bytes = chosen_repo.release.download_asset(chosen_tag, SSH_SIG_ASSET)
+        verified_principal = verify_manifest_ssh(
+            manifest_bytes,
+            sig_bytes,
+            allowed_signers=signers_path,
+            principal=chosen_entry.verify_principal,
+        )
+        print(
+            f"  {kind}: verified {RELEASE_MANIFEST_ASSET} signature on"
+            f" {chosen_tag} (ssh: {verified_principal})"
+        )
+    elif scheme == "sigstore":
+        fail(
+            f"release {chosen_tag}: verify-scheme = 'sigstore' requires"
+            " livery-workshop[sigstore]"
+        )
+    else:
+        fail(f"release {chosen_tag}: unsupported verify-scheme {scheme!r}")
 
     manifest = parse_release_manifest(
         manifest_bytes,
@@ -746,8 +1130,6 @@ def restore_release_assets(
         expected_package=package_name,
         expected_version=version,
     )
-    attached_list = chosen_repo.release.assets(chosen_tag)
-    attached = {asset.name: asset for asset in attached_list}
 
     missing_assets = [name for name in sorted(manifest.assets) if name not in attached]
     if missing_assets:

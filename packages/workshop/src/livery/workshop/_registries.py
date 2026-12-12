@@ -68,6 +68,9 @@ _ALLOWED_ENTRY_KEYS: frozenset[str] = frozenset(
         "oidc",
         "audience",
         "prerelease",
+        "verify-scheme",
+        "verify-signers",
+        "verify-principal",
     }
 )
 
@@ -144,6 +147,12 @@ class RegistryTarget:
         token_env: Environment variable name configured via ``token-env``.
         oidc: True when OIDC trusted publishing is enabled for this target.
         audience: OIDC audience (for example ``pypi`` or ``crates-io``).
+        verify_scheme: Required release-manifest signature scheme
+            (``""`` for integrity-only, ``"ssh"``, or ``"sigstore"``).
+        verify_signers: Path to the consumer's ``allowed_signers`` file
+            when ``verify_scheme == "ssh"`` (never fetched from the release).
+        verify_principal: Optional expected signer principal (identity)
+            when ``verify_scheme == "ssh"``.
     """
 
     kind: str
@@ -157,6 +166,9 @@ class RegistryTarget:
     token_env: str = ""
     oidc: bool = False
     audience: str = ""
+    verify_scheme: str = ""
+    verify_signers: str = ""
+    verify_principal: str = ""
 
     @classmethod
     def from_table(cls, table: Mapping[str, object]) -> RegistryTarget:
@@ -191,6 +203,9 @@ class RegistryTarget:
             token_env=_text(table, "token_env"),
             oidc=_flag(table, "oidc"),
             audience=_text(table, "audience"),
+            verify_scheme=_text(table, "verify_scheme"),
+            verify_signers=_text(table, "verify_signers"),
+            verify_principal=_text(table, "verify_principal"),
         )
 
     def to_table(self) -> dict[str, object]:
@@ -207,6 +222,9 @@ class RegistryTarget:
             "token_env": self.token_env,
             "oidc": self.oidc,
             "audience": self.audience,
+            "verify_scheme": self.verify_scheme,
+            "verify_signers": self.verify_signers,
+            "verify_principal": self.verify_principal,
         }
 
 
@@ -278,6 +296,9 @@ def _resolve_release_entry(
     *,
     repository_name: str = "",
     token_env: str = "",
+    verify_scheme: str = "",
+    verify_signers: str = "",
+    verify_principal: str = "",
 ) -> RegistryTarget:
     """Resolve one ``store = 'releases'`` target (this or a foreign repo)."""
     from livery.workshop._forge_lane import forge_repository, this_repository
@@ -316,6 +337,9 @@ def _resolve_release_entry(
                 read_only=True,
                 repository=repository_name,
                 token_env=token_env,
+                verify_scheme=verify_scheme,
+                verify_signers=verify_signers,
+                verify_principal=verify_principal,
             )
 
     try:
@@ -334,6 +358,9 @@ def _resolve_release_entry(
         releases=True,
         token=explicit_token or lane_token,
         token_env=token_env,
+        verify_scheme=verify_scheme,
+        verify_signers=verify_signers,
+        verify_principal=verify_principal,
     )
 
 
@@ -381,12 +408,16 @@ def _resolve_declared_entries(
         token_env = str(raw_entry.get("token-env", "")).strip()
         oidc = False if oidc_disabled else bool(raw_entry.get("oidc", False))
         audience = "" if not oidc else str(raw_entry.get("audience", "")).strip()
+        verify_scheme = str(raw_entry.get("verify-scheme", "")).strip()
+        verify_signers = str(raw_entry.get("verify-signers", "")).strip()
+        verify_principal = str(raw_entry.get("verify-principal", "")).strip()
 
         if oidc:
             _check_oidc_supported(contract, where=where)
             if not audience:
                 audience = spec.oidc_audience
 
+        has_verify = bool(verify_scheme or verify_signers or verify_principal)
         if store:
             if store != "releases":
                 fail(
@@ -398,12 +429,31 @@ def _resolve_declared_entries(
                     " publish; declare them as separate [[registries."
                     f"{kind}]] entries"
                 )
+            if verify_scheme and verify_scheme not in ("ssh", "sigstore"):
+                fail(
+                    f"{where}: verify-scheme {verify_scheme!r} is not supported;"
+                    " use 'ssh' or 'sigstore'"
+                )
+            if (verify_signers or verify_principal) and verify_scheme != "ssh":
+                fail(
+                    f"{where}: verify-signers and verify-principal require"
+                    " verify-scheme = 'ssh'"
+                )
             targets.append(
                 _resolve_release_entry(
-                    root, kind, repository_name=repo_name, token_env=token_env
+                    root,
+                    kind,
+                    repository_name=repo_name,
+                    token_env=token_env,
+                    verify_scheme=verify_scheme,
+                    verify_signers=verify_signers,
+                    verify_principal=verify_principal,
                 )
             )
             continue
+
+        if has_verify:
+            fail(f'{where}: verify-* keys are only valid with store = "releases"')
 
         if repo_name:
             fail(

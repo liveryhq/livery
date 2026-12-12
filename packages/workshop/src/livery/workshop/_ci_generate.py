@@ -558,12 +558,25 @@ def _build_job_spec(
     token_var, token_secret = _role_token_override(root_path, job.token)
 
     oidc_audiences = job.oidc_audiences
+    credentials = job.credentials
     if root_path is not None and job.publishes_index:
+        from livery.forge import CredentialSpec
         from livery.workshop._registries import trusted_publishing_audiences
+        from livery.workshop._release_store import (
+            RELEASE_SIGNING_KEY_ENV,
+            release_sign_mode,
+        )
 
         extra_oidc = trusted_publishing_audiences(root_path, ci_host_kind=host_kind)
         if extra_oidc:
             oidc_audiences = tuple(dict.fromkeys((*oidc_audiences, *extra_oidc)))
+        if release_sign_mode(root_path) in ("ssh", "both"):
+            signing_cred = CredentialSpec(
+                name="release-signing-key",
+                secret=RELEASE_SIGNING_KEY_ENV,
+                reads_as=RELEASE_SIGNING_KEY_ENV,
+            )
+            credentials = tuple(dict.fromkeys((*credentials, signing_cred)))
 
     job_runners_tuple = (
         _labels(answers, point, job) if job.matrix == "runners" else job.runners
@@ -614,7 +627,7 @@ def _build_job_spec(
         isolated_override_env=override_env,
         isolated_override_command=override_cmd,
         dispatches=job.dispatches,
-        credentials=job.credentials,
+        credentials=credentials,
         vars=job.vars,
         oidc_audiences=oidc_audiences,
         concurrency=job.concurrency,
