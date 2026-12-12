@@ -168,6 +168,7 @@ class BatchReport:
     converted: tuple[ConvertedTool, ...] = ()
     refused: dict[str, str] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)
 
 
 # --- Minimal pure-stdlib YAML subset parser (for aqua registry.yaml) ----------
@@ -587,10 +588,21 @@ def _strip_archive_ext(name: str, fmt: str) -> str:
     return name
 
 
+def _normalize_version(raw: str, version_prefix: str = "") -> str:
+    """Strip an aqua ``version_prefix`` and leading ``v`` before a digit."""
+    ver = raw.strip()
+    if version_prefix and ver.startswith(version_prefix):
+        ver = ver[len(version_prefix) :]
+    if ver.startswith("v") and len(ver) > 1 and ver[1].isdigit():
+        ver = ver[1:]
+    return ver
+
+
 def _merge_aqua_package(pkg: Mapping[str, Any]) -> dict[str, Any]:
-    """Fold the catch-all ``version_overrides`` entry when top-level lacks asset/url."""
+    """Fold the catch-all ``version_overrides`` entry when top-level delegates to it."""
     merged = dict(pkg)
-    if merged.get("asset") or merged.get("url"):
+    top_constraint = str(merged.get("version_constraint", "")).strip().lower()
+    if (merged.get("asset") or merged.get("url")) and top_constraint != "false":
         return merged
     overrides = merged.get("version_overrides")
     if isinstance(overrides, list):
@@ -705,12 +717,30 @@ def _aqua_verify_rule(pkg: Mapping[str, Any]) -> dict[str, Any]:
 
     checksum = pkg.get("checksum")
     if isinstance(checksum, Mapping) and checksum.get("enabled", True) is not False:
-        rule = {"method": "checksum"}
-        if isinstance(checksum.get("asset"), str) and checksum["asset"]:
-            rule["file"] = checksum["asset"].replace("{{.Asset}}", "{asset}")
-        elif isinstance(checksum.get("url"), str) and checksum["url"]:
-            rule["url"] = checksum["url"].replace("{{.Asset}}", "{asset}")
-        return rule
+        alg = str(checksum.get("algorithm") or "sha256").strip().lower()
+        if alg in ("", "sha256", "sha384", "sha512"):
+            rule = {"method": "checksum"}
+            if alg not in ("", "sha256"):
+                rule["algorithm"] = alg
+            if isinstance(checksum.get("asset"), str) and checksum["asset"]:
+                rule["file"] = (
+                    checksum["asset"]
+                    .replace("{{.Asset}}", "{asset}")
+                    .replace("{{trimV .Version}}", "{version}")
+                    .replace("{{.SemVer}}", "{version}")
+                )
+            elif isinstance(checksum.get("url"), str) and checksum["url"]:
+                raw_csum_url = checksum["url"]
+                pkg_url = str(pkg.get("url") or "")
+                if pkg_url and raw_csum_url.startswith(pkg_url):
+                    rule["url"] = "{url}" + raw_csum_url[len(pkg_url) :]
+                else:
+                    rule["url"] = (
+                        raw_csum_url.replace("{{.Asset}}", "{asset}")
+                        .replace("{{trimV .Version}}", "{version}")
+                        .replace("{{.SemVer}}", "{version}")
+                    )
+            return rule
 
     return {"method": "pin-on-first-sight"}
 
@@ -769,25 +799,50 @@ def load_aqua_package(
 # --- Archive inspection and layout factoring ----------------------------------
 
 
-def _archive_members(data: bytes, url: str, fmt: str) -> list[str] | None:
-    """List archive file paths (POSIX slashes), or `None` for a bare file."""
+_WINDOWS_EXE_SUFFIXES = (".exe", ".cmd", ".bat", ".com")
+
+
+def _archive_members(
+    data: bytes, url: str, fmt: str, *, windows: bool = False
+) -> tuple[list[str], set[str]] | None:
+    """List archive file paths and executable paths, or `None` for a bare file."""
     effective = fmt or artifact_format(url)
     if effective == "file":
         return None
     if effective == "zip":
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            return [
-                info.filename.replace("\\", "/").lstrip("./")
-                for info in zf.infolist()
-                if not info.is_dir()
-            ]
+            members: list[str] = []
+            execs: set[str] = set()
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                path = info.filename.replace("\\", "/").lstrip("./")
+                members.append(path)
+                is_exec = (
+                    path.lower().endswith(_WINDOWS_EXE_SUFFIXES)
+                    if windows
+                    else bool((info.external_attr >> 16) & 0o111)
+                )
+                if is_exec:
+                    execs.add(path)
+            return members, execs
     if effective == "tar":
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-            return [
-                member.name.replace("\\", "/").lstrip("./")
-                for member in tf.getmembers()
-                if member.isfile() or member.issym() or member.islnk()
-            ]
+            members = []
+            execs = set()
+            for member in tf.getmembers():
+                if not (member.isfile() or member.issym() or member.islnk()):
+                    continue
+                path = member.name.replace("\\", "/").lstrip("./")
+                members.append(path)
+                is_exec = (
+                    path.lower().endswith(_WINDOWS_EXE_SUFFIXES)
+                    if windows
+                    else (member.isfile() and bool(member.mode & 0o111))
+                )
+                if is_exec:
+                    execs.add(path)
+            return members, execs
     return None
 
 
@@ -835,8 +890,8 @@ def _host_layout_from_artifact(
     elif aqua_format in ("tar.gz", "tgz", "tar.xz", "tar.bz2", "tar"):
         fmt = "" if artifact_format(url) == "tar" else "tar"
 
-    members = _archive_members(data, url, fmt)
-    if members is None:
+    inspected = _archive_members(data, url, fmt, windows=windows)
+    if inspected is None:
         target_name = (
             f"{exe_name}.exe" if windows and not exe_name.endswith(".exe") else exe_name
         )
@@ -849,6 +904,7 @@ def _host_layout_from_artifact(
             layout["format"] = "file"
         return layout
 
+    members, raw_execs = inspected
     member_set = set(members)
     raw_root = _common_top_dir(members)
     stripped_members = (
@@ -860,12 +916,15 @@ def _host_layout_from_artifact(
 
     entry_points: list[str] = []
     rename: dict[str, str] = {}
+    shims: dict[str, str] = {}
+    claimed_sources: set[str] = set()
     if aqua_files:
         for file_spec in aqua_files:
             if not isinstance(file_spec, Mapping):
                 continue
             fname = str(file_spec.get("name") or exe_name)
             raw_src = str(file_spec.get("src") or fname)
+            link_spec = str(file_spec.get("link") or "").strip()
             rendered_src = _render_aqua_template(raw_src, template_vars).lstrip("./")
             dst_base = (
                 f"{fname}.exe" if windows and not fname.endswith(".exe") else fname
@@ -886,9 +945,16 @@ def _host_layout_from_artifact(
                 rel_src = rendered_src
             parent = rel_src.rsplit("/", 1)[0] if "/" in rel_src else ""
             dst_rel = f"{parent}/{dst_base}" if parent else dst_base
+            if (link_spec or rel_src in claimed_sources) and rel_src != dst_rel:
+                link_key = dst_rel.removesuffix(".exe") if windows else dst_rel
+                target_key = rel_src.removesuffix(".exe") if windows else rel_src
+                shims[link_key] = target_key
+                continue
             if rel_src != dst_rel:
                 rename[rel_src] = dst_rel
-            entry_points.append(dst_rel)
+            claimed_sources.add(rel_src)
+            if dst_rel not in entry_points:
+                entry_points.append(dst_rel)
     else:
         wanted = (
             f"{exe_name}.exe" if windows and not exe_name.endswith(".exe") else exe_name
@@ -920,6 +986,22 @@ def _host_layout_from_artifact(
         if parent not in path_dirs:
             path_dirs.append(parent)
 
+    stripped_execs = (
+        {m[len(raw_root) + 1 :] for m in raw_execs if m.startswith(raw_root + "/")}
+        if raw_root
+        else set(raw_execs)
+    )
+    for exe_path in sorted(stripped_execs):
+        effective = rename.get(exe_path, exe_path)
+        parent = effective.rsplit("/", 1)[0] if "/" in effective else "."
+        shim_key = effective.removesuffix(".exe") if windows else effective
+        if (
+            parent in path_dirs
+            and effective not in entry_points
+            and shim_key not in shims
+        ):
+            entry_points.append(effective)
+
     out: dict[str, Any] = {
         "entry_points": tuple(entry_points),
         "paths": tuple(path_dirs or ["."]),
@@ -930,6 +1012,8 @@ def _host_layout_from_artifact(
         out["format"] = fmt
     if rename:
         out["rename"] = rename
+    if shims:
+        out["shims"] = shims
     return out
 
 
@@ -1159,6 +1243,7 @@ def _admit_hosts(
             fetch=do_fetch,
             runner=runner,
             now=now,
+            version=version,
         )
         if not verdict.passed:
             raise ConversionError(
@@ -1245,16 +1330,17 @@ def _convert_aqua(
     verify_rule = _aqua_verify_rule(pkg)
     version_prefix = str(pkg.get("version_prefix") or "")
 
+    owner = str(pkg.get("repo_owner") or "")
+    repo_name = str(pkg.get("repo_name") or "")
     if pkg_type == "github_release":
-        owner = str(pkg.get("repo_owner") or "")
-        repo_name = str(pkg.get("repo_name") or "")
         if not owner or not repo_name:
             raise ConversionError(
                 f"{name}: aqua github_release package lacks repo_owner/repo_name"
             )
         slug = f"{owner}/{repo_name}"
         if not version:
-            version, discovered_tag, discovered_date = do_latest("github", slug)
+            discovered_ver, discovered_tag, discovered_date = do_latest("github", slug)
+            version = _normalize_version(discovered_ver, version_prefix)
             tag = tag or discovered_tag
             release_date = release_date or discovered_date
         else:
@@ -1264,8 +1350,17 @@ def _convert_aqua(
         allowed_origins = (f"https://github.com/{slug}/releases/",)
     else:
         if not version:
-            raise ConversionError(f"{name}: aqua http package requires --version")
-        tag = tag or f"{version_prefix}{version}"
+            if owner and repo_name:
+                discovered_ver, discovered_tag, discovered_date = do_latest(
+                    "github", f"{owner}/{repo_name}"
+                )
+                version = _normalize_version(discovered_ver, version_prefix)
+                tag = tag or discovered_tag
+                release_date = release_date or discovered_date
+            else:
+                raise ConversionError(f"{name}: aqua http package requires --version")
+        else:
+            tag = tag or f"{version_prefix}{version}"
         release_assets = []
         by_name = {}
         raw_url = str(pkg.get("url") or "")
@@ -1532,6 +1627,19 @@ def _convert_packslip(
     )
 
 
+def _existing_record(out_dir: Path, name: str) -> Path | None:
+    """Return an existing curated record for *name* (exact or underscore form)."""
+    candidates = [name]
+    normalized = name.replace("-", "_")
+    if normalized != name:
+        candidates.append(normalized)
+    for stem in candidates:
+        path = out_dir / f"{stem}.jsonl"
+        if path.is_file():
+            return path
+    return None
+
+
 def convert_mise_directory(
     mise_dir: Path | None,
     *,
@@ -1540,6 +1648,7 @@ def convert_mise_directory(
     version: str = "",
     out_dir: Path | None = None,
     dry_run: bool = False,
+    overwrite: bool = False,
     store: Store | None = None,
     fetch: _verify.Fetcher | None = None,
     assets_for: AssetsFetcher | None = None,
@@ -1550,8 +1659,11 @@ def convert_mise_directory(
     """Convert tools from a mise registry (local directory or raw GitHub) to records.
 
     When *only* is non-empty and *mise_dir* is `None`, fetches each named
-    tool's ``<tool>.toml`` from `MISE_GITHUB_RAW`. Non-download backends
-    are recorded in ``BatchReport.refused`` (naming the backend), and
+    tool's ``<tool>.toml`` from `MISE_GITHUB_RAW`. Existing records under
+    *out_dir* (matching either the exact tool name or its underscore
+    spelling) are skipped unless *overwrite* is `True`, preventing bulk
+    runs from clobbering curated records. Non-download backends are
+    recorded in ``BatchReport.refused`` (naming the backend), and
     conversion errors in ``BatchReport.failed``.
     """
     do_fetch = fetch or (
@@ -1580,7 +1692,15 @@ def convert_mise_directory(
     converted: list[ConvertedTool] = []
     refused: dict[str, str] = {}
     failed: dict[str, str] = {}
+    skipped: dict[str, str] = {}
     for name, toml_text in sources:
+        if out_dir is not None and not overwrite:
+            existing = _existing_record(out_dir, name)
+            if existing is not None:
+                skipped[name] = (
+                    f"{existing.name} already exists (pass --overwrite to replace)"
+                )
+                continue
         try:
             entry = parse_mise_entry(name, toml_text)
         except UnsupportedBackendError as error:
@@ -1613,4 +1733,4 @@ def convert_mise_directory(
             result.record.save(out_dir)
         converted.append(result)
 
-    return BatchReport(tuple(converted), refused, failed)
+    return BatchReport(tuple(converted), refused, failed, skipped)
