@@ -1,6 +1,6 @@
 # Workflow verb tightening and closure-scoped unrecorded test narrowing
 
-Status: in progress 2026-12-12 (Phases 1–2 done). Consolidates the branch/worktree/PR verb
+Status: done 2026-12-12 (Phases 1–3 complete). Consolidates the branch/worktree/PR verb
 surface from `livery-extensions-workflow`, `livery-extensions-issues`,
 and `livery-workshop`, and eliminates redundant re-runs of `unrecorded`
 pytest items when nothing in their dependency closure changed.
@@ -132,7 +132,7 @@ Status: done 2026-12-12.
 
 ### Phase 3: Closure-scoped fallback for `unrecorded` proved pytest items
 
-Status: proposed 2026-12-11.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/_proved.py` and `contract.toml`:
@@ -171,15 +171,15 @@ Status: proposed 2026-12-11.
     intentionally exercise `python -I`, clean environments, or `SIGKILL`.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/pytest` exits 0, including tests written first for:
-  - [ ] `test_unrecorded_item_skips_when_package_closure_is_unchanged`
-  - [ ] `test_unrecorded_item_reruns_when_own_package_or_dependency_changes`
-  - [ ] `test_unrecorded_item_in_root_tests_skips_only_on_identical_tree`
-  - [ ] `test_unrecorded_fallback_never_and_legacy_records_always_rerun`
-- [ ] Re-running `fm check` immediately after a green `fm check` (or running
+- [x] `fm test packages/workshop packages/extensions/pytest` exits 0, including tests written first for:
+  - [x] `test_unrecorded_item_skips_when_package_closure_is_unchanged`
+  - [x] `test_unrecorded_item_reruns_when_own_package_or_dependency_changes`
+  - [x] `test_unrecorded_item_in_root_tests_skips_only_on_identical_tree`
+  - [x] `test_unrecorded_fallback_never_and_legacy_records_always_rerun`
+- [x] Re-running `fm check` immediately after a green `fm check` (or running
   `fm submit` right after `fm check` + `fm commit`) reports 0 unrecorded
   items re-run.
-- [ ] `fm check` exits 0.
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
