@@ -562,3 +562,14 @@ def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
         unlocked, "demo._entry", package="demo-pkg", allow_unlocked=True
     )
     assert "./packages/demo" in fallback_again
+
+    # extra_packages appends additional --with closures without duplicating paths.
+    with_extra = static_isolated_command(
+        unlocked,
+        "demo._entry",
+        package="demo-pkg",
+        extra_packages=("extra-dep", "demo-pkg"),
+        allow_unlocked=True,
+    )
+    assert with_extra.count("./packages/demo") == 1
+    assert "extra-dep" in with_extra

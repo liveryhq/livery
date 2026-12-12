@@ -3123,9 +3123,17 @@ def index_build(
     previous: Annotated[
         str,
         doc(
-            "previous published index directory to enforce digest immutability against"
+            "previous published index directory or HTTP(S) base URL to enforce"
+            " digest immutability against"
         ),
     ] = "",
+    from_contract: Annotated[
+        bool,
+        doc(
+            "read [toolroom-publish] index-url from root workshop.toml as"
+            " --previous when --previous is omitted"
+        ),
+    ] = False,
 ) -> _index.Built:
     """Materialise every record into the index: a strongroom store and its pointer.
 
@@ -3139,16 +3147,32 @@ def index_build(
     while still refusing any mutation of a previously published artifact
     digest.
     """
+    workspace = project_root() or Path(__file__).resolve().parents[6]
     if into:
         target = Path(into).expanduser().resolve()
     elif _RECORDS is not None:
         target = _RECORDS.parent / "docs" / "tools"
     else:
-        workspace = project_root() or Path(__file__).resolve().parents[6]
         target = workspace / "docs" / "tools"
-    prev_path = Path(previous).expanduser().resolve() if previous else None
+    prev_arg = previous.strip()
+    if not prev_arg and from_contract:
+        contract_file = workspace / "workshop.toml"
+        if contract_file.is_file():
+            import tomllib
+
+            raw_contract = tomllib.loads(contract_file.read_text(encoding="utf-8"))
+            pub = raw_contract.get("toolroom-publish")
+            if isinstance(pub, dict):
+                prev_arg = str(pub.get("index-url") or "").strip()
+    prev_ref: Path | str | None
+    if not prev_arg:
+        prev_ref = None
+    elif prev_arg.startswith(("http://", "https://")):
+        prev_ref = prev_arg
+    else:
+        prev_ref = Path(prev_arg).expanduser().resolve()
     built = _index.build(
-        _records_dir(), target, from_genesis=from_genesis, previous_index=prev_path
+        _records_dir(), target, from_genesis=from_genesis, previous_index=prev_ref
     )
     for name in built.rebuilt:
         print(f"built {name} {built.tools[name]}")

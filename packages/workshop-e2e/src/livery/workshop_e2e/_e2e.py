@@ -1493,6 +1493,7 @@ def serve_local_toolroom_index(
     import tempfile
     import threading
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    from importlib.metadata import entry_points
 
     from livery.toolroom.env import generate_keypair
 
@@ -1503,13 +1504,13 @@ def serve_local_toolroom_index(
     )
     if not records_dir.is_dir():
         fail(f"--local-toolroom-index: records directory not found at {records_dir}")
-    try:
-        from livery.toolroom.registry import build as build_toolroom_index
-    except ImportError as error:
+    eps = list(entry_points(group="workshop.extensions", name="toolroom-registry"))
+    if not eps:
         fail(
             "--local-toolroom-index requires livery-toolroom-registry"
-            f" in this environment: {error}"
+            " in this environment"
         )
+    build_toolroom_index = eps[0].load().build
 
     seed, public_key = generate_keypair()
     with tempfile.TemporaryDirectory(prefix="livery-e2e-toolroom-index-") as tmpdir:

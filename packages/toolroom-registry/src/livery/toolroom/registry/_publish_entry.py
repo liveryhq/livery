@@ -249,6 +249,21 @@ def sign_and_publish_index(
     )
 
 
+def _contract_publish_config(root: Path) -> dict[str, Any]:
+    """Read ``[toolroom-publish]`` from ``<root>/workshop.toml`` as pure TOML."""
+    import tomllib
+
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        fail(f"{path}: cannot read [toolroom-publish] ({error})")
+    table = data.get("toolroom-publish")
+    return dict(table) if isinstance(table, dict) else {}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for ``python3 -I -m livery.toolroom.registry._publish_entry``."""
     parser = argparse.ArgumentParser(
@@ -259,19 +274,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--root",
+        default=".",
+        help="workspace root carrying workshop.toml [toolroom-publish] (default: .)",
+    )
+    parser.add_argument(
         "--index",
-        required=True,
+        default="",
         help="built index directory containing objects/ and pointer.json",
     )
     parser.add_argument(
         "--bucket",
-        default=DEFAULT_BUCKET,
-        help=f"target Cloudflare R2 bucket name (default: {DEFAULT_BUCKET})",
+        default="",
+        help=(
+            "target Cloudflare R2 bucket name"
+            f" (default: [toolroom-publish] or {DEFAULT_BUCKET})"
+        ),
     )
     parser.add_argument(
         "--account-id",
         default="",
-        help=f"Cloudflare account ID (falls back to {DEFAULT_CF_ACCOUNT_ENV})",
+        help=(
+            "Cloudflare account ID"
+            f" (falls back to [toolroom-publish] then {DEFAULT_CF_ACCOUNT_ENV})"
+        ),
     )
     parser.add_argument(
         "--prefix",
@@ -296,6 +322,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--delete-stale",
         action="store_true",
+        default=None,
         help="delete stale R2 keys under prefix after new pointer.json is live",
     )
     parser.add_argument(
@@ -310,15 +337,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parsed = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        ws_root = Path(parsed.root).expanduser().resolve()
+        cfg = _contract_publish_config(ws_root)
+        raw_index = parsed.index or str(cfg.get("index") or "dist/tools-index")
+        index_path = Path(raw_index)
+        if not index_path.is_absolute():
+            index_path = (ws_root / index_path).resolve()
+        bucket = parsed.bucket or str(cfg.get("bucket") or DEFAULT_BUCKET)
+        account_id = parsed.account_id or str(cfg.get("account-id") or "")
+        prefix = parsed.prefix or str(cfg.get("prefix") or "")
+        raw_keys = parsed.keys or str(cfg.get("keys") or "")
+        keys_path: Path | None = None
+        if raw_keys:
+            candidate = Path(raw_keys)
+            keys_path = (
+                candidate
+                if candidate.is_absolute()
+                else (ws_root / candidate).resolve()
+            )
+        root_keys = (
+            parsed.root_key or str(cfg.get("root-key") or "") or DEFAULT_INDEX_KEYS
+        )
+        delete_stale = (
+            bool(parsed.delete_stale)
+            if parsed.delete_stale is not None
+            else bool(cfg.get("delete-stale", False))
+        )
         sign_and_publish_index(
-            Path(parsed.index),
-            bucket=parsed.bucket,
-            account_id=parsed.account_id,
-            prefix=parsed.prefix,
-            keys_path=Path(parsed.keys) if parsed.keys else None,
-            root_keys=parsed.root_key or DEFAULT_INDEX_KEYS,
+            index_path,
+            bucket=bucket,
+            account_id=account_id,
+            prefix=prefix,
+            keys_path=keys_path,
+            root_keys=root_keys,
             seed_env=parsed.seed_env,
-            delete_stale=parsed.delete_stale,
+            delete_stale=delete_stale,
             dry_run=parsed.dry_run,
             api_base=parsed.api_base,
         )

@@ -391,18 +391,28 @@ def _isolated_commands(
         else (job.isolated_package or DRIVER_DIST)
     )
     if root is not None:
-        command = isolated_shell_command(root, job.isolated, args, package=package)
+        command = isolated_shell_command(
+            root,
+            job.isolated,
+            args,
+            package=package,
+            extra_packages=job.isolated_with,
+        )
     else:
         import shlex
 
+        with_args = [
+            item
+            for pkg in dict.fromkeys((package, *job.isolated_with))
+            for item in ("--with", pkg)
+        ]
         command = shlex.join(
             [
                 "uv",
                 "run",
                 "--isolated",
                 "--no-project",
-                "--with",
-                package,
+                *with_args,
                 "--",
                 "python3",
                 "-I",

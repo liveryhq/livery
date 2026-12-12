@@ -28,6 +28,10 @@ description = "the gate runs every runner for this pull request"
 name = "github-pages"
 managed = false
 
+[[governance.environments]]
+name = "tools-publish"
+name-from = "toolroom-publish.environment"
+
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true

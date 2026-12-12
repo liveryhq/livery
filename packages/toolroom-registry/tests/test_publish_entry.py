@@ -521,6 +521,8 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert (
             _publish_entry.main(
                 [
+                    "--root",
+                    str(tmp_path),
                     "--index",
                     str(index_dir),
                     "--keys",
@@ -541,6 +543,8 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         assert (
             _publish_entry.main(
                 [
+                    "--root",
+                    str(tmp_path),
                     "--index",
                     str(index_dir),
                     "--bucket",
@@ -593,3 +597,102 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
         )
         assert "skipped 0" not in outcome2.output
         assert "skipped " in outcome2.output
+
+        # 7. Contract-driven _publish_entry.main() and HTTP(S) --previous check.
+        ws_dir = tmp_path / "contract-ws"
+        ws_dir.mkdir()
+        (ws_dir / "workshop.toml").write_text(
+            "[toolroom-publish]\n"
+            f'index = "{index_dir.as_posix()}"\n'
+            'bucket = "tools-livery-sh"\n'
+            f'keys = "{keys_file.as_posix()}"\n'
+            f'root-key = "{primary_root},{backup_root}"\n'
+            f'index-url = "{public_url}"\n',
+            encoding="utf-8",
+        )
+        assert (
+            _publish_entry.main(
+                ["--root", str(ws_dir), "--dry-run", "--api-base", api_base]
+            )
+            == 0
+        )
+        assert "publish dry-run (tools-livery-sh)" in capsys.readouterr().out
+
+        # HTTP previous_index: 404 bootstrap succeeds cleanly; live URL enforces
+        # immutability when a published artifact SHA-256 mutates.
+        built_boot = _index.build(
+            records_dir,
+            tmp_path / "boot-index",
+            previous_index=f"{public_url}/missing-bootstrap",
+        )
+        assert list(built_boot.tools) == ["demo"]
+
+        from livery.toolroom.env import Artifact
+
+        mutated_dir = tmp_path / "mutated-records"
+        Record(
+            "demo",
+            kind="download",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("demo",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.2.3",
+                    "2026-01-01",
+                    {
+                        "linux-x64": Artifact(
+                            url="https://example.invalid/demo.tar.gz",
+                            sha256="a" * 64,
+                        )
+                    },
+                    surface=Surface(("Linux",), 1, "Demo tool."),
+                    published_at="2026-01-01T00:00:00Z",
+                ),
+            ),
+        ).save(mutated_dir)
+        # First publish the download-record index to the fake R2 server under /dl.
+        dl_index = tmp_path / "dl-index"
+        _index.build(mutated_dir, dl_index)
+        _publish_entry.sign_and_publish_index(
+            dl_index,
+            bucket="tools-livery-sh",
+            prefix="dl",
+            keys_path=keys_file,
+            root_keys=(primary_root, backup_root),
+            api_base=api_base,
+        )
+        # Unchanged record against live HTTP URL succeeds.
+        _index.build(
+            mutated_dir,
+            tmp_path / "dl-index-2",
+            previous_index=f"{public_url}/dl",
+        )
+        # Mutating the artifact SHA-256 against the live HTTP URL refuses.
+        Record(
+            "demo",
+            kind="download",
+            hosts=("linux-x64",),
+            layout=Layout(entry_points=("demo",), paths=(".",)),
+            deltas=(
+                RecordDelta(
+                    1,
+                    "1.2.3",
+                    "2026-01-01",
+                    {
+                        "linux-x64": Artifact(
+                            url="https://example.invalid/demo.tar.gz",
+                            sha256="b" * 64,
+                        )
+                    },
+                    surface=Surface(("Linux",), 1, "Demo tool."),
+                    published_at="2026-01-01T00:00:00Z",
+                ),
+            ),
+        ).save(mutated_dir)
+        with pytest.raises(_index.ImmutabilityError, match="immutable"):
+            _index.build(
+                mutated_dir,
+                tmp_path / "dl-index-3",
+                previous_index=f"{public_url}/dl",
+            )

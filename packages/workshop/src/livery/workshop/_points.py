@@ -316,6 +316,7 @@ class Job:
     isolated: str = ""
     isolated_args: tuple[str, ...] = ()
     isolated_package: str = ""
+    isolated_with: tuple[str, ...] = ()
     dispatches: bool = False
     inputs: Inputs | None = None
     credentials: tuple[CredentialSpec, ...] = ()
@@ -1095,7 +1096,14 @@ def _apply_access_defaults(job: Job, *, extension: str) -> Job:
     token = job.token
     environment = job.environment
     writes = job.writes
-    if not job.joins and not job.host_only:
+    if token == "none":
+        token = ""
+        if not job.joins and not job.host_only and not environment:
+            if job.access == "write":
+                environment = "automation"
+            elif job.access == "admin":
+                environment = "govern"
+    elif not job.joins and not job.host_only:
         if job.access == "write":
             if not token:
                 token = "repository"
@@ -1805,6 +1813,7 @@ class Entry:
     isolated: str = ""
     isolated_args: tuple[str, ...] = ()
     isolated_package: str = ""
+    isolated_with: tuple[str, ...] = ()
 
 
 #: The cadences an entry may declare, in days.
