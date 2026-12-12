@@ -1647,22 +1647,18 @@ absence.
   engine composes into it stays out of the scope: a template's change
   renders into every package, and its scope is the template's owner.
   `git commit` keeps working.
-- `fm integrate`: bring `origin/main` into the branch by merge. A
-  merge rewrites nothing, so every other copy of the branch stays
-  valid, and the squash erases it at landing; a conflict stops with
-  git's own words. When the merge moved `uv.lock`, the root
-  manifest, or a member's, the verb matches the environment to it and
-  names what moved, so the next gate runs on the merged environment.
-  Every command makes that check before it runs: the venv follows the
-  lock and the manifests, and one that drifted is synced, then the
-  command runs again on the installed code.
-- `fm rebase`: rebase the current feature branch onto `origin/<base>`
-  (default `main`), auto-resolving generated-file conflicts
-  (`.workshop-rendered` manifests, kept files managed by any
+- `fm rebase`: bring the current feature branch current with
+  `origin/<base>` (default `main`), auto-resolving generated-file
+  conflicts (`.workshop-rendered` manifests, kept files managed by any
   `.workshop-rendered`, emitted CI/governance artifacts, and `uv.lock`)
   offline and staging them even when authored conflicts exist alongside
-  them. Continues automatically (`GIT_EDITOR=true`) when zero conflicts
-  remain, or pauses cleanly listing only the remaining conflicts. Never
+  them. Pass `--merge` to bring `origin/<base>` in by merge without
+  rewriting history (for shared branches; when the merge moves
+  `uv.lock`, the root manifest, or a member's, the verb matches the
+  environment to it and names what moved). Continues automatically
+  (`GIT_EDITOR=true`) when zero conflicts remain, or pauses cleanly
+  listing only the remaining conflicts; use `--continue` to heal and
+  resume or `--abort` to cancel. Never
   auto-pushes or auto-arms; prints the `fm submit --force --armed` next
   step.
 - `fm submit`: get the branch onto the remote, verified. Its local

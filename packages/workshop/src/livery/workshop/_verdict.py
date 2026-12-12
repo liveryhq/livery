@@ -7,14 +7,14 @@ queue extensions return. Pull request classification (`classify`,
 `follow_pull_request`) lives in the ``workflow`` extension.
 
 Exit codes:
-    10: the merge would conflict; integrate the base and re-submit.
+    10: the merge would conflict; bring the base in (`fm rebase --merge`) and re-submit.
     11: nothing will merge it; the pull request is not armed.
     12: the pull request is closed unmerged.
     13: CI is red; the message names the failing job.
     14: still in flight when the watch deadline passed.
     15: the forge was unreachable past the transient budget.
     16: green and armed with no merge; the server lost the evaluation.
-    17: the head is behind the base; integrate and re-submit.
+    17: the head is behind the base; run `fm rebase --merge` and re-submit.
     18: runs are still moving or none has started (`ci.status`).
 """
 
