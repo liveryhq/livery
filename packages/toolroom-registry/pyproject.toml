@@ -40,6 +40,8 @@ test = [
     "mkdocs>=1.6",
     # The suite drives the store's records, which strongroom names.
     "livery-strongroom>=0.5.1",
+    # test_publish_entry exercises the isolated Cloudflare R2 deploy entry.
+    "livery-extensions-cloudflare>=0.0.0",
 ]
 
 [project.entry-points."footman.tasks"]

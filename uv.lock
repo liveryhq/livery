@@ -1956,12 +1956,14 @@ dependencies = [
 
 [package.optional-dependencies]
 test = [
+    { name = "livery-extensions-cloudflare" },
     { name = "livery-strongroom" },
     { name = "mkdocs" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-extensions-cloudflare", marker = "extra == 'test'", editable = "packages/extensions/cloudflare" },
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
     { name = "livery-toolroom", editable = "packages/toolroom" },

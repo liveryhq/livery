@@ -14,6 +14,11 @@ import pytest
 import livery.forge._dev as dev
 from livery.footman import Failed
 
+pytestmark = pytest.mark.skipif(
+    not dev._FORGE_TESTS.is_dir(),
+    reason="forge._dev conformance tasks mount only in a source checkout",
+)
+
 
 def _write_lodge(envs: Path, name: str, *, forge: str, url: str, token: str) -> None:
     target = envs / name
