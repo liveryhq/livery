@@ -434,9 +434,7 @@ def _align_with_sibling(
     from livery.workshop import _proved, _scope
 
     candidates = _candidate_units(ctx_all)
-    test_units = [
-        (rec, tgt) for rec, tgt in candidates if rec.phase == "test" and tgt != "."
-    ]
+    test_units = [(rec, tgt) for rec, tgt in candidates if rec.phase == "test"]
     non_test_running = [
         (rec, tgt) for rec, tgt, _ in running_units if rec.phase != "test"
     ]
@@ -1028,14 +1026,10 @@ def _run_check(
             if len(running_units) > 10:
                 print(f"    ... and {len(running_units) - 10} more")
             all_test_pkgs = {
-                tgt
-                for rec, tgt in _candidate_units(ctx_all)
-                if rec.phase == "test" and tgt != "."
+                tgt for rec, tgt in _candidate_units(ctx_all) if rec.phase == "test"
             }
             running_test_pkgs = {
-                tgt
-                for rec, tgt, _ in running_units
-                if rec.phase == "test" and tgt != "."
+                tgt for rec, tgt, _ in running_units if rec.phase == "test"
             }
             if not running_test_pkgs:
                 _scope.write_marker(

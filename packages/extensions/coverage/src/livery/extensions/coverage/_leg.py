@@ -713,7 +713,13 @@ def _unrecorded_items(
     from livery.workshop import shadow_select_items
 
     resolved: dict[str, str] = dict(known_keys)
-    if not quiet:
+    # On sharded legs, `_load_records` bounds coverage records by `checkout_time`
+    # so every shard sees one snapshot. Skip live unbounded `shadow_select_items`
+    # queries here so a mid-run advance of `refs/workshop/proved` cannot make
+    # shards disagree on top-up items, `marker.packages`, `SHARD_FILE`, or
+    # `item-keys`; proved-owner items match deterministically via `owner_closure`
+    # below (matching `planned_top_up_items`).
+    if not quiet and run.shard.count <= 1:
         to_query: dict[str, list[str]] = {}
         for unit in items:
             if unit.path not in resolved:
@@ -1022,7 +1028,8 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         ordered = tuple(pkg.path for pkg in packages if pkg.path in kept_paths) + tuple(
             unit.path for unit in own_tests(root) if unit.path in kept_paths
         )
-        return replace(marker, packages=ordered)
+        extra_named = tuple(sorted(named - set(ordered)))
+        return replace(marker, packages=ordered + extra_named)
     return replace(
         marker, scope=MEASURED, packages=tuple(pkg.path for pkg in target_pkgs)
     )
