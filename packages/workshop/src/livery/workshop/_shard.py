@@ -220,10 +220,10 @@ def _current_legs(root: Path) -> set[tuple[str, ...]] | None:
     The contract or the matrix cannot be read, and then the janitor
     drops nothing.
     """
-    from livery.workshop import check_legs
+    from livery.workshop import check_legs, optional_check_legs
 
     try:
-        legs = check_legs(root)
+        legs = [*check_legs(root), *optional_check_legs(root)]
     except (Exception, SystemExit):
         return None
     return {(git.slug(leg),) for leg in legs}

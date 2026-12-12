@@ -291,6 +291,8 @@ class CIWorkspaceSpec:
     triggers: tuple[CITriggerSpec, ...]
     runners: tuple[str, ...] = ("ubuntu-latest",)
     pull_request_runners: tuple[str, ...] = ("ubuntu-latest",)
+    optional_runners: tuple[str, ...] = ()
+    runner_labels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     shards: Mapping[str, int] = field(default_factory=dict)
     pull_request_shards: Mapping[str, int] = field(default_factory=dict)
     python_versions: tuple[str, ...] = ("3.11",)

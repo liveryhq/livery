@@ -380,6 +380,7 @@ if TYPE_CHECKING:
     from livery.workshop._points import check_legs as check_legs
     from livery.workshop._points import check_shards as check_shards
     from livery.workshop._points import main_check_policy as main_check_policy
+    from livery.workshop._points import optional_check_legs as optional_check_legs
     from livery.workshop._points import pull_request_legs as pull_request_legs
     from livery.workshop._points import pull_request_shards as pull_request_shards
     from livery.workshop._prose import AGENT as AGENT
@@ -552,6 +553,26 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         verify_manifest_ssh as verify_manifest_ssh,
     )
+    from livery.workshop._runners import (
+        DEFAULT_PLATFORM_RUNNERS as DEFAULT_PLATFORM_RUNNERS,
+    )
+    from livery.workshop._runners import RUNNER_VARIABLE as RUNNER_VARIABLE
+    from livery.workshop._runners import allowed_runners as allowed_runners
+    from livery.workshop._runners import (
+        effective_package_runners as effective_package_runners,
+    )
+    from livery.workshop._runners import (
+        filter_packages_for_leg as filter_packages_for_leg,
+    )
+    from livery.workshop._runners import optional_runners as optional_runners
+    from livery.workshop._runners import package_runs_on_leg as package_runs_on_leg
+    from livery.workshop._runners import platform_runners as platform_runners
+    from livery.workshop._runners import resolve_runner_labels as resolve_runner_labels
+    from livery.workshop._runners import runner_of_leg as runner_of_leg
+    from livery.workshop._runners import suite_runs_on_leg as suite_runs_on_leg
+    from livery.workshop._runners import (
+        targeted_optional_runners as targeted_optional_runners,
+    )
     from livery.workshop._runs import successor as successor
     from livery.workshop._scope import LegScope as LegScope
     from livery.workshop._scope import VerifiedBranch as VerifiedBranch
@@ -662,6 +683,7 @@ __all__ = [
     "CONVENTIONAL_TITLE_RE",
     "CONVENTIONAL_TYPES",
     "CURRENT_VERSION",
+    "DEFAULT_PLATFORM_RUNNERS",
     "DIAGNOSTICS_SERIES",
     "DISTRIBUTIONS",
     "DRIVER_DIST",
@@ -706,6 +728,7 @@ __all__ = [
     "RELEASE_SSHSIG_NAMESPACE",
     "RENDERED_MANIFEST",
     "REQUIREMENTS",
+    "RUNNER_VARIABLE",
     "RUNS",
     "RUN_LEGS",
     "SCHEDULE_PREFIX",
@@ -793,6 +816,7 @@ __all__ = [
     "active_escaped_packages",
     "active_forge_config",
     "admin_repository",
+    "allowed_runners",
     "answer",
     "apply_project",
     "assert_configuration",
@@ -836,12 +860,14 @@ __all__ = [
     "distributions",
     "drop_chain",
     "drop_run",
+    "effective_package_runners",
     "elapsed_label",
     "event_payload",
     "extension_governance",
     "extension_names",
     "extension_set",
     "files_digest",
+    "filter_packages_for_leg",
     "fix_files",
     "flaky_failing_units",
     "follow",
@@ -888,11 +914,14 @@ __all__ = [
     "mirrored_series",
     "nearest_extensions",
     "neighbours",
+    "optional_check_legs",
+    "optional_runners",
     "order_topologically",
     "paced",
     "package_directories",
     "package_of",
     "package_registry",
+    "package_runs_on_leg",
     "parse_degraded_runners",
     "parse_duration",
     "parse_release_manifest",
@@ -900,6 +929,7 @@ __all__ = [
     "place_secret",
     "placed",
     "platform_leg",
+    "platform_runners",
     "point_runs",
     "proved_decision",
     "proved_parts_prefixes",
@@ -950,6 +980,7 @@ __all__ = [
     "resolve_destinations",
     "resolve_registries",
     "resolve_registry",
+    "resolve_runner_labels",
     "restack",
     "restore_release_assets",
     "root_set",
@@ -960,6 +991,7 @@ __all__ = [
     "run_phase",
     "run_phase_over",
     "run_uv",
+    "runner_of_leg",
     "runs_about",
     "say_skipped",
     "scoped_files",
@@ -988,6 +1020,8 @@ __all__ = [
     "store_home",
     "store_lines",
     "successor",
+    "suite_runs_on_leg",
+    "targeted_optional_runners",
     "template_chain",
     "tested",
     "testing",
@@ -1035,6 +1069,7 @@ _EXPORTS: dict[str, str] = {
     "ChangeSender": "livery.workshop._queries",
     "Changes": "livery.workshop._influence",
     "CompositeRegistry": "livery.workshop._release_store",
+    "DEFAULT_PLATFORM_RUNNERS": "livery.workshop._runners",
     "DIAGNOSTICS_SERIES": "livery.workshop._diagnostics",
     "DISTRIBUTIONS": "livery.workshop._queries",
     "DRIVER_DIST": "livery.workshop._ci_generate",
@@ -1108,6 +1143,7 @@ _EXPORTS: dict[str, str] = {
     "RELEASE_SSHSIG_NAMESPACE": "livery.workshop._release_store",
     "RENDERED_MANIFEST": "livery.workshop._fragment_engine",
     "REQUIREMENTS": "livery.workshop._queries",
+    "RUNNER_VARIABLE": "livery.workshop._runners",
     "RUNS": "livery.workshop._metrics",
     "RUN_LEGS": "livery.workshop._metrics",
     "RanItems": "livery.workshop._proved",
@@ -1155,6 +1191,7 @@ _EXPORTS: dict[str, str] = {
     "active_escaped_packages": "livery.workshop._proved",
     "active_forge_config": "livery.workshop._forge_config",
     "admin_repository": "livery.workshop._forge_lane",
+    "allowed_runners": "livery.workshop._runners",
     "answer": "livery.workshop._queries",
     "apply_project": "livery.workshop._templates",
     "assert_configuration": "livery.workshop._governance",
@@ -1198,12 +1235,14 @@ _EXPORTS: dict[str, str] = {
     "distributions": "livery.workshop._lifecycle",
     "drop_chain": "livery.workshop._traces",
     "drop_run": "livery.workshop._traces",
+    "effective_package_runners": "livery.workshop._runners",
     "elapsed_label": "livery.workshop._verdict",
     "event_payload": "livery.workshop._ci_context",
     "extension_governance": "livery.workshop._governance",
     "extension_names": "livery.workshop._extensions",
     "extension_set": "livery.workshop._composition",
     "files_digest": "livery.workshop._shard",
+    "filter_packages_for_leg": "livery.workshop._runners",
     "fix_files": "livery.workshop._quality",
     "flaky_failing_units": "livery.workshop._proved",
     "follow": "livery.workshop._verdict",
@@ -1250,11 +1289,14 @@ _EXPORTS: dict[str, str] = {
     "mirrored_series": "livery.workshop._series",
     "nearest_extensions": "livery.workshop._composition",
     "neighbours": "livery.workshop._packages",
+    "optional_check_legs": "livery.workshop._points",
+    "optional_runners": "livery.workshop._runners",
     "order_topologically": "livery.workshop._graph",
     "paced": "livery.workshop._verdict",
     "package_directories": "livery.workshop._pytest_common",
     "package_of": "livery.workshop._pytest_common",
     "package_registry": "livery.workshop._lifecycle",
+    "package_runs_on_leg": "livery.workshop._runners",
     "parse_degraded_runners": "livery.workshop._degrade",
     "parse_duration": "livery.workshop._degrade",
     "parse_release_manifest": "livery.workshop._release_store",
@@ -1262,6 +1304,7 @@ _EXPORTS: dict[str, str] = {
     "place_secret": "livery.workshop._governance",
     "placed": "livery.workshop._variables",
     "platform_leg": "livery.workshop._shard",
+    "platform_runners": "livery.workshop._runners",
     "point_runs": "livery.workshop._ci_tasks",
     "proved_decision": "livery.workshop._quality",
     "proved_parts_prefixes": "livery.workshop._proved",
@@ -1312,6 +1355,7 @@ _EXPORTS: dict[str, str] = {
     "resolve_destinations": "livery.workshop._destinations",
     "resolve_registries": "livery.workshop._registries",
     "resolve_registry": "livery.workshop._registries",
+    "resolve_runner_labels": "livery.workshop._runners",
     "restack": "livery.workshop._sync",
     "restore_release_assets": "livery.workshop._release_store",
     "root_set": "livery.workshop._extensions",
@@ -1322,6 +1366,7 @@ _EXPORTS: dict[str, str] = {
     "run_phase": "livery.workshop._phases",
     "run_phase_over": "livery.workshop._quality",
     "run_uv": "livery.workshop._uv",
+    "runner_of_leg": "livery.workshop._runners",
     "runs_about": "livery.workshop._traces",
     "say_skipped": "livery.workshop._quality",
     "scoped_files": "livery.workshop._steps",
@@ -1350,6 +1395,8 @@ _EXPORTS: dict[str, str] = {
     "store_home": "livery.workshop._tools",
     "store_lines": "livery.workshop._sync",
     "successor": "livery.workshop._runs",
+    "suite_runs_on_leg": "livery.workshop._runners",
+    "targeted_optional_runners": "livery.workshop._runners",
     "template_chain": "livery.workshop._seeds",
     "tested": "livery.workshop._steps",
     "this_forge": "livery.workshop._forge_lane",

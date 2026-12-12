@@ -1,6 +1,6 @@
 # SSH static-site deploy extension and portable runner-tier routing
 
-Status: Phase 1 in progress 2026-12-12. Adds `livery-extensions-ssh` on the unified
+Status: Phase 2 complete 2026-12-12 (Phases 1–2 done; Phase 3 pending). Adds `livery-extensions-ssh` on the unified
 `[[destinations.site]]` seam for internal docs deployment (modelled on
 `docs.humain-studios.com`) and adds `[ci.platform-runners]`, root
 `[ci] optional-runners`, and per-package `[ci] runners` plus sub-package
@@ -141,7 +141,7 @@ Status: done 2026-12-12.
 
 ### Phase 2: Abstract platforms, `[ci] optional-runners`, and per-package `[ci] runners`
 
-Status: pending.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/contract.toml` & `_points.py` / `_ci_generate.py` / `_legs.py` / `_quality.py` / `_governance.py`:

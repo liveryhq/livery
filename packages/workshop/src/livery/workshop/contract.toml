@@ -70,6 +70,18 @@ types = ["str"]
 values = ["always", "if-unproved", "never"]
 doc = "whether a push to main runs the check legs: always runs them on every merge, if-unproved skips them when HEAD's tree is already in proved/trees, and never skips legs and check on pushes to main so gate verifies proved/trees (when queue is enabled) and promotes proved and coverage records directly; defaults to never when the queue extension is enabled and if-unproved otherwise"
 
+[contract.root.ci.optional-runners]
+types = ["strs"]
+doc = "specialized logical runners packages may opt into via per-package [ci] runners; never spawned on a check run unless at least one package targeting them needs to run"
+
+[contract.root.ci.platform-runners]
+types = ["table"]
+doc = "mapping from logical runner names (such as linux, macos, windows, or linux-gpu) to a single forge runner label string or a non-empty list of forge runner labels"
+
+[contract.root.ci.platform-runners."*"]
+types = ["str", "strs"]
+doc = "single forge runner label or list of forge runner labels for this logical runner"
+
 [contract.root.ci.profile]
 types = ["bool"]
 doc = "whether every CI job pushes the trace it ran to the trace refs, for fm ci.profile to assemble a run from; false when absent, and true beside timing = false refuses"
@@ -483,6 +495,10 @@ doc = "the package's own CI: the points it adds and its runner scope"
 [contract.package.ci.platform-neutral]
 types = ["bool"]
 doc = "whether the package's CI checks are platform-neutral, so a pull request affecting only platform-neutral packages runs on the first runner alone; inherits from the package's extensions when absent"
+
+[contract.package.ci.runners]
+types = ["strs"]
+doc = "logical runners this package runs on, each declared in root [ci] runners or [ci] optional-runners; inherits root [ci] runners when absent"
 
 # A point a package contributes. It declares no grant, secret or
 # environment: a scheduled workflow with one on a public repository is

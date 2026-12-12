@@ -104,6 +104,20 @@ def units_of(root: Path, packages: tuple[Package, ...]) -> tuple[Package, ...]:
     return suites_of(packages) + own_tests(root)
 
 
+def leg_units_of(
+    root: Path, packages: tuple[Package, ...], *, leg: str = ""
+) -> tuple[Package, ...]:
+    """The recorded units targeting *leg* (or all units when *leg* is empty)."""
+    from livery.workshop import filter_packages_for_leg, suite_runs_on_leg
+
+    suites = suites_of(packages)
+    if not leg:
+        return suites + own_tests(root)
+    kept = filter_packages_for_leg(root, suites, leg=leg)
+    own = own_tests(root) if suite_runs_on_leg(root, leg=leg) else ()
+    return kept + own
+
+
 def own_tests(root: Path) -> tuple[Package, ...]:
     """The workspace's own tests, as a unit a test step runs; none otherwise.
 
@@ -136,14 +150,19 @@ def suites_that_ran(
     first-hit tracer, and still ran.
     """
     scope = marker.scope
+    leg = marker.leg
     if scope == "full":
-        ran = suites_of(packages)
-    elif scope in ("affected", MEASURED):
+        return on_this_shard(root, leg_units_of(root, packages, leg=leg))
+    if scope in ("affected", MEASURED):
         named = set(marker.packages)
-        ran = tuple(package for package in suites_of(packages) if package.path in named)
-    else:
-        return ()
-    return on_this_shard(root, ran + own_tests(root))
+        leg_units = leg_units_of(root, packages, leg=leg)
+        ran = tuple(
+            unit
+            for unit in leg_units
+            if unit.path in named or unit.path == WORKSPACE_TESTS
+        )
+        return on_this_shard(root, ran)
+    return ()
 
 
 def on_this_shard_units(
@@ -505,15 +524,19 @@ def gather_leg(
 
     marker = leg_scope(root) if marker is None else marker
     scope = marker.scope
+    run = ci_run()
+    active_leg = marker.leg or (run.leg if run is not None else "")
     ran_state = read_ran_items(root)
     item_keys: dict[str, str] = dict(ran_state.skipped)
     if scope == "full":
-        base_suites = suites_of(packages) + own_tests(root)
+        base_suites = leg_units_of(root, packages, leg=active_leg)
     elif scope in ("affected", MEASURED):
         named = set(marker.packages)
         base_suites = tuple(
-            p for p in suites_of(packages) if p.path in named
-        ) + own_tests(root)
+            unit
+            for unit in leg_units_of(root, packages, leg=active_leg)
+            if unit.path in named or unit.path == WORKSPACE_TESTS
+        )
     else:
         base_suites = ()
     expanded = (
@@ -521,7 +544,6 @@ def gather_leg(
         if base_suites
         else ()
     )
-    run = ci_run()
     if not expanded:
         print(f"  coverage: the gate ran {scope!r}; no suite ran, nothing to gather")
         _leave_leg(root, marker, {}, item_keys=item_keys)
@@ -851,12 +873,15 @@ def with_unstored_suites(
     fresh, and the line says why.
     """
     from livery.extensions.coverage._record import record_bases
-    from livery.workshop import is_queue_branch
+    from livery.workshop import filter_packages_for_leg, is_queue_branch
 
     kept = {package.path for package in subset}
-    skipped = tuple(
-        package for package in suites_of(packages) if package.path not in kept
+    leg_suites = (
+        filter_packages_for_leg(root, suites_of(packages), leg=run.leg)
+        if run.leg
+        else suites_of(packages)
     )
+    skipped = tuple(package for package in leg_suites if package.path not in kept)
     branch = (
         ""
         if run.is_fork_pr
@@ -911,10 +936,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         if not run.is_fork_pr and is_queue_branch(run.ref)
         else ""
     )
+    active_leg = marker.leg or run.leg
+    leg_units = leg_units_of(root, packages, leg=active_leg)
     if scope == "full":
         if not ran_state.skipped:
             return marker
-        expanded = expand_units(root, units_of(root, packages))
+        expanded = expand_units(root, leg_units)
         item_candidates = tuple(
             unit
             for unit in expanded
@@ -927,12 +954,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         pkg_candidates: tuple[Package, ...] = ()
         branch = marker.branch or run.head_ref or queue_branch
     elif scope == "verified":
-        expanded = expand_units(root, tested(units_of(root, packages)))
+        expanded = expand_units(root, tested(leg_units))
         pkg_candidates = tuple(unit.owner for unit in expanded if not unit.item)
         item_candidates = tuple(unit for unit in expanded if unit.item)
         branch = _proving_branch(root)
     else:
-        expanded = expand_units(root, units_of(root, packages))
+        expanded = expand_units(root, leg_units)
         pkg_candidates = tuple(
             unit.owner
             for unit in expanded
@@ -1075,7 +1102,7 @@ def planned_top_up_items(
     if run is None or not leg:
         return ()
     packages = tuple(suite for suite in suites if suite.path != WORKSPACE_TESTS)
-    expanded = expand_units(root, units_of(root, packages))
+    expanded = expand_units(root, leg_units_of(root, packages, leg=leg))
     candidates = tuple(
         unit for unit in expanded if unit.item and unit.path not in selected
     )

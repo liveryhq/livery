@@ -123,9 +123,59 @@ def _split(counts: Mapping[str, int]) -> bool:
     return any(count > 1 for count in counts.values())
 
 
+_EMPTY_LABELS: Mapping[str, tuple[str, ...]] = {}
+
+
+def _yaml_scalar(value: str) -> str:
+    """Render *value* as a plain YAML scalar when safe, else JSON-quoted."""
+    if not value or any(
+        ch in value for ch in (":", "#", ",", "[", "]", "{", "}", '"', "'", " ", "\t")
+    ):
+        return json.dumps(value)
+    return value
+
+
+def _resolve_labels(
+    logical: str, runner_labels: Mapping[str, tuple[str, ...]]
+) -> tuple[str, ...]:
+    labels = runner_labels.get(logical)
+    if labels:
+        return tuple(labels)
+    return (logical,)
+
+
+def _runs_on_yaml(logical: str, runner_labels: Mapping[str, tuple[str, ...]]) -> str:
+    """Render a YAML ``runs-on`` value for *logical* (scalar or inline list)."""
+    labels = _resolve_labels(logical, runner_labels)
+    if len(labels) == 1:
+        return _yaml_scalar(labels[0])
+    return "[" + ", ".join(_yaml_scalar(label) for label in labels) + "]"
+
+
+def _runs_on_json_value(
+    logical: str, runner_labels: Mapping[str, tuple[str, ...]]
+) -> str | list[str]:
+    """JSON-serialisable ``runs_on`` matrix value for *logical*."""
+    labels = _resolve_labels(logical, runner_labels)
+    if len(labels) == 1:
+        return labels[0]
+    return list(labels)
+
+
+def _needs_runs_on_remapping(
+    runners: Sequence[str], runner_labels: Mapping[str, tuple[str, ...]]
+) -> bool:
+    """Whether any runner in *runners* maps to a different or multi-label value."""
+    return any(
+        _resolve_labels(runner, runner_labels) != (runner,) for runner in runners
+    )
+
+
 def _carries_shards(spec: CIWorkspaceSpec) -> bool:
-    return _split(_shards(spec.shards, spec.runners)) or _split(
-        _shards(spec.pull_request_shards, spec.pull_request_runners)
+    all_runners = (*spec.runners, *spec.optional_runners)
+    pr_runners = (*spec.pull_request_runners, *spec.optional_runners)
+    return _split(_shards(spec.shards, all_runners)) or _split(
+        _shards(spec.pull_request_shards, pr_runners)
     )
 
 
@@ -160,12 +210,19 @@ def _matrix_literal(
     counts: Mapping[str, int],
     *,
     sharded: bool,
+    runner_labels: Mapping[str, tuple[str, ...]] = _EMPTY_LABELS,
+    include_runs_on: bool = False,
 ) -> str:
-    if sharded:
+    if sharded or include_runs_on:
         payload: dict[str, object] = {
             "include": [
                 {
                     "os": os_label,
+                    **(
+                        {"runs_on": _runs_on_json_value(os_label, runner_labels)}
+                        if include_runs_on
+                        else {}
+                    ),
                     "python": python,
                     **({"shard": shard} if shard else {}),
                 }
@@ -592,10 +649,9 @@ class _ActionsHostBase:
         return "pull_request" in trigger.events and _narrows(spec)
 
     def _dynamic_shards(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
-        return (
-            "pull_request" in trigger.events
-            and _carries_shards(spec)
-            and spec.selection_enabled
+        return "pull_request" in trigger.events and (
+            (_carries_shards(spec) and spec.selection_enabled)
+            or bool(spec.optional_runners)
         )
 
     def _uses_legs_job(self, trigger: CITriggerSpec, spec: CIWorkspaceSpec) -> bool:
@@ -614,20 +670,31 @@ class _ActionsHostBase:
         narrowed = list(spec.pull_request_runners)
         pythons = list(spec.gate_pythons)
         sharded = _carries_shards(spec)
+        remapped = _needs_runs_on_remapping(
+            (*spec.runners, *spec.optional_runners), spec.runner_labels
+        )
         full = _matrix_literal(
-            runners, pythons, _shards(spec.shards, runners), sharded=sharded
+            runners,
+            pythons,
+            _shards(spec.shards, runners),
+            sharded=sharded,
+            runner_labels=spec.runner_labels,
+            include_runs_on=remapped,
         )
         pull = _matrix_literal(
             narrowed,
             pythons,
             _shards(spec.pull_request_shards, narrowed),
             sharded=sharded,
+            runner_labels=spec.runner_labels,
+            include_runs_on=remapped,
         )
         narrowed_event = (
             "github.event_name == 'pull_request' && !contains("
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
         push_guard = f"    if: {_NOT_MAIN_PUSH}\n" if skip_push else ""
+        first_runs_on = _runs_on_yaml(runners[0], spec.runner_labels)
         return (
             _comment(
                 "The check legs' matrix, two literals: a pull request's runners"
@@ -639,7 +706,7 @@ class _ActionsHostBase:
             )
             + "  legs:\n"
             + push_guard
-            + f"    runs-on: {runners[0]}\n"
+            + f"    runs-on: {first_runs_on}\n"
             + (
                 f"    timeout-minutes: {spec.timeout_minutes}\n"
                 if spec.timeout_minutes is not None
@@ -661,7 +728,7 @@ class _ActionsHostBase:
         *,
         skip_push: bool = False,
     ) -> str:
-        first = spec.runners[0]
+        first = _runs_on_yaml(spec.runners[0], spec.runner_labels)
         lines = [
             _comment(
                 "Decide each check leg's shard count from its selected test items."
@@ -717,7 +784,7 @@ class _ActionsHostBase:
         return "".join(lines)
 
     def _due_job(self, spec: CIWorkspaceSpec, trigger: CITriggerSpec) -> str:
-        first = spec.runners[0]
+        first = _runs_on_yaml(spec.runners[0], spec.runner_labels)
         targets = [job.name for job in trigger.jobs]
         lines = [
             _comment(
@@ -826,7 +893,7 @@ class _ActionsHostBase:
         job: CIJobSpec,
     ) -> str:
         runners = list(spec.runners)
-        first = runners[0]
+        first = _runs_on_yaml(runners[0], spec.runner_labels)
         lines = [_comment(job.note, "  "), f"  {job.name}:\n"]
         conditions: list[str] = []
         if job.always:
@@ -891,21 +958,39 @@ class _ActionsHostBase:
         if job.matrix == "legs":
             gate = list(spec.gate_pythons)
             if self._uses_legs_job(trigger, spec):
+                remapped = _needs_runs_on_remapping(
+                    (*spec.runners, *spec.optional_runners), spec.runner_labels
+                )
+                runs_on_expr = (
+                    "${{ matrix.runs_on }}" if remapped else "${{ matrix.os }}"
+                )
                 lines.append(
                     "    strategy:\n      fail-fast: false\n"
                     "      matrix: ${{ fromJSON(needs.legs.outputs.matrix) }}\n"
-                    "    runs-on: ${{ matrix.os }}\n"
+                    f"    runs-on: {runs_on_expr}\n"
                 )
-            elif _carries_shards(spec):
+            elif _carries_shards(spec) or _needs_runs_on_remapping(
+                runners, spec.runner_labels
+            ):
+                remapped = _needs_runs_on_remapping(runners, spec.runner_labels)
                 lines.append("    strategy:\n      fail-fast: false\n      matrix:\n")
                 lines.append("        include:\n")
                 counts = _shards(spec.shards, runners)
                 for os_label, python, shard in _matrix_entries(runners, gate, counts):
+                    runs_on_part = (
+                        f", runs_on: {_runs_on_yaml(os_label, spec.runner_labels)}"
+                        if remapped
+                        else ""
+                    )
                     tail = f", shard: {shard}" if shard else ""
                     lines.append(
-                        f'          - {{os: {os_label}, python: "{python}"{tail}}}\n'
+                        f"          - {{os: {os_label}{runs_on_part},"
+                        f' python: "{python}"{tail}}}\n'
                     )
-                lines.append("    runs-on: ${{ matrix.os }}\n")
+                runs_on_expr = (
+                    "${{ matrix.runs_on }}" if remapped else "${{ matrix.os }}"
+                )
+                lines.append(f"    runs-on: {runs_on_expr}\n")
             else:
                 lines.append(
                     "    strategy:\n      fail-fast: false\n      matrix:\n"
@@ -920,18 +1005,40 @@ class _ActionsHostBase:
                 f"        python: [{pythons}]\n    runs-on: {first}\n"
             )
         elif job.matrix == "runners":
-            lines.append(
-                "    strategy:\n      fail-fast: false\n      matrix:\n"
-                f"        os: [{_csv(job.runners)}]\n"
-                "    runs-on: ${{ matrix.os }}\n"
-            )
+            if _needs_runs_on_remapping(job.runners, spec.runner_labels):
+                lines.append("    strategy:\n      fail-fast: false\n      matrix:\n")
+                lines.append("        include:\n")
+                for os_label in job.runners:
+                    runs_on_val = _runs_on_yaml(os_label, spec.runner_labels)
+                    lines.append(
+                        f"          - {{os: {os_label}, runs_on: {runs_on_val}}}\n"
+                    )
+                lines.append("    runs-on: ${{ matrix.runs_on }}\n")
+            else:
+                lines.append(
+                    "    strategy:\n      fail-fast: false\n      matrix:\n"
+                    f"        os: [{_csv(job.runners)}]\n"
+                    "    runs-on: ${{ matrix.os }}\n"
+                )
         elif job.matrix == "declared":
-            lines.append(
-                "    strategy:\n      fail-fast: false\n      matrix:\n"
-                f"        os: [{_csv(job.runners)}]\n"
-                f"        python: [{_csv(job.pythons, quoted=True)}]\n"
-                "    runs-on: ${{ matrix.os }}\n"
-            )
+            if _needs_runs_on_remapping(job.runners, spec.runner_labels):
+                lines.append("    strategy:\n      fail-fast: false\n      matrix:\n")
+                lines.append("        include:\n")
+                for os_label in job.runners:
+                    runs_on_val = _runs_on_yaml(os_label, spec.runner_labels)
+                    for python in job.pythons:
+                        lines.append(
+                            f"          - {{os: {os_label}, runs_on: {runs_on_val},"
+                            f' python: "{python}"}}\n'
+                        )
+                lines.append("    runs-on: ${{ matrix.runs_on }}\n")
+            else:
+                lines.append(
+                    "    strategy:\n      fail-fast: false\n      matrix:\n"
+                    f"        os: [{_csv(job.runners)}]\n"
+                    f"        python: [{_csv(job.pythons, quoted=True)}]\n"
+                    "    runs-on: ${{ matrix.os }}\n"
+                )
         else:
             lines.append(f"    runs-on: {first}\n")
 

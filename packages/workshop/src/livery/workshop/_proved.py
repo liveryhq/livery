@@ -132,9 +132,13 @@ def current_platform(
     env = os.environ if environ is None else environ
     os_name = env.get("RUNNER_OS", "").strip()
     if not os_name and leg:
-        parts = leg.removeprefix("check-").split("-")
-        if len(parts) >= 2:
-            os_name = "-".join(parts[:2])
+        from livery.workshop._runners import runner_of_leg
+
+        os_name = runner_of_leg(leg)
+        if not os_name:
+            parts = leg.removeprefix("check-").split("-")
+            if len(parts) >= 2:
+                os_name = "-".join(parts[:2])
     if not os_name:
         os_name = sys.platform
     image_os = env.get("ImageOS", "").strip()
@@ -869,10 +873,10 @@ def _branches(root: Path) -> list[str] | None:
 
 def current_keys(root: Path) -> set[tuple[str, ...]] | None:
     """The keys the world produces: main and every branch on origin, per check leg."""
-    from livery.workshop import check_legs
+    from livery.workshop import check_legs, optional_check_legs
 
     try:
-        legs = check_legs(root)
+        legs = [*check_legs(root), *optional_check_legs(root)]
     except (Exception, SystemExit):
         return None
     heads = _branches(root)

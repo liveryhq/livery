@@ -93,6 +93,8 @@ class Package:
         platform_neutral: Optional explicit ``[ci] platform-neutral``
             override from the package's contract; ``None`` defers to the
             package's extensions.
+        runners: Optional explicit ``[ci] runners`` logical runner list
+            from the package's contract; empty inherits root ``[ci] runners``.
     """
 
     directory: Path
@@ -111,6 +113,7 @@ class Package:
     test_reads: tuple[str, ...] = ()
     test_selection: str = "shadow"
     platform_neutral: bool | None = None
+    runners: tuple[str, ...] = ()
 
     @property
     def member(self) -> str:
@@ -460,6 +463,33 @@ def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+def _validate_package_runners(member: str, value: object) -> tuple[str, ...]:
+    """Validate optional ``[ci] runners`` logical runner names for *member*."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not value:
+        raise ValueError(
+            f"{member}: [ci] runners must be a non-empty list of runner names"
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if (
+            not isinstance(raw, str)
+            or not raw
+            or raw != raw.strip()
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
+        ):
+            raise ValueError(
+                f"{member}: [ci] runners contains invalid runner name {raw!r}"
+            )
+        if raw in seen:
+            raise ValueError(f"{member}: [ci] runners lists {raw!r} more than once")
+        seen.add(raw)
+        cleaned.append(raw)
+    return tuple(cleaned)
+
+
 def discover_packages(root: Path) -> tuple[Package, ...]:
     """Every package the workspace carries, by its contract, sorted by path.
 
@@ -523,6 +553,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         ci_table = contract.get("ci") or {}
         raw_neutral = ci_table.get("platform-neutral")
         platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
+        pkg_runners = _validate_package_runners(member, ci_table.get("runners"))
         package = Package(
             directory=directory,
             path=f"{PACKAGES_DIR}/{member}",
@@ -535,6 +566,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             test_reads=test_reads,
             test_selection=test_selection,
             platform_neutral=platform_neutral,
+            runners=pkg_runners,
         )
         if (
             holds_runtime_language(package)
@@ -736,6 +768,32 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
     from livery.workshop._steps import option_problems
 
     problems.extend(option_problems(packages))
+    root_contract_file = root / "workshop.toml"
+    if root_contract_file.is_file():
+        from livery.footman import Failed
+        from livery.workshop._runners import (
+            effective_package_runners,
+            optional_runners,
+            platform_runners,
+        )
+
+        root_contract = load_contract(root_contract_file)
+        root_ci = root_contract.get("ci") or {}
+        try:
+            platform_runners(root_contract)
+        except Failed as error:
+            problems.append(str(error))
+        try:
+            optional_runners(root_ci)
+        except Failed as error:
+            problems.append(str(error))
+        else:
+            for package in packages:
+                if package.runners:
+                    try:
+                        effective_package_runners(package, root_ci)
+                    except Failed as error:
+                        problems.append(str(error))
     if (root / "src").is_dir():
         problems.append(
             "src/ at the workspace root is not a member: the root is never a"

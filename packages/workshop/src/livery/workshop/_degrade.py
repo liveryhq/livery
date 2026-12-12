@@ -252,9 +252,18 @@ def active_degraded_runners(
     if not parsed:
         return ()
     runners = configured_runners(root)
-    allowed = set(runners)
+    contract_path = root / "workshop.toml"
+    opt_runners: tuple[str, ...] = ()
+    if contract_path.is_file():
+        from livery.workshop._runners import optional_runners
+
+        ci = load_contract(contract_path).get("ci") or {}
+        opt_runners = optional_runners(ci)
+    allowed = set(runners) | set(opt_runners)
     matched = tuple(entry for entry in parsed if entry.runner in allowed)
     if not matched:
         return ()
-    _kept, skipped = apply_degraded_runners(runners, matched, warn=warn)
-    return skipped
+    default_matched = tuple(entry for entry in matched if entry.runner in set(runners))
+    opt_matched = tuple(entry for entry in matched if entry.runner in set(opt_runners))
+    _kept, skipped_default = apply_degraded_runners(runners, default_matched, warn=warn)
+    return (*skipped_default, *opt_matched)

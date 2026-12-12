@@ -40,6 +40,36 @@ def _ci_host_for(forge_kind: str) -> str:
     return "gitea-actions"
 
 
+def _os_family_of(token: str) -> str:
+    low = token.strip().lower()
+    if "linux" in low or "ubuntu" in low:
+        return "linux"
+    if "macos" in low or "darwin" in low:
+        return "macos"
+    if "windows" in low or "win32" in low or "win64" in low:
+        return "windows"
+    return ""
+
+
+def _platform_runners_for_lodge(
+    runners: Sequence[str], hosts: Sequence[str]
+) -> dict[str, str]:
+    """Map lodge OS family names (linux/macos/windows) to active runner labels."""
+    if not runners:
+        return {}
+    primary = runners[0]
+    mapping: dict[str, str] = {}
+    for runner in runners:
+        family = _os_family_of(runner)
+        if family and family not in mapping:
+            mapping[family] = runner
+    for host in hosts:
+        family = _os_family_of(host)
+        if family and family not in mapping:
+            mapping[family] = primary
+    return mapping
+
+
 def _gitlab_python_registry_urls(url: str, owner: str) -> tuple[str, str]:
     base = url.rstrip("/")
     # GitLab group-level PyPI endpoint (GitlabForge.registry_url declines because
@@ -80,6 +110,13 @@ def render_workshop_config(
     runner_list = list(runners) or [f"{lodge_name}-host-01"]
     pr_runners = [runner_list[0]]
     host_list = list(dict.fromkeys(hosts)) or ["macos-arm"]
+    platform_map = _platform_runners_for_lodge(runner_list, host_list)
+    platform_block = ""
+    if platform_map:
+        platform_lines = ["\n[enforced.ci.platform-runners]\n"]
+        for family, label in sorted(platform_map.items()):
+            platform_lines.append(f"{family} = {_quote(label)}\n")
+        platform_block = "".join(platform_lines)
 
     deploy_lines = [
         "[enforced.deploy]\n",
@@ -122,6 +159,7 @@ def render_workshop_config(
         "shards = {}\n"
         "pull-request-shards = {}\n"
         "environments = {}\n"
+        f"{platform_block}"
         "\n"
         f"{deploy_block}"
         "\n"

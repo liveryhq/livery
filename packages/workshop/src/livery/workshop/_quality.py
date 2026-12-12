@@ -48,6 +48,29 @@ def _packages() -> tuple[Package, ...]:
     return discover_packages(root)
 
 
+def _runner_filtered_subset(
+    root: Path,
+    packages: tuple[Package, ...],
+    *,
+    announce: bool = False,
+) -> tuple[Package, ...] | None:
+    """Filter *packages* to the active CI leg or local host OS, or None if all run."""
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._packages import workspace_suite
+    from livery.workshop._runners import filter_packages_for_leg, suite_runs_on_leg
+
+    active_run = run_context()
+    kept = filter_packages_for_leg(root, packages, run=active_run, announce=announce)
+    ws_runs = suite_runs_on_leg(root, run=active_run)
+    if len(kept) == len(packages) and ws_runs:
+        return None
+    if ws_runs:
+        ws = workspace_suite(root)
+        if ws is not None:
+            return (*kept, ws)
+    return kept
+
+
 def _context(
     *,
     subset: tuple[Package, ...] | None = None,
@@ -60,15 +83,23 @@ def _context(
     examples: tuple[str, ...] = (),
     changes: Changes | None = None,
     arguments: tuple[str, ...] = (),
+    filter_runners: bool = True,
+    announce_runner_skips: bool = False,
 ) -> PhaseContext:
     """This workspace's gate context: the root, every package, and the run's scope."""
     root = workspace_root()
     if root is None:
         raise ValueError("no workspace: no workshop.toml above the working directory")
+    all_packages = _packages()
+    effective_subset = subset
+    if effective_subset is None and filter_runners:
+        effective_subset = _runner_filtered_subset(
+            root, all_packages, announce=announce_runner_skips
+        )
     return PhaseContext(
         root=root,
-        packages=_packages(),
-        subset=subset,
+        packages=all_packages,
+        subset=effective_subset,
         tests=tests or {},
         examples=examples,
         fix=fix,
@@ -278,14 +309,25 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
     """Every applicable judge unit owned by this shard for *ctx*'s judged packages."""
     from dataclasses import replace
 
-    from livery.workshop._packages import workspace_suite
+    from livery.workshop._ci_context import run_context
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
     from livery.workshop._phases import superseded_steps
+    from livery.workshop._runners import suite_runs_on_leg
 
     if ctx.catalogue is None:
         cat = _steps.catalogue(ctx)
         if cat is not None:
             ctx = replace(ctx, catalogue=cat)
-    suite = workspace_suite(ctx.root) if ctx.subset is None else None
+    ws_in_subset = ctx.subset is not None and any(
+        p.path == WORKSPACE_TESTS for p in ctx.subset
+    )
+    suite = (
+        workspace_suite(ctx.root)
+        if (ctx.subset is None and suite_runs_on_leg(ctx.root, run=run_context()))
+        or ws_in_subset
+        else None
+    )
+    judged_members = _steps.members(ctx)
     superseded: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
 
     def _applicable(record: _steps.StepRecord, package: Package) -> bool:
@@ -307,7 +349,7 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
         if record.scope == _steps.PACKAGE or record.extensions:
             matched = [
                 p
-                for p in ctx.judged
+                for p in judged_members
                 if _steps.judges_unit(record, p) and _applicable(record, p)
             ]
             for package in matched:
@@ -331,12 +373,17 @@ def _proved_decision(
     point: str,
     shard: Shard,
     pre_fix: Callable[[], None] | None = None,
+    announce_runner_skips: bool = False,
 ) -> tuple[PhaseContext, Any, Any] | None:
     """Compute the proved-record gate decision, or ``None`` when no rows exist."""
     from livery.workshop import _proved
 
     try:
-        ctx_all = _context(point=point, shard=shard)
+        ctx_all = _context(
+            point=point,
+            shard=shard,
+            announce_runner_skips=announce_runner_skips,
+        )
         candidates = _candidate_units(ctx_all)
         if not candidates:
             return None
@@ -834,6 +881,7 @@ def run_steps(
         point=point,
         shard=chosen,
         arguments=arguments,
+        announce_runner_skips=True,
     )
     walk(context, only=only, inputs=VERB_INPUTS)
 
@@ -1055,6 +1103,7 @@ def _run_check(
                 )
             walk(ctx_all, skip_units=proved_units, record_proved=True)
             return
+    announced_skips = False
     if run is None and root_for_ci is not None:
         if full:
             print("  full: everything runs, whatever the record proves")
@@ -1069,8 +1118,14 @@ def _run_check(
                 if fix
                 else None
             )
+            announced_skips = True
             decided = _proved_decision(
-                root_for_ci, run=None, point=point, shard=shard, pre_fix=pre_fix
+                root_for_ci,
+                run=None,
+                point=point,
+                shard=shard,
+                pre_fix=pre_fix,
+                announce_runner_skips=True,
             )
             if decided is not None:
                 ctx_all, decision, _plat = decided
@@ -1096,7 +1151,13 @@ def _run_check(
         _scope.write_marker(root_for_ci, _scope.FULL, leg=run.leg)
 
     walk(
-        _context(fix=fix, safe=safe, point=point, shard=shard),
+        _context(
+            fix=fix,
+            safe=safe,
+            point=point,
+            shard=shard,
+            announce_runner_skips=not announced_skips,
+        ),
         record_proved=(run is not None) or (shard == ONE),
     )
 

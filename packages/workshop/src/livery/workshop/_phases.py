@@ -981,7 +981,15 @@ def walk_steps(
                     judged_pkgs = tuple(
                         p for p in held.judged if judges_unit(record, p)
                     )
-                    suite = workspace_suite(held.root) if held.subset is None else None
+                    from livery.workshop._ci_context import run_context
+                    from livery.workshop._runners import suite_runs_on_leg
+
+                    suite = (
+                        workspace_suite(held.root)
+                        if held.subset is None
+                        and suite_runs_on_leg(held.root, run=run_context())
+                        else None
+                    )
                     suite_judged = suite is not None and judges_unit(record, suite)
                     if judged_pkgs or suite_judged:
                         unproved_pkgs = tuple(
@@ -1088,7 +1096,14 @@ def _collect_unit_outcomes(
                     outcomes.append(StepOutcome(record, package.path, "skipped"))
                 else:
                     outcomes.append(StepOutcome(record, package.path, unit.verdict))
-            suite = workspace_suite(ctx.root)
+            from livery.workshop._ci_context import run_context
+            from livery.workshop._runners import suite_runs_on_leg
+
+            suite = (
+                workspace_suite(ctx.root)
+                if suite_runs_on_leg(ctx.root, run=run_context())
+                else None
+            )
             if (
                 suite is not None
                 and suite.path not in seen_targets
