@@ -139,7 +139,7 @@ def _rebase_step(
     With *upstream*, only the commits after it move: a stacked branch's
     own. Foreign-authored commits gate the rebase: rewriting them
     orphans every other copy of the branch, so the shared-branch case
-    goes through ``fm integrate`` (a merge) unless a person says
+    goes through ``fm rebase --merge`` (a merge) unless a person says
     otherwise. A conflicted rebase is never entered silently: an
     interactive run may choose to resolve it now, everything else
     parks with the teaching. A rebase stopped by anything other than a
@@ -161,7 +161,8 @@ def _rebase_step(
             print(
                 f"  left {branch} behind {onto}: it carries commits by"
                 f" {listed}, and rewriting them orphans every other copy."
-                f" Bring the base in by merge instead: `{footman.prog()} integrate`."
+                " Bring the base in by merge instead:"
+                f" `{footman.prog()} rebase --merge`."
             )
             return False
     outcome, said = _try_rebase(root, onto, upstream)
@@ -193,7 +194,7 @@ def _rebase_step(
     print(
         f"  left {branch} behind {onto}: the rebase has conflicts. Run"
         f" `{footman.prog()} sync` interactively to resolve them, or bring the base in"
-        f" by merge with `{footman.prog()} integrate`."
+        f" by merge with `{footman.prog()} rebase --merge`."
     )
     return False
 
@@ -1178,50 +1179,6 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     lines += [f"  tools: {m.note}" for m in done if m.note]
     lines += [f"  tools: could not materialise: {m.failure}" for m in done if m.failure]
     return lines + post_sync_tools(root, strict=False, offline=offline)
-
-
-@task
-def integrate() -> None:
-    """Bring ``origin/main`` into the current branch by merge.
-
-    The shared-branch spelling: a merge never rewrites, so every
-    other copy of the branch stays valid, and the squash erases the
-    merge commit at landing. A conflict in the render's receipts alone
-    is merged key by key and committed; any other conflict stops with
-    git's own words: resolve, commit, and re-run.
-    """
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    branch = git.current_branch(root)
-    if not branch or branch == "main" or branch.startswith("workflow/"):
-        fail(
-            "integrate brings origin/main into a feature branch, and"
-            f" you are on {branch or '(detached)'!r}."
-        )
-    if not git.is_clean(root):
-        fail(
-            "the working tree has uncommitted changes: commit them first,"
-            " so the merge has one parent to speak for you."
-        )
-    before = git.head_sha(root)
-    try:
-        git.integrate(root, "main")
-    except git.GitError as error:
-        if not resolve_receipts(root):
-            fail(
-                f"the merge stopped on conflicts:\n{error}\n  Resolve them,"
-                " `git commit`, and the branch is current; re-running any verb"
-                " is the recovery."
-            )
-        git.run(root, "commit", "--no-edit")
-    if git.head_sha(root) == before:
-        print("  already current with origin/main")
-        return
-    print(f"  merged origin/main into {branch}")
-    for line in sweep_residue(root):
-        print(line)
-    match_lock(root, since=before)
 
 
 #: The files whose change across a HEAD move leaves the venv behind:

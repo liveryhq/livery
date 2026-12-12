@@ -1,6 +1,6 @@
 # Workflow verb tightening and closure-scoped unrecorded test narrowing
 
-Status: in progress 2026-12-12 (Phase 1 done). Consolidates the branch/worktree/PR verb
+Status: in progress 2026-12-12 (Phases 1–2 done). Consolidates the branch/worktree/PR verb
 surface from `livery-extensions-workflow`, `livery-extensions-issues`,
 and `livery-workshop`, and eliminates redundant re-runs of `unrecorded`
 pytest items when nothing in their dependency closure changed.
@@ -95,7 +95,7 @@ Status: done 2026-12-12.
 
 ### Phase 2: Consolidate branch-update verbs, add `commit --amend`, and polish `submit`
 
-Status: proposed 2026-12-11.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop/_rebase.py` and `packages/workshop/_sync.py`:
@@ -123,12 +123,12 @@ Status: proposed 2026-12-11.
     (printing one status line; never touching a dirty `main`).
 
 **Acceptance:**
-- [ ] `fm test packages/workshop packages/extensions/workflow packages/forge` exits 0, including tests written first for:
-  - [ ] `test_rebase_merge_continue_and_abort_heal_generated_files`
-  - [ ] `test_commit_amend_updates_head_and_refuses_merged_commit`
-  - [ ] `test_submit_updates_existing_pr_metadata_and_defaults_queue_timeout_to_3600`
-  - [ ] `test_submit_post_merge_cleanup_fast_forwards_clean_main`
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop packages/extensions/workflow packages/forge` exits 0, including tests written first for:
+  - [x] `test_rebase_merge_continue_and_abort_heal_generated_files`
+  - [x] `test_commit_amend_updates_head_and_refuses_merged_commit`
+  - [x] `test_submit_updates_existing_pr_metadata_and_defaults_queue_timeout_to_3600`
+  - [x] `test_submit_post_merge_cleanup_fast_forwards_clean_main`
+- [x] `fm check` exits 0.
 
 ### Phase 3: Closure-scoped fallback for `unrecorded` proved pytest items
 

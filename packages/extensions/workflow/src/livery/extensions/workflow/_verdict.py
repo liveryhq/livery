@@ -276,7 +276,7 @@ def classify(
                 EXIT_DISARMED,
                 f"PR #{pr.number} is green, parked unarmed, and {behind}"
                 f" commit(s) behind {pr.base_branch}:"
-                f" `{footman.prog()} integrate`, then"
+                f" `{footman.prog()} rebase --merge`, then"
                 f" `{footman.prog()} submit`, then merge",
                 pr.number,
             )

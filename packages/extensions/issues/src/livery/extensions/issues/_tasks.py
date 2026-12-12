@@ -709,6 +709,12 @@ def start(
         )
 
 
+def _default_submit_timeout() -> int:
+    from livery.extensions.workflow import default_submit_timeout
+
+    return default_submit_timeout()
+
+
 @submit.default(serial=True, override=True)
 def submit_default(
     title: Annotated[str, doc("PR title; defaults to HEAD's subject")] = "",
@@ -744,9 +750,17 @@ def submit_default(
             " legs run on fewer"
         ),
     ] = False,
+    sync_pr: Annotated[
+        bool,
+        doc("update an existing open PR's title and body from HEAD"),
+    ] = False,
     follow: Annotated[bool, doc("watch until it lands or says what stopped it")] = True,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
+    timeout: Annotated[
+        int,
+        footman.default(_default_submit_timeout),
+        doc("watch deadline seconds (3600 with queue, 1800 otherwise)"),
+    ] = 1800,
 ) -> None:
     """Gate, push, open-or-reuse the PR, link its issue, arm, and watch it land.
 
@@ -780,6 +794,7 @@ def submit_default(
             fix=fix,
             force=force,
             every_runner=every_runner,
+            sync_pr=sync_pr,
             follow=follow,
             interval=interval,
             timeout=timeout,

@@ -65,6 +65,9 @@ if TYPE_CHECKING:
     from livery.extensions.workflow._submit import arm_flow as arm_flow
     from livery.extensions.workflow._submit import ci_automerge as ci_automerge
     from livery.extensions.workflow._submit import (
+        default_submit_timeout as default_submit_timeout,
+    )
+    from livery.extensions.workflow._submit import (
         follow_merge_state as follow_merge_state,
     )
     from livery.extensions.workflow._submit import (
@@ -124,6 +127,7 @@ __all__ = [
     "classify",
     "collect_board",
     "commit_flow",
+    "default_submit_timeout",
     "fetch_base",
     "finish_branch",
     "finish_flow",
@@ -175,6 +179,7 @@ _EXPORTS: dict[str, str] = {
     "classify": "livery.extensions.workflow._verdict",
     "collect_board": "livery.extensions.workflow._board",
     "commit_flow": "livery.extensions.workflow._commit",
+    "default_submit_timeout": "livery.extensions.workflow._submit",
     "fetch_base": "livery.extensions.workflow._start",
     "finish_branch": "livery.extensions.workflow._sweep",
     "finish_flow": "livery.extensions.workflow._sweep",

@@ -83,7 +83,7 @@ The child's own commits then follow the parent:
 
 A conflict in the child's own commits leaves the branch as it was and
 names `fm sync`, which offers the rebase to a person at a terminal.
-`fm integrate` merges main in instead, which conflicts wherever the
+`fm rebase --merge` merges main in instead, which conflicts wherever the
 child edited lines next to the parent's.
 
 The parent must be pushed before the child starts on it: an
@@ -103,7 +103,7 @@ Two pull requests that touch different lines both land without a
 second run. The combination was proved by neither run; the next push
 of anything proves it. Two that touch the same lines cannot both
 apply: the forge stops the second, the watch reports it as
-conflicting, and `fm integrate` followed by `fm submit --armed`
+conflicting, and `fm rebase --merge` followed by `fm submit --armed`
 resolves it at the cost of one local gate on the changed paths and
 one CI run.
 

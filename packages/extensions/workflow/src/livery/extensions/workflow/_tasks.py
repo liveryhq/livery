@@ -3,7 +3,7 @@
 Mounted through ``livery.extensions.workflow`` while a workspace lists
 ``workflow`` (directly or transitively via ``issues``) in
 ``[workspace] extensions``. Importing registers the development verbs
-(``start``, ``commit``, ``submit``, ``integrate``, ``abandon``,
+(``start``, ``commit``, ``submit``, ``abandon``,
 ``finish``, ``status``) and the reserved-branch / release-train verbs
 (``workflow.*``, ``release.*``).
 """
