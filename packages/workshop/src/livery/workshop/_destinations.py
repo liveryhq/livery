@@ -538,6 +538,7 @@ def resolve_destinations(
 
             resolved.append(
                 _resolve_normal_target(
+                    contract=contract,
                     policy=policy,
                     providers=providers,
                     kind_name=kind_name,
@@ -677,6 +678,7 @@ def _resolve_local_target(
 
 def _resolve_normal_target(
     *,
+    contract: Mapping[str, Any],
     policy: DeployPolicy,
     providers: Mapping[str, DestinationProviderSpec],
     kind_name: str,
@@ -722,7 +724,13 @@ def _resolve_normal_target(
             f" {host_name!r}; supported hosts: {', '.join(spec.hosts)}"
         )
     _validate_options(opts, spec, where=where)
-    environment = env_override or spec.environment
+    ext_table = contract.get(spec.extension) if spec.extension else None
+    ext_env = (
+        str(ext_table.get("environment") or "").strip()
+        if isinstance(ext_table, Mapping)
+        else ""
+    )
+    environment = env_override or ext_env or spec.environment
     return ResolvedDestination(
         name=name,
         kind=kind_name,

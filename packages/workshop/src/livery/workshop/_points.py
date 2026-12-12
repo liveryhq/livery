@@ -1315,8 +1315,44 @@ def points(root: Path | None) -> tuple[Point, ...]:
     return everything
 
 
+def _merge_published_artifacts(
+    everything: tuple[Point, ...],
+) -> dict[str, tuple[str, str]]:
+    """Map normalized artifact path -> ``(artifact_name, publisher_job)`` on merge."""
+    by_path: dict[str, tuple[str, str]] = {}
+    for point in everything:
+        if point.name != "merge":
+            continue
+        for job in point.jobs:
+            if not job.publishes or not job.paths:
+                continue
+            for raw_path in job.paths:
+                norm = raw_path.strip().replace("\\", "/").strip("/")
+                if norm and norm not in by_path:
+                    by_path[norm] = (job.publishes, job.name)
+    return by_path
+
+
+def _artifact_binding_for_targets(
+    items: Sequence[Any],
+    published: Mapping[str, tuple[str, str]],
+) -> tuple[str, tuple[str, ...]]:
+    """Return ``(collects, needs)`` when a merge job publishes a target's path."""
+    for item in items:
+        norm = (
+            str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
+        )
+        hit = published.get(norm)
+        if hit is not None:
+            artifact_name, publisher = hit
+            needs = ("gate",) if publisher == "gate" else ("gate", publisher)
+            return artifact_name, needs
+    return "", ("gate",)
+
+
 def _destination_merge_jobs_and_entries(
     root: Path,
+    everything: tuple[Point, ...] = (),
 ) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
     """Synthesize merge-point deploy jobs/entries from ``[[destinations.*]]``."""
     from livery.forge import ConcurrencySpec, CredentialSpec
@@ -1334,17 +1370,23 @@ def _destination_merge_jobs_and_entries(
     if not active:
         return (), ()
 
+    published = _merge_published_artifacts(everything)
     jobs: list[Job] = []
     entries: list[Entry] = []
 
-    if any(item.mode == "local" for item in active):
+    local_items = [item for item in active if item.mode == "local"]
+    if local_items:
+        local_collects, local_needs = _artifact_binding_for_targets(
+            local_items, published
+        )
         jobs.append(
             Job(
                 "deploy-local",
-                needs=("gate",),
+                needs=local_needs,
                 always=True,
                 access="minimal",
                 deploy=True,
+                collects=local_collects,
                 if_condition="needs.gate.result == 'success'",
                 note=(
                     "Deploy resolved destinations through local providers"
@@ -1403,13 +1445,15 @@ def _destination_merge_jobs_and_entries(
                     )
                 )
                 seen_vars.add(cname)
+        collects, needs = _artifact_binding_for_targets(items, published)
         jobs.append(
             Job(
                 job_name,
-                needs=("gate",),
+                needs=needs,
                 always=True,
                 access="write",
                 deploy=True,
+                collects=collects,
                 environment=env,
                 if_condition="needs.gate.result == 'success'",
                 isolated=spec.isolated,
@@ -1430,7 +1474,7 @@ def emitted_points(root: Path) -> tuple[Point, ...]:
     """`points`, plus derived jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
     everything = points(root)
     entries, derived_jobs = _resolve_declared_tasks(root, everything)
-    dest_jobs, _ = _destination_merge_jobs_and_entries(root)
+    dest_jobs, _ = _destination_merge_jobs_and_entries(root, everything)
     out: list[Point] = []
     for point in everything:
         names = {job.name for job in point.jobs} | {point.name}

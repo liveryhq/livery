@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -36,6 +36,7 @@ members = [
     "livery-extensions-ruff",
     "livery-extensions-rumdl",
     "livery-extensions-scikit-build-core",
+    "livery-extensions-ssh",
     "livery-extensions-ty",
     "livery-extensions-typos",
     "livery-extensions-workflow",
@@ -933,6 +934,7 @@ wheels = [
 name = "livery"
 version = "0.0.1"
 source = { virtual = "." }
+default-groups = ["dev", "docs"]
 
 [package.dev-dependencies]
 dev = [
@@ -963,6 +965,7 @@ dev = [
     { name = "livery-extensions-ruff" },
     { name = "livery-extensions-rumdl" },
     { name = "livery-extensions-scikit-build-core" },
+    { name = "livery-extensions-ssh" },
     { name = "livery-extensions-ty" },
     { name = "livery-extensions-typos" },
     { name = "livery-extensions-workflow" },
@@ -1017,6 +1020,7 @@ dev = [
     { name = "livery-extensions-ruff", editable = "packages/extensions/ruff" },
     { name = "livery-extensions-rumdl", editable = "packages/extensions/rumdl" },
     { name = "livery-extensions-scikit-build-core", editable = "packages/extensions/scikit-build-core" },
+    { name = "livery-extensions-ssh", editable = "packages/extensions/ssh" },
     { name = "livery-extensions-ty", editable = "packages/extensions/ty" },
     { name = "livery-extensions-typos", editable = "packages/extensions/typos" },
     { name = "livery-extensions-workflow", editable = "packages/extensions/workflow" },
@@ -1701,6 +1705,21 @@ requires-dist = [
     { name = "livery-workshop", editable = "packages/workshop" },
 ]
 provides-extras = ["test"]
+
+[[package]]
+name = "livery-extensions-ssh"
+version = "0.0.1"
+source = { editable = "packages/extensions/ssh" }
+dependencies = [
+    { name = "livery-footman" },
+    { name = "livery-workshop" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livery-footman", editable = "packages/footman" },
+    { name = "livery-workshop", editable = "packages/workshop" },
+]
 
 [[package]]
 name = "livery-extensions-ty"

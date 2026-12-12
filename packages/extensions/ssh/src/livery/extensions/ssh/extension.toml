@@ -1,0 +1,140 @@
+# The SSH static-site destination extension: pure-stdlib tar-over-SSH
+# deployment with atomic staging swaps, raw or base64 private key support,
+# optional metadata.json injection, and post-deploy commands.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "SSH static-site destination extension: pure-stdlib tar-over-SSH deployment with atomic swaps and key redaction."
+api-version = 1
+plugin = "livery.extensions.ssh"
+
+# Workspace-level SSH defaults (often inherited from <org>/workshop-config
+# via [defaults.ssh]; targets live under [[destinations.site]]).
+[contract.root.ssh]
+types = ["table"]
+doc = "SSH static-site deployment defaults inherited by [[destinations.site]] targets with provider = \"ssh\""
+
+[contract.root.ssh.enabled]
+types = ["bool"]
+doc = "whether SSH site targets are enabled; true when absent"
+
+[contract.root.ssh.host]
+types = ["str"]
+doc = "default SSH host name or IP address for ssh site targets"
+
+[contract.root.ssh.user]
+types = ["str"]
+doc = "default SSH login user for ssh site targets"
+
+[contract.root.ssh.port]
+types = ["int"]
+doc = "default SSH port (1..65535); 22 when absent"
+
+[contract.root.ssh.remote-root]
+types = ["str"]
+doc = "default absolute remote root directory joined with relative or omitted target remote-path"
+
+[contract.root.ssh.environment]
+types = ["str"]
+doc = "default deployment environment name for SSH CI jobs; \"ssh-deploy\" when absent"
+
+[contract.root.ssh.key-env]
+types = ["str"]
+doc = "default environment variable carrying the SSH private key (raw OpenSSH/PEM or base64); \"SSH_DEPLOY_KEY\" when absent"
+
+[contract.root.ssh.known-hosts]
+types = ["str"]
+doc = "default literal known_hosts entry or entries verified when connecting over SSH"
+
+[contract.root.ssh.known-hosts-env]
+types = ["str"]
+doc = "default environment variable carrying known_hosts entries when literal known-hosts is unset"
+
+[contract.root.ssh.host-key-checking]
+types = ["str"]
+values = ["strict", "accept-new"]
+doc = "host key verification policy: \"strict\" (default, requires known-hosts/known-hosts-env with CI keys) or \"accept-new\" (uses ssh-keyscan -H)"
+
+[contract.root.ssh.atomic]
+types = ["bool"]
+doc = "whether to unpack into a sibling staging directory and swap atomically; true when absent"
+
+[contract.root.ssh.post-command]
+types = ["str"]
+doc = "optional remote shell command executed after deployment succeeds (supports {remote_path} and {remote_root} placeholders)"
+
+[contract.root.ssh.metadata]
+types = ["bool"]
+doc = "whether to inject metadata.json into the streamed tar archive without modifying the local site directory; false when absent"
+
+# Destination kind and provider on the unified [[destinations.site]] seam.
+[destinations.kinds.site]
+doc = "static site deployment target"
+
+[destinations.providers.ssh]
+kind = "site"
+doc = "Pure-stdlib tar-over-SSH static site deployment with atomic staging swaps"
+main = "livery.extensions.ssh._entry:deploy_destination"
+isolated = "livery.extensions.ssh._entry"
+isolated-package = "livery-extensions-ssh"
+environment = "ssh-deploy"
+credentials = ["ssh-deploy"]
+
+[destinations.providers.ssh.options.host]
+types = ["str"]
+doc = "target SSH host override (inherits [ssh] host when absent)"
+
+[destinations.providers.ssh.options.user]
+types = ["str"]
+doc = "target SSH user override (inherits [ssh] user when absent)"
+
+[destinations.providers.ssh.options.port]
+types = ["int"]
+doc = "target SSH port override (1..65535; inherits [ssh] port when absent)"
+
+[destinations.providers.ssh.options.remote-path]
+types = ["str"]
+doc = "remote deployment path: absolute stands alone, relative joins [ssh] remote-root, omitted defaults to <remote-root>/<workspace-name>"
+
+[destinations.providers.ssh.options.key-env]
+types = ["str"]
+doc = "target environment variable override for the SSH private key"
+
+[destinations.providers.ssh.options.known-hosts]
+types = ["str"]
+doc = "target literal known_hosts entry override"
+
+[destinations.providers.ssh.options.known-hosts-env]
+types = ["str"]
+doc = "target environment variable override carrying known_hosts entries"
+
+[destinations.providers.ssh.options.host-key-checking]
+types = ["str"]
+values = ["strict", "accept-new"]
+doc = "target host key checking override: \"strict\" or \"accept-new\""
+
+[destinations.providers.ssh.options.atomic]
+types = ["bool"]
+doc = "whether to unpack into a sibling staging directory and swap atomically"
+
+[destinations.providers.ssh.options.post-command]
+types = ["str"]
+doc = "optional remote shell command override run after deployment succeeds"
+
+[destinations.providers.ssh.options.metadata]
+types = ["bool"]
+doc = "whether to inject metadata.json into the streamed tar archive"
+
+# SSH deploy key credential (managed via `fm credential.status` and
+# `fm credential.setup`).
+[credentials.ssh-deploy]
+doc = "SSH private key (raw OpenSSH/PEM or base64-encoded) for ssh site destination deployments"
+access = "write"
+reads-as = "SSH_DEPLOY_KEY"
+secret = "SSH_DEPLOY_KEY"
+
+# Protected deployment environment holding SSH credentials for synthesized
+# SSH destination deploy jobs.
+[[governance.environments]]
+name = "ssh-deploy"
+name-from = "ssh.environment"
