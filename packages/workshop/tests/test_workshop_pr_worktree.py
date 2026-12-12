@@ -137,7 +137,7 @@ def test_pr_selector_refuses_and_teaches_when_no_local_worktree_exists(
     assert not result.ok
     assert "no local worktree found for PR #99" in result.stderr
     assert "feat/no-tree" in result.stderr
-    assert "open one or check out the branch first" in result.stderr
+    assert "start pr/99" in result.stderr
 
 
 def test_pr_selector_refuses_missing_pr_and_forge_errors(

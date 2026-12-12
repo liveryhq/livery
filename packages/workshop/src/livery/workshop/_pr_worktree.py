@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from livery import git
-from livery.footman import GlobalOption, Invocation, fail, pre_tasks
+from livery.footman import GlobalOption, Invocation, fail, pre_tasks, prog
 from livery.workshop._extensions import workspace_root
 
 if TYPE_CHECKING:
@@ -160,7 +160,7 @@ def resolve_pr_worktree(root: Path, number: int) -> Path:
             return wt.path
     fail(
         f"--pr={number}: no local worktree found for PR #{number} "
-        f"(branch {branch!r}); open one or check out the branch first"
+        f"(branch {branch!r}); run `{prog()} start pr/{number}` to check it out"
     )
 
 

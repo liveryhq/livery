@@ -577,3 +577,236 @@ def test_workspace_without_issues_exposes_no_issue_tasks_and_passes_check(
         check=False,
     )
     assert checked.returncode == 0, checked.stdout + "\n" + checked.stderr
+
+
+# --- configurable worktree home, remote branch tracking, and PR checkout ----
+
+
+def test_worktree_home_honours_env_var_and_contract_worktrees_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.workflow import WORKTREE_HOME_VARIABLE
+    from livery.extensions.workflow._sweep import sweep_worktrees_in
+
+    monkeypatch.delenv(WORKTREE_HOME_VARIABLE, raising=False)
+    monkeypatch.setattr("livery.footman.data_dir", lambda: tmp_path / "runner")
+    main = tmp_path / "repo"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    _git(main, "config", "user.name", "Test")
+    _git(main, "config", "user.email", "test@acme.test")
+    (main / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        'worktrees-dir = ".claude/worktrees"\n',
+        encoding="utf-8",
+    )
+    _git(main, "add", "-A")
+    _git(main, "commit", "-q", "-m", "chore: seed")
+
+    # Relative [workspace] worktrees-dir resolves against main checkout even
+    # when queried from inside a linked worktree.
+    expected_cfg = (main / ".claude" / "worktrees").resolve()
+    assert worktree_home(main) == expected_cfg
+    wt = expected_cfg / "feat-one"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    _git(main, "worktree", "add", "-q", "-b", "feat/one", str(wt))
+    assert worktree_home(wt) == expected_cfg
+
+    # Non-worktree sibling directories under custom worktrees-dir are ignored
+    # by sweep_worktrees_in.
+    sibling = expected_cfg / "not-a-worktree"
+    sibling.mkdir()
+    monkeypatch.setattr(
+        "livery.extensions.workflow._sweep._repository",
+        lambda _p: SimpleNamespace(
+            issue=SimpleNamespace(get=lambda _n: None),
+            pr=SimpleNamespace(
+                find_by_head=lambda *_a, **_k: None,
+                find_by_head_sha=lambda *_a, **_k: None,
+            ),
+        ),
+    )
+    swept = sweep_worktrees_in(expected_cfg, dry_run=True)
+    assert all("not-a-worktree" not in line for line in swept)
+    assert any("feat-one" in line for line in swept)
+
+    # Absolute WORKSHOP_WORKTREE_HOME overrides [workspace] worktrees-dir.
+    override = tmp_path / "custom-trees"
+    monkeypatch.setenv(WORKTREE_HOME_VARIABLE, str(override))
+    assert worktree_home(main) == override
+    assert worktree_home(wt) == override
+
+    # Relative WORKSHOP_WORKTREE_HOME resolves against main checkout.
+    monkeypatch.setenv(WORKTREE_HOME_VARIABLE, "local-trees")
+    assert worktree_home(wt) == (main / "local-trees").resolve()
+
+
+def test_start_tracks_existing_remote_branch_instead_of_diverging_from_main(
+    rig: tuple[Path, FakeForge],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, fake = rig
+    _quiet_provision(monkeypatch)
+    base_sha = _head(root)
+
+    # Push a remote branch from a separate clone so main checkout has no local branch.
+    remote_url = git.remote_url(root, "origin")
+    peer = root.parent / "peer"
+    _git(root.parent, "clone", remote_url, "peer")
+    _git(peer, "config", "user.name", "Peer")
+    _git(peer, "config", "user.email", "peer@acme.test")
+    _git(peer, "switch", "-c", "feat/remote-work")
+    (peer / "remote.txt").write_text("from peer\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "feat: peer work")
+    _git(peer, "push", "-u", "origin", "feat/remote-work")
+    remote_tip = _head(peer)
+
+    # Worktree start tracks origin/feat/remote-work instead of branching from main.
+    start("feat/remote-work", open="none")
+    out = capsys.readouterr().out
+    assert "tracking origin/feat/remote-work" in out
+    wt = worktree_home(root) / "feat-remote-work"
+    assert wt.is_dir()
+    assert _head(wt) == remote_tip != base_sha
+    assert (wt / "remote.txt").read_text(encoding="utf-8") == "from peer\n"
+
+    # In-place start (--no-worktree) also tracks an unmerged remote branch.
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "fix/remote-inplace")
+    (peer / "inplace.txt").write_text("inplace\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "fix: remote inplace")
+    _git(peer, "push", "-u", "origin", "fix/remote-inplace")
+    inplace_tip = _head(peer)
+
+    start("fix/remote-inplace", worktree=False)
+    assert "tracking origin/fix/remote-inplace" in capsys.readouterr().out
+    assert git.current_branch(root) == "fix/remote-inplace"
+    assert _head(root) == inplace_tip
+    git.switch(root, "main")
+
+    # A stale remote branch whose PR already merged is NOT tracked: starts fresh.
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "docs/stale-merged")
+    (peer / "stale.txt").write_text("stale\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "docs: stale")
+    _git(peer, "push", "-u", "origin", "docs/stale-merged")
+    stale_tip = _head(peer)
+    repo = fake.repository("willemkokke", "livery")
+    fake.push("willemkokke", "livery", "docs/stale-merged", sha=stale_tip)
+    merged_pr = repo.pr.open("docs/stale-merged", "main", "docs: stale")
+    fake.settle("willemkokke", "livery", stale_tip)
+    repo.pr.merge_now(merged_pr.number, title="docs: stale")
+
+    start("docs/stale-merged", open="none")
+    stale_wt = worktree_home(root) / "docs-stale-merged"
+    assert _head(stale_wt) == base_sha != stale_tip
+
+
+def test_start_pr_ref_checks_out_remote_pr_into_worktree_across_forges(
+    rig: tuple[Path, FakeForge],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.workflow import parse_pr_ref
+
+    root, fake = rig
+    repo = fake.repository("willemkokke", "livery")
+    _quiet_provision(monkeypatch)
+
+    assert parse_pr_ref("pr/42") == 42
+    assert parse_pr_ref("!42") == 42
+    assert parse_pr_ref("pr/0") is None
+    assert parse_pr_ref("42") is None
+    assert parse_pr_ref("#42") is None
+
+    # Refusals first: missing PR, --from combined with PR ref, closed PR, merged PR.
+    with pytest.raises(_FAILURES, match="pull request #999 does not exist"):
+        start("pr/999", open="none")
+    with pytest.raises(_FAILURES, match="--from cannot be combined"):
+        start("pr/1", from_="feat/parent", open="none")
+
+    remote_url = git.remote_url(root, "origin")
+    peer = root.parent / "pr-peer"
+    _git(root.parent, "clone", remote_url, "pr-peer")
+    _git(peer, "config", "user.name", "Peer")
+    _git(peer, "config", "user.email", "peer@acme.test")
+
+    # Closed unmerged PR refuses clearly.
+    _git(peer, "switch", "-c", "fix/closed-pr")
+    (peer / "closed.txt").write_text("c\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "fix: closed")
+    _git(peer, "push", "-u", "origin", "fix/closed-pr")
+    closed_tip = _head(peer)
+    fake.push("willemkokke", "livery", "fix/closed-pr", sha=closed_tip)
+    closed_pr = repo.pr.open("fix/closed-pr", "main", "fix: closed")
+    repo.pr.close(closed_pr.number)
+    with pytest.raises(_FAILURES, match="closed unmerged"):
+        start(f"pr/{closed_pr.number}", open="none")
+
+    # Merged PR refuses clearly.
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "fix/merged-pr")
+    (peer / "merged.txt").write_text("m\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "fix: merged")
+    _git(peer, "push", "-u", "origin", "fix/merged-pr")
+    merged_tip = _head(peer)
+    fake.push("willemkokke", "livery", "fix/merged-pr", sha=merged_tip)
+    merged_pr = repo.pr.open("fix/merged-pr", "main", "fix: merged")
+    fake.settle("willemkokke", "livery", merged_tip)
+    repo.pr.merge_now(merged_pr.number, title="fix: merged")
+    with pytest.raises(_FAILURES, match="already merged"):
+        start(f"!{merged_pr.number}", open="none")
+
+    # Same-repo open PR checked out via `pr/<N>` and re-entered via `!<N>`.
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "feat/windows-fixes")
+    (peer / "win.txt").write_text("win\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "feat: windows fixes")
+    _git(peer, "push", "-u", "origin", "feat/windows-fixes")
+    win_tip = _head(peer)
+    fake.push("willemkokke", "livery", "feat/windows-fixes", sha=win_tip)
+    open_pr = repo.pr.open("feat/windows-fixes", "main", "feat: windows fixes")
+
+    start(f"pr/{open_pr.number}", open="none")
+    out = capsys.readouterr().out
+    assert f"PR #{open_pr.number}" in out
+    assert "tracking origin/feat/windows-fixes" in out
+    wt = worktree_home(root) / "feat-windows-fixes"
+    assert wt.is_dir() and _head(wt) == win_tip
+
+    # Re-entering via `!<N>` reuses the existing worktree.
+    start(f"!{open_pr.number}", open="none")
+    assert f"already started: PR #{open_pr.number}" in capsys.readouterr().out
+
+    # Fork PR on GitLab fetches `refs/merge-requests/<N>/head` when branch is not
+    # under origin/heads.
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "gitlab"\nowner = "willemkokke"\n',
+        encoding="utf-8",
+    )
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "fork-branch")
+    (peer / "fork.txt").write_text("fork\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "feat: fork change")
+    fork_tip = _head(peer)
+    fake.push("willemkokke", "livery", "fork-branch", sha=fork_tip)
+    fork_pr = repo.pr.open("fork-branch", "main", "feat: fork change")
+    # Publish only refs/merge-requests/<N>/head on origin (no branch on origin).
+    _git(peer, "push", "origin", f"HEAD:refs/merge-requests/{fork_pr.number}/head")
+    fake._repos[("willemkokke", "livery")].prs[fork_pr.number].head_repo = "contributor"
+
+    start(f"!{fork_pr.number}", open="none")
+    fork_out = capsys.readouterr().out
+    assert f"refs/merge-requests/{fork_pr.number}/head" in fork_out
+    fork_wt = worktree_home(root) / f"pr-{fork_pr.number}"
+    assert fork_wt.is_dir() and _head(fork_wt) == fork_tip
+    assert (fork_wt / "fork.txt").read_text(encoding="utf-8") == "fork\n"

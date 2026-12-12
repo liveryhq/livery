@@ -444,6 +444,10 @@ doc = "the project's name, for its project file, README and links; the workspace
 types = ["str"]
 doc = "the dotted Python namespace the members import under, which starts each new member's name; the project's name in lower case, with underscores, when absent"
 
+[contract.root.workspace.worktrees-dir]
+types = ["str"]
+doc = "where linked worktrees created by `fm start` live: a path relative to the main checkout root, or absolute; overridden by WORKSHOP_WORKTREE_HOME, and defaults to `<data_dir>/worktrees/<repo>` when absent"
+
 # workshop.toml in a package's directory.
 
 [contract.package.categories]
