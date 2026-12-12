@@ -150,6 +150,18 @@ def isolated_editable_paths(root: Path, package: str = DRIVER_DIST) -> tuple[str
     return tuple(pkg.path for pkg in closure)
 
 
+def _with_extras(spec: str, extras: Sequence[str]) -> str:
+    """Attach PEP 508 *extras* (for example ``sigstore``) to *spec*."""
+    clean = tuple(dict.fromkeys(e.strip() for e in extras if e.strip()))
+    if not clean:
+        return spec
+    suffix = f"[{','.join(clean)}]"
+    if "==" in spec:
+        name, version = spec.split("==", 1)
+        return f"{name}{suffix}=={version}"
+    return f"{spec}{suffix}"
+
+
 def _append_lock_package(
     cmd: list[str],
     packages: list[dict[str, Any]],
@@ -158,6 +170,7 @@ def _append_lock_package(
     module: str,
     seen_with: set[str],
     seen_registries: set[str],
+    extras: Sequence[str] = (),
 ) -> None:
     """Append ``--with`` (and any custom registry) for *pkg_name* from *packages*."""
     driver = next(
@@ -170,8 +183,12 @@ def _append_lock_package(
         )
     source = driver.get("source")
     if isinstance(source, dict) and "editable" in source:
-        for rel_path in _editable_closure(packages, pkg_name):
+        closure_paths = _editable_closure(packages, pkg_name)
+        target_editable = str(source.get("editable") or "").strip()
+        for rel_path in closure_paths:
             spec = f"./{rel_path}"
+            if extras and rel_path == target_editable:
+                spec = _with_extras(spec, extras)
             if spec not in seen_with:
                 seen_with.add(spec)
                 cmd.extend(["--with", spec])
@@ -191,7 +208,7 @@ def _append_lock_package(
         ):
             seen_registries.add(registry)
             cmd.extend(["--extra-index-url", registry])
-        spec = f"{pkg_name}=={version}"
+        spec = _with_extras(f"{pkg_name}=={version}", extras)
         if spec not in seen_with:
             seen_with.add(spec)
             cmd.extend(["--with", spec])
@@ -204,6 +221,7 @@ def isolated_command(
     *,
     package: str = DRIVER_DIST,
     extra_packages: Sequence[str] = (),
+    extras: Sequence[str] = (),
     workshop_version: str = "",
 ) -> list[str]:
     """Build the ``uv run --isolated --no-project`` argv for Tier 1 *module*.
@@ -217,7 +235,7 @@ def isolated_command(
     """
     cmd = ["uv", "run", "--isolated", "--no-project"]
     if workshop_version:
-        cmd.extend(["--with", f"{package}=={workshop_version}"])
+        cmd.extend(["--with", _with_extras(f"{package}=={workshop_version}", extras)])
     else:
         packages = _lock_packages(root / "uv.lock")
         seen_with: set[str] = set()
@@ -230,6 +248,7 @@ def isolated_command(
                 module=module,
                 seen_with=seen_with,
                 seen_registries=seen_registries,
+                extras=extras if pkg_name == package else (),
             )
     cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
@@ -242,6 +261,7 @@ def static_isolated_command(
     *,
     package: str = DRIVER_DIST,
     extra_packages: Sequence[str] = (),
+    extras: Sequence[str] = (),
     allow_unlocked: bool = False,
 ) -> list[str]:
     """Build the static ``uv run --isolated --no-project`` argv for CI YAML.
@@ -260,6 +280,7 @@ def static_isolated_command(
                 args,
                 package=package,
                 extra_packages=extra_packages,
+                extras=extras,
             )
         except RuntimeError:
             if not allow_unlocked:
@@ -271,21 +292,27 @@ def static_isolated_command(
             args,
             package=package,
             extra_packages=extra_packages,
+            extras=extras,
         )
 
     cmd = ["uv", "run", "--isolated", "--no-project"]
     seen_with: set[str] = set()
     for pkg_name in dict.fromkeys((package, *extra_packages)):
         editable = isolated_editable_paths(root, pkg_name)
+        pkg_extras = extras if pkg_name == package else ()
         if editable:
-            for rel_path in editable:
+            for idx, rel_path in enumerate(editable):
                 spec = f"./{rel_path}"
+                if pkg_extras and idx == len(editable) - 1:
+                    spec = _with_extras(spec, pkg_extras)
                 if spec not in seen_with:
                     seen_with.add(spec)
                     cmd.extend(["--with", spec])
-        elif pkg_name not in seen_with:
-            seen_with.add(pkg_name)
-            cmd.extend(["--with", pkg_name])
+        else:
+            spec = _with_extras(pkg_name, pkg_extras)
+            if spec not in seen_with:
+                seen_with.add(spec)
+                cmd.extend(["--with", spec])
     cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
 
@@ -297,6 +324,7 @@ def isolated_shell_command(
     *,
     package: str = DRIVER_DIST,
     extra_packages: Sequence[str] = (),
+    extras: Sequence[str] = (),
 ) -> str:
     """Render the single-line static shell command for an isolated Tier 1 job."""
     argv = static_isolated_command(
@@ -305,6 +333,7 @@ def isolated_shell_command(
         args,
         package=package,
         extra_packages=extra_packages,
+        extras=extras,
         allow_unlocked=True,
     )
     return shlex.join(argv)
@@ -315,10 +344,10 @@ def isolated_override_shell_command(
     args: Sequence[str] = (),
     *,
     package: str = DRIVER_DIST,
+    extras: Sequence[str] = (),
     version_var: str,
 ) -> str:
     """Render the single-line version-override command for ``--workshop`` runs."""
     tail = shlex.join(["--", "python", "-I", "-m", module, *args])
-    return (
-        f'uv run --isolated --no-project --with "{package}==${{{version_var}}}" {tail}'
-    )
+    spec = _with_extras(package, extras)
+    return f'uv run --isolated --no-project --with "{spec}==${{{version_var}}}" {tail}'

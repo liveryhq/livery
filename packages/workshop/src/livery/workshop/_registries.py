@@ -71,6 +71,8 @@ _ALLOWED_ENTRY_KEYS: frozenset[str] = frozenset(
         "verify-scheme",
         "verify-signers",
         "verify-principal",
+        "verify-issuer",
+        "verify-workflow",
     }
 )
 
@@ -153,6 +155,11 @@ class RegistryTarget:
             when ``verify_scheme == "ssh"`` (never fetched from the release).
         verify_principal: Optional expected signer principal (identity)
             when ``verify_scheme == "ssh"``.
+        verify_issuer: Expected OIDC issuer URL when
+            ``verify_scheme == "sigstore"``.
+        verify_workflow: Expected workflow identity
+            (``<owner>/<repo>/<workflow-path>``) when
+            ``verify_scheme == "sigstore"``.
     """
 
     kind: str
@@ -169,6 +176,8 @@ class RegistryTarget:
     verify_scheme: str = ""
     verify_signers: str = ""
     verify_principal: str = ""
+    verify_issuer: str = ""
+    verify_workflow: str = ""
 
     @classmethod
     def from_table(cls, table: Mapping[str, object]) -> RegistryTarget:
@@ -206,6 +215,8 @@ class RegistryTarget:
             verify_scheme=_text(table, "verify_scheme"),
             verify_signers=_text(table, "verify_signers"),
             verify_principal=_text(table, "verify_principal"),
+            verify_issuer=_text(table, "verify_issuer"),
+            verify_workflow=_text(table, "verify_workflow"),
         )
 
     def to_table(self) -> dict[str, object]:
@@ -225,6 +236,8 @@ class RegistryTarget:
             "verify_scheme": self.verify_scheme,
             "verify_signers": self.verify_signers,
             "verify_principal": self.verify_principal,
+            "verify_issuer": self.verify_issuer,
+            "verify_workflow": self.verify_workflow,
         }
 
 
@@ -299,6 +312,8 @@ def _resolve_release_entry(
     verify_scheme: str = "",
     verify_signers: str = "",
     verify_principal: str = "",
+    verify_issuer: str = "",
+    verify_workflow: str = "",
 ) -> RegistryTarget:
     """Resolve one ``store = 'releases'`` target (this or a foreign repo)."""
     from livery.workshop._forge_lane import forge_repository, this_repository
@@ -340,6 +355,8 @@ def _resolve_release_entry(
                 verify_scheme=verify_scheme,
                 verify_signers=verify_signers,
                 verify_principal=verify_principal,
+                verify_issuer=verify_issuer,
+                verify_workflow=verify_workflow,
             )
 
     try:
@@ -361,6 +378,8 @@ def _resolve_release_entry(
         verify_scheme=verify_scheme,
         verify_signers=verify_signers,
         verify_principal=verify_principal,
+        verify_issuer=verify_issuer,
+        verify_workflow=verify_workflow,
     )
 
 
@@ -411,13 +430,21 @@ def _resolve_declared_entries(
         verify_scheme = str(raw_entry.get("verify-scheme", "")).strip()
         verify_signers = str(raw_entry.get("verify-signers", "")).strip()
         verify_principal = str(raw_entry.get("verify-principal", "")).strip()
+        verify_issuer = str(raw_entry.get("verify-issuer", "")).strip()
+        verify_workflow = str(raw_entry.get("verify-workflow", "")).strip()
 
         if oidc:
             _check_oidc_supported(contract, where=where)
             if not audience:
                 audience = spec.oidc_audience
 
-        has_verify = bool(verify_scheme or verify_signers or verify_principal)
+        has_verify = bool(
+            verify_scheme
+            or verify_signers
+            or verify_principal
+            or verify_issuer
+            or verify_workflow
+        )
         if store:
             if store != "releases":
                 fail(
@@ -439,6 +466,26 @@ def _resolve_declared_entries(
                     f"{where}: verify-signers and verify-principal require"
                     " verify-scheme = 'ssh'"
                 )
+            if (verify_issuer or verify_workflow) and verify_scheme != "sigstore":
+                fail(
+                    f"{where}: verify-issuer and verify-workflow require"
+                    " verify-scheme = 'sigstore'"
+                )
+            if verify_scheme == "sigstore" and (
+                not verify_issuer or not verify_workflow
+            ):
+                missing = [
+                    k
+                    for k, v in (
+                        ("verify-issuer", verify_issuer),
+                        ("verify-workflow", verify_workflow),
+                    )
+                    if not v
+                ]
+                fail(
+                    f"{where}: verify-scheme = 'sigstore' requires"
+                    f" {' and '.join(missing)}"
+                )
             targets.append(
                 _resolve_release_entry(
                     root,
@@ -448,6 +495,8 @@ def _resolve_declared_entries(
                     verify_scheme=verify_scheme,
                     verify_signers=verify_signers,
                     verify_principal=verify_principal,
+                    verify_issuer=verify_issuer,
+                    verify_workflow=verify_workflow,
                 )
             )
             continue

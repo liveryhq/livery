@@ -518,6 +518,9 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         RELEASE_SSHSIG_NAMESPACE as RELEASE_SSHSIG_NAMESPACE,
     )
+    from livery.workshop._release_store import (
+        SIGSTORE_BUNDLE_ASSET as SIGSTORE_BUNDLE_ASSET,
+    )
     from livery.workshop._release_store import SSH_SIG_ASSET as SSH_SIG_ASSET
     from livery.workshop._release_store import CompositeRegistry as CompositeRegistry
     from livery.workshop._release_store import ReleaseBinding as ReleaseBinding
@@ -533,12 +536,18 @@ if TYPE_CHECKING:
     from livery.workshop._release_store import (
         restore_release_assets as restore_release_assets,
     )
+    from livery.workshop._release_store import (
+        sign_manifest_sigstore as sign_manifest_sigstore,
+    )
     from livery.workshop._release_store import sign_manifest_ssh as sign_manifest_ssh
     from livery.workshop._release_store import (
         upload_release_assets as upload_release_assets,
     )
     from livery.workshop._release_store import (
         verify_asset_digest as verify_asset_digest,
+    )
+    from livery.workshop._release_store import (
+        verify_manifest_sigstore as verify_manifest_sigstore,
     )
     from livery.workshop._release_store import (
         verify_manifest_ssh as verify_manifest_ssh,
@@ -702,6 +711,7 @@ __all__ = [
     "SCHEDULE_PREFIX",
     "SELF",
     "SETUP_BRANCH",
+    "SIGSTORE_BUNDLE_ASSET",
     "SKIP_RUNNERS_VAR",
     "SPEED_FILE_VARIABLE",
     "SSH_SIG_ASSET",
@@ -962,6 +972,7 @@ __all__ = [
     "shadow_select_items",
     "shard_of",
     "shipped_content",
+    "sign_manifest_sigstore",
     "sign_manifest_ssh",
     "skipped_destinations",
     "sources",
@@ -991,6 +1002,7 @@ __all__ = [
     "venv_python",
     "verified_branch",
     "verify_asset_digest",
+    "verify_manifest_sigstore",
     "verify_manifest_ssh",
     "verify_package",
     "verify_release",
@@ -1113,6 +1125,7 @@ _EXPORTS: dict[str, str] = {
     "SCHEDULE_PREFIX": "livery.workshop._governance",
     "SELF": "livery.workshop._extensions",
     "SETUP_BRANCH": "livery.workshop._new_project",
+    "SIGSTORE_BUNDLE_ASSET": "livery.workshop._release_store",
     "SKIP_RUNNERS_VAR": "livery.workshop._degrade",
     "SPEED_FILE_VARIABLE": "livery.workshop._pytest_common",
     "SSH_SIG_ASSET": "livery.workshop._release_store",
@@ -1321,6 +1334,7 @@ _EXPORTS: dict[str, str] = {
     "shadow_select_items": "livery.workshop._proved",
     "shard_of": "livery.workshop._shard",
     "shipped_content": "livery.workshop._extensions",
+    "sign_manifest_sigstore": "livery.workshop._release_store",
     "sign_manifest_ssh": "livery.workshop._release_store",
     "skipped_destinations": "livery.workshop._destinations",
     "sources": "livery.workshop._tools",
@@ -1349,6 +1363,7 @@ _EXPORTS: dict[str, str] = {
     "venv_python": "livery.workshop._pythons",
     "verified_branch": "livery.workshop._scope",
     "verify_asset_digest": "livery.workshop._release_store",
+    "verify_manifest_sigstore": "livery.workshop._release_store",
     "verify_manifest_ssh": "livery.workshop._release_store",
     "verify_package": "livery.workshop._lifecycle",
     "verify_release": "livery.workshop._publish",

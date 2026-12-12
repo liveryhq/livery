@@ -367,12 +367,42 @@ def _isolated_args(job: Job) -> tuple[str, ...]:
     return ()
 
 
+def _publishes_index_for(root: Path | None, job: Job) -> bool:
+    """Whether *job* publishes to an HTTP package index (False for releases-only)."""
+    if not job.publishes_index:
+        return False
+    if root is None or not (root / "workshop.toml").is_file():
+        return True
+    from livery.workshop._registries import RESERVED_REGISTRY_KEYS
+
+    contract = load_contract(root / "workshop.toml")
+    registries = contract.get("registries") or {}
+    if not isinstance(registries, Mapping):
+        return True
+    declared_lists = [
+        entries
+        for key, entries in registries.items()
+        if key not in RESERVED_REGISTRY_KEYS and isinstance(entries, list) and entries
+    ]
+    if declared_lists:
+        all_releases = all(
+            isinstance(item, Mapping)
+            and str(item.get("store", "")).strip() == "releases"
+            for entries in declared_lists
+            for item in entries
+        )
+        if all_releases:
+            return False
+    return True
+
+
 def _isolated_commands(
     root: Path | None,
     point: Point,
     job: Job,
     *,
     host_kind: CIHostKind,
+    extras: Sequence[str] = (),
 ) -> tuple[str, str, str]:
     """Return ``(command, override_env, override_command)`` for an isolated job."""
     if not job.isolated:
@@ -397,6 +427,7 @@ def _isolated_commands(
             args,
             package=package,
             extra_packages=job.isolated_with,
+            extras=extras,
         )
     else:
         import shlex
@@ -427,7 +458,11 @@ def _isolated_commands(
         return command, "", ""
     override_env = "workshop" if host_kind == "gitlab-ci" else "WORKSHOP_DRIVER"
     override_cmd = isolated_override_shell_command(
-        job.isolated, args, package=package, version_var=override_env
+        job.isolated,
+        args,
+        package=package,
+        extras=extras,
+        version_var=override_env,
     )
     return command, override_env, override_cmd
 
@@ -552,25 +587,47 @@ def _build_job_spec(
                 else:
                     host_steps_list.append(step)
 
+    is_publish_job = (
+        job.publishes_index or job.isolated == "livery.workshop._publish_entry"
+    )
+    effective_publishes_index = _publishes_index_for(root_path, job)
+    sign_mode = "none"
+    if root_path is not None and is_publish_job:
+        from livery.workshop._release_store import release_sign_mode
+
+        sign_mode = release_sign_mode(root_path)
+
+    isolated_extras = ("sigstore",) if sign_mode in ("sigstore", "both") else ()
     isolated_cmd, override_env, override_cmd = _isolated_commands(
-        root_path, point, job, host_kind=host_kind
+        root_path, point, job, host_kind=host_kind, extras=isolated_extras
     )
     token_var, token_secret = _role_token_override(root_path, job.token)
 
     oidc_audiences = job.oidc_audiences
     credentials = job.credentials
-    if root_path is not None and job.publishes_index:
-        from livery.forge import CredentialSpec
-        from livery.workshop._registries import trusted_publishing_audiences
-        from livery.workshop._release_store import (
-            RELEASE_SIGNING_KEY_ENV,
-            release_sign_mode,
+    if root_path is not None and is_publish_job:
+        from livery.forge import CredentialSpec, OidcAudience
+        from livery.workshop._registries import (
+            _check_oidc_supported,
+            trusted_publishing_audiences,
         )
+        from livery.workshop._release_store import RELEASE_SIGNING_KEY_ENV
 
         extra_oidc = trusted_publishing_audiences(root_path, ci_host_kind=host_kind)
         if extra_oidc:
             oidc_audiences = tuple(dict.fromkeys((*oidc_audiences, *extra_oidc)))
-        if release_sign_mode(root_path) in ("ssh", "both"):
+        if sign_mode in ("sigstore", "both"):
+            contract = load_contract(root_path / "workshop.toml")
+            _check_oidc_supported(
+                contract, where="[release] sign", ci_host_kind=host_kind
+            )
+            sigstore_aud = OidcAudience(
+                audience="sigstore",
+                reads_as="SIGSTORE_ID_TOKEN",
+                extension="release",
+            )
+            oidc_audiences = tuple(dict.fromkeys((*oidc_audiences, sigstore_aud)))
+        if sign_mode in ("ssh", "both"):
             signing_cred = CredentialSpec(
                 name="release-signing-key",
                 secret=RELEASE_SIGNING_KEY_ENV,
@@ -613,7 +670,7 @@ def _build_job_spec(
         token_secret=token_secret,
         writes=job.writes,
         pushes=job.pushes,
-        publishes_index=job.publishes_index,
+        publishes_index=effective_publishes_index,
         installs=_installs(answers, point, job, joins),
         conan_cache=job.conan_cache,
         cache_dir=job.cache_dir,

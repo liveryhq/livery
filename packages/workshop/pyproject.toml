@@ -50,6 +50,9 @@ dependencies = [
 # under a current Cython. The workspace's dev group installs the member
 # as `livery-workshop[dev]`.
 dev = ["pyyaml>=6.0.3", "types-pyyaml"]
+# Opt-in keyless Sigstore OIDC signing and offline bundle verification
+# for store = "releases" manifests (never installed or enabled by default).
+sigstore = ["sigstore>=3.0"]
 
 [project.entry-points."footman.tasks"]
 "livery.workshop" = "livery.workshop._mount"

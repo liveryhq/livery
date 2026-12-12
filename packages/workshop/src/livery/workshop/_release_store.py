@@ -23,6 +23,7 @@ across Python, Conan, and any future language extension:
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import shutil
@@ -48,6 +49,9 @@ RELEASE_MANIFEST_ASSET = "livery-release-manifest.json"
 
 #: Filename of the OpenSSH SSHSIG signature sidecar over `RELEASE_MANIFEST_ASSET`.
 SSH_SIG_ASSET = f"{RELEASE_MANIFEST_ASSET}.ssh.sig"
+
+#: Filename of the keyless Sigstore bundle sidecar over `RELEASE_MANIFEST_ASSET`.
+SIGSTORE_BUNDLE_ASSET = f"{RELEASE_MANIFEST_ASSET}.sigstore.json"
 
 #: OpenSSH SSHSIG namespace used for release-manifest signatures.
 RELEASE_SSHSIG_NAMESPACE = "livery-release"
@@ -356,6 +360,124 @@ def _resolve_allowed_signers(root: Path, entry: RegistryTarget, *, tag: str) -> 
     if not signers_path.is_file():
         fail(f"release {tag}: allowed_signers file does not exist at {signers_path}")
     return signers_path
+
+
+def _import_sigstore() -> tuple[Any, Any, Any, Any, Any, Any]:
+    """Lazily import optional ``sigstore`` modules or fail naming the extra."""
+    try:
+        models_mod = importlib.import_module("sigstore.models")
+        oidc_mod = importlib.import_module("sigstore.oidc")
+        sign_mod = importlib.import_module("sigstore.sign")
+        verify_mod = importlib.import_module("sigstore.verify")
+        policy_mod = importlib.import_module("sigstore.verify.policy")
+        errors_mod = importlib.import_module("sigstore.errors")
+    except ImportError as error:
+        fail(
+            "keyless Sigstore signing and verification require the optional"
+            " 'livery-workshop[sigstore]' extra"
+            f" (install with: uv pip install 'livery-workshop[sigstore]'): {error}"
+        )
+    return models_mod, oidc_mod, sign_mod, verify_mod, policy_mod, errors_mod
+
+
+def sign_manifest_sigstore(
+    manifest_bytes: bytes,
+    *,
+    identity_token: str = "",
+) -> bytes:
+    """Sign *manifest_bytes* keylessly via Sigstore OIDC and return bundle JSON bytes.
+
+    Requires the opt-in ``livery-workshop[sigstore]`` extra and an ambient CI
+    OIDC credential (or ``SIGSTORE_ID_TOKEN``). Never inferred by default.
+    """
+    _models_mod, oidc_mod, sign_mod, _verify_mod, _policy_mod, _errors_mod = (
+        _import_sigstore()
+    )
+    raw_token = (
+        identity_token
+        or os.environ.get("SIGSTORE_ID_TOKEN", "").strip()
+        or str(oidc_mod.detect_credential() or "").strip()
+    )
+    if not raw_token:
+        fail(
+            "keyless Sigstore signing requires an ambient OIDC token"
+            " (SIGSTORE_ID_TOKEN or CI OIDC environment with id-token: write)"
+        )
+    try:
+        oidc_token = oidc_mod.IdentityToken(raw_token)
+        ctx = sign_mod.SigningContext.production()
+        with ctx.signer(oidc_token, cache=True) as signer:
+            bundle = signer.sign_artifact(manifest_bytes)
+        return str(bundle.to_json()).encode("utf-8")
+    except Exception as error:
+        fail(f"keyless Sigstore signing failed: {error}")
+
+
+def verify_manifest_sigstore(
+    manifest_bytes: bytes,
+    bundle_bytes: bytes,
+    *,
+    issuer: str,
+    workflow: str,
+    repository: str = "",
+    ref: str = "",
+) -> str:
+    """Verify Sigstore *bundle_bytes* over *manifest_bytes* strictly offline.
+
+    Verifies against the pinned Sigstore production trust root
+    (``Verifier.production(offline=True)``) matching exact ``(issuer, workflow,
+    repository, ref)``. Returns the verified SAN identity string.
+    """
+    models_mod, _oidc_mod, _sign_mod, verify_mod, policy_mod, errors_mod = (
+        _import_sigstore()
+    )
+    if not issuer.strip() or not workflow.strip():
+        fail("Sigstore verification requires both verify-issuer and verify-workflow")
+    clean_issuer = issuer.strip()
+    clean_workflow = workflow.strip()
+    full_ref = ref if (not ref or ref.startswith("refs/")) else f"refs/tags/{ref}"
+    if clean_workflow.startswith("https://"):
+        expected_san = (
+            clean_workflow
+            if ("@" in clean_workflow or not full_ref)
+            else f"{clean_workflow}@{full_ref}"
+        )
+    elif clean_issuer == "https://token.actions.githubusercontent.com":
+        base = f"https://github.com/{clean_workflow.lstrip('/')}"
+        expected_san = f"{base}@{full_ref}" if full_ref else base
+    else:
+        base = f"{clean_issuer.rstrip('/')}/{clean_workflow.lstrip('/')}"
+        expected_san = f"{base}@{full_ref}" if full_ref else base
+
+    checks: list[Any] = [
+        policy_mod.OIDCIssuer(clean_issuer),
+        policy_mod.Identity(identity=expected_san, issuer=clean_issuer),
+    ]
+    if clean_issuer == "https://token.actions.githubusercontent.com":
+        if repository:
+            checks.append(policy_mod.GitHubWorkflowRepository(repository))
+        if full_ref:
+            checks.append(policy_mod.GitHubWorkflowRef(full_ref))
+    verification_policy = policy_mod.AllOf(checks)
+
+    try:
+        bundle = models_mod.Bundle.from_json(bundle_bytes.decode("utf-8"))
+        verifier = verify_mod.Verifier.production(offline=True)
+        verifier.verify_artifact(
+            input_=manifest_bytes,
+            bundle=bundle,
+            policy=verification_policy,
+        )
+    except (
+        errors_mod.VerificationError,
+        ValueError,
+        UnicodeDecodeError,
+    ) as error:
+        fail(
+            f"sigstore verification failed for workflow {clean_workflow!r}"
+            f" (issuer {clean_issuer!r}): {error}"
+        )
+    return expected_san
 
 
 @dataclass(frozen=True)
@@ -678,6 +800,7 @@ def upload_release_assets(
     content_types: Mapping[str, str] | None = None,
     sign: str | None = None,
     signing_key: Secret | str | Path | None = None,
+    sigstore_token: str = "",
 ) -> bool:
     """Upload *files*, optional signatures, and `RELEASE_MANIFEST_ASSET` to a release.
 
@@ -746,6 +869,18 @@ def upload_release_assets(
         ssh_sig_bytes = sign_manifest_ssh(manifest_bytes, key=signing_key)
         sidecars.append(
             (SSH_SIG_ASSET, ssh_sig_bytes, digest_of(ssh_sig_bytes), "text/plain")
+        )
+    if sign_mode in ("sigstore", "both"):
+        sigstore_bytes = sign_manifest_sigstore(
+            manifest_bytes, identity_token=sigstore_token
+        )
+        sidecars.append(
+            (
+                SIGSTORE_BUNDLE_ASSET,
+                sigstore_bytes,
+                digest_of(sigstore_bytes),
+                "application/json",
+            )
         )
 
     uploaded = False
@@ -1116,9 +1251,32 @@ def restore_release_assets(
             f" {chosen_tag} (ssh: {verified_principal})"
         )
     elif scheme == "sigstore":
-        fail(
-            f"release {chosen_tag}: verify-scheme = 'sigstore' requires"
-            " livery-workshop[sigstore]"
+        if SIGSTORE_BUNDLE_ASSET not in attached:
+            if SSH_SIG_ASSET in attached:
+                fail(
+                    f"release {chosen_tag}: verification policy requires sigstore"
+                    f" bundle ({SIGSTORE_BUNDLE_ASSET}), which is not attached"
+                    f" (found ssh signature {SSH_SIG_ASSET}; refusing to downgrade)"
+                )
+            fail(
+                f"release {chosen_tag}: verification policy requires sigstore"
+                f" bundle ({SIGSTORE_BUNDLE_ASSET}), which is not attached to"
+                " the release"
+            )
+        bundle_bytes = chosen_repo.release.download_asset(
+            chosen_tag, SIGSTORE_BUNDLE_ASSET
+        )
+        verified_identity = verify_manifest_sigstore(
+            manifest_bytes,
+            bundle_bytes,
+            issuer=chosen_entry.verify_issuer,
+            workflow=chosen_entry.verify_workflow,
+            repository=chosen_slug,
+            ref=chosen_tag,
+        )
+        print(
+            f"  {kind}: verified {RELEASE_MANIFEST_ASSET} signature on"
+            f" {chosen_tag} (sigstore: {verified_identity})"
         )
     else:
         fail(f"release {chosen_tag}: unsupported verify-scheme {scheme!r}")

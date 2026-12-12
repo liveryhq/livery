@@ -1,6 +1,6 @@
 # Verified release assets: manifests, signing, and multi-target release stores
 
-Status: in progress 2026-12-12 (Phases 1–2 done). Continues and supersedes Phases 3–6 of
+Status: in progress 2026-12-12 (Phases 1–3 done). Continues and supersedes Phases 3–6 of
 `notes/20260927-releases-as-a-target.md` against the current codebase
 (after `[[registries.<kind>]]` array-of-tables, `store = "releases"`,
 Tier-1 isolated publish, extensible registries/destinations, and
@@ -252,7 +252,7 @@ Status: done 2026-12-12.
 
 ### Phase 3: Keyless Sigstore OIDC signing and offline verification (opt-in extra)
 
-Status: proposed 2026-12-12.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop/pyproject.toml`:
@@ -274,13 +274,13 @@ Status: proposed 2026-12-12.
     `[release] sign` includes `"sigstore"` (never by default).
 
 **Acceptance:**
-- [ ] `fm test packages/workshop` exits 0, including tests written first for:
-  - [ ] `test_sigstore_bundle_from_wrong_workflow_or_issuer_refuses`
-  - [ ] `test_ssh_signature_does_not_satisfy_sigstore_policy`
-  - [ ] `test_missing_sigstore_extra_refuses_naming_extra`
-  - [ ] `test_sigstore_bundle_verifies_offline_against_pinned_root`
-  - [ ] `test_ci_emit_adds_id_token_write_only_when_sigstore_sign_enabled`
-- [ ] `fm check` exits 0 (including layering lint confirming zero `sigstore` imports in `packages/forge/`).
+- [x] `fm test packages/workshop` exits 0, including tests written first for:
+  - [x] `test_sigstore_bundle_from_wrong_workflow_or_issuer_refuses`
+  - [x] `test_ssh_signature_does_not_satisfy_sigstore_policy`
+  - [x] `test_missing_sigstore_extra_refuses_naming_extra`
+  - [x] `test_sigstore_bundle_verifies_offline_against_pinned_root`
+  - [x] `test_ci_emit_adds_id_token_write_only_when_sigstore_sign_enabled`
+- [x] `fm check` exits 0 (including layering lint confirming zero `sigstore` imports in `packages/forge/`).
 
 ### Phase 4: Live lodge E2E proof and documentation
 
