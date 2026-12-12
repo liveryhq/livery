@@ -13,12 +13,14 @@ from livery.workshop._registries import (
     resolve_registries,
     resolve_registry,
 )
+from workshop_installed import ensure_example_registries
 
 _FAILURES = (BaseException,)
 
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    ensure_example_registries("conan", "container")
     for name in (
         "PYTHON_REGISTRY_URL",
         "PYTHON_PUBLISH_INDEX",
@@ -523,3 +525,40 @@ def test_the_table_the_engine_writes_reads_back_as_its_target() -> None:
     assert RegistryTarget.from_table({"kind": "python", "url": "u"}) == (
         RegistryTarget(kind="python", url="u")
     )
+
+
+def test_python_bootstrap_and_runtime_registry_work_without_extensions_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Base ``contract.toml`` declares python so bootstrap works standalone."""
+    from livery.workshop._contract import load_contract
+    from livery.workshop._contract_keys import declarations
+    from livery.workshop._registries import (
+        RegistryKindSpec,
+        all_registry_specs,
+        register_registry_kind,
+        restore,
+    )
+
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _group: ())
+    restore({})
+    declarations.cache_clear()
+    try:
+        assert "python" in all_registry_specs()
+        root = _workspace(
+            tmp_path / "py",
+            '[workspace]\n[[registries.python]]\nurl = "https://idx.example/simple"\n',
+        )
+        assert load_contract(root / "workshop.toml")["registries"]["python"] == [
+            {"url": "https://idx.example/simple"}
+        ]
+        assert resolve_registry(root, "python").url == "https://idx.example/simple"
+
+        register_registry_kind(RegistryKindSpec(kind="custom", protocol="custom"))
+        custom_root = _workspace(
+            tmp_path / "custom",
+            '[workspace]\n[[registries.custom]]\nurl = "https://custom.example"\n',
+        )
+        assert resolve_registry(custom_root, "custom").url == "https://custom.example"
+    finally:
+        declarations.cache_clear()

@@ -347,6 +347,9 @@ def test_forge_without_asset_digest_verifies_from_manifest_and_names_witness(
 def test_release_probe_and_restore_serve_python_find_links_and_foreign_conan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from workshop_installed import ensure_example_registries
+
+    ensure_example_registries("conan")
     extra = """
 [[registries.python]]
 store = "releases"

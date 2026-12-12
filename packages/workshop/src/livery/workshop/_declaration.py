@@ -3332,11 +3332,18 @@ def registry_contract_keys(package: str) -> tuple[Declared, ...]:
     return registry_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
 
 
+def registry_contract_keys_for_specs(
+    specs: tuple[RegistryKindSpec, ...],
+) -> tuple[Declared, ...]:
+    """Generate root ``[[registries.<kind>]]`` contract keys for *specs*."""
+    return tuple(_registry_contract_keys(specs))
+
+
 def registry_contract_keys_of(data: dict[str, Any], path: Path) -> tuple[Declared, ...]:
     """Generate root ``[[registries.<kind>]]`` contract keys from *data*."""
     if not data.get("registries"):
         return ()
-    return tuple(_registry_contract_keys(registry_specs_of(data, path)))
+    return registry_contract_keys_for_specs(registry_specs_of(data, path))
 
 
 def contract_keys(package: str) -> tuple[Declared, ...]:

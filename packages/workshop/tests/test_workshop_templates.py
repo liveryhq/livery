@@ -880,7 +880,9 @@ def test_the_registry_injections_read_the_contract_or_stay_empty(
     # python entry, both inject nothing and uv keeps the ecosystem
     # default.
     from livery.workshop._templates import registry_injections
+    from workshop_installed import ensure_example_registries
 
+    ensure_example_registries("conan")
     empty = {"python_registry": "", "python_registries": [], "python_prerelease": ""}
     root = tmp_path
     (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")

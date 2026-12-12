@@ -374,6 +374,9 @@ def test_workflows_and_security_reflect_forge_identity_tables(tmp_path: Path) ->
 def test_credential_status_and_setup_across_core_and_extensions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from workshop_installed import ensure_example_registries
+
+    ensure_example_registries("conan")
     root = _workspace(
         tmp_path,
         "[workspace]\nextensions = []\n\n"
@@ -457,6 +460,9 @@ def test_github_app_manifest_loopback_flow_end_to_end(
     import threading
     from urllib.parse import parse_qs, urlsplit
 
+    from workshop_installed import ensure_example_registries
+
+    ensure_example_registries("conan")
     pem = _sample_rsa_pem()
     root = _workspace(
         tmp_path / "manifest-ws",
@@ -592,6 +598,9 @@ def test_github_app_manifest_output_dir_dry_run_personal_and_refusals(
     import threading
     from urllib.parse import parse_qs, urlsplit
 
+    from workshop_installed import ensure_example_registries
+
+    ensure_example_registries("conan")
     pem = _sample_rsa_pem()
     root = _workspace(
         tmp_path / "manifest-opts",
