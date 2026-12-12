@@ -2274,3 +2274,18 @@ doc = "the name of a branded App, a script on PATH that runs the workshop with t
 type = "str"
 default = ""
 read = "livery.workshop._seeds:app_option"
+
+# The base's own Python bootstrap registry: root pyproject.toml and
+# `fm sync` read [[registries.python]] before any extension (including
+# livery-extensions-python) is installed, so the base always knows it.
+[registries.python]
+protocol = "pypi"
+doc = "ordered python index destinations ([[registries.python]]); the forge's own on Gitea, else pypi.org, when absent"
+env-vars = ["PYTHON_REGISTRY_URL", "PYTHON_PUBLISH_INDEX"]
+credential-var = "PYTHON_REGISTRY_TOKEN"
+ecosystem-read = "https://pypi.org/simple"
+ecosystem-publish = "https://upload.pypi.org/legacy/"
+oidc-audience = "pypi"
+oidc-reads-as = "PYPI_ID_TOKEN"
+forge-simple-suffix = true
+prerelease = true

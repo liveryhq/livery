@@ -353,7 +353,11 @@ def test_place_secret_gitlab_and_gitea_behavior(tmp_path: Path) -> None:
 
 
 def test_this_repository_passes_offline_security_check() -> None:
+    import livery.workshop
+
     repo_root = Path(__file__).resolve().parents[3]
+    if not Path(livery.workshop.__file__).resolve().is_relative_to(repo_root):
+        pytest.skip("the test reads this checkout's listed extensions")
     findings = security_findings(repo_root, offline=True)
     assert [f for f in findings if f.found] == []
     assert any("solo/unprotected mode" in f.what for f in findings)

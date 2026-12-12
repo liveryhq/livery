@@ -217,8 +217,11 @@ def declarations(
         destination_contract_keys,
         destination_contract_keys_for_specs,
         registry_contract_keys,
+        registry_contract_keys_for_specs,
+        registry_contract_keys_of,
     )
     from livery.workshop._destinations import runtime_destination_kinds
+    from livery.workshop._registries import runtime_registry_specs
 
     found: dict[tuple[ContractKind, str], _Owned] = {}
     kind_owners: dict[tuple[ContractKind, str], tuple[Declared, str]] = {}
@@ -248,6 +251,7 @@ def declarations(
             found[key] = _Owned(item, BASE)
 
     take(BASE, base_keys())
+    take(BASE, registry_contract_keys_of(base_contract(), BASE_FILE))
     take(TOOLROOM, toolroom_keys())
     for entry in installed_entry_points("workshop.extensions"):
         if within is not None and entry.name not in within:
@@ -255,6 +259,7 @@ def declarations(
         take(entry.name, contract_keys(entry.value))
         take(BASE, registry_contract_keys(entry.value))
         take_shared(entry.name, destination_contract_keys(entry.value))
+    take(BASE, registry_contract_keys_for_specs(runtime_registry_specs()))
     for spec in runtime_destination_kinds():
         take_shared(
             spec.extension or "runtime",

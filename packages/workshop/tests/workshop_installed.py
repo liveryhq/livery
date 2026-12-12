@@ -29,3 +29,44 @@ def skip_unless_installed(*extensions: str) -> None:
     if missing:
         named = ", ".join(f"{name} ({distribution_of(name)})" for name in missing)
         pytest.skip(f"not installed here: {named}")
+
+
+def ensure_example_registries(*kinds: str) -> None:
+    """Register example registry kinds when their owning extensions are not installed.
+
+    Used by base workshop tests exercising the generic ``[[registries.<kind>]]``
+    engine against non-python example kinds (``conan``, ``container``) in an
+    isolated ``livery-workshop`` wheel where those extensions are absent.
+    """
+    from livery.workshop._registries import (
+        RegistryKindSpec,
+        all_registry_specs,
+        register_registry_kind,
+    )
+
+    examples: dict[str, RegistryKindSpec] = {
+        "conan": RegistryKindSpec(
+            kind="conan",
+            protocol="conan",
+            doc=(
+                "ordered conan remote destinations ([[registries.conan]]);"
+                " the forge's conan registry, else its releases, when absent"
+            ),
+            env_vars=("CONAN_REMOTE_URL",),
+            releases_fallback=True,
+        ),
+        "container": RegistryKindSpec(
+            kind="container",
+            protocol="oci",
+            doc=(
+                "ordered container registry destinations"
+                " ([[registries.container]]); ghcr.io/<owner> on GitHub and"
+                " the forge's own on Gitea when absent"
+            ),
+            env_vars=("CONTAINER_REGISTRY",),
+        ),
+    }
+    present = all_registry_specs()
+    for kind in kinds:
+        if kind not in present and kind in examples:
+            register_registry_kind(examples[kind])

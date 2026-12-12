@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
+from extensions_python_workspace import skip_unless_installed
 from livery.extensions.python import _backend
 from livery.footman import Failed
 from livery.forge.testing import FakeForge
@@ -30,6 +31,7 @@ def _workspace(tmp_path: Path, toml_text: str) -> Path:
 def test_python_and_conan_trusted_publishing_wire_oidc_and_refuse_on_gitea(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("conan")
     gh_root = _workspace(
         tmp_path / "gh",
         '[workspace]\nextensions = ["python", "conan"]\n\n'

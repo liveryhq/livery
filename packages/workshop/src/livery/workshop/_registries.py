@@ -83,6 +83,12 @@ RESERVED_REGISTRY_KEYS: frozenset[str] = frozenset({"source", "oidc"})
 _RUNTIME_SPECS: dict[str, RegistryKindSpec] = {}
 
 
+def _clear_declaration_cache() -> None:
+    from livery.workshop._contract_keys import declarations
+
+    declarations.cache_clear()
+
+
 def snapshot(*, initial: bool = False) -> dict[str, RegistryKindSpec]:
     """Snapshot runtime registry kind registrations for test isolation."""
     return {} if initial else dict(_RUNTIME_SPECS)
@@ -90,8 +96,19 @@ def snapshot(*, initial: bool = False) -> dict[str, RegistryKindSpec]:
 
 def restore(state: dict[str, RegistryKindSpec]) -> None:
     """Restore runtime registry kind registrations to *state*."""
+    changed = state != _RUNTIME_SPECS
     _RUNTIME_SPECS.clear()
     _RUNTIME_SPECS.update(state)
+    if changed:
+        _clear_declaration_cache()
+
+
+def _base_specs() -> dict[str, RegistryKindSpec]:
+    """Read ``[registries.<kind>]`` specs from the base ``contract.toml``."""
+    from livery.workshop._contract_keys import BASE_FILE, base_contract
+    from livery.workshop._declaration import registry_specs_of
+
+    return {spec.kind: spec for spec in registry_specs_of(base_contract(), BASE_FILE)}
 
 
 def _extension_specs() -> dict[str, RegistryKindSpec]:
@@ -99,8 +116,8 @@ def _extension_specs() -> dict[str, RegistryKindSpec]:
     from livery.footman import installed_entry_points
     from livery.workshop._declaration import registry_specs
 
-    found: dict[str, RegistryKindSpec] = {}
-    owners: dict[str, str] = {}
+    found = _base_specs()
+    owners: dict[str, str] = dict.fromkeys(found, "workshop")
     for entry in installed_entry_points("workshop.extensions"):
         for spec in registry_specs(entry.value):
             existing = found.get(spec.kind)
@@ -114,8 +131,13 @@ def _extension_specs() -> dict[str, RegistryKindSpec]:
     return found
 
 
+def runtime_registry_specs() -> tuple[RegistryKindSpec, ...]:
+    """Return runtime-registered `RegistryKindSpec` objects."""
+    return tuple(_RUNTIME_SPECS.values())
+
+
 def all_registry_specs() -> dict[str, RegistryKindSpec]:
-    """All known registry kind specs (installed extensions + runtime overrides)."""
+    """All known registry kind specs (base + installed extensions + runtime)."""
     merged = _extension_specs()
     merged.update(_RUNTIME_SPECS)
     return merged
@@ -124,6 +146,7 @@ def all_registry_specs() -> dict[str, RegistryKindSpec]:
 def register_registry_kind(spec: RegistryKindSpec) -> None:
     """Register or replace metadata for an artifact registry kind."""
     _RUNTIME_SPECS[spec.kind] = spec
+    _clear_declaration_cache()
 
 
 def registry_kind_spec(kind: str) -> RegistryKindSpec | None:
