@@ -200,3 +200,31 @@ def test_release_exclude_omits_paths_from_version_derivation(tmp_path: Path) -> 
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "fix: patch code")
     assert derive_version(root, package) == "0.5.2"
+
+
+def test_untagged_package_respects_workspace_depends_floors(
+    tmp_path: Path,
+) -> None:
+    root = _repository(tmp_path, "", [("", "feat: start", "", "member")])
+    member_dir = root / "packages" / "member"
+    other_dir = root / "packages" / "other"
+
+    # With no baseline and no floor, an untagged package starts at 0.0.0.
+    (package,) = (p for p in discover_packages(root) if p.directory.name == "member")
+    assert derive_version(root, package) == "0.0.0"
+
+    # A workspace [[depends]] floor raises the initial version automatically.
+    (other_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-other"\n\n'
+        '[[depends]]\npath = "packages/member"\nfloor = "0.6.0"\n',
+        encoding="utf-8",
+    )
+    assert derive_version(root, package) == "0.6.0"
+
+    # Explicit [release] baseline takes precedence over the floor.
+    (member_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-member"\n\n'
+        '[release]\nbaseline = "0.4.0"\n',
+        encoding="utf-8",
+    )
+    assert derive_version(root, package) == "0.4.0"
