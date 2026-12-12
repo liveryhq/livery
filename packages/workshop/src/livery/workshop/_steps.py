@@ -739,8 +739,11 @@ def judges_package(record: StepRecord, ctx: PhaseContext, package: Package) -> b
 
     The package holds an extension the step names; a change confined
     to the package's tests leaves the step out unless it is tests-only
-    ([livery.workshop._steps.StepRecord][]).
+    ([livery.workshop._steps.StepRecord][]). A package included solely
+    via ``[[ci.test-routes]]`` on this leg runs only ``test``-phase steps.
     """
+    if record.phase != "test" and package.path in ctx.test_only_packages:
+        return False
     tests_only = ctx.scoped and package.path in ctx.tests
     return (
         record.scope == PACKAGE
@@ -754,6 +757,14 @@ def members(ctx: PhaseContext) -> tuple[Package, ...]:
     from livery.workshop._packages import WORKSPACE_TESTS
 
     return tuple(package for package in ctx.judged if package.path != WORKSPACE_TESTS)
+
+
+def members_for_step(ctx: PhaseContext, record: StepRecord) -> tuple[Package, ...]:
+    """Judged members eligible for *record* (excluding test-route-only for non-test)."""
+    all_members = members(ctx)
+    if record.phase == "test" or not ctx.test_only_packages:
+        return all_members
+    return tuple(p for p in all_members if p.path not in ctx.test_only_packages)
 
 
 def _makes_verb(phase: str) -> bool:
@@ -1135,6 +1146,8 @@ def installed_step(name: str) -> bool:
 
 
 def _applies_now(record: StepRecord, ctx: PhaseContext) -> bool:
+    if ctx.is_test_routes_only and record.phase != "test":
+        return False
     if record.scope == WORKSPACE:
         if record.inputs is not None:
             # Listed, so the walk says when no file it reads changed.
@@ -1144,6 +1157,14 @@ def _applies_now(record: StepRecord, ctx: PhaseContext) -> bool:
         # would read the empty scope as the whole: the test step would
         # start the whole suite. Named files are a scope of their own,
         # which the step's claims judge.
+        if (
+            record.phase != "test"
+            and ctx.test_only_packages
+            and record.extensions
+            and not members_for_step(ctx, record)
+            and not _workspace_unit(ctx)
+        ):
+            return False
         return bool(ctx.files) or not (ctx.scoped and not ctx.subset)
     return any(judges_package(record, ctx, p) for p in members(ctx))
 
@@ -1376,7 +1397,7 @@ def _scope_units(record: StepRecord, ctx: PhaseContext) -> tuple[str, ...]:
         )
     if ctx.subset is None or ctx.catalogue is None:
         return tuple(ctx.catalogue or ())
-    return (*(package.path for package in members(ctx)), ROOT_UNIT)
+    return (*(package.path for package in members_for_step(ctx, record)), ROOT_UNIT)
 
 
 def reads_files(
@@ -1599,7 +1620,7 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
     record = step_for(name)
     if ctx.files:
         return claimed_files(record, ctx)
-    gated_members = judged_by(record, members(ctx))
+    gated_members = judged_by(record, members_for_step(ctx, record))
     chosen_members = enabled(name, gated_members)
     pythons = tuple(p for p in chosen_members if holds_runtime_language(p))
     natives = tuple(p for p in chosen_members if not holds_runtime_language(p))
@@ -1672,7 +1693,7 @@ def scoped_packages(ctx: PhaseContext, name: str) -> tuple[Package, ...]:
     file the step claims. The workspace's own tests are not a member.
     """
     record = step_for(name)
-    chosen = enabled(name, judged_by(record, members(ctx)))
+    chosen = enabled(name, judged_by(record, members_for_step(ctx, record)))
     if not ctx.files:
         return chosen
     return tuple(p for p in chosen if claimed_files(record, ctx, p.path))

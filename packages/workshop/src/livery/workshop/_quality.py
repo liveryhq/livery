@@ -53,22 +53,41 @@ def _runner_filtered_subset(
     packages: tuple[Package, ...],
     *,
     announce: bool = False,
-) -> tuple[Package, ...] | None:
-    """Filter *packages* to the active CI leg or local host OS, or None if all run."""
+) -> tuple[tuple[Package, ...] | None, frozenset[str]]:
+    """Filter *packages* to the active CI leg or local host, plus test-route-only."""
     from livery.workshop._ci_context import run_context
+    from livery.workshop._contract import load_contract
     from livery.workshop._packages import workspace_suite
-    from livery.workshop._runners import filter_packages_for_leg, suite_runs_on_leg
+    from livery.workshop._runners import (
+        filter_packages_for_leg,
+        package_runs_test_routes_only_on_leg,
+        suite_runs_on_leg,
+    )
 
     active_run = run_context()
     kept = filter_packages_for_leg(root, packages, run=active_run, announce=announce)
+    kept_paths = {pkg.path for pkg in kept}
+    route_only_paths: set[str] = set()
+    if active_run is not None and (root / "workshop.toml").is_file():
+        ci = load_contract(root / "workshop.toml").get("ci") or {}
+        for pkg in packages:
+            if pkg.path not in kept_paths and package_runs_test_routes_only_on_leg(
+                pkg, ci, run=active_run
+            ):
+                route_only_paths.add(pkg.path)
     ws_runs = suite_runs_on_leg(root, run=active_run)
-    if len(kept) == len(packages) and ws_runs:
-        return None
+    if len(kept) == len(packages) and ws_runs and not route_only_paths:
+        return None, frozenset()
+    combined = tuple(
+        pkg
+        for pkg in packages
+        if pkg.path in kept_paths or pkg.path in route_only_paths
+    )
     if ws_runs:
         ws = workspace_suite(root)
         if ws is not None:
-            return (*kept, ws)
-    return kept
+            return (*combined, ws), frozenset(route_only_paths)
+    return combined, frozenset(route_only_paths)
 
 
 def _context(
@@ -85,6 +104,7 @@ def _context(
     arguments: tuple[str, ...] = (),
     filter_runners: bool = True,
     announce_runner_skips: bool = False,
+    test_only_packages: frozenset[str] = frozenset(),
 ) -> PhaseContext:
     """This workspace's gate context: the root, every package, and the run's scope."""
     root = workspace_root()
@@ -92,8 +112,9 @@ def _context(
         raise ValueError("no workspace: no workshop.toml above the working directory")
     all_packages = _packages()
     effective_subset = subset
+    effective_test_only = test_only_packages
     if effective_subset is None and filter_runners:
-        effective_subset = _runner_filtered_subset(
+        effective_subset, effective_test_only = _runner_filtered_subset(
             root, all_packages, announce=announce_runner_skips
         )
     return PhaseContext(
@@ -109,6 +130,7 @@ def _context(
         shard=shard,
         changes=changes,
         arguments=arguments,
+        test_only_packages=effective_test_only,
     )
 
 
@@ -327,7 +349,6 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
         or ws_in_subset
         else None
     )
-    judged_members = _steps.members(ctx)
     superseded: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
 
     def _applicable(record: _steps.StepRecord, package: Package) -> bool:
@@ -346,10 +367,13 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
     units: list[tuple[_steps.StepRecord, str]] = []
     for name in _steps.judges(ctx):
         record = _steps.step_for(name)
+        if ctx.is_test_routes_only and record.phase != "test":
+            continue
         if record.scope == _steps.PACKAGE or record.extensions:
+            eligible = _steps.members_for_step(ctx, record)
             matched = [
                 p
-                for p in judged_members
+                for p in eligible
                 if _steps.judges_unit(record, p) and _applicable(record, p)
             ]
             for package in matched:

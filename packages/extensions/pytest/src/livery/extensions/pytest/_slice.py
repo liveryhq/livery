@@ -19,10 +19,12 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from livery.workshop import (
+    LOCAL_RUNNER_VARIABLE,
     WORKSPACE_TESTS,
     checkout_time,
     ci_run,
     files_digest,
+    filter_test_files_for_leg,
     leave_shard,
     partition,
     platform_leg,
@@ -46,19 +48,62 @@ if TYPE_CHECKING:
 SETS_FILE = ".workshop/pytest-shard.json"
 
 
-def test_files(ctx: PhaseContext, suite: Package) -> tuple[str, ...]:
+def _has_explicit_args(root: Path, args: tuple[str, ...]) -> bool:
+    """Whether *args* names an existing test path or node id under *root*."""
+    for word in args:
+        if not word.startswith("-"):
+            target = word.split("::", 1)[0]
+            if target and (root / target).exists():
+                return True
+    return False
+
+
+def filter_routed_files(
+    ctx: PhaseContext,
+    suite: Package,
+    files: tuple[str, ...],
+    *,
+    announce: bool = False,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Filter *files* of *suite* by ``[[ci.test-routes]]`` for this leg or host.
+
+    Returns ``(kept, skipped)``. Outside CI, explicitly named CLI paths
+    (via ``ctx.tests`` or ``ctx.arguments``) bypass route filtering so a
+    developer can always run a routed test file directly by name.
+    """
+    if not suite.test_routes or not files:
+        return files, ()
+    run = ci_run()
+    if run is None and (
+        bool(ctx.tests.get(suite.path)) or _has_explicit_args(ctx.root, ctx.arguments)
+    ):
+        return files, ()
+    kept, skipped = filter_test_files_for_leg(ctx.root, suite, files, run=run)
+    if announce and run is None and skipped:
+        print(
+            f"  test.pytest: {suite.path} skips {len(skipped)} routed test"
+            f" file(s) on this host (set {LOCAL_RUNNER_VARIABLE}=<runner> or"
+            " pass paths explicitly to run)"
+        )
+    return kept, skipped
+
+
+def test_files(
+    ctx: PhaseContext, suite: Package, *, announce: bool = False
+) -> tuple[str, ...]:
     """The test files of *suite* this run runs, root-relative with forward slashes.
 
     The files the run selects for the suite (``ctx.tests``) when it
     names any; else every file pytest collects from the suite's test
     directory, ``test_*.py`` and ``*_test.py`` under it, the workspace's
-    own ``tests`` directory included. Sorted. A suite without a test
+    own ``tests`` directory included. Filtered by ``[[ci.test-routes]]``
+    for the active CI leg or local host. Sorted. A suite without a test
     directory has none.
     """
     named = ctx.tests.get(suite.path)
-    if named:
-        return tuple(sorted(named))
-    return _collected(suite)
+    base = tuple(sorted(named)) if named else _collected(suite)
+    kept, _skipped = filter_routed_files(ctx, suite, base, announce=announce)
+    return kept
 
 
 def item_listers(root: Path) -> dict[str, Callable[[Package], tuple[str, ...]]]:
@@ -115,7 +160,7 @@ def share(
     durations series, so every file weighs the same and the files are
     shared out by name.
     """
-    listed = {suite.path: test_files(ctx, suite) for suite in suites}
+    listed = {suite.path: test_files(ctx, suite, announce=True) for suite in suites}
     every = tuple(name for names in listed.values() for name in names)
     named = tuple(path for path, names in listed.items() if names)
     before = checkout_time(ctx.root)

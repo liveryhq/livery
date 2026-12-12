@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
+from livery.workshop._packages import TestRoute as TestRoute
 from livery.workshop._shard import platform_leg
 
 if TYPE_CHECKING:
@@ -30,6 +31,9 @@ if TYPE_CHECKING:
 
 #: Environment variable carrying the active logical runner name to CI entries.
 RUNNER_VARIABLE = "FM_CI_RUNNER"
+
+#: Environment variable allowing a developer to opt into a logical runner locally.
+LOCAL_RUNNER_VARIABLE = "FM_RUNNER"
 
 #: Built-in logical platform mappings used when ``[ci.platform-runners]`` does
 #: not override them. Literal labels not listed here pass through unchanged.
@@ -44,6 +48,14 @@ KNOWN_OS_FAMILIES: frozenset[str] = frozenset({"linux", "macos", "windows"})
 
 #: Pattern matching ``<logical-runner>-<python-version>`` at the tail of a leg.
 _LEG_PYTHON_RE = re.compile(r"^(?P<runner>.+)-\d+\.\d+[a-z0-9]*$")
+
+_Fn = TypeVar("_Fn", bound=Callable[..., Any])
+
+
+def _not_a_test(fn: _Fn) -> _Fn:
+    """Mark a ``test_*`` helper so pytest never collects it when imported."""
+    setattr(fn, "__test__", False)  # noqa: B010
+    return fn
 
 
 def _validate_label(value: object, *, where: str) -> str:
@@ -183,6 +195,287 @@ def effective_package_runners(
     return pkg.runners
 
 
+def match_route_path(rel_posix: str, pattern: str) -> bool:
+    """Whether package-relative POSIX path *rel_posix* matches glob *pattern*.
+
+    Supports ``**`` across zero or more path segments, ``*`` within a single
+    segment, and ``?`` for one non-separator character.
+    """
+    norm_path = rel_posix.strip().replace("\\", "/")
+    while norm_path.startswith("./"):
+        norm_path = norm_path[2:]
+    norm_pattern = pattern.strip().replace("\\", "/")
+    while norm_pattern.startswith("./"):
+        norm_pattern = norm_pattern[2:]
+    if not norm_path or not norm_pattern:
+        return False
+    if norm_pattern == "**":
+        return True
+    segments = norm_pattern.split("/")
+    parts: list[str] = []
+    for idx, segment in enumerate(segments):
+        is_last = idx == len(segments) - 1
+        if segment == "**":
+            parts.append(".*" if is_last else "(?:.*/)?")
+        else:
+            escaped = re.escape(segment).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            parts.append(escaped if is_last else escaped + "/")
+    return re.match("^" + "".join(parts) + "$", norm_path) is not None
+
+
+def _normalize_pkg_rel_path(pkg: Package, rel_path: str) -> str:
+    """Normalize package-relative or repo-relative *rel_path* to package-relative."""
+    norm = rel_path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    prefix = f"{pkg.path}/"
+    if pkg.path and pkg.path != "." and norm.startswith(prefix):
+        norm = norm[len(prefix) :]
+    return norm
+
+
+def _validate_route_runners(pkg: Package, root_ci: Mapping[str, Any]) -> None:
+    """Refuse any runner in *pkg*'s ``[[ci.test-routes]]`` not declared in root."""
+    if not pkg.test_routes:
+        return
+    base = root_runners(root_ci)
+    opt = optional_runners(root_ci)
+    allowed = set(base) | set(opt)
+    unknown = list(
+        dict.fromkeys(
+            runner
+            for route in pkg.test_routes
+            for runner in route.runners
+            if runner not in allowed
+        )
+    )
+    if unknown:
+        opt_shown = ", ".join(opt) if opt else "none"
+        fail(
+            f"{pkg.path}: [[ci.test-routes]] names {', '.join(unknown)}, which is"
+            f" not declared in root [ci] runners ({', '.join(base)}) or"
+            f" [ci] optional-runners ({opt_shown})"
+        )
+
+
+@_not_a_test
+def test_file_route(pkg: Package, rel_path: str) -> TestRoute | None:
+    """The matching `TestRoute` for *rel_path* in *pkg*, or ``None`` if unrouted.
+
+    Accepts either a package-relative path (``tests/gpu/test_a.py``) or a
+    workspace-relative path (``packages/ml/tests/gpu/test_a.py``). Refuses
+    when *rel_path* matches multiple routes declaring conflicting runner sets.
+    """
+    if not pkg.test_routes:
+        return None
+    rel = _normalize_pkg_rel_path(pkg, rel_path)
+    matched = [
+        route
+        for route in pkg.test_routes
+        if any(match_route_path(rel, pattern) for pattern in route.paths)
+    ]
+    if not matched:
+        return None
+    if len({frozenset(route.runners) for route in matched}) > 1:
+        details = ", ".join(
+            f"{list(route.paths)} -> {list(route.runners)}" for route in matched
+        )
+        fail(
+            f"{pkg.path}: test file {rel!r} matches conflicting"
+            f" [[ci.test-routes]] entries ({details})"
+        )
+    return matched[0]
+
+
+def validate_package_test_routes(pkg: Package, root_ci: Mapping[str, Any]) -> None:
+    """Validate *pkg*'s ``[[ci.test-routes]]`` against root allow-list and overlaps."""
+    if not pkg.test_routes:
+        return
+    _validate_route_runners(pkg, root_ci)
+    seen_patterns: dict[str, TestRoute] = {}
+    for route in pkg.test_routes:
+        for pat in route.paths:
+            prev = seen_patterns.get(pat)
+            if prev is not None and frozenset(prev.runners) != frozenset(route.runners):
+                fail(
+                    f"{pkg.path}: [[ci.test-routes]] pattern {pat!r} is assigned"
+                    f" to conflicting runner sets ({list(prev.runners)} vs"
+                    f" {list(route.runners)})"
+                )
+            seen_patterns[pat] = route
+    tests_dir = pkg.directory / "tests"
+    if tests_dir.is_dir():
+        for path in sorted(tests_dir.rglob("*.py"), key=lambda p: p.as_posix()):
+            if path.is_file() and (
+                path.name.startswith("test_") or path.name.endswith("_test.py")
+            ):
+                rel = path.relative_to(pkg.directory).as_posix()
+                test_file_route(pkg, rel)
+
+
+@_not_a_test
+def test_file_runners(
+    pkg: Package, rel_path: str, root_ci: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """The logical runners *rel_path* in *pkg* runs on, validated against root."""
+    route = test_file_route(pkg, rel_path)
+    if route is not None:
+        _validate_route_runners(pkg, root_ci)
+        return route.runners
+    return effective_package_runners(pkg, root_ci)
+
+
+def package_test_route_runners(pkg: Package) -> tuple[str, ...]:
+    """Deduplicated logical runners named across *pkg*'s ``[[ci.test-routes]]``."""
+    return tuple(
+        dict.fromkeys(runner for route in pkg.test_routes for runner in route.runners)
+    )
+
+
+def package_all_runners(pkg: Package, root_ci: Mapping[str, Any]) -> tuple[str, ...]:
+    """Union of *pkg*'s effective runners and its ``[[ci.test-routes]]`` runners."""
+    base = effective_package_runners(pkg, root_ci)
+    _validate_route_runners(pkg, root_ci)
+    return tuple(dict.fromkeys((*base, *package_test_route_runners(pkg))))
+
+
+def _active_ci_runner(
+    root_ci: Mapping[str, Any],
+    *,
+    run: RunContext | None,
+    leg: str = "",
+) -> str:
+    """Resolve the active logical CI runner from *leg*, *run*, or ``FM_CI_RUNNER``."""
+    active_leg = leg or (run.leg if run is not None else "")
+    if not active_leg and run is None:
+        return ""
+    allowed = allowed_runners(root_ci)
+    active_runner = runner_of_leg(active_leg, allowed)
+    if not active_runner and run is not None and not leg:
+        env_runner = os.environ.get(RUNNER_VARIABLE, "").strip()
+        if env_runner in set(allowed):
+            active_runner = env_runner
+    return active_runner
+
+
+def package_runs_test_routes_only_on_leg(
+    pkg: Package,
+    root_ci: Mapping[str, Any],
+    *,
+    run: RunContext | None,
+    leg: str = "",
+) -> bool:
+    """Whether *pkg* targets this CI leg exclusively via ``[[ci.test-routes]]``."""
+    if not pkg.test_routes:
+        return False
+    active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
+    if not active_runner:
+        return False
+    base = effective_package_runners(pkg, root_ci)
+    _validate_route_runners(pkg, root_ci)
+    return (
+        active_runner in package_test_route_runners(pkg) and active_runner not in base
+    )
+
+
+@_not_a_test
+def test_file_runs_on_leg(
+    pkg: Package,
+    rel_path: str,
+    root_ci: Mapping[str, Any],
+    *,
+    run: RunContext | None,
+    leg: str = "",
+    local_os: str | None = None,
+    local_runner: str | None = None,
+    runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
+) -> bool:
+    """Whether test file *rel_path* in *pkg* runs on this CI leg or local host.
+
+    - In CI (or when *leg* names a runner leg): returns True iff the leg's
+      logical runner appears in ``test_file_runners(pkg, rel_path, root_ci)``.
+    - Outside CI:
+      - If *local_runner* (or ``FM_RUNNER``) is set, returns True iff that
+        logical runner appears in the file's effective runners.
+      - Else if *rel_path* matched a ``[[ci.test-routes]]`` entry whose runners
+        are all in root ``[ci] optional-runners``, returns False (skips
+        optional-runner routes locally by default).
+      - Else returns True iff the host OS family matches the OS families of the
+        file's effective runners (failing open for unrecognized runner OSes).
+    """
+    from livery.workshop._proved import Platform, current_platform
+
+    route = test_file_route(pkg, rel_path)
+    file_runners = test_file_runners(pkg, rel_path, root_ci)
+    active_leg = leg or (run.leg if run is not None else "")
+    if active_leg or run is not None:
+        active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
+        if not active_runner:
+            return True
+        return active_runner in file_runners
+
+    eff_runner = (
+        local_runner
+        if local_runner is not None
+        else os.environ.get(LOCAL_RUNNER_VARIABLE, "")
+    ).strip()
+    if eff_runner:
+        return eff_runner in file_runners
+
+    if route is not None:
+        opt = set(optional_runners(root_ci))
+        if all(runner in opt for runner in route.runners):
+            return False
+    elif not pkg.runners:
+        return True
+
+    families = frozenset(
+        runner_os_family(runner, runner_mapping) for runner in file_runners
+    )
+    if not families or "" in families:
+        return True
+    host_raw = local_os if local_os is not None else current_platform().os_family
+    host_family = Platform(os=host_raw, image="", python="").os_family
+    return host_family in families
+
+
+def filter_test_files_for_leg(
+    root: Path,
+    pkg: Package,
+    files: Sequence[str],
+    *,
+    run: RunContext | None = None,
+    leg: str = "",
+    local_os: str | None = None,
+    local_runner: str | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Split *files* of *pkg* into ``(kept, skipped)`` for this CI leg or host."""
+    items = tuple(files)
+    if not pkg.test_routes or not items:
+        return items, ()
+    contract_path = root / "workshop.toml"
+    contract = load_contract(contract_path) if contract_path.is_file() else {}
+    ci = contract.get("ci") or {}
+    mapping = platform_runners(contract)
+    kept: list[str] = []
+    skipped: list[str] = []
+    for path in items:
+        if test_file_runs_on_leg(
+            pkg,
+            path,
+            ci,
+            run=run,
+            leg=leg,
+            local_os=local_os,
+            local_runner=local_runner,
+            runner_mapping=mapping,
+        ):
+            kept.append(path)
+        else:
+            skipped.append(path)
+    return tuple(kept), tuple(skipped)
+
+
 def runner_of_leg(leg: str, known_runners: Sequence[str] = ()) -> str:
     """Extract the logical runner name from a CI leg label, or ``""``.
 
@@ -291,11 +584,14 @@ def filter_packages_for_leg(
     leg: str = "",
     local_os: str | None = None,
     announce: bool = False,
+    include_test_routes: bool = False,
 ) -> tuple[Package, ...]:
     """Filter *packages* to those targeting the active CI leg or local host OS.
 
     When *announce* is True outside CI, prints a one-line skip notice for each
-    package skipped due to host OS family mismatch.
+    package skipped due to host OS family mismatch. When *include_test_routes*
+    is True inside CI, also includes packages that target this leg solely via
+    ``[[ci.test-routes]]``.
     """
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
@@ -318,6 +614,9 @@ def filter_packages_for_leg(
             leg=leg,
             local_os=local_os,
             runner_mapping=mapping,
+        ) or (
+            include_test_routes
+            and package_runs_test_routes_only_on_leg(pkg, ci, run=run, leg=leg)
         ):
             kept.append(pkg)
         elif announce and run is None and not leg:
@@ -374,7 +673,7 @@ def targeted_optional_runners(
         return ()
     targeted: set[str] = set()
     for pkg in packages:
-        for runner in effective_package_runners(pkg, effective_ci):
+        for runner in package_all_runners(pkg, effective_ci):
             if runner in opt:
                 targeted.add(runner)
     return tuple(runner for runner in opt if runner in targeted)

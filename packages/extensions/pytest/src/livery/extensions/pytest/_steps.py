@@ -33,7 +33,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from livery.extensions.pytest._guard import FLAG
-from livery.extensions.pytest._slice import share
+from livery.extensions.pytest._slice import _collected, filter_routed_files, share
 from livery.workshop import (
     PhaseContext,
     Query,
@@ -123,11 +123,30 @@ def judge_test(ctx: PhaseContext) -> None:
     # empty is left out of the call, since a package handed over with
     # no selection collects its whole directory.
     chosen = share(ctx, suites, step=TEST) if ctx.shard.count > 1 else None
+    routed: dict[str, tuple[str, ...]] = {}
+    omitted: set[str] = set()
+    if chosen is None:
+        for suite in suites:
+            if not suite.test_routes:
+                continue
+            named = ctx.tests.get(suite.path)
+            base = tuple(sorted(named)) if named else _collected(suite)
+            kept, skipped = filter_routed_files(ctx, suite, base, announce=True)
+            if skipped and not kept:
+                omitted.add(suite.path)
+            elif skipped:
+                routed[suite.path] = kept
     for group, extra in ((parallel, ()), (serial, ("-n", "0"))):
         packages, selection = group, ctx.tests
         if chosen is not None:
             packages = tuple(p for p in group if chosen[p.path])
             selection = {p.path: chosen[p.path] for p in packages}
+        elif routed or omitted:
+            packages = tuple(p for p in group if p.path not in omitted)
+            selection = {
+                **{k: v for k, v in ctx.tests.items() if k not in omitted},
+                **{p.path: routed[p.path] for p in packages if p.path in routed},
+            }
         if packages:
             run(
                 FLAG,

@@ -363,6 +363,7 @@ if TYPE_CHECKING:
     from livery.workshop._packages import Package as Package
     from livery.workshop._packages import ReferencedName as ReferencedName
     from livery.workshop._packages import SourceReferences as SourceReferences
+    from livery.workshop._packages import TestRoute as TestRoute
     from livery.workshop._packages import declare_edge as declare_edge
     from livery.workshop._packages import discover_packages as discover_packages
     from livery.workshop._packages import (
@@ -556,6 +557,9 @@ if TYPE_CHECKING:
     from livery.workshop._runners import (
         DEFAULT_PLATFORM_RUNNERS as DEFAULT_PLATFORM_RUNNERS,
     )
+    from livery.workshop._runners import (
+        LOCAL_RUNNER_VARIABLE as LOCAL_RUNNER_VARIABLE,
+    )
     from livery.workshop._runners import RUNNER_VARIABLE as RUNNER_VARIABLE
     from livery.workshop._runners import allowed_runners as allowed_runners
     from livery.workshop._runners import (
@@ -564,14 +568,31 @@ if TYPE_CHECKING:
     from livery.workshop._runners import (
         filter_packages_for_leg as filter_packages_for_leg,
     )
+    from livery.workshop._runners import (
+        filter_test_files_for_leg as filter_test_files_for_leg,
+    )
+    from livery.workshop._runners import match_route_path as match_route_path
     from livery.workshop._runners import optional_runners as optional_runners
+    from livery.workshop._runners import package_all_runners as package_all_runners
     from livery.workshop._runners import package_runs_on_leg as package_runs_on_leg
+    from livery.workshop._runners import (
+        package_runs_test_routes_only_on_leg as package_runs_test_routes_only_on_leg,
+    )
+    from livery.workshop._runners import (
+        package_test_route_runners as package_test_route_runners,
+    )
     from livery.workshop._runners import platform_runners as platform_runners
     from livery.workshop._runners import resolve_runner_labels as resolve_runner_labels
     from livery.workshop._runners import runner_of_leg as runner_of_leg
     from livery.workshop._runners import suite_runs_on_leg as suite_runs_on_leg
     from livery.workshop._runners import (
         targeted_optional_runners as targeted_optional_runners,
+    )
+    from livery.workshop._runners import test_file_route as test_file_route
+    from livery.workshop._runners import test_file_runners as test_file_runners
+    from livery.workshop._runners import test_file_runs_on_leg as test_file_runs_on_leg
+    from livery.workshop._runners import (
+        validate_package_test_routes as validate_package_test_routes,
     )
     from livery.workshop._runs import successor as successor
     from livery.workshop._scope import LegScope as LegScope
@@ -703,6 +724,7 @@ __all__ = [
     "HUMAN",
     "JOB_BUILT_MEMBERS",
     "LOCAL_FOLDER_PROVIDER",
+    "LOCAL_RUNNER_VARIABLE",
     "LOOP",
     "MAX_DEGRADE_HOURS",
     "METRICS_SERIES",
@@ -804,6 +826,7 @@ __all__ = [
     "SourceReferences",
     "SpeedMark",
     "SyncBranchHook",
+    "TestRoute",
     "ToolReceipt",
     "Transient",
     "UnitRow",
@@ -868,6 +891,7 @@ __all__ = [
     "extension_set",
     "files_digest",
     "filter_packages_for_leg",
+    "filter_test_files_for_leg",
     "fix_files",
     "flaky_failing_units",
     "follow",
@@ -909,6 +933,7 @@ __all__ = [
     "load_contract",
     "load_contract_unjudged",
     "main_check_policy",
+    "match_route_path",
     "mined_at",
     "mirrored_prefixes",
     "mirrored_series",
@@ -918,10 +943,13 @@ __all__ = [
     "optional_runners",
     "order_topologically",
     "paced",
+    "package_all_runners",
     "package_directories",
     "package_of",
     "package_registry",
     "package_runs_on_leg",
+    "package_runs_test_routes_only_on_leg",
+    "package_test_route_runners",
     "parse_degraded_runners",
     "parse_duration",
     "parse_release_manifest",
@@ -1023,6 +1051,9 @@ __all__ = [
     "suite_runs_on_leg",
     "targeted_optional_runners",
     "template_chain",
+    "test_file_route",
+    "test_file_runners",
+    "test_file_runs_on_leg",
     "tested",
     "testing",
     "this_forge",
@@ -1033,6 +1064,7 @@ __all__ = [
     "unrecorded_fallback_fingerprint",
     "unrecorded_fallback_mode",
     "upload_release_assets",
+    "validate_package_test_routes",
     "venv_python",
     "verified_branch",
     "verify_asset_digest",
@@ -1107,6 +1139,7 @@ _EXPORTS: dict[str, str] = {
     "JOB_BUILT_MEMBERS": "livery.workshop._queries",
     "JobWatch": "livery.workshop._verdict",
     "LOCAL_FOLDER_PROVIDER": "livery.workshop._destinations",
+    "LOCAL_RUNNER_VARIABLE": "livery.workshop._runners",
     "LOOP": "livery.workshop._series",
     "MAX_DEGRADE_HOURS": "livery.workshop._degrade",
     "LegScope": "livery.workshop._scope",
@@ -1176,6 +1209,7 @@ _EXPORTS: dict[str, str] = {
     "SyncBranchHook": "livery.workshop._queries",
     "TEST_ITEMS": "livery.workshop._queries",
     "TRIGGER_VARIABLE": "livery.workshop._pytest_common",
+    "TestRoute": "livery.workshop._packages",
     "ToolReceipt": "livery.workshop._tools",
     "Transient": "livery.workshop._verdict",
     "UNRECORDED_FALLBACK_MODES": "livery.workshop._proved",
@@ -1243,6 +1277,7 @@ _EXPORTS: dict[str, str] = {
     "extension_set": "livery.workshop._composition",
     "files_digest": "livery.workshop._shard",
     "filter_packages_for_leg": "livery.workshop._runners",
+    "filter_test_files_for_leg": "livery.workshop._runners",
     "fix_files": "livery.workshop._quality",
     "flaky_failing_units": "livery.workshop._proved",
     "follow": "livery.workshop._verdict",
@@ -1284,6 +1319,7 @@ _EXPORTS: dict[str, str] = {
     "load_contract": "livery.workshop._contract",
     "load_contract_unjudged": "livery.workshop._contract",
     "main_check_policy": "livery.workshop._points",
+    "match_route_path": "livery.workshop._runners",
     "mined_at": "livery.workshop._publish",
     "mirrored_prefixes": "livery.workshop._series",
     "mirrored_series": "livery.workshop._series",
@@ -1293,10 +1329,13 @@ _EXPORTS: dict[str, str] = {
     "optional_runners": "livery.workshop._runners",
     "order_topologically": "livery.workshop._graph",
     "paced": "livery.workshop._verdict",
+    "package_all_runners": "livery.workshop._runners",
     "package_directories": "livery.workshop._pytest_common",
     "package_of": "livery.workshop._pytest_common",
     "package_registry": "livery.workshop._lifecycle",
     "package_runs_on_leg": "livery.workshop._runners",
+    "package_runs_test_routes_only_on_leg": "livery.workshop._runners",
+    "package_test_route_runners": "livery.workshop._runners",
     "parse_degraded_runners": "livery.workshop._degrade",
     "parse_duration": "livery.workshop._degrade",
     "parse_release_manifest": "livery.workshop._release_store",
@@ -1398,6 +1437,9 @@ _EXPORTS: dict[str, str] = {
     "suite_runs_on_leg": "livery.workshop._runners",
     "targeted_optional_runners": "livery.workshop._runners",
     "template_chain": "livery.workshop._seeds",
+    "test_file_route": "livery.workshop._runners",
+    "test_file_runners": "livery.workshop._runners",
+    "test_file_runs_on_leg": "livery.workshop._runners",
     "tested": "livery.workshop._steps",
     "this_forge": "livery.workshop._forge_lane",
     "this_host": "livery.workshop._tools",
@@ -1407,6 +1449,7 @@ _EXPORTS: dict[str, str] = {
     "unrecorded_fallback_fingerprint": "livery.workshop._proved",
     "unrecorded_fallback_mode": "livery.workshop._proved",
     "upload_release_assets": "livery.workshop._release_store",
+    "validate_package_test_routes": "livery.workshop._runners",
     "venv_python": "livery.workshop._pythons",
     "verified_branch": "livery.workshop._scope",
     "verify_asset_digest": "livery.workshop._release_store",

@@ -336,7 +336,7 @@ def _isolated_closure_paths(root: Path) -> tuple[str, ...]:
 
 
 def _runner_guarded_package_contracts(root: Path) -> tuple[str, ...]:
-    """Package contracts declaring ``[ci] runners``, guarded by root owners."""
+    """Package contracts declaring ``[ci] runners`` or ``[[ci.test-routes]]``."""
     from livery.workshop._packages import discover_packages
 
     if not (root / "packages").is_dir():
@@ -345,7 +345,11 @@ def _runner_guarded_package_contracts(root: Path) -> tuple[str, ...]:
         packages = discover_packages(root)
     except Exception:
         return ()
-    return tuple(f"/{pkg.path}/workshop.toml" for pkg in packages if pkg.runners)
+    return tuple(
+        f"/{pkg.path}/workshop.toml"
+        for pkg in packages
+        if pkg.runners or pkg.test_routes
+    )
 
 
 def privileged_paths(root: Path) -> tuple[str, ...]:
