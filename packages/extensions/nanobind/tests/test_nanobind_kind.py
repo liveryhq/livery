@@ -1049,13 +1049,20 @@ def test_a_floor_whose_header_lacks_the_symbol_fails_the_leg(
         extensions=("nanobind",),
     )
 
+    from livery.workshop import upload_release_assets
+
     fake = FakeForge()
     fake.create_repo("acme", "ws")
     repository = fake.repository("acme", "ws")
     tag = "packages/geometry/v0.1.0"
     fake.create_tag("acme", "ws", tag)
-    repository.release.create(tag, name="acme-geometry 0.1.0")
-    repository.release.upload_asset(tag, saved.name, saved.read_bytes())
+    upload_release_assets(
+        tmp_path,
+        package=library,
+        version="0.1.0",
+        files=[saved],
+        repository=repository,
+    )
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
 
     with pytest.raises(_FAILURES) as caught:

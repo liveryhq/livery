@@ -685,14 +685,16 @@ def restore_release_assets(
     Returns:
         Paths of the verified files written into *dest*, in sorted filename order.
     """
-    from livery.workshop._registries import resolve_registries
+    from livery.workshop._registries import RegistryTarget, resolve_registries
 
     if target is not None:
         entries: tuple[RegistryTarget, ...] = (target,)
-    else:
+    elif (root / "workshop.toml").is_file():
         entries = tuple(
             entry for entry in resolve_registries(root, kind) if entry.releases
         )
+    else:
+        entries = (RegistryTarget(kind=kind, url="", releases=True),)
     if not entries:
         fail(
             f"{package_name} {version}: no {kind} release store declared;"
