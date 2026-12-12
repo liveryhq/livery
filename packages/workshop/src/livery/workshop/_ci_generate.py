@@ -112,6 +112,7 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         optional_runners,
         platform_runners,
         root_runners,
+        validate_package_test_routes,
     )
 
     contract = load_contract(root / "workshop.toml")
@@ -145,6 +146,8 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     for pkg in packages:
         if pkg.runners:
             effective_package_runners(pkg, ci)
+        if pkg.test_routes:
+            validate_package_test_routes(pkg, ci)
     selection_enabled = any(pkg.test_selection == "on" for pkg in packages)
     forge_cfg = active_forge_config(root)
     workshop_config_repo = (

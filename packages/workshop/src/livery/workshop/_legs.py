@@ -84,8 +84,12 @@ from livery.workshop._runners import (
     effective_package_runners,
     has_remapped_runners,
     optional_runners,
+    package_all_runners,
+    package_test_route_runners,
     platform_runners,
     root_runners,
+    test_file_runners,
+    validate_package_test_routes,
 )
 from livery.workshop._shard import (
     ONE,
@@ -975,6 +979,50 @@ def _pr_affected_package_paths(
     return frozenset({pkg.path for pkg in scope.packages} | set(scope.examples))
 
 
+def _leg_items_for_runner(
+    runner: str,
+    suites: tuple[Package, ...],
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]],
+    ci: Mapping[str, Any],
+) -> tuple[
+    tuple[Package, ...],
+    dict[str, dict[str, tuple[str, ...]]],
+    tuple[str, ...],
+]:
+    """Filter *suites* and *items_by_step* to items that run on logical *runner*."""
+    leg_suites = tuple(
+        suite for suite in suites if runner in package_all_runners(suite, ci)
+    )
+    suite_by_path = {suite.path: suite for suite in leg_suites}
+    leg_items_by_step: dict[str, dict[str, tuple[str, ...]]] = {}
+    for step_name, by_suite in items_by_step.items():
+        filtered_suites: dict[str, tuple[str, ...]] = {}
+        for suite_path, suite_items in by_suite.items():
+            suite = suite_by_path.get(suite_path)
+            if suite is None:
+                continue
+            kept_items = tuple(
+                item
+                for item in suite_items
+                if runner in test_file_runners(suite, item, ci)
+            )
+            if kept_items:
+                filtered_suites[suite_path] = kept_items
+        if filtered_suites:
+            leg_items_by_step[step_name] = filtered_suites
+    leg_all_items = tuple(
+        sorted(
+            {
+                item
+                for by_suite in leg_items_by_step.values()
+                for suite_items in by_suite.values()
+                for item in suite_items
+            }
+        )
+    )
+    return leg_suites, leg_items_by_step, leg_all_items
+
+
 def _optional_runner_needed(
     root: Path,
     *,
@@ -982,6 +1030,11 @@ def _optional_runner_needed(
     version: str,
     all_packages: tuple[Package, ...],
     leg_packages: tuple[Package, ...],
+    test_only_paths: frozenset[str] = frozenset(),
+    items_by_step: Mapping[str, Mapping[str, tuple[str, ...]]] = {},
+    ci: Mapping[str, Any] = {},
+    escaped: frozenset[str] = frozenset(),
+    installed_dists: Mapping[str, str] | None = None,
     pr_affected_paths: frozenset[str] | None,
     run: RunContext | None,
     point: str,
@@ -1006,12 +1059,15 @@ def _optional_runner_needed(
         root=root,
         packages=all_packages,
         subset=leg_packages,
+        test_only_packages=test_only_paths,
         trigger=point,
         shard=ONE,
     )
     candidates = [
         (rec, tgt) for rec, tgt in _candidate_units(ctx) if tgt in leg_pkg_paths
     ]
+    skipped_units: set[str] = set()
+    running_units: list[tuple[Any, str]] = list(candidates)
     if candidates:
         primary, branch_rows, _why = lookup_proved_rows_for_decision(
             root,
@@ -1034,6 +1090,79 @@ def _optional_runner_needed(
                     False,
                     f"all {len(leg_packages)} targeting package(s) proved green",
                 )
+            skipped_units.update(decision.proved)
+            running_units = [(rec, tgt) for rec, tgt, _ in decision.running]
+    if any(rec.phase != "test" for rec, _ in running_units):
+        return True, f"{len(leg_packages)} targeting package(s) unproved"
+    if test_only_paths and items_by_step:
+        leg_suites, leg_items_by_step, leg_all_items = _leg_items_for_runner(
+            runner, leg_packages, items_by_step, ci
+        )
+        if not leg_all_items and leg_pkg_paths <= test_only_paths:
+            return False, f"no test files routed to {runner}"
+        covered_suites = {
+            suite_path
+            for by_suite in leg_items_by_step.values()
+            for suite_path in by_suite
+        }
+        uncovered_normal = [
+            pkg
+            for pkg in leg_packages
+            if pkg.path not in test_only_paths
+            and pkg.path not in covered_suites
+            and (not skipped_units or any(tgt == pkg.path for _, tgt in running_units))
+        ]
+        if uncovered_normal:
+            return True, f"{len(leg_packages)} targeting package(s) unproved"
+        suite_by_path = {suite.path: suite for suite in leg_suites}
+        local_os_family = current_platform().os_family
+        same_os = target_platform.os_family == local_os_family
+        selected: set[str] = set()
+        file_cache: dict[str, str] = {}
+        dir_cache: dict[str, str] = {}
+        for step_name, by_suite in leg_items_by_step.items():
+            selectable: list[str] = []
+            for suite_path, suite_items in by_suite.items():
+                if not suite_items or unit_id(step_name, suite_path) in skipped_units:
+                    continue
+                suite = suite_by_path.get(suite_path)
+                if (
+                    suite is not None
+                    and suite.test_selection != "off"
+                    and suite_path not in escaped
+                    and (suite.test_selection == "on" or suite_path in test_only_paths)
+                ):
+                    selectable.extend(suite_items)
+                else:
+                    selected.update(suite_items)
+            if selectable:
+                sel, why = shadow_select_items(
+                    root,
+                    selectable,
+                    step=step_name,
+                    run=leg_run,
+                    store=store,
+                    exact_image=False,
+                    platform=target_platform,
+                    check_missing_dists=same_os,
+                    extra_bases=extra_bases,
+                    file_cache=file_cache,
+                    dir_cache=dir_cache,
+                    installed_dists=installed_dists,
+                )
+                if why:
+                    selected.update(selectable)
+                else:
+                    selected.update(sel.selected)
+        if not selected:
+            return (
+                False,
+                f"all {len(leg_all_items)} routed test item(s) proved green",
+            )
+        return (
+            True,
+            f"{len(selected)} of {len(leg_all_items)} routed test item(s) unproved",
+        )
     return True, f"{len(leg_packages)} targeting package(s) unproved"
 
 
@@ -1131,6 +1260,8 @@ def plan_legs(
     for pkg in packages:
         if pkg.runners:
             effective_package_runners(pkg, ci)
+        if pkg.test_routes:
+            validate_package_test_routes(pkg, ci)
     narrowing = _pr_narrowing(root, packages, active_run)
     narrowed_tier = ""
     narrowed_tree = ""
@@ -1186,7 +1317,9 @@ def plan_legs(
 
     items_by_step: dict[str, dict[str, tuple[str, ...]]] = {}
     all_items_set: set[str] = set()
-    if has_split:
+    has_test_routes = any(pkg.test_routes for pkg in packages)
+    collect_items = has_split or (bool(opt_runners) and has_test_routes)
+    if collect_items:
         listers = answer(root, TEST_ITEMS)
         for step_name, lister in sorted(listers.items()):
             by_suite: dict[str, tuple[str, ...]] = {}
@@ -1239,11 +1372,21 @@ def plan_legs(
     leg_counts: dict[tuple[str, str], int] = {}
     active_runners: list[str] = list(runners)
     with snapshot_ctx:
+        escaped: frozenset[str] = frozenset()
+        if collect_items and items_by_step:
+            escaped, _escaped_why = active_escaped_packages(root, store=store)
+        installed_dists = (
+            _installed_distributions() if collect_items and items_by_step else None
+        )
         for opt_runner in opt_runners:
             leg_pkgs = tuple(
-                pkg
-                for pkg in packages
-                if opt_runner in effective_package_runners(pkg, ci)
+                pkg for pkg in packages if opt_runner in package_all_runners(pkg, ci)
+            )
+            test_only_paths = frozenset(
+                pkg.path
+                for pkg in leg_pkgs
+                if opt_runner not in effective_package_runners(pkg, ci)
+                and opt_runner in package_test_route_runners(pkg)
             )
             needed_any = False
             for version in versions:
@@ -1253,6 +1396,11 @@ def plan_legs(
                     version=version,
                     all_packages=packages,
                     leg_packages=leg_pkgs,
+                    test_only_paths=test_only_paths,
+                    items_by_step=items_by_step,
+                    ci=ci,
+                    escaped=escaped,
+                    installed_dists=installed_dists,
                     pr_affected_paths=pr_affected_paths,
                     run=active_run,
                     point=point,
@@ -1266,16 +1414,10 @@ def plan_legs(
             if needed_any:
                 active_runners.append(opt_runner)
 
-        escaped: frozenset[str] = frozenset()
-        if has_split and items_by_step:
-            escaped, _escaped_why = active_escaped_packages(root, store=store)
         measured = (
             _balance_readings(root, store=store) if has_split and items_by_step else {}
         )
         before = checkout_time(root) if has_split and items_by_step else None
-        installed_dists = (
-            _installed_distributions() if has_split and items_by_step else None
-        )
 
         split_specs: list[tuple[str, str, int, str]] = []
         is_fork = active_run is not None and active_run.is_fork_pr
@@ -1293,34 +1435,8 @@ def plan_legs(
             spec: tuple[str, str, int, str],
         ) -> tuple[str, str, int, str, int, str, int, int, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
-            leg_suites = tuple(
-                suite
-                for suite in suites
-                if runner in effective_package_runners(suite, ci)
-            )
-            leg_suite_paths = {suite.path for suite in leg_suites}
-            leg_items_by_step = {
-                step_name: {
-                    suite_path: suite_items
-                    for suite_path, suite_items in by_suite.items()
-                    if suite_path in leg_suite_paths
-                }
-                for step_name, by_suite in items_by_step.items()
-            }
-            leg_items_by_step = {
-                step_name: by_suite
-                for step_name, by_suite in leg_items_by_step.items()
-                if by_suite
-            }
-            leg_all_items = tuple(
-                sorted(
-                    {
-                        item
-                        for by_suite in leg_items_by_step.values()
-                        for suite_items in by_suite.values()
-                        for item in suite_items
-                    }
-                )
+            leg_suites, leg_items_by_step, leg_all_items = _leg_items_for_runner(
+                runner, suites, items_by_step, ci
             )
             selected, note, scope_name, scope_pkgs, skipped_fps = (
                 _selected_items_for_leg(

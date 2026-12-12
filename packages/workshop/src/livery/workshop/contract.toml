@@ -500,6 +500,22 @@ doc = "whether the package's CI checks are platform-neutral, so a pull request a
 types = ["strs"]
 doc = "logical runners this package runs on, each declared in root [ci] runners or [ci] optional-runners; inherits root [ci] runners when absent"
 
+[contract.package.ci.test-routes]
+types = ["list"]
+doc = "per-test-file logical runner routing overrides for this package; matching test files run only on the route's runners and are excluded from all other legs"
+
+[contract.package.ci."test-routes[]"]
+types = ["table"]
+doc = "one test-file runner route: package-relative glob patterns and the logical runners they target"
+
+[contract.package.ci."test-routes[]".paths]
+types = ["strs"]
+doc = "package-relative POSIX glob patterns matching test files (for example 'tests/gpu/**' or 'tests/test_*_gpu.py')"
+
+[contract.package.ci."test-routes[]".runners]
+types = ["strs"]
+doc = "logical runners for matching test files, each declared in root [ci] runners or [ci] optional-runners"
+
 # A point a package contributes. It declares no grant, secret or
 # environment: a scheduled workflow with one on a public repository is
 # a foothold, so such a key is unknown and refuses, and a grant stays

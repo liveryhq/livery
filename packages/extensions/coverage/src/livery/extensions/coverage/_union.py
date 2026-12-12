@@ -346,7 +346,9 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             pass
         elif leg.scope in ("full", "affected", MEASURED):
             ran_scope = LegScope(leg.scope, leg.packages, leg=leg.label)
-            expected = expand_units(root, suites_that_ran(ran_scope, root, packages))
+            expected = expand_units(
+                root, suites_that_ran(ran_scope, root, packages), leg=leg.label
+            )
             missing = [
                 unit.path
                 for unit in expected
@@ -370,8 +372,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 f" ({leg.scope!r}); the check legs leave full, affected, nothing,"
                 " verified, or measured"
             )
-        leg_unit_paths = {u.path for u in leg_units_of(root, packages, leg=leg.label)}
-        leg_units = [unit for unit in units if unit.owner.path in leg_unit_paths]
+        leg_units = list(
+            expand_units(
+                root, leg_units_of(root, packages, leg=leg.label), leg=leg.label
+            )
+        )
         pending = [unit for unit in leg_units if unit.path not in leg.units]
         held: dict[str, Record] = {
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label

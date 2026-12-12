@@ -57,6 +57,21 @@ class Edge:
 
 
 @dataclass(frozen=True)
+class TestRoute:
+    """One per-test-file runner routing rule declared under ``[[ci.test-routes]]``.
+
+    Attributes:
+        paths: Package-relative POSIX glob patterns matching test files.
+        runners: Logical runner names matching test files run on.
+    """
+
+    __test__ = False
+
+    paths: tuple[str, ...]
+    runners: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Package:
     """One package, as its contract declares it.
 
@@ -95,6 +110,8 @@ class Package:
             package's extensions.
         runners: Optional explicit ``[ci] runners`` logical runner list
             from the package's contract; empty inherits root ``[ci] runners``.
+        test_routes: Per-test-file runner routing overrides declared under
+            ``[[ci.test-routes]]``; empty when absent.
     """
 
     directory: Path
@@ -114,6 +131,7 @@ class Package:
     test_selection: str = "shadow"
     platform_neutral: bool | None = None
     runners: tuple[str, ...] = ()
+    test_routes: tuple[TestRoute, ...] = ()
 
     @property
     def member(self) -> str:
@@ -463,14 +481,10 @@ def _validate_test_reads(member: str, entries: object) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def _validate_package_runners(member: str, value: object) -> tuple[str, ...]:
-    """Validate optional ``[ci] runners`` logical runner names for *member*."""
-    if value is None:
-        return ()
+def _validate_runner_names(where: str, value: object) -> tuple[str, ...]:
+    """Validate a non-empty deduplicated list of logical runner names."""
     if not isinstance(value, list) or not value:
-        raise ValueError(
-            f"{member}: [ci] runners must be a non-empty list of runner names"
-        )
+        raise ValueError(f"{where} must be a non-empty list of runner names")
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in value:
@@ -480,14 +494,69 @@ def _validate_package_runners(member: str, value: object) -> tuple[str, ...]:
             or raw != raw.strip()
             or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw)
         ):
-            raise ValueError(
-                f"{member}: [ci] runners contains invalid runner name {raw!r}"
-            )
+            raise ValueError(f"{where} contains invalid runner name {raw!r}")
         if raw in seen:
-            raise ValueError(f"{member}: [ci] runners lists {raw!r} more than once")
+            raise ValueError(f"{where} lists {raw!r} more than once")
         seen.add(raw)
         cleaned.append(raw)
     return tuple(cleaned)
+
+
+def _validate_package_runners(member: str, value: object) -> tuple[str, ...]:
+    """Validate optional ``[ci] runners`` logical runner names for *member*."""
+    if value is None:
+        return ()
+    return _validate_runner_names(f"{member}: [ci] runners", value)
+
+
+def _validate_test_routes(member: str, value: object) -> tuple[TestRoute, ...]:
+    """Validate optional ``[[ci.test-routes]]`` entries for *member*."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"{member}: [[ci.test-routes]] must be a list of route tables")
+    routes: list[TestRoute] = []
+    for idx, entry in enumerate(value):
+        where = f"{member}: [[ci.test-routes]][{idx}]"
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"{where} must be a table")
+        raw_paths = entry.get("paths")
+        if not isinstance(raw_paths, list) or not raw_paths:
+            raise ValueError(
+                f"{where}.paths must be a non-empty list of relative glob patterns"
+            )
+        cleaned_paths: list[str] = []
+        seen_paths: set[str] = set()
+        for raw_pat in raw_paths:
+            if not isinstance(raw_pat, str) or not raw_pat.strip():
+                raise ValueError(
+                    f"{where}.paths contains an empty or non-string pattern"
+                )
+            norm = raw_pat.strip().replace("\\", "/")
+            if norm.startswith("/") or (
+                len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha()
+            ):
+                raise ValueError(
+                    f"{where}.paths pattern {raw_pat!r} must be package-relative"
+                    " (no leading '/' or drive prefix)"
+                )
+            parts = PurePosixPath(norm).parts
+            if ".." in parts:
+                raise ValueError(
+                    f"{where}.paths pattern {raw_pat!r} must not traverse with '..'"
+                )
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if not norm or norm == ".":
+                raise ValueError(f"{where}.paths pattern {raw_pat!r} must not be empty")
+            if norm not in seen_paths:
+                seen_paths.add(norm)
+                cleaned_paths.append(norm)
+        cleaned_runners = _validate_runner_names(
+            f"{where}.runners", entry.get("runners")
+        )
+        routes.append(TestRoute(paths=tuple(cleaned_paths), runners=cleaned_runners))
+    return tuple(routes)
 
 
 def discover_packages(root: Path) -> tuple[Package, ...]:
@@ -554,6 +623,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         raw_neutral = ci_table.get("platform-neutral")
         platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
         pkg_runners = _validate_package_runners(member, ci_table.get("runners"))
+        pkg_test_routes = _validate_test_routes(member, ci_table.get("test-routes"))
         package = Package(
             directory=directory,
             path=f"{PACKAGES_DIR}/{member}",
@@ -567,6 +637,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             test_selection=test_selection,
             platform_neutral=platform_neutral,
             runners=pkg_runners,
+            test_routes=pkg_test_routes,
         )
         if (
             holds_runtime_language(package)
@@ -775,6 +846,7 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
             effective_package_runners,
             optional_runners,
             platform_runners,
+            validate_package_test_routes,
         )
 
         root_contract = load_contract(root_contract_file)
@@ -792,6 +864,11 @@ def graph_problems(root: Path, packages: tuple[Package, ...]) -> list[str]:
                 if package.runners:
                     try:
                         effective_package_runners(package, root_ci)
+                    except Failed as error:
+                        problems.append(str(error))
+                if package.test_routes:
+                    try:
+                        validate_package_test_routes(package, root_ci)
                     except Failed as error:
                         problems.append(str(error))
     if (root / "src").is_dir():

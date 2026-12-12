@@ -295,3 +295,287 @@ def test_combine_union_with_disjoint_optional_runner_and_absent_carry(
     )
     with pytest.raises(Failed, match=r"leg check-linux-gpu-3\.14 left no parts"):
         cov_union.combine_union(work, pkgs)
+
+
+def _make_test_routes_repo(tmp_path: Path) -> tuple[Path, git.StateStore]:
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    git.run(bare, "init", "--bare", "-b", "main")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    git.run(work, "init", "-b", "main")
+    git.run(work, "config", "user.name", "Test User")
+    git.run(work, "config", "user.email", "test@example.com")
+    git.run(work, "config", "commit.gpgsign", "false")
+    git.run(work, "remote", "add", "origin", str(bare))
+
+    (work / "workshop.toml").write_text(
+        "[workspace]\n"
+        'name = "demo"\n'
+        'extensions = ["pytest"]\n\n'
+        "[ci]\n"
+        'runners = ["linux", "macos"]\n'
+        'pull-request-runners = ["linux", "macos"]\n'
+        'optional-runners = ["linux-gpu"]\n'
+        'python-versions = ["3.14"]\n',
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.14"\n',
+        encoding="utf-8",
+    )
+    ml = work / "packages" / "ml"
+    (ml / "src").mkdir(parents=True)
+    (ml / "tests" / "gpu").mkdir(parents=True)
+    (ml / "tests" / "coreml").mkdir(parents=True)
+    (ml / "workshop.toml").write_text(
+        'name = "demo-ml"\n'
+        'extensions = ["python"]\n'
+        "[tests]\n"
+        'selection = "on"\n\n'
+        "[[ci.test-routes]]\n"
+        'paths = ["tests/gpu/**"]\n'
+        'runners = ["linux-gpu"]\n\n'
+        "[[ci.test-routes]]\n"
+        'paths = ["tests/coreml/**"]\n'
+        'runners = ["macos"]\n',
+        encoding="utf-8",
+    )
+    (ml / "pyproject.toml").write_text(
+        '[project]\nname = "demo-ml"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (ml / "src" / "ml.py").write_text(
+        "CPU = 1\nGPU = 2\nCOREML = 3\n",
+        encoding="utf-8",
+    )
+    (ml / "tests" / "test_cpu.py").write_text(
+        "def test_cpu() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (ml / "tests" / "gpu" / "test_cuda.py").write_text(
+        "def test_cuda() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (ml / "tests" / "coreml" / "test_coreml.py").write_text(
+        "def test_coreml() -> None:\n    assert True\n", encoding="utf-8"
+    )
+
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "init")
+    git.run(work, "push", "-u", "origin", "main")
+    store = dataclasses.replace(state_store(work), in_ci=True)
+    return work, store
+
+
+def _stored_item_unit(
+    work: Path,
+    item_path: str,
+    src_file: str,
+    lines_hit: set[int],
+    key: str,
+    owner_closure: str,
+    run_id: str,
+    sha: str,
+) -> cov_record.Unit:
+    digest = cov_format.digest((work / src_file).read_bytes())
+    part = cov_format.Part(
+        unit=item_path,
+        measurer=cov_format.Measurer("pytest"),
+        files={
+            src_file: cov_format.Entry(
+                digest=digest,
+                statements=frozenset({1, 2, 3}),
+                counts=dict.fromkeys(lines_hit, 1),
+            )
+        },
+        contexts=(f"{item_path}::test_it",),
+    )
+    return cov_leg._stored_unit(
+        [part], item_path, key, run_id, sha, owner_closure=owner_closure
+    )
+
+
+def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """expand_units filters per leg and combine_union merges disjoint routed parts."""
+    from livery.extensions.coverage._parts import read_union
+
+    work, store = _make_test_routes_repo(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    pkgs = discover_packages(work)
+    ml = pkgs[0]
+    sha = git.head_sha(work)
+    owner_key = cov_record.closure_id(work, pkgs, ml)
+
+    # 1. leg_units_of includes packages/ml on linux, macos, AND linux-gpu (test-routes).
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-3.14")
+    ] == ["packages/ml"]
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-linux-gpu-3.14")
+    ] == ["packages/ml"]
+    assert [
+        u.path for u in cov_leg.leg_units_of(work, pkgs, leg="check-macos-3.14")
+    ] == ["packages/ml"]
+
+    # 2. expand_units scopes per-item units strictly by leg!
+    assert [u.path for u in cov_leg.expand_units(work, pkgs)] == [
+        "packages/ml/tests/coreml/test_coreml.py",
+        "packages/ml/tests/gpu/test_cuda.py",
+        "packages/ml/tests/test_cpu.py",
+    ]
+    assert [
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-linux-3.14")
+    ] == ["packages/ml/tests/test_cpu.py"]
+    assert [
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-linux-gpu-3.14")
+    ] == ["packages/ml/tests/gpu/test_cuda.py"]
+    assert [
+        u.path for u in cov_leg.expand_units(work, pkgs, leg="check-macos-3.14")
+    ] == [
+        "packages/ml/tests/coreml/test_coreml.py",
+        "packages/ml/tests/test_cpu.py",
+    ]
+
+    # 3. Full run across linux (line 1), linux-gpu (line 2), macos (lines 1 + 3).
+    main_run = RunContext("github", "300", "push", "refs/heads/main", sha)
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
+    assert (
+        write_shard_plan(
+            work,
+            "300",
+            {
+                "check-linux-3.14": 1,
+                "check-macos-3.14": 1,
+                "check-linux-gpu-3.14": 1,
+            },
+            store=store,
+        )
+        == ""
+    )
+    every, due = cov_union.expected_legs(work, main_run)
+    assert every == [
+        "check-linux-3.14",
+        "check-macos-3.14",
+        "check-linux-gpu-3.14",
+    ]
+    assert due == [
+        "check-linux-3.14",
+        "check-macos-3.14",
+        "check-linux-gpu-3.14",
+    ]
+
+    cpu_item = "packages/ml/tests/test_cpu.py"
+    gpu_item = "packages/ml/tests/gpu/test_cuda.py"
+    coreml_item = "packages/ml/tests/coreml/test_coreml.py"
+    src_file = "packages/ml/src/ml.py"
+
+    cpu_unit = _stored_item_unit(
+        work, cpu_item, src_file, {1}, "fp-cpu", owner_key, "300", sha
+    )
+    gpu_unit = _stored_item_unit(
+        work, gpu_item, src_file, {2}, "fp-gpu", owner_key, "300", sha
+    )
+    coreml_unit = _stored_item_unit(
+        work, coreml_item, src_file, {3}, "fp-coreml", owner_key, "300", sha
+    )
+
+    _write_run_leg_coverage(
+        work,
+        main_run,
+        leg="check-linux-3.14",
+        scope="full",
+        packages=(),
+        units={cpu_item: cpu_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        main_run,
+        leg="check-linux-gpu-3.14",
+        scope="full",
+        packages=(),
+        units={gpu_item: gpu_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        main_run,
+        leg="check-macos-3.14",
+        scope="full",
+        packages=(),
+        units={cpu_item: cpu_unit, coreml_item: coreml_unit},
+    )
+
+    judged = cov_union.combine_union(work, pkgs)
+    assert [p.path for p in judged] == ["packages/ml"]
+    unioned = read_union(work)
+    assert unioned is not None
+    assert set(unioned.files[src_file].entry.counts.keys()) == {1, 2, 3}
+
+    # 4. CPU-only PR where ci.legs omitted linux-gpu: carries gpu_item as ABSENT!
+    for child in (work / ".workshop" / "run-legs").iterdir():
+        for f in child.iterdir():
+            f.unlink()
+        child.rmdir()
+
+    pr_run = RunContext(
+        "github",
+        "301",
+        "pull_request",
+        "refs/pull/10/merge",
+        sha,
+        base_ref="main",
+        head_ref="feat/cpu-edit",
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: pr_run)
+    assert (
+        write_shard_plan(
+            work,
+            "301",
+            {"check-linux-3.14": 1, "check-macos-3.14": 1},
+            store=store,
+        )
+        == ""
+    )
+    _write_run_leg_coverage(
+        work,
+        pr_run,
+        leg="check-linux-3.14",
+        scope="full",
+        packages=(),
+        units={cpu_item: cpu_unit},
+    )
+    _write_run_leg_coverage(
+        work,
+        pr_run,
+        leg="check-macos-3.14",
+        scope="full",
+        packages=(),
+        units={cpu_item: cpu_unit, coreml_item: coreml_unit},
+    )
+    capsys.readouterr()
+    judged_pr = cov_union.combine_union(work, pkgs)
+    out_pr = capsys.readouterr().out
+    assert [p.path for p in judged_pr] == ["packages/ml"]
+    assert (
+        "packages/ml/tests/gpu/test_cuda.py on check-linux-gpu-3.14: reused" in out_pr
+    )
+    pr_unioned = read_union(work)
+    assert pr_unioned is not None
+    assert set(pr_unioned.files[src_file].entry.counts.keys()) == {1, 2, 3}
+
+    # 5. planned_top_up_items on check-linux-gpu-3.14 only considers gpu_item!
+    extra = cov_leg.planned_top_up_items(
+        work,
+        leg="check-linux-gpu-3.14",
+        suites=pkgs,
+        selected=frozenset(),
+        skipped_fingerprints={gpu_item: "fp-different"},
+        scope="full",
+        scope_packages=(),
+        run=pr_run,
+        extra_bases=(),
+    )
+    assert extra == (gpu_item,)

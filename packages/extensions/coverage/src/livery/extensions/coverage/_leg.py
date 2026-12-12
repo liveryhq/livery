@@ -58,10 +58,12 @@ class CoverageUnit:
     step: str = ""
 
 
-def expand_units(root: Path, units: Sequence[Package]) -> tuple[CoverageUnit, ...]:
+def expand_units(
+    root: Path, units: Sequence[Package], *, leg: str = ""
+) -> tuple[CoverageUnit, ...]:
     """Expand ``selection = "on"`` suites into per-item units; keep others whole."""
     from livery.extensions.coverage._parts import native
-    from livery.workshop import TEST_ITEMS, answer
+    from livery.workshop import TEST_ITEMS, answer, filter_test_files_for_leg
 
     needs_items = any(
         unit.test_selection == "on" and not native(unit) for unit in units
@@ -70,19 +72,28 @@ def expand_units(root: Path, units: Sequence[Package]) -> tuple[CoverageUnit, ..
     out: list[CoverageUnit] = []
     for unit in units:
         if unit.test_selection == "on" and not native(unit) and listers:
-            expanded: list[CoverageUnit] = []
+            discovered: list[tuple[str, str]] = []
             seen: set[str] = set()
             for step_name, lister in sorted(listers.items()):
                 for item in lister(unit):
                     if item not in seen:
                         seen.add(item)
-                        expanded.append(
-                            CoverageUnit(
-                                path=item, owner=unit, item=True, step=step_name
-                            )
-                        )
-            if expanded:
-                out.extend(expanded)
+                        discovered.append((item, step_name))
+            if discovered:
+                kept = (
+                    set(
+                        filter_test_files_for_leg(
+                            root, unit, [item for item, _ in discovered], leg=leg
+                        )[0]
+                    )
+                    if leg
+                    else None
+                )
+                out.extend(
+                    CoverageUnit(path=item, owner=unit, item=True, step=step_name)
+                    for item, step_name in discovered
+                    if kept is None or item in kept
+                )
                 continue
         out.append(CoverageUnit(path=unit.path, owner=unit))
     return tuple(out)
@@ -113,7 +124,7 @@ def leg_units_of(
     suites = suites_of(packages)
     if not leg:
         return suites + own_tests(root)
-    kept = filter_packages_for_leg(root, suites, leg=leg)
+    kept = filter_packages_for_leg(root, suites, leg=leg, include_test_routes=True)
     own = own_tests(root) if suite_runs_on_leg(root, leg=leg) else ()
     return kept + own
 
@@ -540,7 +551,7 @@ def gather_leg(
     else:
         base_suites = ()
     expanded = (
-        on_this_shard_units(root, expand_units(root, base_suites))
+        on_this_shard_units(root, expand_units(root, base_suites, leg=active_leg))
         if base_suites
         else ()
     )
@@ -877,7 +888,9 @@ def with_unstored_suites(
 
     kept = {package.path for package in subset}
     leg_suites = (
-        filter_packages_for_leg(root, suites_of(packages), leg=run.leg)
+        filter_packages_for_leg(
+            root, suites_of(packages), leg=run.leg, include_test_routes=True
+        )
         if run.leg
         else suites_of(packages)
     )
@@ -941,7 +954,7 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
     if scope == "full":
         if not ran_state.skipped:
             return marker
-        expanded = expand_units(root, leg_units)
+        expanded = expand_units(root, leg_units, leg=active_leg)
         item_candidates = tuple(
             unit
             for unit in expanded
@@ -954,12 +967,12 @@ def top_up(root: Path, packages: tuple[Package, ...], marker: LegScope) -> LegSc
         pkg_candidates: tuple[Package, ...] = ()
         branch = marker.branch or run.head_ref or queue_branch
     elif scope == "verified":
-        expanded = expand_units(root, tested(leg_units))
+        expanded = expand_units(root, tested(leg_units), leg=active_leg)
         pkg_candidates = tuple(unit.owner for unit in expanded if not unit.item)
         item_candidates = tuple(unit for unit in expanded if unit.item)
         branch = _proving_branch(root)
     else:
-        expanded = expand_units(root, leg_units)
+        expanded = expand_units(root, leg_units, leg=active_leg)
         pkg_candidates = tuple(
             unit.owner
             for unit in expanded
@@ -1102,7 +1115,7 @@ def planned_top_up_items(
     if run is None or not leg:
         return ()
     packages = tuple(suite for suite in suites if suite.path != WORKSPACE_TESTS)
-    expanded = expand_units(root, leg_units_of(root, packages, leg=leg))
+    expanded = expand_units(root, leg_units_of(root, packages, leg=leg), leg=leg)
     candidates = tuple(
         unit for unit in expanded if unit.item and unit.path not in selected
     )

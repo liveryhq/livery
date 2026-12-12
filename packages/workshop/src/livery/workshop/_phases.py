@@ -345,6 +345,9 @@ class PhaseContext:
             step's view, the step's own phase, whose given keys the
             step reads. Empty for a walk over several phases, the
             gate's.
+        test_only_packages: Package paths included in ``subset`` solely
+            because of ``[[ci.test-routes]]`` on this CI leg; only
+            ``phase == "test"`` steps apply to these packages.
     """
 
     root: Path
@@ -366,6 +369,7 @@ class PhaseContext:
     arguments: tuple[str, ...] = ()
     step: str = ""
     phase: str = ""
+    test_only_packages: frozenset[str] = frozenset()
     _steps: Mapping[str, StepRecord] = field(
         default_factory=dict[str, "StepRecord"], repr=False
     )
@@ -373,6 +377,15 @@ class PhaseContext:
         default_factory=dict[str, Mapping[str, object]], repr=False
     )
     _shared: _Shared = field(default_factory=_Shared, repr=False)
+
+    @property
+    def is_test_routes_only(self) -> bool:
+        """Whether every judged unit in this context is a test-route-only package."""
+        return (
+            bool(self.test_only_packages)
+            and bool(self.judged)
+            and all(pkg.path in self.test_only_packages for pkg in self.judged)
+        )
 
     @property
     def scoped(self) -> bool:
@@ -976,10 +989,18 @@ def walk_steps(
         if not serves(record, given.get(record.phase, {})):
             continue
         if record.scope != PACKAGE:
+            if held.is_test_routes_only and record.phase != "test":
+                continue
             if skip_units:
                 if record.extensions:
                     judged_pkgs = tuple(
-                        p for p in held.judged if judges_unit(record, p)
+                        p
+                        for p in held.judged
+                        if judges_unit(record, p)
+                        and (
+                            record.phase == "test"
+                            or p.path not in held.test_only_packages
+                        )
                     )
                     from livery.workshop._ci_context import run_context
                     from livery.workshop._runners import suite_runs_on_leg
@@ -1087,6 +1108,8 @@ def _collect_unit_outcomes(
             matched_any = False
             for package in target_pkgs:
                 if not judges_unit(record, package):
+                    continue
+                if record.phase != "test" and package.path in ctx.test_only_packages:
                     continue
                 matched_any = True
                 seen_targets.add(package.path)
