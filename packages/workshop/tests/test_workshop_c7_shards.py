@@ -904,3 +904,215 @@ def test_candidate_units_includes_unsharded_judges_on_non_first_shard(
     second_units = [(r.name, t) for r, t in _quality._candidate_units(ctx_second)]
     assert first_units, "expected at least one root-level judge"
     assert second_units == first_units
+
+
+def test_pin_and_align_root_and_workspace_test_units_against_mid_run_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ci.legs`, `_align_with_sibling`, and markers include root `.` and `tests`."""
+    from livery.workshop import _quality, _scope, _steps
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._steps import StepRecord
+
+    work, store, sha1 = _make_workspace_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._quality.state_store", lambda _r: store)
+
+    pkg_alpha = Package(
+        work / "packages" / "alpha", "packages/alpha", "alpha", depends=()
+    )
+    ws_tests = Package(work / "tests", "tests", "workspace-tests", depends=())
+    rec_pytest = StepRecord(
+        step="pytest",
+        phase="test",
+        run=lambda _ctx: None,
+        scope="workspace",
+        extensions=("python",),
+    )
+    rec_root = StepRecord(
+        step="rootcheck",
+        phase="test",
+        run=lambda _ctx: None,
+        scope="workspace",
+    )
+    step_map = {"test.pytest": rec_pytest, "test.rootcheck": rec_root}
+    monkeypatch.setattr(_steps, "step_for", lambda name: step_map[name])
+    monkeypatch.setattr(
+        _legs,
+        "lookup_proved_rows_for_decision",
+        lambda *_a, **_kw: ({"seed": object()}, {}, ""),
+    )
+
+    items_by_step = {
+        "test.pytest": {
+            "packages/alpha": ("packages/alpha/tests/test_a.py",),
+            "tests": ("tests/test_ws.py",),
+        },
+        "test.rootcheck": {
+            ".": ("test_root.py",),
+        },
+    }
+    all_items = ("packages/alpha/tests/test_a.py", "test_root.py", "tests/test_ws.py")
+    pr_run = RunContext(
+        "github",
+        "905",
+        "pull_request",
+        "refs/pull/10/merge",
+        head_sha=sha1,
+        base_ref="main",
+    )
+
+    def _pin_for(proved: frozenset[str]) -> tuple[str, tuple[str, ...]]:
+        monkeypatch.setattr(
+            _legs,
+            "decide_units",
+            lambda *_a, **_kw: _proved.UnitDecision(
+                proved=proved, running=(), copied=(), matched_branches=()
+            ),
+        )
+        _sel, _note, scope_name, scope_pkgs, _fps = _legs._selected_items_for_leg(
+            work,
+            leg="check-macos-latest-3.14",
+            os_label="macos-latest",
+            version="3.14",
+            suites=(pkg_alpha, ws_tests),
+            items_by_step=items_by_step,
+            all_items=all_items,
+            escaped=frozenset(),
+            run=pr_run,
+            point="pull-request",
+            store=store,
+        )
+        return scope_name, scope_pkgs
+
+    uid_alpha = _proved.unit_id("test.pytest", "packages/alpha")
+    uid_tests = _proved.unit_id("test.pytest", "tests")
+    uid_root = _proved.unit_id("test.rootcheck", ".")
+
+    # 1. _selected_items_for_leg pins `.` and `tests` across every combination.
+    assert _pin_for(frozenset()) == (_scope.FULL, ())
+    assert _pin_for(frozenset({uid_alpha, uid_tests})) == (_scope.AFFECTED, (".",))
+    assert _pin_for(frozenset({uid_alpha, uid_root})) == (_scope.AFFECTED, ("tests",))
+    assert _pin_for(frozenset({uid_root, uid_tests})) == (
+        _scope.AFFECTED,
+        ("packages/alpha",),
+    )
+    assert _pin_for(frozenset({uid_alpha, uid_tests, uid_root})) == (
+        _scope.NOTHING,
+        (),
+    )
+
+    # 2. _align_with_sibling aligns `.` and `tests` even when live proved_units drifts.
+    candidates = [
+        (rec_pytest, "packages/alpha"),
+        (rec_pytest, "tests"),
+        (rec_root, "."),
+    ]
+    monkeypatch.setattr(_quality, "_candidate_units", lambda _ctx: candidates)
+    ctx_stub = PhaseContext(
+        root=work,
+        packages=(pkg_alpha,),
+        trigger="pull-request",
+        shard=_shard.Shard(2, 2),
+    )
+
+    # Plan pins AFFECTED((".",)); live proved_units thinks `.` is proved and alpha runs.
+    skip_dot, gate_dot, sc_dot, pkgs_dot, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset({uid_root, uid_tests}),
+        [(rec_pytest, "packages/alpha", "changed")],
+        _scope.LegScope(_scope.AFFECTED, (".",), leg="check-macos-latest-3.14"),
+        proving_branch="",
+    )
+    assert gate_dot is False
+    assert sc_dot == _scope.AFFECTED and pkgs_dot == (".",)
+    assert uid_root not in skip_dot
+    assert uid_alpha in skip_dot and uid_tests in skip_dot
+
+    # Older plan pins AFFECTED(("packages/alpha",)) without `.`; both shards agree
+    # to skip `.` and `tests` even if live proved_units says `.` is unproved.
+    skip_old, _, sc_old, pkgs_old, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset(),
+        [(rec_root, ".", "changed")],
+        _scope.LegScope(
+            _scope.AFFECTED, ("packages/alpha",), leg="check-macos-latest-3.14"
+        ),
+        proving_branch="",
+    )
+    assert sc_old == _scope.AFFECTED and pkgs_old == ("packages/alpha",)
+    assert uid_alpha not in skip_old
+    assert uid_root in skip_old and uid_tests in skip_old
+
+    # Plan pins FULL -> `.` and `tests` both run even if live proved_units proved them.
+    skip_full, _, sc_full, pkgs_full, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset({uid_alpha, uid_tests, uid_root}),
+        [],
+        _scope.LegScope(_scope.FULL, (), leg="check-macos-latest-3.14"),
+        proving_branch="",
+    )
+    assert sc_full == _scope.FULL and pkgs_full == ()
+    assert skip_full == frozenset()
+
+    # Plan pins NOTHING -> `.` and `tests` skip even when live proved_units missed.
+    skip_none, _, sc_none, pkgs_none, _ = _quality._align_with_sibling(
+        ctx_stub,
+        frozenset(),
+        [(rec_root, ".", "changed"), (rec_pytest, "tests", "changed")],
+        _scope.LegScope(_scope.NOTHING, (), leg="check-macos-latest-3.14"),
+        proving_branch="",
+    )
+    assert sc_none == _scope.NOTHING and pkgs_none == ()
+    assert {uid_alpha, uid_tests, uid_root} <= skip_none
+
+    # 3. Unanchored _run_check writes AFFECTED((".",)) when only `.` runs.
+    unsharded_run = RunContext(
+        "github",
+        "906",
+        "pull_request",
+        "refs/pull/10/merge",
+        head_sha=sha1,
+        base_ref="main",
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    fake_root_only = _proved.UnitDecision(
+        proved=frozenset({uid_alpha, uid_tests}),
+        running=((rec_root, ".", "changed"),),
+        copied=(),
+        matched_branches=(),
+    )
+    walked: list[frozenset[str]] = []
+    monkeypatch.setattr(_quality, "workspace_root", lambda: work)
+    monkeypatch.setattr(
+        "livery.workshop._ci_context.run_context", lambda: unsharded_run
+    )
+    monkeypatch.setattr(_quality, "_current_point", lambda: "pull-request")
+    monkeypatch.setattr(
+        _quality,
+        "_proved_decision",
+        lambda *_a, **_kw: (
+            PhaseContext(root=work, packages=(pkg_alpha,), trigger="pull-request"),
+            fake_root_only,
+            _proved.current_platform(),
+        ),
+    )
+    monkeypatch.setattr(
+        _quality,
+        "walk",
+        lambda _ctx, **kw: walked.append(kw.get("skip_units", frozenset())),
+    )
+    _quality._run_check(
+        full=False,
+        fix=False,
+        base="main",
+        point="pull-request",
+        shard=_shard.ONE,
+    )
+    marker = _scope.leg_scope(work)
+    assert marker.scope == _scope.AFFECTED
+    assert marker.packages == (".",)
+    assert walked == [frozenset({uid_alpha, uid_tests})]

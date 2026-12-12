@@ -244,11 +244,9 @@ def _selected_items_for_leg(
             )
             skipped_units.update(decision.proved)
 
-    all_test_pkgs = {tgt for _, tgt in candidates if tgt != "."}
+    all_test_pkgs = {tgt for _, tgt in candidates}
     running_test_pkgs = {
-        tgt
-        for rec, tgt in candidates
-        if tgt != "." and unit_id(rec.name, tgt) not in skipped_units
+        tgt for rec, tgt in candidates if unit_id(rec.name, tgt) not in skipped_units
     }
     pinned_pkgs: tuple[str, ...] = ()
     if not has_proved_rows or (all_test_pkgs and running_test_pkgs >= all_test_pkgs):

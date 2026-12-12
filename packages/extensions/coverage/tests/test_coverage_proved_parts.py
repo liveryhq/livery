@@ -1702,3 +1702,172 @@ def test_top_up_record_item_observations_spools_into_proved_sharded(
     data = json.loads(spool_file.read_text("utf-8"))
     targets = {obs["target"] for obs in data["observations"]}
     assert targets == {"packages/base", "packages/base/tests/test_one.py"}
+
+
+def test_sharded_top_up_ignores_mid_run_proved_drift_and_folds_cleanly(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sharded top_up skips live `proved` reads so mid-run merges cannot diverge."""
+    from datetime import UTC, datetime, timedelta
+
+    from livery.extensions.coverage._record import closure_id
+    from livery.workshop import (
+        TEST_ITEMS,
+        ItemSelection,
+        answer,
+    )
+    from livery.workshop._proved import clear_ran_items, read_ran_items
+    from livery.workshop._scope import AFFECTED, NOTHING
+
+    base, item_one, item_two = _selection_on_base(work)
+    packages = (base,)
+    owner_key = closure_id(work, packages, base)
+    fp_one = "1" * 64
+    fp_two = "2" * 64
+    fp_new = "9" * 64
+
+    # Seed main's coverage record BEFORE HEAD's checkout_time: item_one carries
+    # current owner_closure, while legacy item_two lacks owner_closure.
+    unit_one = stored_unit(
+        item_one,
+        [part(work, item_one, {"packages/base/src/base/mod.py": [1, 2]})],
+        closure=fp_one,
+        run="8300",
+        sha="a" * 40,
+        owner_closure=owner_key,
+    )
+    unit_two = stored_unit(
+        item_two,
+        [part(work, item_two, {"packages/base/src/base/mod.py": [1, 3]})],
+        closure=fp_two,
+        run="8300",
+        sha="a" * 40,
+        owner_closure="",
+    )
+    seed_run = _ci_context.RunContext(
+        "gitea", "8300", "push", "refs/heads/main", leg=UBUNTU
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: seed_run)
+    assert (
+        coverage_record.put_record(
+            work,
+            seed_run,
+            leg=UBUNTU,
+            fresh={item_one: unit_one, item_two: unit_two},
+        )
+        == ""
+    )
+    future_checkout = datetime.now(UTC) + timedelta(minutes=5)
+    monkeypatch.setattr("livery.workshop.checkout_time", lambda _r: future_checkout)
+
+    orig_answer = answer
+    monkeypatch.setattr(
+        "livery.workshop.answer",
+        lambda target, query: (
+            {"test.pytest": lambda _p: (item_one, item_two)}
+            if query == TEST_ITEMS
+            else orig_answer(target, query)
+        ),
+    )
+
+    # Simulate live `shadow_select_items` changing mid-run between shard 2of2
+    # (pre-merge) and shard 1of2 (post-merge): if top_up called it on sharded
+    # legs, shard 2of2 would carry item_two via fp_two while shard 1of2 would
+    # miss item_one via fp_new (causing ci.fold item-set & item-keys mismatches).
+    shadow_calls: list[str] = []
+
+    def _drifting_shadow(
+        root: Path, items: Any, **kw: Any
+    ) -> tuple[ItemSelection, str]:
+        shadow_calls.append(str(kw.get("run")))
+        return (
+            ItemSelection(
+                selected=(),
+                skipped=tuple(items),
+                reasons=dict.fromkeys(items, "proved"),
+                fingerprints={item_one: fp_new, item_two: fp_two},
+            ),
+            "",
+        )
+
+    monkeypatch.setattr("livery.workshop.shadow_select_items", _drifting_shadow)
+    monkeypatch.setattr("livery.workshop.tested", lambda units: tuple(units))
+
+    def _run_shard(
+        shard_leg: str, marker: LegScope
+    ) -> tuple[LegScope, list[Any], dict[str, str]]:
+        shard_run = _ci_context.RunContext(
+            "gitea",
+            "8301",
+            "pull_request",
+            "refs/pull/55/merge",
+            head_ref="feat/shard-drift",
+            leg=shard_leg,
+        )
+        monkeypatch.setattr(_ci_context, "run_context", lambda environ=None: shard_run)
+        monkeypatch.setattr("livery.workshop.ci_run", lambda: shard_run)
+        calls: list[Any] = []
+        monkeypatch.setattr(
+            "livery.workshop.run_phase_over",
+            lambda *a, **kw: calls.append((a, kw)),
+        )
+        clear_ran_items(work)
+        measured = coverage_leg.top_up(work, packages, marker)
+        return measured, calls, dict(read_ran_items(work).skipped)
+
+    # 1. AFFECTED scope (packages/base untouched, plus root `.` entry preserved):
+    #    both shards ignore live shadow_select_items and agree identically.
+    affected_1, calls_1, keys_1 = _run_shard(
+        f"{UBUNTU}-1of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-1of2")
+    )
+    affected_2, calls_2, keys_2 = _run_shard(
+        f"{UBUNTU}-2of2", LegScope(AFFECTED, (".",), f"{UBUNTU}-2of2")
+    )
+    assert shadow_calls == []
+    expected_call = [(("test", (base,)), {"tests": {"packages/base": (item_two,)}})]
+    assert calls_1 == calls_2 == expected_call
+    assert keys_1 == keys_2 == {item_one: fp_one}
+    assert affected_1.scope == affected_2.scope == AFFECTED
+    assert affected_1.packages == affected_2.packages == ("packages/base", ".")
+
+    # Fold both shards' payloads cleanly with matching scope, packages, item-keys.
+    folded = coverage_record.fold_leg(
+        [
+            {
+                "leg": f"{UBUNTU}-1of2",
+                "scope": affected_1.scope,
+                "packages": list(affected_1.packages),
+                "run": "8301",
+                "forge": "gitea",
+                "units": {},
+                "facts": {},
+                "item-keys": keys_1,
+            },
+            {
+                "leg": f"{UBUNTU}-2of2",
+                "scope": affected_2.scope,
+                "packages": list(affected_2.packages),
+                "run": "8301",
+                "forge": "gitea",
+                "units": {},
+                "facts": {},
+                "item-keys": keys_2,
+            },
+        ]
+    )
+    assert folded["packages"] == [".", "packages/base"]
+    assert folded["item-keys"] == {item_one: fp_one}
+
+    # 2. NOTHING scope: both shards agree identically and transition to MEASURED.
+    nothing_1, ncalls_1, nkeys_1 = _run_shard(
+        f"{UBUNTU}-1of2", LegScope(NOTHING, (), f"{UBUNTU}-1of2")
+    )
+    nothing_2, ncalls_2, nkeys_2 = _run_shard(
+        f"{UBUNTU}-2of2", LegScope(NOTHING, (), f"{UBUNTU}-2of2")
+    )
+    assert shadow_calls == []
+    assert ncalls_1 == ncalls_2 == expected_call
+    assert nkeys_1 == nkeys_2 == {item_one: fp_one}
+    assert nothing_1.scope == nothing_2.scope == coverage_leg.MEASURED
+    assert nothing_1.packages == nothing_2.packages == ("packages/base",)
