@@ -105,12 +105,13 @@ def _find_asset_url(
     file_pattern: str = "",
     suffixes: Sequence[str] = (),
     fallbacks: Sequence[str] = (),
+    version: str = "",
 ) -> str | None:
     """Locate a companion verification asset URL (checksum, minisig, or bundle)."""
     if explicit_url:
-        return explicit_url.format(url=url, asset=asset_name)
+        return explicit_url.format(url=url, asset=asset_name, version=version)
     if file_pattern:
-        rendered = file_pattern.format(asset=asset_name)
+        rendered = file_pattern.format(asset=asset_name, version=version)
         for name, candidate_url in release_assets:
             if name == rendered or fnmatch.fnmatch(name, rendered):
                 return candidate_url
@@ -129,24 +130,42 @@ def _find_asset_url(
     return None
 
 
-def parse_checksum_manifest(text: str, asset_name: str) -> str | None:
-    """Extract the expected lowercase SHA-256 digest for *asset_name* from *text*."""
+_CHECKSUM_ALGORITHMS: dict[str, tuple[int, str]] = {
+    "sha256": (64, "SHA256"),
+    "sha384": (96, "SHA384"),
+    "sha512": (128, "SHA512"),
+}
+
+
+def parse_checksum_manifest(
+    text: str, asset_name: str, *, algorithm: str = "sha256"
+) -> str | None:
+    """Extract the expected lowercase digest for *asset_name* from *text*.
+
+    Supports single-hash files, BSD format (``SHA256 (file) = <hex>``,
+    ``SHA384``, ``SHA512``), and GNU format (``<hex>  file``).
+    """
+    spec = _CHECKSUM_ALGORITHMS.get(algorithm.lower())
+    if spec is None:
+        return None
+    hex_len, bsd_tag = spec
+    hex_re = re.compile(rf"^[a-fA-F0-9]{{{hex_len}}}$")
+    bsd_re = re.compile(rf"^{bsd_tag}\s*\((.+)\)\s*=\s*([a-fA-F0-9]{{{hex_len}}})$")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if len(lines) == 1 and _HEX64.match(lines[0]):
+    if len(lines) == 1 and hex_re.match(lines[0]):
         return lines[0].lower()
     target = asset_name.rsplit("/", 1)[-1]
     for line in lines:
         if line.startswith("#"):
             continue
-        # BSD format: SHA256 (filename) = <hex>
-        bsd = re.match(r"^SHA256\s*\((.+)\)\s*=\s*([a-fA-F0-9]{64})$", line)
+        bsd = bsd_re.match(line)
         if bsd:
             fname = bsd.group(1).strip().rsplit("/", 1)[-1]
             if fname == target:
                 return bsd.group(2).lower()
             continue
         parts = line.split(None, 1)
-        if len(parts) != 2 or not _HEX64.match(parts[0]):
+        if len(parts) != 2 or not hex_re.match(parts[0]):
             continue
         raw_name = parts[1].lstrip("*").strip()
         if raw_name == asset_name or raw_name.rsplit("/", 1)[-1] == target:
@@ -259,6 +278,7 @@ def verify_artifact(
     fetch: Fetcher | None = None,
     runner: VerifierRunner | None = None,
     now: datetime | None = None,
+    version: str = "",
 ) -> VerificationResult:
     """Verify downloaded *data* against the record's declarative *rule*.
 
@@ -289,14 +309,28 @@ def verify_artifact(
     do_run = runner or _default_runner
 
     if method == "checksum":
+        alg = str(rule.get("algorithm") or "sha256").strip().lower()
+        if alg not in _CHECKSUM_ALGORITHMS:
+            return VerificationResult(
+                False,
+                "checksum",
+                f"unsupported checksum algorithm {alg!r};"
+                f" expected one of {', '.join(_CHECKSUM_ALGORITHMS)}",
+            )
         checksum_url = _find_asset_url(
             asset_name,
             url,
             release_assets,
             explicit_url=str(rule.get("url", "")),
             file_pattern=str(rule.get("file", "") or rule.get("pattern", "")),
-            suffixes=(".sha256", ".sha256sum", ".sha256.txt"),
-            fallbacks=("SHA256SUMS", "SHA256SUMS.txt", "checksums.txt", "*sha256*"),
+            suffixes=(f".{alg}", f".{alg}sum", f".{alg}.txt"),
+            fallbacks=(
+                f"{alg.upper()}SUMS",
+                f"{alg.upper()}SUMS.txt",
+                "checksums.txt",
+                f"*{alg}*",
+            ),
+            version=version,
         )
         if not checksum_url:
             return VerificationResult(
@@ -312,30 +346,38 @@ def verify_artifact(
                 "checksum",
                 f"failed to fetch checksum manifest {checksum_url}: {error}",
             )
-        expected = parse_checksum_manifest(manifest_text, asset_name)
+        expected = parse_checksum_manifest(manifest_text, asset_name, algorithm=alg)
         if expected is None:
             return VerificationResult(
                 False,
                 "checksum",
-                f"checksum manifest {checksum_url} has no entry for {asset_name!r}",
+                f"checksum manifest {checksum_url} has no {alg} entry for"
+                f" {asset_name!r}",
             )
-        if expected != actual_sha:
+        actual_digest = (
+            actual_sha if alg == "sha256" else hashlib.new(alg, data).hexdigest()
+        )
+        if expected != actual_digest:
             return VerificationResult(
                 False,
                 "checksum",
-                f"checksum mismatch for {asset_name!r}: expected {expected},"
-                f" got {actual_sha}",
+                f"{alg} checksum mismatch for {asset_name!r}: expected {expected},"
+                f" got {actual_digest}",
             )
+        prov: dict[str, Any] = {
+            "method": "checksum",
+            "verified-at": stamp,
+            "source": checksum_url,
+            "sha256": actual_sha,
+        }
+        if alg != "sha256":
+            prov["algorithm"] = alg
+            prov[alg] = actual_digest
         return VerificationResult(
             True,
             "checksum",
-            f"checksum matched {checksum_url}",
-            {
-                "method": "checksum",
-                "verified-at": stamp,
-                "source": checksum_url,
-                "sha256": actual_sha,
-            },
+            f"{alg} checksum matched {checksum_url}",
+            prov,
         )
 
     if method == "minisign":

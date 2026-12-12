@@ -3047,6 +3047,9 @@ def tools_convert(
     dry_run: Annotated[
         bool, doc("validate and report without writing record files")
     ] = False,
+    overwrite: Annotated[
+        bool, doc("replace existing record files under out instead of skipping them")
+    ] = False,
 ) -> dict[str, object]:
     """Convert download-only tool definitions from mise and aqua into records.
 
@@ -3054,9 +3057,11 @@ def tools_convert(
     `packslip`), producing pure-data download-only records with no
     `--help` surface extraction. Refuses plugin (`asdf`, `vfox`),
     script, and language-installer backends, naming each refused
-    backend. Preserves upstream attribution, `allowed-origins`, and
-    verification rules (marking tools lacking vendor verification
-    explicitly as `pin-on-first-sight`).
+    backend. Existing record files under *out* are skipped by default
+    unless *overwrite* is set, protecting curated records. Preserves
+    upstream attribution, `allowed-origins`, and verification rules
+    (marking tools lacking vendor verification explicitly as
+    `pin-on-first-sight`).
     """
     from livery.toolroom.registry import _convert
 
@@ -3073,6 +3078,7 @@ def tools_convert(
                 version=version,
                 out_dir=out_path,
                 dry_run=dry_run,
+                overwrite=overwrite,
                 store=_bench_store(),
             )
         except _convert.ConversionError as error:
@@ -3084,6 +3090,8 @@ def tools_convert(
             f" ({item.source}, verify={item.verify_method},"
             f" {len(item.hosts)} host(s))"
         )
+    for name, reason in sorted(report.skipped.items()):
+        print(f"skipped {name}: {reason}")
     for name, reason in sorted(report.refused.items()):
         print(f"refused {name}: {reason}")
     for name, reason in sorted(report.failed.items()):
@@ -3100,6 +3108,7 @@ def tools_convert(
         "converted": [item.name for item in report.converted],
         "refused": dict(report.refused),
         "failed": dict(report.failed),
+        "skipped": dict(report.skipped),
     }
 
 

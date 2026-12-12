@@ -291,7 +291,12 @@ def test_convert_only_ruff_produces_verifiable_and_lockable_record(
         aqua=str(aqua_root),
         out=str(out_dir),
     )
-    assert result == {"converted": ["ruff"], "refused": {}, "failed": {}}
+    assert result == {
+        "converted": ["ruff"],
+        "refused": {},
+        "failed": {},
+        "skipped": {},
+    }
 
     record = Record.load(out_dir / "ruff.jsonl")
     assert record.kind == "download"
@@ -820,3 +825,250 @@ def test_index_build_writes_third_party_licenses_with_mise_and_aqua_mit(
     assert "Copyright (c) 2021 Shunsuke Suzuki" in text
     assert text.count("Permission is hereby granted, free of charge") >= 2
     assert text.count('THE SOFTWARE IS PROVIDED "AS IS"') >= 2
+
+
+def test_convert_skips_existing_records_unless_overwrite(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Existing curated records (exact or underscore form) are skipped by default."""
+    mise_root, aqua_root, blobs, assets = _build_ruff_fixture(tmp_path)
+    (mise_root / "registry" / "git-cliff.toml").write_text(
+        'description = "Changelog generator"\nbackends = ["aqua:orhun/git-cliff"]\n',
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "records"
+    out_dir.mkdir()
+    curated_ruff = out_dir / "ruff.jsonl"
+    curated_ruff.write_text('{"curated": "ruff"}\n', encoding="utf-8")
+    curated_cliff = out_dir / "git_cliff.jsonl"
+    curated_cliff.write_text('{"curated": "git_cliff"}\n', encoding="utf-8")
+
+    store = Store(Home(tmp_path / "home"))
+    monkeypatch.setattr(_convert, "fetch_bytes", lambda url, **_kw: blobs[url])
+    monkeypatch.setattr(
+        _convert,
+        "_default_latest_release",
+        lambda forge, repo: ("0.15.14", "0.15.14", "2026-05-21"),
+    )
+    monkeypatch.setattr(
+        _convert, "_default_assets_for", lambda forge, repo, tag: list(assets)
+    )
+    monkeypatch.setattr(_tasks, "_bench_store", lambda: store)
+
+    skipped = _tasks.tools_convert(
+        only="ruff,git-cliff",
+        mise=str(mise_root),
+        aqua=str(aqua_root),
+        out=str(out_dir),
+    )
+    assert skipped["converted"] == []
+    assert skipped["refused"] == {}
+    assert skipped["failed"] == {}
+    skipped_map = skipped["skipped"]
+    assert isinstance(skipped_map, dict)
+    assert set(skipped_map) == {"ruff", "git-cliff"}
+    assert "ruff.jsonl" in skipped_map["ruff"]
+    assert "git_cliff.jsonl" in skipped_map["git-cliff"]
+    assert curated_ruff.read_text(encoding="utf-8") == '{"curated": "ruff"}\n'
+    assert curated_cliff.read_text(encoding="utf-8") == '{"curated": "git_cliff"}\n'
+
+    replaced = _tasks.tools_convert(
+        only="ruff",
+        mise=str(mise_root),
+        aqua=str(aqua_root),
+        out=str(out_dir),
+        overwrite=True,
+    )
+    assert replaced == {
+        "converted": ["ruff"],
+        "refused": {},
+        "failed": {},
+        "skipped": {},
+    }
+    assert Record.load(curated_ruff).delta_for("0.15.14").version == "0.15.14"
+
+
+def test_aqua_link_shims_version_prefix_sibling_execs_and_http_repo_discovery(
+    tmp_path: pathlib.Path,
+):
+    """Pin real-world aqua patterns: shims, version_prefix, sibling exes, http+repo."""
+    aqua_dir = tmp_path / "aqua"
+    store = Store(Home(tmp_path / "home"))
+
+    # 1. Multi-alias files[].link -> shims (pnpm pattern) + sibling executable (codex).
+    pkg_dir = aqua_dir / "pkgs" / "acme" / "multi"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "registry.yaml").write_text(
+        """\
+packages:
+  - type: github_release
+    repo_owner: acme
+    repo_name: multi
+    description: Multi-alias tool with helper
+    version_prefix: rust-
+    version_constraint: "false"
+    version_overrides:
+      - version_constraint: "true"
+        asset: multi-{{.OS}}-{{.Arch}}.{{.Format}}
+        format: tar.gz
+        files:
+          - name: multi
+          - name: mt
+            src: multi
+            link: mt
+        overrides:
+          - goos: windows
+            format: zip
+        supported_envs:
+          - linux/amd64
+          - windows/amd64
+""",
+        encoding="utf-8",
+    )
+    linux_tar = _targz(
+        {
+            "multi": (b"#!/bin/sh\necho ok\n", 0o755),
+            "multi-helper": (b"#!/bin/sh\necho h\n", 0o755),
+        }
+    )
+    win_zip = _zip({"multi.exe": b"MZ", "multi-helper.exe": b"MZ"})
+    linux_url = (
+        "https://github.com/acme/multi/releases/download/"
+        "rust-v1.2.3/multi-linux-amd64.tar.gz"
+    )
+    win_url = (
+        "https://github.com/acme/multi/releases/download/"
+        "rust-v1.2.3/multi-windows-amd64.zip"
+    )
+    blobs = {linux_url: linux_tar, win_url: win_zip}
+    converted = _convert.convert_tool(
+        "multi",
+        _convert.parse_backend("aqua:acme/multi", tool="multi"),
+        aqua_dir=aqua_dir,
+        store=store,
+        fetch=lambda u: blobs[u],
+        latest_release=lambda forge, repo: ("rust-v1.2.3", "rust-v1.2.3", "2026-12-01"),
+        assets_for=lambda forge, repo, tag: [
+            ("multi-linux-amd64.tar.gz", linux_url),
+            ("multi-windows-amd64.zip", win_url),
+        ],
+        now=NOW,
+    )
+    assert converted.version == "1.2.3"
+    assert converted.record.layout.shims == {"mt": "multi"}
+    assert converted.record.layout.rename is None
+    assert converted.record.layout.entry_points == ("multi", "multi-helper")
+    report = _ingest.verify(converted.record, "1.2.3", store=store)
+    assert report.passed, [str(f) for f in report.findings]
+
+    # 2. Aqua type: http with repo_owner/repo_name auto-discovers version & checksum.
+    http_dir = aqua_dir / "pkgs" / "acme" / "htool"
+    http_dir.mkdir(parents=True)
+    h_base = "https://dl.acme.test/htool/{{trimV .Version}}"
+    (http_dir / "registry.yaml").write_text(
+        f"""\
+packages:
+  - type: http
+    repo_owner: acme
+    repo_name: htool
+    description: HTTP tool discovered from GitHub tag
+    url: {h_base}/htool_{{{{trimV .Version}}}}_{{{{.OS}}}}_{{{{.Arch}}}}.zip
+    supported_envs:
+      - linux/amd64
+    checksum:
+      type: http
+      url: {h_base}/htool_{{{{trimV .Version}}}}_SHA256SUMS
+      algorithm: sha256
+""",
+        encoding="utf-8",
+    )
+    h_zip = _zip({"htool": b"#!/bin/sh\necho htool\n"})
+    h_sha = hashlib.sha256(h_zip).hexdigest()
+    h_url = "https://dl.acme.test/htool/2.5.0/htool_2.5.0_linux_amd64.zip"
+    h_sums = "https://dl.acme.test/htool/2.5.0/htool_2.5.0_SHA256SUMS"
+    h_blobs = {
+        h_url: h_zip,
+        h_sums: f"{h_sha}  htool_2.5.0_linux_amd64.zip\n".encode(),
+    }
+    h_conv = _convert.convert_tool(
+        "htool",
+        _convert.parse_backend("aqua:acme/htool", tool="htool"),
+        aqua_dir=aqua_dir,
+        store=store,
+        fetch=lambda u: h_blobs[u],
+        latest_release=lambda forge, repo: ("2.5.0", "v2.5.0", "2026-12-02"),
+        now=NOW,
+    )
+    assert h_conv.version == "2.5.0"
+    assert h_conv.verify_method == "checksum"
+    assert (
+        h_conv.record.verify["url"]
+        == "https://dl.acme.test/htool/{version}/htool_{version}_SHA256SUMS"
+    )
+
+    # 3. Top-level version_constraint: "false" with asset folds catch-all override,
+    #    and SHA-512 BSD checksum manifests verify upstream SHA-512 while publishing
+    #    the verified SHA-256 digest for clients (yq pattern).
+    sha512_dir = aqua_dir / "pkgs" / "acme" / "sha512tool"
+    sha512_dir.mkdir(parents=True)
+    (sha512_dir / "registry.yaml").write_text(
+        """\
+packages:
+  - type: github_release
+    repo_owner: acme
+    repo_name: sha512tool
+    description: SHA-512 verified tool
+    asset: sha512tool_{{.OS}}_{{.Arch}}
+    format: raw
+    supported_envs:
+      - linux/amd64
+    version_constraint: "false"
+    version_overrides:
+      - version_constraint: "true"
+        checksum:
+          type: github_release
+          asset: checksums-bsd
+          algorithm: sha512
+""",
+        encoding="utf-8",
+    )
+    loaded = _convert.load_aqua_package("acme/sha512tool", aqua_dir=aqua_dir)
+    assert _convert._aqua_verify_rule(loaded) == {
+        "method": "checksum",
+        "algorithm": "sha512",
+        "file": "checksums-bsd",
+    }
+    raw_bin = b"#!/bin/sh\necho yq\n"
+    raw_sha256 = hashlib.sha256(raw_bin).hexdigest()
+    raw_sha512 = hashlib.sha512(raw_bin).hexdigest()
+    bin_url = (
+        "https://github.com/acme/sha512tool/releases/download/"
+        "v1.0.0/sha512tool_linux_amd64"
+    )
+    bsd_url = (
+        "https://github.com/acme/sha512tool/releases/download/v1.0.0/checksums-bsd"
+    )
+    s_blobs = {
+        bin_url: raw_bin,
+        bsd_url: f"SHA512 (sha512tool_linux_amd64) = {raw_sha512}\n".encode(),
+    }
+    s_conv = _convert.convert_tool(
+        "sha512tool",
+        _convert.parse_backend("aqua:acme/sha512tool", tool="sha512tool"),
+        aqua_dir=aqua_dir,
+        store=store,
+        fetch=lambda u: s_blobs[u],
+        latest_release=lambda forge, repo: ("1.0.0", "v1.0.0", "2026-12-03"),
+        assets_for=lambda forge, repo, tag: [
+            ("sha512tool_linux_amd64", bin_url),
+            ("checksums-bsd", bsd_url),
+        ],
+        now=NOW,
+    )
+    assert s_conv.verify_method == "checksum"
+    assert s_conv.record.verify["algorithm"] == "sha512"
+    delta = s_conv.record.delta_for("1.0.0")
+    assert delta.artifacts["linux-x64"].sha256 == raw_sha256
+    assert delta.provenance["hosts"]["linux-x64"]["algorithm"] == "sha512"
+    assert delta.provenance["hosts"]["linux-x64"]["sha512"] == raw_sha512
+    assert delta.provenance["hosts"]["linux-x64"]["sha256"] == raw_sha256
