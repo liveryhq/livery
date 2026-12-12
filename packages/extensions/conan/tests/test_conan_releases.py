@@ -88,6 +88,27 @@ def _released(fake: FakeForge, repository: Repository, version: str) -> str:
     return tag
 
 
+def _seal(
+    repository: Repository, tag: str, version: str, assets: dict[str, bytes]
+) -> None:
+    """Upload *assets* and seal *tag* with a bound release manifest."""
+    from livery.workshop import RELEASE_MANIFEST_ASSET, build_release_manifest
+
+    for name, data in assets.items():
+        repository.release.upload_asset(tag, name, data)
+    _manifest, encoded = build_release_manifest(
+        repository=f"{OWNER}/{REPO}",
+        tag=tag,
+        package="acme-geometry",
+        version=version,
+        commit="a" * 40,
+        assets=assets,
+    )
+    repository.release.upload_asset(
+        tag, RELEASE_MANIFEST_ASSET, encoded, content_type="application/json"
+    )
+
+
 def _saved(root: Path, version: str, host: str = "") -> Path:
     """One leg's saved cache in the member's dist/; the file."""
     dist = root / "packages" / "geometry" / "dist"
@@ -137,7 +158,7 @@ def test_the_publish_refuses_when_the_forge_refuses_the_release_naming_the_rerun
     assert str(refused.value) == (
         "acme-geometry: the forge refused the release packages/geometry/v0.3.0:"
         " 413 the asset is too large. Re-run the publish: the tag is cut, the"
-        " release is reused, and each cache already attached is walked past."
+        " release is reused, and each matching asset already attached is walked past."
     )
 
 
@@ -146,7 +167,7 @@ def test_the_restore_refuses_a_name_no_member_carries(
 ) -> None:
     root = _workspace(tmp_path)
     _forge(monkeypatch)
-    with pytest.raises(_FAILURES, match="not a member of this workspace"):
+    with pytest.raises(_FAILURES, match="no release store serves a sealed release"):
         _conan.restore_from_releases(root, "acme-ghost", "0.3.0", cwd=root)
 
 
@@ -157,8 +178,8 @@ def test_the_restore_refuses_when_the_release_carries_no_cache_for_this_host(
     fake, repository = _forge(monkeypatch)
     tag = _released(fake, repository, "0.3.0")
     other = _conan.cache_name("acme-geometry", "0.3.0", _another_host())
-    repository.release.upload_asset(tag, other, b"another host's cache")
-    with pytest.raises(_FAILURES, match="carries no conan cache for this host") as bad:
+    _seal(repository, tag, "0.3.0", {other: b"another host's cache"})
+    with pytest.raises(_FAILURES, match="carries no asset") as bad:
         _conan.restore_from_releases(root, "acme-geometry", "0.3.0", cwd=root)
     assert other in str(bad.value)
 
@@ -186,17 +207,22 @@ def test_a_matching_digest_passes() -> None:
 def test_a_cache_whose_bytes_changed_under_the_tag_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from livery.workshop import RELEASE_MANIFEST_ASSET
+
     root = _workspace(tmp_path)
     fake, repository = _forge(monkeypatch)
     tag = _released(fake, repository, "0.2.0")
     name = _conan.cache_name("acme-geometry", "0.2.0")
-    repository.release.upload_asset(tag, name, b"the saved cache")
-    monkeypatch.setattr(
-        type(repository.release),
-        "download_asset",
-        lambda _self, _tag, _name: b"something else",
-    )
-    with pytest.raises(_FAILURES, match="does not match the release's digest"):
+    _seal(repository, tag, "0.2.0", {name: b"the saved cache"})
+    real_download = type(repository.release).download_asset
+
+    def _tampered(self: object, dl_tag: str, dl_name: str) -> bytes:
+        if dl_name == RELEASE_MANIFEST_ASSET:
+            return real_download(self, dl_tag, dl_name)  # type: ignore[arg-type]
+        return b"something else"
+
+    monkeypatch.setattr(type(repository.release), "download_asset", _tampered)
+    with pytest.raises(_FAILURES, match="do not match the release manifest digest"):
         _conan.restore_from_releases(root, "acme-geometry", "0.2.0", cwd=root)
 
 
@@ -218,12 +244,16 @@ def test_the_publish_creates_the_release_and_attaches_every_host_once(
     assert release is not None
     assert release.body == "- the area function"
     assets = repository.release.assets(tag)
+    from livery.workshop import RELEASE_MANIFEST_ASSET
+
     assert sorted(asset.name for asset in assets) == sorted(
         [
             _conan.cache_name("acme-geometry", "0.3.0"),
             _conan.cache_name("acme-geometry", "0.3.0", _another_host()),
+            RELEASE_MANIFEST_ASSET,
         ]
     )
+    assert assets[-1].name == RELEASE_MANIFEST_ASSET
     assert all(asset.digest.startswith("sha256:") for asset in assets)
     # Idempotent: a re-run attaches nothing and says so.
     capsys.readouterr()
@@ -238,21 +268,27 @@ def test_the_probe_answers_only_versions_whose_release_carries_a_cache(
     fake, repository = _forge(monkeypatch)
     # A tag with no release at all.
     fake.create_tag(OWNER, REPO, "packages/geometry/v0.1.0")
-    # A release the wave cut before the upload landed.
+    # A release the wave cut before the upload landed (even with an unsealed asset).
     _released(fake, repository, "0.2.0")
-    # A release with this host's cache on it.
+    # A release sealed with this host's cache and manifest.
     tag = _released(fake, repository, "0.3.0")
-    repository.release.upload_asset(
-        tag, _conan.cache_name("acme-geometry", "0.3.0"), b"cache"
+    _seal(
+        repository,
+        tag,
+        "0.3.0",
+        {_conan.cache_name("acme-geometry", "0.3.0"): b"cache"},
     )
     target = RegistryTarget(kind="conan", url="fake://acme", releases=True)
     registry = _conan.ConanRegistry(target, root=root)
     assert registry.versions("acme-geometry") == ("0.3.0",)
     assert registry.versions("acme-ghost") == ()
     # The wave polls the probe: each later answer reads the same
-    # repository, and sees what was attached since.
-    repository.release.upload_asset(
-        "packages/geometry/v0.2.0", _conan.cache_name("acme-geometry", "0.2.0"), b"c"
+    # repository, and sees what was sealed since.
+    _seal(
+        repository,
+        "packages/geometry/v0.2.0",
+        "0.2.0",
+        {_conan.cache_name("acme-geometry", "0.2.0"): b"c"},
     )
     assert registry.versions("acme-geometry") == ("0.2.0", "0.3.0")
 
@@ -264,7 +300,7 @@ def test_the_restore_verifies_the_digest_and_hands_the_file_to_conan(
     fake, repository = _forge(monkeypatch)
     tag = _released(fake, repository, "0.2.0")
     name = _conan.cache_name("acme-geometry", "0.2.0")
-    repository.release.upload_asset(tag, name, b"the saved cache")
+    _seal(repository, tag, "0.2.0", {name: b"the saved cache"})
     seen: list[tuple[str, bytes]] = []
 
     class _Done:
@@ -282,7 +318,8 @@ def test_the_restore_verifies_the_digest_and_hands_the_file_to_conan(
     _conan.restore_from_releases(root, "acme-geometry", "0.2.0", cwd=root)
     assert [payload for _path, payload in seen] == [b"the saved cache"]
     assert Path(seen[0][0]).name == name
-    assert "restored from packages/geometry/v0.2.0" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "verified" in out and "restored from releases" in out
 
 
 def test_the_ladder_answers_the_forge_releases_when_it_hosts_no_conan_registry(
@@ -330,7 +367,58 @@ def test_the_waves_floor_check_reads_the_attached_caches(
     with pytest.raises(_FAILURES, match=r"floors acme-geometry at 0\.1\.0"):
         floor_probe(extension, by_path, registry_for)
     tag = _released(fake, repository, "0.1.0")
-    repository.release.upload_asset(
-        tag, _conan.cache_name("acme-geometry", "0.1.0"), b"cache"
+    _seal(
+        repository,
+        tag,
+        "0.1.0",
+        {_conan.cache_name("acme-geometry", "0.1.0"): b"cache"},
     )
     floor_probe(extension, by_path, registry_for)
+
+
+def test_restore_from_foreign_conan_release_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """restore_from_releases resolves foreign repository entries cleanly."""
+    from livery.workshop import RELEASE_MANIFEST_ASSET, build_release_manifest
+
+    root = _workspace(tmp_path)
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text("utf-8")
+        + '\n[[registries.conan]]\nstore = "releases"\nrepository = "vendor/lib"\n',
+        encoding="utf-8",
+    )
+    fake, _repo = _forge(monkeypatch)
+    fake.create_repo("vendor", "lib")
+    foreign = fake.repository("vendor", "lib")
+    tag = "packages/widget/v1.0.0"
+    fake.create_tag("vendor", "lib", tag)
+    cache_file = _conan.cache_name("vendor-widget", "1.0.0")
+    foreign.release.create(tag, name="vendor-widget 1.0.0")
+    foreign.release.upload_asset(tag, cache_file, b"foreign-bytes")
+    _m, encoded = build_release_manifest(
+        repository="vendor/lib",
+        tag=tag,
+        package="vendor-widget",
+        version="1.0.0",
+        commit="c" * 40,
+        assets={cache_file: b"foreign-bytes"},
+    )
+    foreign.release.upload_asset(tag, RELEASE_MANIFEST_ASSET, encoded)
+    monkeypatch.setattr("livery.workshop.this_forge", lambda _root: fake)
+
+    seen: list[bytes] = []
+
+    class _Done:
+        code = 0
+        stdout = ""
+        stderr = ""
+
+    def _fake_conan(_cwd: Path, *args: str, env: object = None) -> _Done:
+        del env
+        seen.append(Path(args[-1]).read_bytes())
+        return _Done()
+
+    monkeypatch.setattr(_conan, "_conan", _fake_conan)
+    _conan.restore_from_releases(root, "vendor-widget", "1.0.0", cwd=root)
+    assert seen == [b"foreign-bytes"]

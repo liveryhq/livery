@@ -27,7 +27,6 @@ import livery.toolroom.tools as tools
 from livery.footman import fail
 
 if TYPE_CHECKING:
-    from livery.forge import Repository
     from livery.toolroom.tools import Result
     from livery.workshop import Package, RegistryTarget
 
@@ -609,30 +608,23 @@ def changelog_entry(package: Package, version: str) -> str:
 
 
 def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
-    """Attach every host's saved cache to the member's own release.
+    """Attach every host's saved cache and a sealed manifest to the member's release.
 
-    The route for a forge that hosts no conan registry: the release
-    of the receipt tag is the package's address, and its assets are
-    the per-host caches the matrix legs saved. Idempotent in both
-    halves: an existing release is used, and an asset already
-    attached is walked past, so a re-run after a half-finished wave
-    completes it.
+    The route for a forge that hosts no conan registry or a workspace declaring
+    ``store = "releases"``: the release of the receipt tag carries the per-host
+    caches and a sealed release manifest. Write-once and idempotent: matching
+    assets walk past, differing bytes refuse loudly.
 
     Returns:
-        True when this call attached anything; False when the
-        release already carried every cache.
+        True when this call attached anything; False when the release already
+        carried every cache and an identical manifest.
 
     Raises:
-        Failed: when ``dist/`` holds no saved cache for *version*,
-            which means the matrix legs never fed this wave, and
-            when the forge refuses. The forge's own words carry, and
-            the message names the re-run, which resumes where this
-            one stopped.
+        Failed: when ``dist/`` holds no saved cache for *version*, when
+            already-attached bytes differ, or when the forge refuses.
     """
-    from livery.forge import ForgeError
-    from livery.workshop import this_repository
+    from livery.workshop import upload_release_assets
 
-    tag = f"{package.path}/v{version}"
     caches = collected_caches(package, version)
     if not caches:
         fail(
@@ -641,32 +633,14 @@ def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
             f" ({cache_name(package.name, version)}) and the collection"
             " brings them here, so this wave ran without the matrix."
         )
-    repository = this_repository(root)
-    uploaded = False
-    try:
-        if repository.release.get(tag) is None:
-            repository.release.create(
-                tag,
-                name=f"{package.name} {version}",
-                body=changelog_entry(package, version),
-            )
-        attached = {asset.name for asset in repository.release.assets(tag)}
-        for cache in caches:
-            if cache.name in attached:
-                print(f"  {package.name}: {cache.name} already attached; walking past")
-                continue
-            repository.release.upload_asset(
-                tag, cache.name, cache.read_bytes(), content_type="application/gzip"
-            )
-            print(f"  {package.name}: {cache.name} attached to {tag}")
-            uploaded = True
-    except ForgeError as error:
-        fail(
-            f"{package.name}: the forge refused the release {tag}: {error}."
-            " Re-run the publish: the tag is cut, the release is reused,"
-            " and each cache already attached is walked past."
-        )
-    return uploaded
+    return upload_release_assets(
+        root,
+        package=package,
+        version=version,
+        files=caches,
+        body=changelog_entry(package, version),
+        content_types={cache.name: "application/gzip" for cache in caches},
+    )
 
 
 def publish(
@@ -785,7 +759,7 @@ class ConanRegistry:
         self._local = target.local
         self._cwd = root
         self._root = root
-        self._repository: Repository | None = None
+        self._release_probe: object | None = None
 
     def versions(self, name: str) -> tuple[str, ...]:
         """The published versions of *name* at the target."""
@@ -826,93 +800,41 @@ class ConanRegistry:
         return tuple(sorted(versions))
 
     def _released_versions(self, name: str) -> tuple[str, ...]:
-        """The versions whose release carries a cache for *name*.
+        """The versions whose release is sealed by a valid manifest for *name*."""
+        from livery.workshop import ReleaseRegistry
 
-        A tag alone is not a served version here: the wave pushes the
-        tag before it uploads, so the proof is an asset. A release
-        with no cache attached reads as not served, and the wave's
-        re-run finishes it.
-        """
-        path = member_path(self._root, name)
-        if not path:
-            return ()
-        # One connection for the probe's whole life: the wave polls
-        # this in a loop until the artifact is served.
-        if self._repository is None:
-            from livery.workshop import this_repository
-
-            self._repository = this_repository(self._root)
-        repository = self._repository
-        prefix = f"{path}/v"
-        versions = []
-        for tag in repository.tags(prefix=prefix):
-            version = tag[len(prefix) :]
-            if repository.release.get(tag) is None:
-                continue
-            wanted = f"{name}-{version}-"
-            if any(
-                asset.name.startswith(wanted)
-                for asset in repository.release.assets(tag)
-            ):
-                versions.append(version)
-        return tuple(sorted(versions))
-
-
-def member_path(root: Path, name: str) -> str:
-    """The workspace path of the member named *name*; empty when none is.
-
-    Names the member whose releases carry a conan package, so a
-    consumer turns a requirement's name into the tag that holds it.
-    """
-    from livery.workshop import discover_packages
-
-    for package in discover_packages(root):
-        if package.name == name:
-            return package.path
-    return ""
+        if not isinstance(self._release_probe, ReleaseRegistry):
+            self._release_probe = ReleaseRegistry(self._root, target=self._target)
+        return self._release_probe.versions(name)
 
 
 def restore_from_releases(root: Path, name: str, version: str, *, cwd: Path) -> None:
-    """Restore *name* at *version* from its release into the conan cache.
+    """Restore *name* at *version* from a verified release store into the conan cache.
 
-    The consumer's half of the releases route: the member's release
-    is read for this host's saved cache, the bytes are checked
-    against the digest the forge reports, and ``conan cache
-    restore`` puts the package where a build resolves it.
+    Resolves ``store = "releases"`` entries in ``[[registries.conan]]`` (both
+    this workspace's own release store and foreign ``repository = "owner/repo"``
+    entries), verifies the release manifest and downloaded bytes, and runs
+    ``conan cache restore``.
 
     Raises:
-        Failed: when the member is unknown here, the release carries
-            no cache for this host, or the bytes do not match the
-            digest.
+        Failed: when no release entry serves *name* at *version*, the manifest
+            or bytes fail verification, or the release carries no cache for
+            this host.
     """
-    from livery.workshop import this_repository
+    from livery.workshop import restore_release_assets
 
-    path = member_path(root, name)
-    if not path:
-        fail(
-            f"{name} is not a member of this workspace, so its conan"
-            " package has no release here; declare a conan remote that"
-            " serves it"
-        )
-    tag = f"{path}/v{version}"
     wanted = cache_name(name, version)
-    repository = this_repository(root)
-    assets = repository.release.assets(tag)
-    match = next((asset for asset in assets if asset.name == wanted), None)
-    if match is None:
-        carried = ", ".join(sorted(asset.name for asset in assets)) or "nothing"
-        fail(
-            f"release {tag} carries no conan cache for this host: wanted"
-            f" {wanted}, it carries {carried}. Release {name} {version}"
-            " from a wave that ran this host's wheel platform."
-        )
-    data = repository.release.download_asset(tag, wanted)
-    verify_digest(wanted, data, match.digest)
     with tempfile.TemporaryDirectory() as scratch:
-        archive = Path(scratch) / wanted
-        archive.write_bytes(data)
+        (archive,) = restore_release_assets(
+            root,
+            kind="conan",
+            package_name=name,
+            version=version,
+            dest=Path(scratch),
+            wanted_names=(wanted,),
+        )
         restore_cache(archive, cwd=cwd)
-    print(f"  conan: {name}/{version} restored from {tag}")
+    print(f"  conan: {name}/{version} restored from releases")
 
 
 def verify_digest(name: str, data: bytes, digest: str) -> None:

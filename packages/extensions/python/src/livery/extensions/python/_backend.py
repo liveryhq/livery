@@ -1450,26 +1450,34 @@ def build(package: Package, root: Path, *, epoch: int = 0) -> Path:
 
 
 def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
-    """Attach ``dist/*`` to *package*'s forge release for *version*."""
-    from livery.workshop import this_repository
+    """Attach ``dist/*`` and a sealed release manifest to *package*'s forge release."""
+    from livery.workshop import upload_release_assets
 
-    tag = f"{package.path}/v{version}"
-    dists = sorted((package.directory / "dist").glob("*"))
+    dists = sorted(
+        path for path in (package.directory / "dist").glob("*") if path.is_file()
+    )
     if not dists:
         fail(f"{package.name}: no distributions under {package.directory / 'dist'}")
-    repo = this_repository(root)
-    release = repo.release.get(tag)
-    if release is None:
-        repo.release.create(tag, name=f"{package.name} v{version}", body="")
-    existing = {asset.name for asset in repo.release.assets(tag)}
-    uploaded = False
-    for path in dists:
-        if path.name in existing:
-            print(f"  {package.name}: {path.name} already attached; walking past")
-            continue
-        repo.release.upload_asset(tag, path.name, path.read_bytes())
-        uploaded = True
-    return uploaded
+    return upload_release_assets(root, package=package, version=version, files=dists)
+
+
+def restore_from_releases(
+    root: Path, name: str, version: str, *, dest: Path
+) -> tuple[Path, ...]:
+    """Download and verify *name* at *version* from a python release store into *dest*.
+
+    The verified files land directly in *dest* so callers can install them with
+    ``uv pip install --find-links <dest> <name>==<version>`` without an HTTP index.
+    """
+    from livery.workshop import restore_release_assets
+
+    return restore_release_assets(
+        root,
+        kind="python",
+        package_name=name,
+        version=version,
+        dest=dest,
+    )
 
 
 def publish_artifact(

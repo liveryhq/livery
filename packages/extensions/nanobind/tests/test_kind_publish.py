@@ -289,7 +289,10 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     target = RegistryTarget(kind="conan", url="fake://acme/ws", releases=True)
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
     monkeypatch.setattr(
-        "livery.workshop._registries.resolve_registries", lambda _root, _kind: (target,)
+        "livery.workshop._registries.resolve_registries",
+        lambda _root, kind: (
+            (target,) if kind == "conan" else (RegistryTarget(kind="python", url=""),)
+        ),
     )
     real_cut = _publish.cut_tag
 
@@ -346,7 +349,10 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
     monkeypatch.undo()
     monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repository)
     monkeypatch.setattr(
-        "livery.workshop._registries.resolve_registries", lambda _root, _kind: (target,)
+        "livery.workshop._registries.resolve_registries",
+        lambda _root, kind: (
+            (target,) if kind == "conan" else (RegistryTarget(kind="python", url=""),)
+        ),
     )
     monkeypatch.setattr(_publish, "cut_tag", _cut_and_push_to_the_forge)
     monkeypatch.setattr(_conan, "build", _fake_build)
@@ -362,8 +368,13 @@ def test_a_releases_target_tags_before_it_uploads_and_a_rerun_finishes_it(
         "packages/geometry/v0.3.0",
         "packages/ext/v0.3.0",
     ]
+    from livery.workshop import RELEASE_MANIFEST_ASSET
+
     attached = [asset.name for asset in repository.release.assets(tag)]
-    assert attached == [_conan.cache_name("acme-geometry", "0.3.0")]
+    assert attached == [
+        _conan.cache_name("acme-geometry", "0.3.0"),
+        RELEASE_MANIFEST_ASSET,
+    ]
 
 
 def _serving_wave(

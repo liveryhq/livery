@@ -153,9 +153,13 @@ another extension only when a workspace lists both.
 to turn an extension on. Nothing activates by being installed. An extension
 a workspace does not list is not imported, installs no tool and adds no time.
 
-**As few third-party dependencies as possible.** footman, forge and
-strongroom import only the standard library. A package that every project
-depends on must not change what those projects depend on.
+**As few third-party dependencies as possible — except for cryptography.**
+footman, forge and strongroom import only the standard library. A package
+that every project depends on must not change what those projects depend on.
+Cryptography is the explicit exception: never roll your own cryptographic
+primitives; delegate to a vetted cryptographic library (behind an optional
+extra where only one capability path needs it, as `livery-forge[github-secrets]`
+does with PyNaCl) or an audited system tool such as OpenSSH `ssh-keygen`.
 
 **Declarations are data.** An extension says what it provides in a file that
 is read and judged without running the extension. Facts about a workspace

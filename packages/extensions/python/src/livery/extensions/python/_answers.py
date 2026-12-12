@@ -109,20 +109,32 @@ def command_option(directory: Path) -> str:
 
 
 def registry(package: Package) -> Registry:
-    """The simple index the package is released to, as a probe of its versions.
+    """The probe covering every writable python target *package* releases to.
 
-    The index is the python target the registry ladder resolves for the
-    package's workspace ([livery.workshop.registry][]), and the probe
-    reads it with the target's credential: an authenticated index, a
-    forge's own registry or a private owner's, answers only with it, and
-    an anonymous probe would wait for a version the index already
-    serves.
+    Resolves all python targets through the registry ladder
+    ([livery.workshop.resolve_registries][]): HTTP targets use
+    [livery.forge.SimpleRegistry][] with their resolved credential, release
+    stores use [livery.workshop.ReleaseRegistry][], and multiple writable
+    targets compose through [livery.workshop.CompositeRegistry][] so every
+    target must serve the version before a receipt completes.
     """
     from livery.forge import SimpleRegistry
-    from livery.workshop import registry as resolved
+    from livery.workshop import (
+        CompositeRegistry,
+        ReleaseRegistry,
+        resolve_registries,
+    )
 
-    target = resolved(package.root, ECOSYSTEM)
-    return SimpleRegistry(target.url, token=target.token)
+    targets = resolve_registries(package.root, ECOSYSTEM)
+    writable = tuple(target for target in targets if not target.read_only)
+    chosen = writable or (targets[0],)
+    probes: list[Registry] = [
+        ReleaseRegistry(package.root, target=target)
+        if target.releases
+        else SimpleRegistry(target.url, token=target.token)
+        for target in chosen
+    ]
+    return probes[0] if len(probes) == 1 else CompositeRegistry(probes)
 
 
 def suite_runner(root: Path) -> Callable[..., None]:

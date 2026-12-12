@@ -1753,21 +1753,29 @@ def workflow_release_publish(
     import os
 
     from livery.forge import Registry
-    from livery.workshop import publish_release, resolve_registry, workspace_root
+    from livery.workshop import publish_release, resolve_registries, workspace_root
 
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    target = resolve_registry(root, "python")
-    if not target.publish_url:
+    resolved_targets = resolve_registries(root, "python")
+    writable = tuple(item for item in resolved_targets if not item.read_only)
+    if not writable or not any(item.releases or item.publish_url for item in writable):
         from livery.extensions.workflow._dev_release import INDEX_VAR
 
         fail(
             "no publish address resolved for python: the declaration"
             " names only a read index, and an upload endpoint is"
-            " never defaulted. Declare [registries.python] publish in"
-            f" workshop.toml, or set {INDEX_VAR}."
+            " never defaulted. Declare [[registries.python]] publish or"
+            f" store = 'releases' in workshop.toml, or set {INDEX_VAR}."
         )
+    single_http = len(writable) == 1 and not writable[0].releases
+    publish_index = writable[0].publish_url if single_http else ""
+    publish_token = (
+        (os.environ.get("UV_PUBLISH_TOKEN", "") or writable[0].token)
+        if single_http
+        else os.environ.get("UV_PUBLISH_TOKEN", "")
+    )
     if not prebuilt:
         prebuilt = collected_wheels(root, ref)
     # Each member's probe is its extensions' answer, asked once and
@@ -1784,11 +1792,11 @@ def workflow_release_publish(
         root,
         registry_for,
         ref=ref,
-        index_url=target.publish_url,
+        index_url=publish_index,
         # UV_PUBLISH_TOKEN is the explicit override; the resolved
         # target's credential is the same seam the probe reads, so a
         # forge registry publishes with the lane token unprompted.
-        token=os.environ.get("UV_PUBLISH_TOKEN", "") or target.token,
+        token=publish_token,
         prebuilt=prebuilt,
     )
     print(f"  wave: {len(receipts)} member(s) published")

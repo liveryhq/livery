@@ -56,5 +56,5 @@ users = ["willemkokke"]
 
 [[depends]]
 path = "packages/strongroom"
-kind = "test"
+kind = "runtime"
 floor = "0.5.1"

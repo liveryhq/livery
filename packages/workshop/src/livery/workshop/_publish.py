@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import livery.footman as footman
 from livery import git
-from livery.footman import fail
+from livery.footman import Failed, fail
 from livery.workshop import _lifecycle
 from livery.workshop._packages import Package, discover_packages
 
@@ -367,16 +367,24 @@ def publish_release(
     # extensions release it to, and each target list is resolved once
     # before anything uploads. Read-only entries (such as a foreign
     # repository's release store) are skipped on publish.
-    python_target = index_target(index_url, token)
-    targets: dict[str, tuple[RegistryTarget, ...]] = {
-        python_target.kind: (python_target,)
-    }
+    targets: dict[str, tuple[RegistryTarget, ...]] = {}
+    if index_url:
+        python_target = index_target(index_url, token)
+        targets[python_target.kind] = (python_target,)
     releases_to = {p.path: _lifecycle.ecosystem(p) for p in ordered if p.publish}
     for ecosystem in releases_to.values():
         if ecosystem not in targets:
-            resolved = tuple(
-                t for t in resolve_registries(root, ecosystem) if not t.read_only
-            )
+            if ecosystem == _PYTHON_REGISTRY:
+                try:
+                    all_entries = resolve_registries(root, ecosystem)
+                except (Failed, SystemExit):
+                    targets[ecosystem] = (index_target("", token),)
+                    continue
+                resolved = tuple(t for t in all_entries if not t.read_only)
+            else:
+                resolved = tuple(
+                    t for t in resolve_registries(root, ecosystem) if not t.read_only
+                )
             if not resolved:
                 fail(
                     f"no writable {ecosystem} registry target resolved:"
@@ -751,9 +759,16 @@ def isolated_publish_release(
     ``uv publish``, waits until the index serves each version, and cuts
     receipt tags in dependency order.
     """
+    from dataclasses import replace
+
     from livery.forge import SimpleRegistry
     from livery.workshop._contract import unjudged
-    from livery.workshop._registries import resolve_registries
+    from livery.workshop._registries import RegistryTarget, resolve_registries
+    from livery.workshop._release_store import (
+        CompositeRegistry,
+        ReleaseRegistry,
+        upload_release_assets,
+    )
 
     with unjudged(live=True):
         resolved_ref = ref or git.head_sha(root)
@@ -762,47 +777,93 @@ def isolated_publish_release(
         manifest = {package.name: version for package, version in discovered}
         verify_release_dists(root, resolved_ref)
 
-        resolved_publish_url = index_url
-        resolved_token = token
-        resolved_read_url = ""
-        resolved_oidc = False
-        if not resolved_publish_url or registry_for is None:
-            writable = [
-                t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
-            ]
-            target = (
-                writable[0]
-                if writable
-                else resolve_registries(root, _PYTHON_REGISTRY)[0]
+        writable_targets: tuple[RegistryTarget, ...]
+        if index_url:
+            read_url = index_url
+            resolved_token = token
+            resolved_oidc = False
+            if registry_for is None:
+                all_targets = resolve_registries(root, _PYTHON_REGISTRY)
+                first = next(
+                    (t for t in all_targets if not t.read_only), all_targets[0]
+                )
+                read_url = first.url or index_url
+                resolved_token = token or first.token
+                resolved_oidc = first.oidc
+            writable_targets = (
+                RegistryTarget(
+                    kind=_PYTHON_REGISTRY,
+                    url=read_url,
+                    publish_url=index_url,
+                    token=resolved_token,
+                    oidc=resolved_oidc,
+                ),
             )
-            if not resolved_publish_url:
-                resolved_publish_url = target.publish_url
-            if not resolved_token:
-                resolved_token = target.token
-            resolved_read_url = target.url
-            resolved_oidc = target.oidc
+        else:
+            all_targets = resolve_registries(root, _PYTHON_REGISTRY)
+            writable_targets = tuple(
+                replace(t, token=token or t.token) if not t.releases else t
+                for t in all_targets
+                if not t.read_only
+            )
 
-    if not resolved_publish_url and any(p.publish for p in ordered):
-        fail(
-            "no publish address resolved: declare [[registries.python]] publish"
-            " in workshop.toml or set PYTHON_PUBLISH_INDEX"
-        )
+    if any(p.publish for p in ordered):
+        if not writable_targets:
+            fail(
+                "no writable python registry target resolved:"
+                " every declared entry is read-only"
+            )
+        if any(not t.releases and not t.publish_url for t in writable_targets):
+            fail(
+                "no publish address resolved: declare [[registries.python]] publish"
+                " or store = 'releases' in workshop.toml or set PYTHON_PUBLISH_INDEX"
+            )
 
     if registry_for is None:
-        simple = SimpleRegistry(resolved_read_url, token=resolved_token)
+        probes: list[Registry] = [
+            ReleaseRegistry(root, target=target)
+            if target.releases
+            else SimpleRegistry(target.url, token=target.token)
+            for target in writable_targets
+        ]
+        combined_probe: Registry = (
+            probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+        )
 
         def _default_registry(_package: Package) -> Registry:
-            return simple
+            return combined_probe
 
         probe_for: Callable[[Package], Registry] = _default_registry
     else:
         probe_for = registry_for
 
-    upload_fn = uploader or (
-        lambda pkg, url, tok: _uv_publish_dists(
-            pkg, index_url=url, token=tok, oidc=resolved_oidc
-        )
-    )
+    def _upload_to_targets(package: Package, version: str) -> bool:
+        uploaded_any = False
+        for target in writable_targets:
+            if target.releases:
+                dists = sorted(
+                    path
+                    for path in (package.directory / "dist").glob("*")
+                    if path.is_file()
+                )
+                did = upload_release_assets(
+                    root,
+                    package=package,
+                    version=version,
+                    files=dists,
+                    commit=resolved_ref,
+                )
+            elif uploader is not None:
+                did = uploader(package, target.publish_url, target.token)
+            else:
+                did = _uv_publish_dists(
+                    package,
+                    index_url=target.publish_url,
+                    token=target.token,
+                    oidc=target.oidc,
+                )
+            uploaded_any = uploaded_any or did
+        return uploaded_any
 
     by_path = {p.path: p for p in discover_packages(root)}
     coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
@@ -858,24 +919,28 @@ def isolated_publish_release(
                 )
             if served:
                 published = False
-            elif package.name in new_projects:
-                with first_upload:
-                    if refused_new:
-                        raise SystemExit(
-                            f"{package.name}: not uploaded: the registry already"
-                            f" refused a new project in this wave ({refused_new[0]})"
-                        )
-                    try:
-                        published = upload_fn(
-                            package, resolved_publish_url, resolved_token
-                        )
-                    except BaseException as exc:
-                        if NEW_PROJECT_LIMIT not in str(exc):
-                            raise
-                        refused_new.append(package.name)
-                        raise SystemExit(str(exc)) from exc
             else:
-                published = upload_fn(package, resolved_publish_url, resolved_token)
+                if any(t.releases for t in writable_targets) and tag not in git.tags(
+                    root
+                ):
+                    cut_tag(root, tag, resolved_ref)
+                if package.name in new_projects:
+                    with first_upload:
+                        if refused_new:
+                            raise SystemExit(
+                                f"{package.name}: not uploaded: the registry already"
+                                " refused a new project in this wave"
+                                f" ({refused_new[0]})"
+                            )
+                        try:
+                            published = _upload_to_targets(package, version)
+                        except BaseException as exc:
+                            if NEW_PROJECT_LIMIT not in str(exc):
+                                raise
+                            refused_new.append(package.name)
+                            raise SystemExit(str(exc)) from exc
+                else:
+                    published = _upload_to_targets(package, version)
             probe_until_served(
                 probe_for(package),
                 package.name,
