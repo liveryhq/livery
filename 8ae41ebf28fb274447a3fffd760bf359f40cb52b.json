@@ -1,0 +1,1 @@
+{"branch": "feat-2029-fix-workshop-load-contracts-unjudged-in", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47560050893", "schema": 1, "sha": "d0c609ffcfac1baaaee9ea9812f549d502f2701d", "tree": "8ae41ebf28fb274447a3fffd760bf359f40cb52b", "when": "2026-12-05T19:38:36.574172+00:00"}

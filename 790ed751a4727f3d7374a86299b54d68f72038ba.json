@@ -1,0 +1,1 @@
+{"branch": "fix-queue-strict-behind-base", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47960061432", "schema": 1, "sha": "875c71354ec4e3d747aaa76b6b4570c15b78332f", "tree": "790ed751a4727f3d7374a86299b54d68f72038ba", "when": "2026-12-08T01:28:10.020007+00:00"}

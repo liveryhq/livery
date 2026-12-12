@@ -1,0 +1,1 @@
+{"branch": "feat-2033-spool-selection-measures-from-check-legs", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47583029021", "schema": 1, "sha": "cbac48c3bb74293b857824e9d8d70b98ece860ff", "tree": "a57636fc812abf1616dee4efa441aff8a2b85c77", "when": "2026-12-05T23:42:15.986472+00:00"}

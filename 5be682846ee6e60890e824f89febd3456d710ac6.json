@@ -1,0 +1,1 @@
+{"branch": "feat-wave-2b-queue-seams", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47718482245", "schema": 1, "sha": "368e290906f4850f8b448316e12167542380b7b0", "tree": "5be682846ee6e60890e824f89febd3456d710ac6", "when": "2026-12-07T00:23:14.321062+00:00"}

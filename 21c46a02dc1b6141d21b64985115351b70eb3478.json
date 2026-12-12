@@ -1,0 +1,1 @@
+{"branch": "fix-batched-precheck-verdict-order", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48401505430", "schema": 1, "sha": "0e387ac926fc1079cb0df8e026da0354bd4df701", "tree": "21c46a02dc1b6141d21b64985115351b70eb3478", "when": "2026-12-09T21:14:46.167327+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-2031-spool-check-perfetto-traces-through-run", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47566681014", "schema": 1, "sha": "b23b00f52b066cba0d50755b65c99209cc940215", "tree": "da30cb9a3459eff95b9f99022f07c0af1c52bc42", "when": "2026-12-05T20:52:18.667139+00:00"}

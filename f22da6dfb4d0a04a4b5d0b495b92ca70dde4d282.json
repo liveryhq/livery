@@ -1,0 +1,1 @@
+{"branch": "perf-coverage-skip-facts-on-lookup", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48888322764", "schema": 1, "sha": "9b96b87abaf452fd4bd995959e28309015bd8ade", "tree": "f22da6dfb4d0a04a4b5d0b495b92ca70dde4d282", "when": "2026-12-11T22:32:51.910447+00:00"}

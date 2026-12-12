@@ -1,0 +1,1 @@
+{"branch": "feat-wave-1a-core-vocabulary-rename", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47706686627", "schema": 1, "sha": "2f8cfa870bc4bc6baff07d1376bc6fa5993e4189", "tree": "35becefdfbbae272f74294cd9811797c575d7e4e", "when": "2026-12-06T22:14:40.791689+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-github-app-manifest-and-local-e2e-index", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48201445178", "schema": 1, "sha": "64ce1a63396b771418eabcf8063507c07c0df1ac", "tree": "5d81f4cf768045f39aaf029b47283ea5975065ab", "when": "2026-12-09T01:31:03.997110+00:00"}

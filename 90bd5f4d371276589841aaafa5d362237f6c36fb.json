@@ -1,0 +1,1 @@
+{"branch": "docs-batched-merge-queue-plan", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48118387979", "schema": 1, "sha": "fff5f946e0b1e2ef17ecfb25a2b45c1488c90b87", "tree": "90bd5f4d371276589841aaafa5d362237f6c36fb", "when": "2026-12-08T18:10:15.870729+00:00"}

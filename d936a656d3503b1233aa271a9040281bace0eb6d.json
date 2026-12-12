@@ -1,0 +1,1 @@
+{"branch": "refactor-narrowing-workshop-conformance", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48476648096", "schema": 1, "sha": "8a6afb5b78b8f1bcfc32901ad9aacaf106360297", "tree": "d936a656d3503b1233aa271a9040281bace0eb6d", "when": "2026-12-10T05:21:54.965460+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "feat-wave-1d-delivery", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47712957885", "schema": 1, "sha": "bdba9d9945f8e702da38a93c279af76fdcce3be9", "tree": "50b27408b116806b5c241cda9a09a8783dac5b49", "when": "2026-12-06T23:26:14.445716+00:00"}

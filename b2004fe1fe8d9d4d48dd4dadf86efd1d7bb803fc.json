@@ -1,0 +1,1 @@
+{"branch": "feat-queue-skip-cross-pr-conflicts", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48440438958", "schema": 1, "sha": "2c3c9bef0a13fd163c05edc0406066998291e26c", "tree": "b2004fe1fe8d9d4d48dd4dadf86efd1d7bb803fc", "when": "2026-12-10T00:48:24.017290+00:00"}

@@ -1,0 +1,1 @@
+{"branch": "fix-promote-batch-extra-bases", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48430496890", "schema": 1, "sha": "5e927fd8dc2cffc972af73b840bd921cc05ec396", "tree": "e85d1afd40dc920e6f8673efef887f49386d4c0e", "when": "2026-12-09T23:43:42.934282+00:00"}

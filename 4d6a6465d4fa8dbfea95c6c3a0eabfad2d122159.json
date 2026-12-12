@@ -1,0 +1,1 @@
+{"branch": "feat-wave-2a-ci-model", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47728829810", "schema": 1, "sha": "9507d740257cba30393ddf0b9f2d5220e13c8b9f", "tree": "4d6a6465d4fa8dbfea95c6c3a0eabfad2d122159", "when": "2026-12-07T01:37:56.848611+00:00"}

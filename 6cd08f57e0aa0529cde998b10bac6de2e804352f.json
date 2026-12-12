@@ -1,0 +1,1 @@
+{"branch": "fix-narrowing-observer-and-scoped-extensions", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48205314526", "schema": 1, "sha": "caabef678c2d2ec7a871cfeb8f3acce3a2727767", "tree": "6cd08f57e0aa0529cde998b10bac6de2e804352f", "when": "2026-12-09T01:57:04.296159+00:00"}

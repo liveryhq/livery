@@ -1,0 +1,1 @@
+{"branch": "feat-wave-3a-ci-queue", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47735826078", "schema": 1, "sha": "d6c28a40cdcae87d302cf7a4653dc2a5dd45f34b", "tree": "d4d594fa0ab79cb5848c25d7e7ba046a5d1f4ff6", "when": "2026-12-07T02:42:20.336599+00:00"}

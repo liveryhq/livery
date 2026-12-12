@@ -1,0 +1,1 @@
+{"branch": "refactor-narrowing-declared-imports-installed", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48430884710", "schema": 1, "sha": "25abb1d55b48fab699bbf4f410fad563b13aca97", "tree": "ecc8d0c5f469cf420648400774911d96095e5c27", "when": "2026-12-09T23:42:50.418325+00:00"}

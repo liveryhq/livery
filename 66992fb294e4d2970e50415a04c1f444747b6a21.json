@@ -1,0 +1,1 @@
+{"branch": "fix-2010-speed-up-proved-tree-main-promotion-defe", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47527638712", "schema": 1, "sha": "68776a36fc732b75f46883b5b78e87eb60943ed8", "tree": "66992fb294e4d2970e50415a04c1f444747b6a21", "when": "2026-12-05T14:10:33.642131+00:00"}

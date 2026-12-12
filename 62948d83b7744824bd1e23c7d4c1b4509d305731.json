@@ -1,0 +1,1 @@
+{"branch": "fix-coverage-closure-and-shard-sizing", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48868343590", "schema": 1, "sha": "7c71c24a765664426ab1a01e57cc2b8f4277c0c7", "tree": "62948d83b7744824bd1e23c7d4c1b4509d305731", "when": "2026-12-11T20:39:26.374282+00:00"}

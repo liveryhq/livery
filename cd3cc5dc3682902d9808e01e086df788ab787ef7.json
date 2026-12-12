@@ -1,0 +1,1 @@
+{"branch": "feat-extensible-registries-p1", "kind": "direct", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48683988662", "schema": 1, "sha": "350d077ba9259d205c920cbe35e873ab261c5299", "tree": "cd3cc5dc3682902d9808e01e086df788ab787ef7", "when": "2026-12-11T01:13:45.691657+00:00"}

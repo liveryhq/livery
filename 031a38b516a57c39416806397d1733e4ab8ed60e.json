@@ -1,0 +1,1 @@
+{"branch": "fix-queue-cancelled-shard-and-prose-narrowing", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "48194822922", "schema": 1, "sha": "4b960b44b108650f8bb2fb5286c758370f4d607a", "tree": "031a38b516a57c39416806397d1733e4ab8ed60e", "when": "2026-12-09T00:37:39.556290+00:00"}

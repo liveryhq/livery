@@ -1,0 +1,1 @@
+{"branch": "feat-wave-3c-workflow", "legs": ["check-macos-latest-3.14", "check-ubuntu-latest-3.14", "check-windows-latest-3.14"], "run": "47753082857", "schema": 1, "sha": "4d8e65436c19e18c14279494b766d7a1c1099252", "tree": "b19ad9fae17e334227f69185cc4d83bb46811bef", "when": "2026-12-07T05:28:54.644470+00:00"}
