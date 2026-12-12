@@ -164,7 +164,9 @@ def test_workspace_without_workflow_mounts_neutral_core_and_neutral_governance(
 ) -> None:
     """Without ``workflow``, no PR/release verbs mount and governance stays neutral."""
     from workshop_docs_declared import jobs_restored
+    from workshop_installed import skip_unless_installed
 
+    skip_unless_installed("python", "ruff")
     _bare, root = _init_trunk_workspace(tmp_path)
 
     # 1. Extension mount excludes workflow and issues completely.
@@ -223,6 +225,9 @@ def test_direct_push_trunk_and_tag_triggered_release_from_neutral_core_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Exercise direct-push trunk + tag-triggered releases with zero ``workflow``."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("python", "ruff")
     bare, root = _init_trunk_workspace(tmp_path)
 
     # 1. Without any change.send provider, send_change refuses cleanly naming the seam.
