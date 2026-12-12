@@ -1,0 +1,1 @@
+{"base_sha": "632abecd01d47c797c53e1d1e0369412b915df02", "batch_id": "aa8a6575a5af", "branch": "livery-queue/batch-aa8a6575a5af", "expected_trees": ["c815049163418bc5b57c53b4bd77edaa5ad443df"], "extra_bases": [], "member_bases": ["fix-pin-root-suite-in-shard-plan"], "members": [2149], "parent_batch": "", "schema": 1, "when": "2026-12-12T06:27:14.309140+00:00"}

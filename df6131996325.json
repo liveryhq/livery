@@ -1,0 +1,1 @@
+{"base_sha": "a63a56bd78197f8cfc689d9252201034961ca97f", "batch_id": "df6131996325", "branch": "livery-queue/batch-df6131996325", "expected_trees": ["08c581d64603d9827072c9c12ec17831175887db"], "extra_bases": [], "member_bases": ["feat-verified-release-assets-p1"], "members": [2148], "parent_batch": "", "schema": 1, "when": "2026-12-12T06:45:16.973785+00:00"}
