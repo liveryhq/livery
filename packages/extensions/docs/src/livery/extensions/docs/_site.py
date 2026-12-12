@@ -51,7 +51,7 @@ from livery.extensions.docs._contract import (
     docs_table,
     generator_outputs,
     project_name,
-    publish_seam,
+    refuse_legacy_docs_publish,
 )
 from livery.extensions.docs._navblocks import (
     GENERATED,
@@ -1112,7 +1112,7 @@ def _stamp_mounted_pages(
     active_digesters: Sequence[PageDigester],
 ) -> None:
     """Append content-addressed dependency stamps to mounted pages with directives."""
-    for page in sorted(target.rglob("*.md")):
+    for page in sorted(target.rglob("*.md"), key=lambda p: p.as_posix()):
         text = page.read_text(encoding="utf-8")
         stamp = _page_dependency_digest(root, package, text, active_digesters)
         if stamp is not None:
@@ -1131,7 +1131,7 @@ def _package_mount_digest(
     """Section digest augmented with external source and snippet digests."""
     base = section_digest(docs)
     page_stamps: list[tuple[str, str]] = []
-    for page in sorted(docs.rglob("*.md")):
+    for page in sorted(docs.rglob("*.md"), key=lambda p: p.as_posix()):
         text = page.read_text(encoding="utf-8")
         stamp = _page_dependency_digest(root, package, text, active_digesters)
         if stamp is not None:
@@ -1162,7 +1162,10 @@ def section_digest(docs: Path) -> str:
     import hashlib
 
     digest = hashlib.sha256()
-    for path in sorted(p for p in docs.rglob("*") if p.is_file()):
+    for path in sorted(
+        (p for p in docs.rglob("*") if p.is_file()),
+        key=lambda p: p.as_posix(),
+    ):
         relative = path.relative_to(docs).as_posix()
         if relative.startswith(COVERAGE_TREE):
             continue
@@ -1306,7 +1309,7 @@ def _merge_generated(generated: Path, target: Path, package_path: str) -> None:
         ).as_posix()
         for page in target.rglob("*.md")
     }
-    for source in sorted(generated.rglob("*")):
+    for source in sorted(generated.rglob("*"), key=lambda p: p.as_posix()):
         if source.is_dir() or source.suffix == ".toml":
             continue  # the nav files configure the section; not site content
         relative = source.relative_to(generated).as_posix()
@@ -1537,6 +1540,48 @@ def _publish_ssh(root: Path) -> None:
     if swap.code != 0:
         fail(f"activating {destination}:{target} exited {swap.code}")
     print(f"  deployed to {destination}:{target}")
+
+
+def deploy_container_destination(
+    root: Path,
+    target: Any,
+    *,
+    dry_run: bool = False,
+) -> Any:
+    """Destination provider callable for ``docs-container``."""
+    from livery.workshop import DeployResult
+
+    if not dry_run:
+        _publish_container(root)
+    return DeployResult(
+        target_name=target.name,
+        kind=target.kind,
+        provider="docs-container",
+        mode=target.mode,
+        destination="container",
+        dry_run=dry_run,
+    )
+
+
+def deploy_ssh_destination(
+    root: Path,
+    target: Any,
+    *,
+    dry_run: bool = False,
+) -> Any:
+    """Destination provider callable for ``docs-ssh``."""
+    from livery.workshop import DeployResult
+
+    if not dry_run:
+        _publish_ssh(root)
+    return DeployResult(
+        target_name=target.name,
+        kind=target.kind,
+        provider="docs-ssh",
+        mode=target.mode,
+        destination="ssh",
+        dry_run=dry_run,
+    )
 
 
 #: The phase whose steps write the site's generated pages, which every
@@ -1797,6 +1842,19 @@ def docs_build(
     docs did not move keeps its mount; ``--full`` rebuilds them all.
     """
     root = _root()
+    if not package:
+        from livery.workshop import ci_run, is_superseded_batch_member
+
+        active = ci_run()
+        if active is not None:
+            member_tree, superseded = is_superseded_batch_member(root, run=active)
+            if superseded and member_tree is not None:
+                print(
+                    f"  docs: tree {member_tree.tree[:12]} is a superseded"
+                    f" batch-member of {member_tree.batch_tree[:12]} on"
+                    " origin/main; fast-exiting build"
+                )
+                return
     require_sources(root)
     _generate_all(root, full=full)
     if package:
@@ -1899,34 +1957,62 @@ def require_site(root: Path) -> None:
 
 @docs_group.task(name="publish")
 def docs_publish() -> None:
-    """Run the deploy phase on the built site, then publish it through the seam.
+    """Run the deploy phase on the built site, then publish site destinations.
 
     The deploy phase's steps run first, the ones the listed extensions
     add in their ``[for.docs]`` tables, each drawing a page from what
     the merge left behind; a failing step stops the publish, naming the
     step. Each declared coverage report's tree then goes into the site
-    (`refresh_site_coverage`). Then the contract's seam: ``pages`` is
-    the forge workflow's own act and skips here; ``container`` pushes
-    the site image to the forge registry; ``ssh`` tars the site to the
-    configured host, skipping when unconfigured; ``none`` skips by
-    declaration.
+    (`refresh_site_coverage`). Then every declared ``[[destinations.site]]``
+    target dispatches through the neutral destinations seam: local targets
+    and providers declaring a ``main`` callable (such as ``docs-container``
+    and ``docs-ssh``) run here, while host-native or Tier-1 isolated
+    providers (such as ``pages``) are handled by their dedicated CI jobs.
     """
     root = _root()
+    from livery.workshop import (
+        ci_run,
+        deploy_destinations,
+        is_superseded_batch_member,
+        resolve_destinations,
+    )
+
+    refuse_legacy_docs_publish(root)
+    active = ci_run()
+    if active is not None:
+        member_tree, superseded = is_superseded_batch_member(root, run=active)
+        if superseded and member_tree is not None:
+            print(
+                f"  docs: tree {member_tree.tree[:12]} is a superseded"
+                f" batch-member of {member_tree.batch_tree[:12]} on"
+                " origin/main; fast-exiting publish"
+            )
+            return
     if not (root / "site" / "index.html").is_file():
         fail(f"no built site at {root / 'site'}: run `docs.build` first")
     run_site_phase(root, DEPLOY_PHASE)
     refreshed = refresh_site_coverage(root)
     if refreshed:
         print(f"  site refreshed for {', '.join(refreshed)}")
-    seam = publish_seam(root)
-    if seam == "container":
-        _publish_container(root)
-    elif seam == "ssh":
-        _publish_ssh(root)
-    elif seam == "pages":
-        print("  pages seam: the forge's own workflow deploys; nothing to do here")
-    else:
-        print("  publish seam is none: skipping by declaration")
+    resolved = resolve_destinations(root, kind="site")
+    if not resolved:
+        print("  no [[destinations.site]] target configured: skipping")
+        return
+    for item in resolved:
+        if item.mode == "skipped":
+            print(f"  destination {item.name}: skipped ({item.skip_reason})")
+            continue
+        if item.mode == "local" or (
+            item.provider_spec is not None
+            and item.provider_spec.main
+            and not item.provider_spec.isolated
+        ):
+            deploy_destinations(root, target=item.name, kind="site")
+            continue
+        print(
+            f"  {item.effective_provider} provider ({item.name}):"
+            " handled by dedicated CI job; nothing to do here"
+        )
 
 
 @docs_group.task(name="serve", infinite=True)

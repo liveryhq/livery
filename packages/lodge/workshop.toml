@@ -1,0 +1,43 @@
+# The package contract: everything the workshop knows about this
+# package it learns here. Declare dependencies on other workspace
+# members as [[depends]] edges with a kind and a floor.
+extensions = ["python"]
+name = "livery-lodge"
+description = "Disposable named local development forge environments (lodges) for the livery ecosystem."
+
+[[depends]]
+path = "packages/footman"
+kind = "runtime"
+floor = "0.62.0"
+
+[[depends]]
+path = "packages/forge"
+kind = "runtime"
+floor = "0.9.0"
+
+[[depends]]
+path = "packages/git"
+kind = "runtime"
+floor = "0.4.0"
+
+[[depends]]
+path = "packages/toolroom-env"
+kind = "runtime"
+floor = "0.5.1"
+
+[[depends]]
+path = "packages/workshop"
+kind = "test"
+floor = "0.12.0"
+
+[coverage]
+floor = 80
+
+[docs]
+name = "lodge"
+
+[owners]
+users = ["willemkokke"]
+
+[tests]
+selection = "on"

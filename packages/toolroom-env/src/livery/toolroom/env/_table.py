@@ -21,8 +21,10 @@ and [livery.toolroom.env.SCHEMA_FRAGMENT][] for its schema.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
@@ -180,3 +182,72 @@ def parse_hosts(
     if not hosts:
         raise TableError(f"{where} {declared} leaves no host; name at least one host")
     return hosts
+
+
+_DURATION_RE = re.compile(r"^(?P<count>[0-9]+)(?P<unit>[a-z]+)$")
+_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+_DURATION_UNITS: dict[str, timedelta] = {
+    "h": timedelta(hours=1),
+    "d": timedelta(days=1),
+    "w": timedelta(weeks=1),
+}
+
+
+def parse_exclude_newer(
+    value: str,
+    *,
+    now: datetime | None = None,
+    where: str = f"[{TABLE}] exclude-newer",
+) -> datetime:
+    """Resolve an `exclude-newer` cooldown or timestamp to a UTC cutoff datetime.
+
+    Accepts a positive relative duration (`<N>h`, `<N>d`, `<N>w`, for
+    example ``"30d"`` or ``"4w"``), an ISO calendar date
+    (``"YYYY-MM-DD"``, interpreted as midnight UTC), or an RFC 3339
+    timestamp with an explicit timezone (for example
+    ``"2026-11-01T00:00:00Z"``).
+
+    Raises:
+        TableError: when *value* is empty, zero, negative, uses an
+            unsupported unit, or is not a valid date/timestamp.
+    """
+    raw = value.strip()
+    if not raw:
+        raise TableError(
+            f"{where}: empty value; use a duration like '30d', '4w', '72h',"
+            " a date like '2026-11-01', or an RFC 3339 timestamp"
+        )
+    lower = raw.lower()
+    match = _DURATION_RE.match(lower)
+    if match is not None:
+        count = int(match.group("count"))
+        unit = match.group("unit")
+        if unit not in _DURATION_UNITS:
+            raise TableError(
+                f"{where}: unsupported duration unit {unit!r} in {raw!r};"
+                " use 'h' (hours), 'd' (days), or 'w' (weeks)"
+            )
+        if count <= 0:
+            raise TableError(f"{where}: duration {raw!r} must be positive")
+        anchor = (now or datetime.now(tz=UTC)).astimezone(UTC)
+        return anchor - (_DURATION_UNITS[unit] * count)
+    if _DATE_RE.match(raw):
+        try:
+            parsed_date = datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError as error:
+            raise TableError(f"{where}: invalid date {raw!r}: {error}") from None
+        return parsed_date
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+        parsed_dt = datetime.fromisoformat(iso)
+    except ValueError:
+        raise TableError(
+            f"{where}: invalid value {raw!r}; use a duration like '30d', '4w',"
+            " '72h', a date like '2026-11-01', or an RFC 3339 timestamp"
+        ) from None
+    if parsed_dt.tzinfo is None:
+        raise TableError(
+            f"{where}: timestamp {raw!r} must include a timezone (for example"
+            " 'Z' or '+00:00')"
+        )
+    return parsed_dt.astimezone(UTC)

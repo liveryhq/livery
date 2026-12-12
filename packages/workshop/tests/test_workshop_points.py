@@ -177,7 +177,6 @@ def test_a_declaration_a_shell_cannot_render_from_refuses_at_load() -> None:
 
 def test_each_point_names_its_workflow_and_events() -> None:
     from livery.workshop._points import DISPATCHABLE, EVENTS, POINTS, workflow_of
-    from livery.workshop._release_driver import RELEASE_WORKFLOW
 
     skip_unless_installed("docs")
 
@@ -186,7 +185,7 @@ def test_each_point_names_its_workflow_and_events() -> None:
     assert "not a point" in str(caught.value)
     assert workflow_of("pull-request") == workflow_of("merge") == "ci.yml"
     assert workflow_of("scheduled") == "scheduled.yml"
-    assert workflow_of("release") == RELEASE_WORKFLOW
+    assert workflow_of("release") == "release.yml"
     assert set(EVENTS) == set(POINTS)
     assert EVENTS["pull-request"] == ("pull_request", "workflow_dispatch")
     assert EVENTS["merge"] == ("push",)
@@ -492,7 +491,11 @@ def test_the_nightly_carries_the_forge_token_where_the_repository_has_one() -> N
     skip_unless_installed("docs")
 
     files = generate(Path(__file__).resolve().parents[3])
-    scheduled = files[".github/workflows/scheduled.yml"]
+    scheduled = next(
+        body
+        for path, body in files.items()
+        if path.endswith("/workflows/scheduled.yml")
+    )
     assert (
         "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}" in scheduled
     )
@@ -793,17 +796,11 @@ def test_the_builtin_jobs_of_each_point(tmp_path: Path) -> None:
     # packages hold no nanobind has no wheels job.
     assert _points.jobs_of(root, "release") == ("build", "publish")
     assert [e.task for e in _points.entries_for(root, "release", "build")] == [
-        "workflow.release.build",
         "ci.metrics.record",
     ]
-    assert _points.entries_for(root, "release", "build")[0].args == ("--ref={ref}",)
-    # The wave's verbs are the release's entries, at the dispatched ref,
-    # and the job records its row last.
     assert [e.task for e in _points.entries_for(root, "release", "publish")] == [
-        "workflow.release.publish",
         "ci.metrics.record",
     ]
-    assert _points.entries_for(root, "release", "publish")[0].args == ("--ref={ref}",)
     assert _points.entries_for(root, "release", "release") == ()
 
 
@@ -960,11 +957,6 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
     # by what changed, as a local gate selects them; the gate job holds
     # none of them.
     assert seen == [
-        [
-            "hse",
-            "--profile=fm-profile-workflow-release-check-title.json",
-            "workflow.release.check-title",
-        ],
         ["hse", "--profile=fm-profile-ci-fold.json", "ci.fold"],
         ["hse", "--profile=fm-profile-coverage-union.json", "coverage.union"],
         ["hse", "--profile=fm-profile-ci-metrics-collect.json", "ci.metrics.collect"],
@@ -974,11 +966,6 @@ def test_the_runner_spawns_each_entry_with_the_legs_facts(
             "--profile=fm-profile-ci-verdict.json",
             "ci.verdict",
             "--needs=check,docs",
-        ],
-        [
-            "hse",
-            "--profile=fm-profile-workflow-release-check-fresh.json",
-            "workflow.release.check-fresh",
         ],
         [
             "hse",
@@ -1171,9 +1158,16 @@ def test_the_record_entry_lists_the_store_for_itself(
 def test_a_push_promotes_the_gate_to_the_merge_point(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    root = _root(tmp_path)
+    root = _root(
+        tmp_path,
+        schedule=(
+            '\n[[ci.tasks]]\ntrigger = "merge"\njob = "govern"\n'
+            'task = "demo.configure"\nargs = ["--if-changed"]\n'
+        ),
+    )
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     assert _points.effective_point("pull-request") == "merge"
     assert _points.effective_point("scheduled") == "scheduled"
     seen: list[list[str]] = []
@@ -1186,8 +1180,8 @@ def test_a_push_promotes_the_gate_to_the_merge_point(
     assert seen == [
         [
             "fm",
-            "--profile=fm-profile-workflow-configure.json",
-            "workflow.configure",
+            "--profile=fm-profile-demo-configure.json",
+            "demo.configure",
             "--if-changed",
         ]
     ]
@@ -1209,7 +1203,13 @@ def test_a_dispatched_points_inputs_reach_its_entries(
     import livery.footman as footman
 
     monkeypatch.setattr(footman, "prog", lambda: "hse")
-    root = _root(tmp_path)
+    root = _root(
+        tmp_path,
+        schedule=(
+            '\n[[ci.tasks]]\ntrigger = "release"\njob = "publish"\n'
+            'task = "demo.release.publish"\nargs = ["--ref={ref}"]\n'
+        ),
+    )
     seen: list[list[str]] = []
 
     def green(argv: list[str], env: dict[str, str]) -> int:
@@ -1221,8 +1221,8 @@ def test_a_dispatched_points_inputs_reach_its_entries(
     assert seen == [
         [
             "hse",
-            "--profile=fm-profile-workflow-release-publish.json",
-            "workflow.release.publish",
+            "--profile=fm-profile-demo-release-publish.json",
+            "demo.release.publish",
             "--ref=",
         ],
         [
@@ -1242,8 +1242,8 @@ def test_a_dispatched_points_inputs_reach_its_entries(
     assert seen == [
         [
             "hse",
-            "--profile=fm-profile-workflow-release-publish.json",
-            "workflow.release.publish",
+            "--profile=fm-profile-demo-release-publish.json",
+            "demo.release.publish",
             "--ref=abc123",
         ],
         [
@@ -1262,8 +1262,8 @@ def test_a_dispatched_points_inputs_reach_its_entries(
     assert seen == [
         [
             "hse",
-            "--profile=fm-profile-workflow-release-publish.json",
-            "workflow.release.publish",
+            "--profile=fm-profile-demo-release-publish.json",
+            "demo.release.publish",
             "--ref=def456",
         ],
         [
@@ -1344,26 +1344,14 @@ def test_the_merge_points_gate_job_ends_with_the_janitor_and_the_gates_does_not(
 ) -> None:
     root = _root(tmp_path)
     merge = [entry.task for entry in _points.entries_for(root, "merge", "gate")]
-    # The stamp, the freshness check, then the merge point's own: the
-    # dispatch, what the extensions add, and the janitor last.
+    # The stamp, then what the extensions add, and the janitor last.
     assert merge[-1] == "janitor"
-    order = [
-        merge.index(task)
-        for task in (
-            "ci.verdict",
-            "workflow.release.check-fresh",
-            "workflow.release.dispatch",
-            "janitor",
-        )
-    ]
-    assert order == sorted(order)
+    assert merge.index("ci.verdict") < merge.index("janitor")
     gate = [entry.task for entry in _points.entries_for(root, "pull-request", "gate")]
-    # The freshness check after the verdict, so the merge it allows
-    # follows it as closely as the forge can; the drop of the legs'
-    # refs last of all, after a green verdict.
+    # The drop of the legs' refs last of all, after a green verdict.
     assert "janitor" not in gate
-    assert gate[-2:] == ["workflow.release.check-fresh", "ci.metrics.drop"]
-    assert gate.index("ci.verdict") < gate.index("workflow.release.check-fresh")
+    assert gate[-1] == "ci.metrics.drop"
+    assert gate.index("ci.verdict") < gate.index("ci.metrics.drop")
 
 
 def test_the_check_legs_are_one_per_runner_and_gate_python(tmp_path: Path) -> None:
@@ -1547,12 +1535,10 @@ def test_a_job_keeps_one_trace_of_every_entry_it_ran(
     assert job == "gate"
     drawn = json.loads(text)["traceEvents"]
     assert [e["name"] for e in drawn] == [
-        "workflow.release.check-title",
         "ci.fold",
         "ci.metrics.collect",
         "speed.judge",
         "--needs=check,docs",
-        "workflow.release.check-fresh",
         "--job=gate",
     ]
     assert min(e["ts"] for e in drawn) == 0.0  # the file starts at its own zero
@@ -1613,7 +1599,14 @@ def test_a_workspace_that_keeps_no_timing_pays_nothing(
     """Off is zero cost: no box, no flag, no push, and no plugin loaded."""
     from livery.workshop import _traces
 
-    root = _root(tmp_path, schedule="\n[ci]\ntiming = false\n")
+    root = _root(
+        tmp_path,
+        schedule=(
+            "\n[ci]\ntiming = false\n"
+            '[[ci.tasks]]\ntrigger = "merge"\njob = "govern"\n'
+            'task = "demo.configure"\nargs = ["--if-changed"]\n'
+        ),
+    )
     seen: list[list[str]] = []
     boxed: list[str] = []
 
@@ -1627,7 +1620,7 @@ def test_a_workspace_that_keeps_no_timing_pays_nothing(
 
     monkeypatch.setattr(_traces, "push", refuse)
     _points.run_point(root, "merge", "govern", spawn=green)
-    assert seen == [["fm", "workflow.configure", "--if-changed"]]
+    assert seen == [["fm", "demo.configure", "--if-changed"]]
     assert boxed == ["<unset>"]
 
 
@@ -1637,7 +1630,13 @@ def test_the_defaults_run_the_job_profiled_and_push_no_trace(
     """Timing on, profile off: a box for the entries, and nothing leaves the runner."""
     from livery.workshop import _traces
 
-    root = _root(tmp_path)
+    root = _root(
+        tmp_path,
+        schedule=(
+            '\n[[ci.tasks]]\ntrigger = "merge"\njob = "govern"\n'
+            'task = "demo.configure"\nargs = ["--if-changed"]\n'
+        ),
+    )
     seen: list[list[str]] = []
     boxed: list[str] = []
 
@@ -1659,8 +1658,8 @@ def test_the_defaults_run_the_job_profiled_and_push_no_trace(
     assert seen == [
         [
             "fm",
-            "--profile=fm-profile-workflow-configure.json",
-            "workflow.configure",
+            "--profile=fm-profile-demo-configure.json",
+            "demo.configure",
             "--if-changed",
         ]
     ]

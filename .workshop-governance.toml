@@ -2,12 +2,32 @@
 # it matching. Edit the contract (or the emitters) and run
 # `fm sync`; an edit here is drift.
 [governance]
+squash-only = true
+delete-branch-on-merge = true
+allow-auto-merge = true
+protected-tag-patterns = ["packages/*/v*", "packages/*/*/v*"]
 
 [[governance.labels]]
 name = "ci:queued"
 name-from = "queue.label"
 color = "0e8a16"
 description = "pull request is queued for serial merge"
+
+[[governance.labels]]
+name = "ci:urgent"
+name-from = "queue.urgent-label"
+color = "d93f0b"
+description = "pull request is queued for urgent merge ahead of normal FIFO"
+
+[[governance.labels]]
+name = "ci:every-runner"
+color = "1d76db"
+description = "the gate runs every runner for this pull request"
+
+[governance.protection]
+required-contexts = ["gate"]
+require-pipeline-success = true
+strict = false
 
 [governance.features]
 issues = true

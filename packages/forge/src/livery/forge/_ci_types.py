@@ -244,6 +244,7 @@ class CIJobSpec:
     isolated_override_command: str = ""
     dispatches: bool = False
     credentials: tuple[CredentialSpec, ...] = ()
+    vars: tuple[str, ...] = ()
     oidc_audiences: tuple[OidcAudience, ...] = ()
     concurrency: ConcurrencySpec | None = None
     hosts: tuple[CIHostKind, ...] = ()
@@ -300,6 +301,9 @@ class CIWorkspaceSpec:
     selection_enabled: bool = False
     due_triggers: tuple[str, ...] = ()
     main_check: Literal["always", "if-unproved", "never"] = "if-unproved"
+    timeout_minutes: int | None = None
+    queue_batch_branches: bool = False
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
+    workshop_config_repo: str = ""
     header: str = ""

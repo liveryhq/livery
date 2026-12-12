@@ -155,3 +155,42 @@ def test_the_modes_the_fragment_names_are_the_ones_the_store_reads() -> None:
     declared = tomllib.loads(SCHEMA_FRAGMENT.read_text(encoding="utf-8"))
     modes = declared["contract"]["root"][TABLE]["modes"]["*"]["values"]
     assert tuple(modes) == tuple(MODES)
+
+
+def test_parse_exclude_newer_durations_timestamps_and_refusals() -> None:
+    from datetime import UTC, datetime
+
+    from livery.toolroom.env import parse_exclude_newer
+
+    anchor = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    assert parse_exclude_newer("30d", now=anchor) == datetime(
+        2026, 11, 7, 12, 0, 0, tzinfo=UTC
+    )
+    assert parse_exclude_newer("4w", now=anchor) == datetime(
+        2026, 11, 9, 12, 0, 0, tzinfo=UTC
+    )
+    assert parse_exclude_newer("72h", now=anchor) == datetime(
+        2026, 12, 4, 12, 0, 0, tzinfo=UTC
+    )
+    assert parse_exclude_newer("2026-11-01") == datetime(
+        2026, 11, 1, 0, 0, 0, tzinfo=UTC
+    )
+    assert parse_exclude_newer("2026-11-01T06:30:00Z") == datetime(
+        2026, 11, 1, 6, 30, 0, tzinfo=UTC
+    )
+    assert parse_exclude_newer("2026-11-01T08:30:00+02:00") == datetime(
+        2026, 11, 1, 6, 30, 0, tzinfo=UTC
+    )
+
+    with pytest.raises(TableError, match="empty value"):
+        parse_exclude_newer("   ")
+    with pytest.raises(TableError, match="unsupported duration unit"):
+        parse_exclude_newer("1m")
+    with pytest.raises(TableError, match="must be positive"):
+        parse_exclude_newer("0d")
+    with pytest.raises(TableError, match="invalid date"):
+        parse_exclude_newer("2026-02-30")
+    with pytest.raises(TableError, match="invalid value"):
+        parse_exclude_newer("last-month")
+    with pytest.raises(TableError, match="must include a timezone"):
+        parse_exclude_newer("2026-11-01T12:00:00")

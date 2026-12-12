@@ -75,13 +75,13 @@ def test_isolated_command_consumer_vs_self_hosting_and_refusals(
     assert "./packages/consumer" not in cmd
     assert cmd[-5:] == [
         "--",
-        "python3",
+        "python",
         "-I",
         "-m",
         "livery.workshop._govern_entry",
     ] or cmd[-6:] == [
         "--",
-        "python3",
+        "python",
         "-I",
         "-m",
         "livery.workshop._govern_entry",
@@ -306,7 +306,7 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
     _git(root, "commit", "-m", "chore: base")
     mined = _git(root, "rev-parse", "HEAD").strip()
 
-    # Release squash commit carrying .release-manifest.json and Mined-At.
+    # Release squash commit carrying .release-manifest.json and Changelog-At.
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.2.0"\n'
     )
@@ -316,7 +316,7 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
         )
     )
     _git(root, "add", "-A")
-    _git(root, "commit", "-m", f"release(core): v0.2.0\n\nMined-At: {mined}")
+    _git(root, "commit", "-m", f"release(core): v0.2.0\n\nChangelog-At: {mined}")
     release_sha = _git(root, "rev-parse", "HEAD").strip()
     _git(root, "push", "-u", "origin", "main")
 

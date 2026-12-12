@@ -8,6 +8,28 @@ api-version = 1
 # The footman plugin that carries the site's verbs.
 plugin = "livery.extensions.docs"
 
+# Container registry metadata (hosted here until a dedicated container/docker
+# extension lands): generates [[registries.container]] in root workshop.toml.
+[registries.container]
+protocol = "oci"
+doc = "ordered container registry destinations ([[registries.container]]); ghcr.io/<owner> on GitHub and the forge's own on Gitea when absent"
+env-vars = ["CONTAINER_REGISTRY"]
+
+# Site destination kind and docs-owned publish providers on the unified
+# [[destinations.site]] seam.
+[destinations.kinds.site]
+doc = "static site deployment target"
+
+[destinations.providers.docs-container]
+kind = "site"
+doc = "Build an nginx static site container image and push it to [[registries.container]]"
+main = "livery.extensions.docs._site:deploy_container_destination"
+
+[destinations.providers.docs-ssh]
+kind = "site"
+doc = "Tar and atomically activate the built site over SSH (DOCS_HOST/DOCS_USER/DOCS_ROOT)"
+main = "livery.extensions.docs._site:deploy_ssh_destination"
+
 # The site's address, its title, its description, and where it publishes.
 [contract.root.docs]
 types = ["table"]
@@ -26,11 +48,6 @@ doc = "the site's title; the project's name when absent"
 [contract.root.docs.description]
 types = ["str"]
 doc = "the site's one-line description"
-
-[contract.root.docs.publish]
-types = ["str"]
-values = ["pages", "container", "ssh", "none"]
-doc = "where the site publishes; the forge's default when absent: pages on GitHub and GitLab, a container on Gitea"
 
 # How the site documents a package. The table is the extension's whole,
 # so a package's [docs] refuses, naming docs, while the workspace does

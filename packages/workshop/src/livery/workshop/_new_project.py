@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Annotated
 import livery.footman as footman
 from livery import git
 from livery.footman import Arg, doc, fail, group, hidden
-from livery.forge import Forge, ForgeError, Repository
+from livery.forge import Forge, Repository
 from livery.workshop._contract import toml_string
 from livery.workshop._templates import NEW_HELP, PACKAGE_HELP
 
@@ -69,6 +69,8 @@ def _hand_off(
     url: str = "",
     local: bool = False,
     extension: str = "",
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> None:
     """Finish the birth with the runner *root*'s environment holds, inside *root*.
 
@@ -101,6 +103,8 @@ def _hand_off(
             ("owner", owner),
             ("url", url),
             ("extension", extension),
+            ("toolroom-index", toolroom_index),
+            ("toolroom-index-key", toolroom_index_key),
         )
         if value
     ]
@@ -108,6 +112,72 @@ def _hand_off(
         argv.append("--local")
     print(f"  environment: the birth continues with {runner}")
     footman.run(argv, cwd=root, capture=False)
+
+
+def _apply_toolroom_overrides(
+    contract_path: Path,
+    *,
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
+) -> None:
+    """Update ``[toolroom] index`` and ``index-key`` when overridden."""
+    idx = toolroom_index.strip()
+    key = toolroom_index_key.strip()
+    if not idx and not key:
+        return
+    original = contract_path.read_text("utf-8")
+    header = re.search(r"^\[toolroom\]\s*$", original, flags=re.MULTILINE)
+    if header is None:
+        additions = ["", "[toolroom]"]
+        if idx:
+            additions.append(f"index = {toml_string(idx)}")
+        if key:
+            additions.append(f"index-key = {toml_string(key)}")
+        updated = original.rstrip("\n") + "\n" + "\n".join(additions) + "\n"
+    else:
+        body_start = header.end()
+        next_header = re.search(r"^\[", original[body_start:], flags=re.MULTILINE)
+        body_end = (
+            body_start + next_header.start()
+            if next_header is not None
+            else len(original)
+        )
+        section = original[body_start:body_end]
+        if idx:
+            idx_line = f"index = {toml_string(idx)}"
+            if re.search(r"^index\s*=.*$", section, flags=re.MULTILINE):
+                section = re.sub(
+                    r"^index\s*=.*$",
+                    lambda _: idx_line,
+                    section,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+            else:
+                section = f"\n{idx_line}" + section
+        if key:
+            key_line = f"index-key = {toml_string(key)}"
+            if re.search(r"^index-key\s*=.*$", section, flags=re.MULTILINE):
+                section = re.sub(
+                    r"^index-key\s*=.*$",
+                    lambda _: key_line,
+                    section,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+            else:
+                idx_match = re.search(r"^index\s*=.*$", section, flags=re.MULTILINE)
+                if idx_match is not None:
+                    section = (
+                        section[: idx_match.end()]
+                        + f"\n{key_line}"
+                        + section[idx_match.end() :]
+                    )
+                else:
+                    section = f"\n{key_line}" + section
+        updated = original[:body_start] + section + original[body_end:]
+    if updated != original:
+        contract_path.write_text(updated, encoding="utf-8", newline="\n")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -284,6 +354,20 @@ def new_project(
             " names python for the workspace's own tests"
         ),
     ] = "",
+    toolroom_index: Annotated[
+        str,
+        doc(
+            "toolroom catalogue URL or path written to [toolroom] index"
+            " (default: the published central toolroom index)"
+        ),
+    ] = "",
+    toolroom_index_key: Annotated[
+        str,
+        doc(
+            "pinned root public key(s) written to [toolroom] index-key"
+            " (default: the published index's built-in root keys)"
+        ),
+    ] = "",
     resume: Annotated[bool, hidden] = False,
 ) -> None:
     """Create a workspace in an empty or new folder, end to end, as one verb.
@@ -324,7 +408,14 @@ def new_project(
         # the project's runner finishes it.
         finish = _finish if workspace_root() == root else _hand_off
         finish(
-            root, forge=forge, owner=owner, url=url, local=local, extension=extension
+            root,
+            forge=forge,
+            owner=owner,
+            url=url,
+            local=local,
+            extension=extension,
+            toolroom_index=toolroom_index,
+            toolroom_index_key=toolroom_index_key,
         )
         return
     if held:
@@ -375,10 +466,16 @@ def new_project(
         lines.append(f'owner = "{owner}"')
     if url:
         lines.append(f'url = "{url}"')
+    index_value = toolroom_index.strip() or PUBLISHED_INDEX
+    index_key_value = toolroom_index_key.strip()
     lines += [
         "",
         "[toolroom]",
-        f'index = "{PUBLISHED_INDEX}"',
+        f"index = {toml_string(index_value)}",
+    ]
+    if index_key_value:
+        lines.append(f"index-key = {toml_string(index_key_value)}")
+    lines += [
         "",
         "[ci]",
         'runners = ["ubuntu-latest"]',
@@ -388,7 +485,13 @@ def new_project(
     print("  workshop.toml: seeded")
 
     _prepare(root)
-    _hand_off(root, local=local, extension=extension)
+    _hand_off(
+        root,
+        local=local,
+        extension=extension,
+        toolroom_index=index_value if toolroom_index.strip() else "",
+        toolroom_index_key=index_key_value,
+    )
 
 
 def _check_answers(name: str, *, forge: str, owner: str, url: str, local: bool) -> None:
@@ -439,6 +542,8 @@ def _finish(
     url: str = "",
     local: bool = False,
     extension: str = "",
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> None:
     """Finish *root*'s birth from inside it: everything after its environment.
 
@@ -447,6 +552,11 @@ def _finish(
     """
     from livery.workshop._contract import load_contract
 
+    _apply_toolroom_overrides(
+        root / "workshop.toml",
+        toolroom_index=toolroom_index,
+        toolroom_index_key=toolroom_index_key,
+    )
     contract = load_contract(root / "workshop.toml")
     workspace = contract.get("workspace") or {}
     seeded = contract.get("forge") or {}
@@ -548,7 +658,7 @@ def _finish(
         else:
             fail(f"git push exited {pushed.code}:\n{pushed.stdout}{pushed.stderr}")
 
-    from livery.workshop._workflow_tasks import assert_configuration
+    from livery.workshop._governance import assert_configuration
 
     assert_configuration(root)
 
@@ -633,36 +743,38 @@ _SETUP_BRANCH = "chore/setup-check"
 
 
 def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
-    """Open the unarmed setup PR; find it instead when it exists."""
-    found = repo.pr.find_by_head(_SETUP_BRANCH)
-    if found is not None:
-        print(f"  setup PR: already open (#{found.number})")
-        return
-    branches = _git(root, "branch", "--list", _SETUP_BRANCH)
-    if not branches.strip():
-        _git(root, "branch", _SETUP_BRANCH, "main")
-    _git(root, "push", "-q", push_to, _SETUP_BRANCH)
-    # The branch needs a diff or some forges refuse the PR; an empty
-    # commit rides it, evaporating in the squash.
-    tip = _git(root, "rev-parse", _SETUP_BRANCH).strip()
-    main = _git(root, "rev-parse", "main").strip()
-    if tip == main:
-        _git(root, "switch", "-q", _SETUP_BRANCH)
-        _git(root, "commit", "-q", "--allow-empty", "-m", "chore: setup check")
-        _git(root, "push", "-q", push_to, _SETUP_BRANCH)
-        _git(root, "switch", "-q", "main")
-    try:
-        opened = repo.pr.open(
-            _SETUP_BRANCH,
-            "main",
-            "chore: setup check",
-            "The birth verb's proof: CI runs, the gate reports, branch"
-            " protection holds. Merge when green; the squash evaporates"
-            " the empty commit.",
+    """Send the birth setup verification change through ``change.send``."""
+    from livery.workshop._queries import CHANGE_SEND, ChangeRequest, answer
+
+    sender = answer(root, CHANGE_SEND) if (root / "workshop.toml").is_file() else None
+    if sender is not None:
+        result = sender(
+            root,
+            ChangeRequest(
+                branch=_SETUP_BRANCH,
+                type="chore",
+                subject="setup check",
+                body=(
+                    "The birth verb's proof: CI runs, the gate reports, branch"
+                    " protection holds. Merge when green; the squash evaporates"
+                    " the empty commit."
+                ),
+                armed=False,
+                allow_empty=True,
+                push_target=push_to,
+                local_check=False,
+                repo=repo,
+            ),
         )
-    except ForgeError as error:
-        fail(f"the setup PR did not open:\n{error}")
-    print(f"  setup PR: opened #{opened.number}, unarmed")
+        if result.kind == "pull-request":
+            if result.reference.startswith("already-open:"):
+                print(f"  setup PR: already open (#{result.pr_number})")
+            else:
+                print(f"  setup PR: opened #{result.pr_number}, unarmed")
+        else:
+            print(f"  setup check: sent ({result.kind}) {result.reference}")
+        return
+    print("  setup check: no change.send workflow listed; main is pushed and live")
 
 
 @new_group.task(name="wire", hidden=True)
@@ -836,3 +948,6 @@ def new_answer(
     print(f"  answer: {where} {key.replace('-', '_')} = {value!r}")
     for line in lines:
         print(line)
+
+
+SETUP_BRANCH = _SETUP_BRANCH

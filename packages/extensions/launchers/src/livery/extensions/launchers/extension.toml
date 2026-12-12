@@ -1,0 +1,53 @@
+# The launchers extension: double-clickable shell and VS Code launchers
+# at the repository root for Windows, macOS, and Linux, plus setup.ps1
+# beside setup.sh for Windows PowerShell onboarding.
+
+[extension]
+description = "Cross-platform double-clickable shell and VS Code launchers at the repository root (Windows .bat + setup.ps1, macOS .command, Linux .sh), always syncing through setup before launching."
+api-version = 1
+
+[contract.root.launchers]
+types = ["table"]
+doc = "double-clickable shell and editor launchers generated at the repository root"
+
+[contract.root.launchers.platforms]
+types = ["strs"]
+values = ["windows", "macos", "linux"]
+doc = "platforms to generate launcher scripts for; [\"windows\", \"macos\", \"linux\"] when absent"
+
+[contract.root.launchers.targets]
+types = ["strs"]
+values = ["shell", "vscode"]
+doc = "launch targets to generate for each enabled platform; [\"shell\", \"vscode\"] when absent"
+
+[contract.root.launchers.setup-ps1]
+types = ["bool"]
+doc = "whether to generate setup.ps1 beside setup.sh when windows is enabled; true when absent"
+
+[fragments."setup.ps1"]
+render = "livery.extensions.launchers._render:setup_ps1"
+
+[fragments."shell-pwsh.bat"]
+render = "livery.extensions.launchers._render:shell_pwsh_bat"
+
+[fragments."shell-bash.bat"]
+render = "livery.extensions.launchers._render:shell_bash_bat"
+
+[fragments."vscode.bat"]
+render = "livery.extensions.launchers._render:vscode_bat"
+
+[fragments."shell.command"]
+render = "livery.extensions.launchers._render:shell_command"
+executable = true
+
+[fragments."vscode.command"]
+render = "livery.extensions.launchers._render:vscode_command"
+executable = true
+
+[fragments."shell.sh"]
+render = "livery.extensions.launchers._render:shell_sh"
+executable = true
+
+[fragments."vscode.sh"]
+render = "livery.extensions.launchers._render:vscode_sh"
+executable = true

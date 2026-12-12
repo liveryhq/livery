@@ -1420,3 +1420,224 @@ def test_narrowed_static_step_keeps_and_records_unproved_workspace_tests(
         ("packages/alpha", "green"),
         ("tests", "green"),
     ]
+
+
+# --- Phase 3: closure-scoped fallback for unrecorded proved pytest items ----
+
+
+def _make_closure_workspace(tmp_path: Path) -> Path:
+    """Create a 3-package workspace: app -> core, unrelated extra, and root tests."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n',
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.0.0"\n',
+        encoding="utf-8",
+    )
+    (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # packages/core (dependency of app)
+    (root / "packages" / "core" / "src").mkdir(parents=True)
+    (root / "packages" / "core" / "tests").mkdir(parents=True)
+    (root / "packages" / "core" / "docs").mkdir(parents=True)
+    (root / "packages" / "core" / "workshop.toml").write_text(
+        'name = "demo-core"\nextensions = []\n', encoding="utf-8"
+    )
+    (root / "packages" / "core" / "src" / "core.py").write_text(
+        "CORE = 1\n", encoding="utf-8"
+    )
+    (root / "packages" / "core" / "tests" / "test_core.py").write_text(
+        "def test_core() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    (root / "packages" / "core" / "docs" / "index.md").write_text(
+        "# Core\n", encoding="utf-8"
+    )
+
+    # packages/app (depends on packages/core)
+    (root / "packages" / "app" / "src").mkdir(parents=True)
+    (root / "packages" / "app" / "tests").mkdir(parents=True)
+    (root / "packages" / "app" / "workshop.toml").write_text(
+        'name = "demo-app"\nextensions = []\n\n'
+        '[[depends]]\npath = "packages/core"\nkind = "runtime"\n',
+        encoding="utf-8",
+    )
+    (root / "packages" / "app" / "src" / "app.py").write_text(
+        "APP = 1\n", encoding="utf-8"
+    )
+    (root / "packages" / "app" / "tests" / "test_app.py").write_text(
+        "def test_app() -> None:\n    assert True\n", encoding="utf-8"
+    )
+
+    # packages/unrelated (outside app's dependency closure)
+    (root / "packages" / "unrelated" / "src").mkdir(parents=True)
+    (root / "packages" / "unrelated" / "workshop.toml").write_text(
+        'name = "demo-unrelated"\nextensions = []\n', encoding="utf-8"
+    )
+    (root / "packages" / "unrelated" / "src" / "other.py").write_text(
+        "OTHER = 1\n", encoding="utf-8"
+    )
+
+    # root tests/
+    (root / "tests").mkdir()
+    (root / "tests" / "test_root.py").write_text(
+        "def test_root() -> None:\n    assert True\n", encoding="utf-8"
+    )
+    return root
+
+
+def test_unrecorded_fallback_never_and_legacy_records_always_rerun(
+    tmp_path: Path,
+) -> None:
+    """Refusals first: mode='never' and legacy unrecorded rows always fail closed."""
+    root = _make_closure_workspace(tmp_path)
+    item = "packages/app/tests/test_app.py"
+    dists = {"pytest": "8.0.0"}
+
+    # Legacy unrecorded record (no fallback_fingerprint) always fails closed.
+    legacy = _proved.ItemReadSet(files={}, unrecorded=True)
+    assert "fallback-fingerprint" not in legacy.to_dict()
+    assert _proved.item_read_set_matches(
+        legacy, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (False, "unrecorded (child lost observer hook)")
+
+    # Explicit mode="never" computes empty fingerprint and refuses even with a
+    # populated fallback_fingerprint.
+    assert (
+        _proved.unrecorded_fallback_fingerprint(
+            root, item, mode="never", installed_dists=dists
+        )
+        == ""
+    )
+    fp = _proved.unrecorded_fallback_fingerprint(
+        root, item, mode="closure", installed_dists=dists
+    )
+    assert fp
+    with_fp = _proved.ItemReadSet(files={}, unrecorded=True, fallback_fingerprint=fp)
+    assert _proved.ItemReadSet.from_dict(with_fp.to_dict()) == with_fp
+
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[tests]\nunrecorded-fallback = "never"\n',
+        encoding="utf-8",
+    )
+    assert _proved.unrecorded_fallback_mode(root) == "never"
+    assert _proved.item_read_set_matches(
+        with_fp, root, item=item, installed_dists=dists
+    ) == (False, "unrecorded (child lost observer hook)")
+
+
+def test_unrecorded_item_skips_when_package_closure_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    """An unrecorded package item skips when edits stay outside its runtime closure."""
+    root = _make_closure_workspace(tmp_path)
+    item = "packages/app/tests/test_app.py"
+    dists = {"pytest": "8.0.0"}
+    assert _proved.unrecorded_fallback_mode(root) == "closure"
+
+    fp = _proved.unrecorded_fallback_fingerprint(
+        root, item, mode="closure", installed_dists=dists
+    )
+    rs = _proved.ItemReadSet(files={}, unrecorded=True, fallback_fingerprint=fp)
+
+    # Identical workspace skips.
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (True, "")
+
+    # Editing an unrelated package keeps app's closure fingerprint identical.
+    (root / "packages" / "unrelated" / "src" / "other.py").write_text(
+        "OTHER = 2\n", encoding="utf-8"
+    )
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (True, "")
+
+    # Editing tests/ or docs/ inside a dependency (packages/core) also skips!
+    (root / "packages" / "core" / "tests" / "test_core.py").write_text(
+        "def test_core() -> None:\n    assert 1 == 1\n", encoding="utf-8"
+    )
+    (root / "packages" / "core" / "docs" / "index.md").write_text(
+        "# Core updated\n", encoding="utf-8"
+    )
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (True, "")
+
+
+def test_unrecorded_item_reruns_when_own_package_or_dependency_changes(
+    tmp_path: Path,
+) -> None:
+    """Edits to own package, dependency src, root lock/config, or dists invalidate."""
+    root = _make_closure_workspace(tmp_path)
+    item = "packages/app/tests/test_app.py"
+    dists = {"pytest": "8.0.0"}
+    fp = _proved.unrecorded_fallback_fingerprint(
+        root, item, mode="closure", installed_dists=dists
+    )
+    rs = _proved.ItemReadSet(files={}, unrecorded=True, fallback_fingerprint=fp)
+
+    # 1. Dependency runtime source change invalidates.
+    core_src = root / "packages" / "core" / "src" / "core.py"
+    core_src.write_text("CORE = 2\n", encoding="utf-8")
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (False, "unrecorded (closure changed)")
+    core_src.write_text("CORE = 1\n", encoding="utf-8")
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (True, "")
+
+    # 2. Own package source change invalidates.
+    app_src = root / "packages" / "app" / "src" / "app.py"
+    app_src.write_text("APP = 2\n", encoding="utf-8")
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (False, "unrecorded (closure changed)")
+    app_src.write_text("APP = 1\n", encoding="utf-8")
+
+    # 3. Root uv.lock change invalidates.
+    (root / "uv.lock").write_text("version = 2\n", encoding="utf-8")
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (False, "unrecorded (closure changed)")
+    (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # 4. Installed distribution change invalidates.
+    assert _proved.item_read_set_matches(
+        rs,
+        root,
+        item=item,
+        unrecorded_fallback="closure",
+        installed_dists={"pytest": "9.0.0"},
+    ) == (False, "unrecorded (closure changed)")
+
+
+def test_unrecorded_item_in_root_tests_skips_only_on_identical_tree(
+    tmp_path: Path,
+) -> None:
+    """Root tests/ items (and mode='tree') hash the full workspace tree."""
+    root = _make_closure_workspace(tmp_path)
+    item = "tests/test_root.py"
+    dists = {"pytest": "8.0.0"}
+
+    fp = _proved.unrecorded_fallback_fingerprint(
+        root, item, mode="closure", installed_dists=dists
+    )
+    rs = _proved.ItemReadSet(files={}, unrecorded=True, fallback_fingerprint=fp)
+
+    # Identical tree skips.
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (True, "")
+
+    # Changing ANY file in the workspace invalidates root tests/!
+    (root / "packages" / "unrelated" / "src" / "other.py").write_text(
+        "OTHER = 99\n", encoding="utf-8"
+    )
+    assert _proved.item_read_set_matches(
+        rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
+    ) == (False, "unrecorded (closure changed)")

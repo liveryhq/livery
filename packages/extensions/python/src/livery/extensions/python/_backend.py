@@ -15,7 +15,7 @@ import shutil
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -231,7 +231,10 @@ def examples_of(package: Package) -> list[Path]:
     base = package.directory / "docs" / "examples"
     if not base.is_dir():
         return []
-    return sorted(path for path in base.rglob("*.py") if path.name != "conftest.py")
+    return sorted(
+        (path for path in base.rglob("*.py") if path.name != "conftest.py"),
+        key=lambda p: p.as_posix(),
+    )
 
 
 def run_examples(
@@ -302,6 +305,14 @@ PREVIEW: Query[Callable[[Path, tuple[Package, ...]], None] | None] = Query(
 #: Optional per-item CI test runner answered by a listed test extension
 #: (such as pytest's process-per-file observer runner).
 ITEM_RUNNER: Query[Callable[..., list[str]] | None] = Query("python.test.item-runner")
+
+SESSION_CONFIG: Query[
+    Callable[
+        [Mapping[str, str], tuple[str, ...]],
+        tuple[dict[str, str], tuple[str, ...]],
+    ]
+    | None
+] = Query("python.test.session-config")
 
 #: Pytest flags that indicate a narrowed manual invocation rather than a
 #: full item run suitable for per-item recording.
@@ -393,6 +404,51 @@ def _has_explicit_targets(root: Path, args: tuple[str, ...]) -> bool:
     return False
 
 
+def _merge_speed_jsons(sources: Sequence[Path], target: Path) -> None:
+    """Merge one or more pytest speed JSON files into *target*."""
+    totals: dict[str, dict[str, float]] = {}
+    for path in sources:
+        if not path.is_file():
+            continue
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(loaded, dict):
+            continue
+        for package, entry in loaded.items():
+            if not isinstance(entry, dict):
+                continue
+            bucket = totals.setdefault(str(package), {"seconds": 0.0, "tests": 0.0})
+            bucket["seconds"] += float(entry.get("seconds", 0.0))
+            bucket["tests"] += float(entry.get("tests", 0))
+    if totals:
+        target.write_text(
+            json.dumps(
+                {
+                    package: {
+                        "seconds": round(data["seconds"], 1),
+                        "tests": int(data["tests"]),
+                    }
+                    for package, data in sorted(totals.items())
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def _apply_session_config(
+    root: Path, env: Mapping[str, str], pytest_args: tuple[str, ...]
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Apply optional ``python.test.session-config`` hook to a single-session run."""
+    from livery.workshop import answer as _answer
+
+    hook = _answer(root, SESSION_CONFIG)
+    if hook is None:
+        return dict(env), pytest_args
+    return hook(env, pytest_args)
+
+
 def run_test(
     *pytest_args: str,
     packages: tuple[Package, ...],
@@ -430,6 +486,8 @@ def run_test(
         pytest_args = (*pytest_args, f"--workshop-trigger={point}")
     chosen = selection or {}
     picked: list[str] = []
+    item_picked: list[str] = []
+    session_picked: list[str] = []
     for package in packages:
         # The workspace's own tests are a unit whose directory is its
         # own: the leg stores them keyed by the whole tree.
@@ -437,9 +495,16 @@ def run_test(
         tests = package.directory if unit else package.directory / "tests"
         if tests.is_dir():
             own = package.path if unit else f"{package.path}/tests"
-            picked.extend(chosen.get(package.path) or (own,))
+            targets = chosen.get(package.path) or (own,)
+            picked.extend(targets)
+            if package.test_selection == "off":
+                session_picked.extend(targets)
+            else:
+                item_picked.extend(targets)
     explicit = _has_explicit_targets(root, pytest_args)
     dirs = () if explicit else tuple(picked)
+    item_dirs = () if explicit else tuple(item_picked)
+    session_dirs = () if explicit else tuple(session_picked)
     if not dirs and not explicit:
         names = ", ".join(package.path for package in packages)
         print(f"  tests: no test directory in {names}; nothing to collect")
@@ -481,21 +546,61 @@ def run_test(
                     if not explicit and not _wants_single_session(pytest_args)
                     else None
                 )
-                if item_runner is not None:
-                    failures = item_runner(
-                        *pytest_args,
-                        dirs=dirs,
-                        root=root,
-                        env=armed,
-                        serial=_is_serial_args(pytest_args),
-                        sums_file=sums,
-                    )
-                    if failures:
-                        joined = ", ".join(failures)
-                        fail(f"pytest failed in {len(failures)} item(s): {joined}")
+                if item_runner is not None and item_dirs:
+                    if session_dirs:
+                        sums_items = Path(scratch) / "speed-items.json"
+                        sums_session = Path(scratch) / "speed-session.json"
+                        item_failures = item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env={**armed, SPEED_FILE_VARIABLE: str(sums_items)},
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums_items,
+                        )
+                        sess_env, sess_args = _apply_session_config(
+                            root,
+                            {**armed, SPEED_FILE_VARIABLE: str(sums_session)},
+                            pytest_args,
+                        )
+                        result = pytest.opts(
+                            in_process=False, env=sess_env, nofail=True
+                        )(*session_dirs, *sess_args)
+                        _merge_speed_jsons((sums_items, sums_session), sums)
+                        if result.code != 0:
+                            print(result.stdout, end="")
+                            print(result.stderr, end="")
+                        if item_failures:
+                            joined = ", ".join(item_failures)
+                            fail(
+                                f"pytest failed in {len(item_failures)} item(s):"
+                                f" {joined}"
+                            )
+                        if result.code != 0:
+                            fail(f"pytest exited {result.code}")
+                    else:
+                        failures = item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env=armed,
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums,
+                        )
+                        if failures:
+                            joined = ", ".join(failures)
+                            fail(f"pytest failed in {len(failures)} item(s): {joined}")
                 else:
-                    result = pytest.opts(in_process=False, env=armed, nofail=True)(
-                        *dirs, *pytest_args
+                    target_dirs = (
+                        session_dirs
+                        if (not explicit and session_dirs and not item_dirs)
+                        else dirs
+                    )
+                    sess_env, sess_args = _apply_session_config(
+                        root, armed, pytest_args
+                    )
+                    result = pytest.opts(in_process=False, env=sess_env, nofail=True)(
+                        *target_dirs, *sess_args
                     )
                     if result.code != 0:
                         print(result.stdout, end="")
@@ -511,15 +616,40 @@ def run_test(
                     and any(p.test_selection == "on" for p in packages)
                     else None
                 )
-                if desk_item_runner is not None:
-                    failures = desk_item_runner(
-                        *pytest_args,
-                        dirs=dirs,
-                        root=root,
-                        env=runner_shaped(env),
-                        serial=_is_serial_args(pytest_args),
-                        sums_file=sums,
-                    )
+                if desk_item_runner is not None and item_dirs:
+                    desk_env = runner_shaped(env)
+                    if session_dirs:
+                        sums_items = Path(scratch) / "speed-items.json"
+                        sums_session = Path(scratch) / "speed-session.json"
+                        failures = desk_item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env={**desk_env, SPEED_FILE_VARIABLE: str(sums_items)},
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums_items,
+                        )
+                        metered = ("--cov", "--cov-report=") if measured else ()
+                        sess_env, sess_args = _apply_session_config(
+                            root,
+                            {**desk_env, SPEED_FILE_VARIABLE: str(sums_session)},
+                            pytest_args,
+                        )
+                        try:
+                            pytest.opts(in_process=False, env=sess_env)(
+                                *session_dirs, *metered, *sess_args
+                            )
+                        finally:
+                            _merge_speed_jsons((sums_items, sums_session), sums)
+                    else:
+                        failures = desk_item_runner(
+                            *pytest_args,
+                            dirs=item_dirs,
+                            root=root,
+                            env=desk_env,
+                            serial=_is_serial_args(pytest_args),
+                            sums_file=sums,
+                        )
                     if failures:
                         joined = ", ".join(failures)
                         fail(f"pytest failed in {len(failures)} item(s): {joined}")
@@ -530,8 +660,11 @@ def run_test(
                     # variables are set, so a test that reads them is
                     # judged here as on the leg.
                     metered = ("--cov", "--cov-report=") if measured else ()
-                    pytest.opts(in_process=False, env=runner_shaped(env))(
-                        *dirs, *metered, *pytest_args
+                    sess_env, sess_args = _apply_session_config(
+                        root, runner_shaped(env), pytest_args
+                    )
+                    pytest.opts(in_process=False, env=sess_env)(
+                        *dirs, *metered, *sess_args
                     )
         finally:
             for line in speed_lines(root, sums, leg=run.leg if run else ""):
@@ -881,30 +1014,36 @@ def _extra_distributions(package: Package) -> frozenset[str]:
     return frozenset(found)
 
 
-def references(package: Package) -> tuple[SourceReferences, ...]:
+def references(
+    package: Package,
+    *,
+    areas: tuple[str, ...] = ("src", "tests"),
+    around: Neighbours | None = None,
+) -> tuple[SourceReferences, ...]:
     """What each python source of *package* references, one record per file.
 
-    Every ``.py`` file under ``src``, then under ``tests``, in path
-    order, read through the layering phase's one parse, so a file
-    another rule also reads is parsed once per gate; a file that does
-    not parse is left out, since the syntax gate names it. A source
-    under ``src`` is referenced by its dotted path, and a test by
-    nothing. Two of python's conventions account for a name: each
-    name a module the package declares as a footman task entry point
-    references, since the runner that loads the module brings what it
-    imports, and each name of a sibling one of its optional extras
-    names, since an extra is a declaration of its own.
+    Every ``.py`` file under *areas* (``src``, then ``tests`` by
+    default), in path order, read through the layering phase's one
+    parse, so a file another rule also reads is parsed once per gate; a
+    file that does not parse is left out, since the syntax gate names
+    it. A source under ``src`` is referenced by its dotted path, and a
+    test by nothing. Two of python's conventions account for a name:
+    each name a module the package declares as a footman task entry
+    point references, since the runner that loads the module brings what
+    it imports, and each name of a sibling one of its optional extras
+    names, since an extra is a declaration of its own. *around* reuses
+    an already-computed workspace neighbour map when given.
     """
     from livery.extensions.python._parse import dotted_name, parsed_source
 
     plugins = plugin_modules(package)
-    around, named = _extra_siblings(package)
+    resolved, named = _extra_siblings(package, around=around)
     records: list[SourceReferences] = []
-    for area in ("src", "tests"):
+    for area in areas:
         base = package.directory / area
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*.py")):
+        for source in sorted(base.rglob("*.py"), key=lambda p: p.as_posix()):
             parsed = parsed_source(source)
             if parsed is None:
                 continue
@@ -915,7 +1054,7 @@ def references(package: Package) -> tuple[SourceReferences, ...]:
                 for plugin in plugins
             )
             accounted = tuple(
-                name for name in names if loaded or around.owner_of(name) in named
+                name for name in names if loaded or resolved.owner_of(name) in named
             )
             relative = source.relative_to(package.directory).as_posix()
             records.append(
@@ -929,26 +1068,30 @@ def references(package: Package) -> tuple[SourceReferences, ...]:
     return tuple(records)
 
 
-def _extra_siblings(package: Package) -> tuple[Neighbours, frozenset[str]]:
+def _extra_siblings(
+    package: Package, *, around: Neighbours | None = None
+) -> tuple[Neighbours, frozenset[str]]:
     """Who owns each name in the workspace, and the siblings *package*'s extras name.
 
     The siblings are the other members whose distribution an optional
     extra of the package names, by path; a name is theirs when the
     longest member prefix it matches is one of their roots. Empty for a
     package that declares no extra, which then reads no other member.
+    *around* avoids rediscovering the workspace when the caller already
+    computed its neighbour map.
     """
     from livery.workshop import discover_packages, neighbours
 
     extras = _extra_distributions(package)
     if not extras:
         return Neighbours(owners={}, by_path={}), frozenset()
-    around = neighbours(discover_packages(package.root))
+    resolved = neighbours(discover_packages(package.root)) if around is None else around
     named = frozenset(
         path
-        for path, member in around.by_path.items()
+        for path, member in resolved.by_path.items()
         if member.name in extras and path != package.path
     )
-    return around, named
+    return resolved, named
 
 
 def declared_requirements(package: Package) -> dict[str, str]:
@@ -1387,12 +1530,19 @@ def publish_wheels(
         # receipts, --json, and recordings as well.
         command += ["--token", footman.Secret(token)]
     command += [str(path) for path in sorted((package.directory / "dist").glob("*"))]
-    # CI renders UV_PUBLISH_TOKEN from a secret that may be absent, and
-    # an absent secret arrives as an empty string. uv treats a set but
-    # empty token as a credential rather than as none: trusted
-    # publishing is skipped and the index refuses the empty token. The
-    # child sees the variable only when it carries a value.
-    env = {k: v for k, v in os.environ.items() if k != "UV_PUBLISH_TOKEN" or v}
+    # CI renders UV_PUBLISH_* from secrets that may be absent, and an
+    # absent secret arrives as an empty string. uv treats a set but
+    # empty credential variable as present rather than absent, skipping
+    # trusted publishing or failing auth. When an explicit --token is
+    # passed, also drop UV_PUBLISH_USERNAME/PASSWORD because uv refuses
+    # combining --token with username/password.
+    auth_vars = ("UV_PUBLISH_TOKEN", "UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if (k not in auth_vars or v)
+        and not (token and k in ("UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD"))
+    }
     result = tools.uv.opts(cwd=package.directory, nofail=True, recorded=False, env=env)(
         *command
     )
@@ -1436,8 +1586,10 @@ def _index_args(root: Path) -> tuple[str, ...]:
         url = str(entry.get("url") or "")
         if not url:
             continue
+        name = str(entry.get("name") or "").strip()
+        value = f"{name}={url}" if name else url
         args.append("--default-index" if entry.get("default") else "--index")
-        args.append(url)
+        args.append(value)
     return tuple(args)
 
 

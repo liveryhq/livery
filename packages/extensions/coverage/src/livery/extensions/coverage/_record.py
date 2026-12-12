@@ -179,6 +179,11 @@ class Unit:
             one record share the record's. Two units with the same parts
             are equal whatever else their tables hold, since a part names
             its facts by their content.
+        owner_closure: For per-item units, the owning package's closure
+            identity (`closure_id`) when measured; empty for package-level
+            units and legacy rows. Lets untouched proved packages reuse
+            per-item coverage even when an item's dynamic read-set touched
+            an unrelated changed file.
     """
 
     path: str
@@ -188,6 +193,7 @@ class Unit:
     parts: tuple[dict[str, Any], ...] = ()
     facts: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
     since: str = field(default="", compare=False, repr=False)
+    owner_closure: str = ""
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -359,22 +365,33 @@ def record_ref(leg: str, base: str = MAIN) -> str:
     return record_series(leg, base).ref
 
 
-def record_bases(branch: str) -> tuple[str, ...]:
-    """The records a leg reads, in order: the branch's own if any, then main's."""
-    return (branch, MAIN) if branch and branch != MAIN else (MAIN,)
+def record_bases(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, ...]:
+    """The records a leg reads, in order: *branch*, *extra_bases*, then main's."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in (branch, *extra_bases):
+        clean = candidate.strip().removeprefix("refs/heads/")
+        if not clean or clean == MAIN or clean in seen:
+            continue
+        seen.add(clean)
+        ordered.append(clean)
+    ordered.append(MAIN)
+    return tuple(ordered)
 
 
-def record_prefixes(branch: str) -> tuple[str, ...]:
-    """The refs of the records a run reads, as prefixes: *branch*'s if any, then main's.
+def record_prefixes(branch: str, *, extra_bases: Sequence[str] = ()) -> tuple[str, ...]:
+    """The refs of the records a run reads: *branch*, *extra_bases*, then main's.
 
     A check leg and the gate job hand them to
     [livery.git.remote_snapshot][] as the refs to bring when the block
     opens: one prefix per base `record_bases` names, spelled in full
-    under ``proved-parts/coverage/<branch>/``, so a run fetches the two
-    records it reads and no other branch's, while a leg asking what is
+    under ``proved-parts/coverage/<branch>/``, so a run fetches the records
+    it reads and no other branch's, while a leg asking what is
     proved fetches ``proved/`` alone and never fetches coverage parts.
     """
-    return proved_parts_prefixes(EXTENSION, record_bases(branch))
+    return proved_parts_prefixes(
+        EXTENSION, record_bases(branch, extra_bases=extra_bases)
+    )
 
 
 def series(root: Path) -> tuple[git.Series | git.Keyed, ...]:
@@ -416,14 +433,19 @@ def closure(packages: tuple[Package, ...], package: Package) -> tuple[Package, .
     return tuple(seen[path] for path in sorted(seen))
 
 
+#: Direct child entries of strict dependency packages that cannot affect a
+#: dependent suite's execution or line coverage.
+_DEPENDENCY_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
+
+
 def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> str:
     """The identity of *package*'s suite inputs at ``HEAD``.
 
-    A digest over the tree ids of the package's closure directories
-    and the blob ids of `ROOT_PINS`, so an identical identity means
-    identical code and identical dependencies: the argument that lets
-    the suite's run be skipped at all. A root pin the tree lacks
-    contributes nothing.
+    A digest over *package*'s own directory tree id, the runtime entries of
+    each strict dependency in its closure (excluding ``tests/`` and ``docs/``,
+    so test-only or documentation edits in a dependency never invalidate
+    downstream suites), and the blob ids of `ROOT_PINS`. A root pin the tree
+    lacks contributes nothing.
 
     The workspace's own tests reach any package, so their identity is
     every package's tree, their own directory's tree, and the root
@@ -436,17 +458,29 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
     if package.path == WORKSPACE_TESTS:
         required = [member.path for member in sorted(packages, key=attrgetter("path"))]
         required.append(WORKSPACE_TESTS)
+        deps: list[str] = []
     else:
-        required = [member.path for member in closure(packages, package)]
-    # One process whatever the closure holds: the ids of every required
-    # directory and every pin come back together, and a pin the tree
-    # lacks is simply absent.
+        members = closure(packages, package)
+        required = [package.path]
+        deps = [member.path for member in members if member.path != package.path]
+    # One in-process read for whole trees and root pins, and one for strict
+    # dependency child trees (excluding tests/ and docs/).
     ids = git.object_ids(root, "HEAD", [*required, *ROOT_PINS])
+    dep_trees = git.tree_entries(root, "HEAD", deps) if deps else {}
     parts: list[str] = []
     for path in required:
         if path not in ids:
             raise git.GitError(f"HEAD holds no {path}")
         parts.append(f"{path}={ids[path]}")
+    for dep in deps:
+        if dep not in dep_trees:
+            raise git.GitError(f"HEAD holds no {dep}")
+        children = [
+            f"{dep}/{name}={oid}"
+            for name, oid in sorted(dep_trees[dep].items())
+            if name not in _DEPENDENCY_IGNORED
+        ]
+        parts.extend(children or [f"{dep}=tree"])
     parts.extend(f"{pin}={ids[pin]}" for pin in ROOT_PINS if pin in ids)
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
@@ -484,6 +518,8 @@ def unit_fields(unit: Unit) -> dict[str, Any]:
     }
     if unit.since:
         fields["since"] = unit.since
+    if unit.owner_closure:
+        fields["owner_closure"] = unit.owner_closure
     return fields
 
 
@@ -530,6 +566,7 @@ def _parse_unit(
             parts=tuple(parts),
             facts=facts if facts is not None else {},
             since=str(raw.get("since", "") or raw.get("when", "") or ""),
+            owner_closure=str(raw.get("owner_closure", "") or ""),
         ),
         "",
     )
@@ -764,6 +801,7 @@ def recorded(
     leg: str,
     base: str = MAIN,
     before: datetime | None = None,
+    load_facts: bool = True,
 ) -> Record:
     """*base*'s record on *leg*, main's by default: every recorded unit, in one read.
 
@@ -837,11 +875,15 @@ def recorded(
                     continue
                 units[kept_unit.path] = kept_unit
                 break
-    why = _read_facts(series, store, facts, units.values())
-    if why:
-        return Record({}, failed=True, reason=why)
+    if load_facts:
+        why = _read_facts(series, store, facts, units.values())
+        if why:
+            return Record({}, failed=True, reason=why)
+        present_facts = set(facts)
+    else:
+        present_facts = {_facts_named_by(name) for name in held}
     for path, unit in sorted(units.items()):
-        missing = sorted(name for name in unit.named if name not in facts)
+        missing = sorted(name for name in unit.named if name not in present_facts)
         if missing:
             skipped.append(git.Skipped(row_name(path), _no_facts(unit, missing[0])))
             del units[path]

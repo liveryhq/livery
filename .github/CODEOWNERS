@@ -3,6 +3,7 @@
 # `fm sync`; an edit here is drift.
 # approvals: 0
 /packages/extensions/astro/ @willemkokke
+/packages/extensions/cloudflare/ @willemkokke
 /packages/extensions/cmake/ @willemkokke
 /packages/extensions/conan/ @willemkokke
 /packages/extensions/coverage/ @willemkokke
@@ -15,12 +16,17 @@
 /packages/extensions/pages/ @willemkokke
 /packages/extensions/python/ @willemkokke
 /packages/extensions/queue/ @willemkokke
+/packages/extensions/scikit-build-core/ @willemkokke
+/packages/extensions/workflow/ @willemkokke
 /packages/footman/ @willemkokke
 /packages/forge/ @willemkokke
 /packages/git/ @willemkokke
+/packages/lodge/ @willemkokke
 /packages/toolroom/ @willemkokke
+/packages/tools-site/ @willemkokke
 /packages/website/ @willemkokke
 /packages/workshop/ @willemkokke
+/packages/workshop-e2e/ @willemkokke
 # governance
 /workshop.toml @willemkokke
 /.github/CODEOWNERS @willemkokke

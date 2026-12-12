@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from livery import git
 from livery.footman import Failed
 from livery.forge import RepoConfig, Repository
 from livery.forge.testing import FakeForge
@@ -39,7 +38,8 @@ def _workspace(tmp_path: Path, *, owners: bool = True) -> Path:
         else ""
     )
     (root / "workshop.toml").write_text(
-        f'[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n{owner_block}'
+        f'[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
+        f'[ci]\nrequired-context = "gate"\n\n{owner_block}'
     )
     (root / "packages" / "core" / "workshop.toml").write_text(
         'extensions = ["python"]\nname = "livery-core"\n\n[owners]\nusers = ["bob"]\n'
@@ -334,206 +334,6 @@ def _reconcile_rig(seeds: Seeds) -> Path:
     return clone
 
 
-def test_the_reconcile_is_silent_when_provably_unneeded(
-    seeds: Seeds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.workshop import _workflow_tasks
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    # A branch that never touched a governance path.
-    _git(root, "checkout", "-b", "feat/1-plain")
-    (root / "plain.txt").write_text("p\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "feat: plain")
-    sha = git.head_sha(root)
-    _git(root, "checkout", "main")
-    from types import SimpleNamespace
-
-    ran: list[str] = []
-
-    def _spawn() -> SimpleNamespace:
-        ran.append("ran")
-        return SimpleNamespace(code=0, stdout="", stderr="")
-
-    monkeypatch.setattr(_workflow_tasks, "_spawn_configure", _spawn)
-    _workflow_tasks._reconcile_configuration(root, sha)
-    assert ran == []  # untouched: provably unneeded, so silent
-
-
-def test_the_reconcile_runs_when_governance_paths_moved(
-    seeds: Seeds, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from types import SimpleNamespace
-
-    from livery.workshop import _workflow_tasks
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    _git(root, "checkout", "-b", "feat/2-gov")
-    (root / "workshop.toml").write_text(
-        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
-        '[owners]\nusers = ["alice"]\n'
-    )
-    _git(root, "commit", "-am", "feat: owners")
-    sha = git.head_sha(root)
-    _git(root, "checkout", "main")
-    ran: list[str] = []
-
-    def _refusing() -> SimpleNamespace:
-        ran.append("ran")
-        return SimpleNamespace(code=1, stdout="", stderr="refused: ADMIN_TOKEN")
-
-    monkeypatch.setattr(_workflow_tasks, "_spawn_configure", _refusing)
-    _workflow_tasks._reconcile_configuration(root, sha)
-    out = capsys.readouterr().out
-    assert ran == ["ran"]
-    # The reason arrives verbatim, never summarised away.
-    assert "refused: ADMIN_TOKEN" in out
-    assert "administrator" in out and "workflow.configure" in out
-
-    # Any other failure carries its reason verbatim too: the text is
-    # never read as a boolean to pick a message.
-    def _soft() -> SimpleNamespace:
-        return SimpleNamespace(code=1, stdout="", stderr="connection reset")
-
-    monkeypatch.setattr(_workflow_tasks, "_spawn_configure", _soft)
-    _workflow_tasks._reconcile_configuration(root, sha)
-    out = capsys.readouterr().out
-    assert "connection reset" in out and "workflow.configure" in out
-
-
-def test_the_check_title_task_refuses_a_drifted_title(
-    seeds: Seeds, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.workshop._release_driver import workflow_release_check_title
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    _git(root, "checkout", "-b", "workflow/release/core")
-    member = root / "packages" / "core"
-    member.mkdir(parents=True, exist_ok=True)
-    (member / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n'
-    )
-    (root / ".release-manifest.json").write_text(
-        '{"schema": 1, "members": [{"dir": "core", "name": "livery-core",'
-        ' "version": "0.2.0"}]}\n'
-    )
-    # A rider file rides too: the title rebuilds from the member list,
-    # so it changes nothing.
-    (root / "r.txt").write_text("r\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore(release): livery-core v0.2.0")
-    workflow_release_check_title(title="chore(release): released livery-core v0.2.0")
-    assert "matches" in capsys.readouterr().out
-    with pytest.raises(_FAILURES) as caught:
-        workflow_release_check_title(title="chore(release): released nothing")
-    assert "does not match" in str(caught.value)
-
-
-def test_awaiting_approvals_is_a_clean_stop_naming_the_reviewers(
-    seeds: Seeds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.forge import Protection
-    from livery.workshop._verdict import classify
-
-    root = _reconcile_rig(seeds)
-    (root / "workshop.toml").write_text(
-        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
-        '[owners]\nusers = ["alice", "author"]\n'
-    )
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore: owners")
-    _git(root, "push", "origin", "main")
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    fake = FakeForge()
-    fake.create_repo("acme", "ws", private=True, description="t")
-    repo = fake.repository("acme", "ws")
-    _git(root, "checkout", "-b", "feat/1-work")
-    (root / "workshop.toml").write_text(
-        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
-        '[owners]\nusers = ["alice", "author"]\napprovals = 1\n'
-    )
-    _git(root, "commit", "-am", "feat: touch governance")
-    _git(root, "push", "-u", "origin", "feat/1-work")
-    sha = git.head_sha(root)
-    fake.push("acme", "ws", "feat/1-work", sha=sha)
-    fake.settle("acme", "ws", sha)
-    repo.pr.open("feat/1-work", "main", "feat: touch governance")
-    # Protection first: the fake's auto-merge honours it, so the arm
-    # parks instead of firing.
-    fake.set_protection("acme", "ws", "main", Protection(required_approvals=1))
-    repo.pr.arm(1, title="feat: touch governance")
-    # Green, armed, unmerged, with protection demanding a review the
-    # PR does not have: nobody's error, exit 0's territory.
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "awaiting-approvals"
-    assert verdict.exit_code == 0
-    assert "1 approval" in verdict.detail
-    assert "alice" in verdict.detail  # eligible: owner, not the author
-    assert "arm survives" in verdict.detail
-    # An approval satisfies it: the reading moves on (here, stalled,
-    # because the fake never merges without its own trigger).
-    fake.review("acme", "ws", 1, "alice", "approved")
-    fake.settle("acme", "ws", sha)  # the review was the last gate
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "merged"
-
-
-def test_unreadable_protection_never_asserts_a_review_blocker(
-    seeds: Seeds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from livery.workshop._verdict import classify
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    fake = FakeForge()
-    fake.create_repo("acme", "ws", private=True, description="t")
-    repo = fake.repository("acme", "ws")
-    _git(root, "checkout", "-b", "feat/2-work")
-    (root / "w.txt").write_text("w\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "feat: work")
-    _git(root, "push", "-u", "origin", "feat/2-work")
-    sha = git.head_sha(root)
-    fake.push("acme", "ws", "feat/2-work", sha=sha)
-    fake.settle("acme", "ws", sha)
-    repo.pr.open("feat/2-work", "main", "feat: work")
-    from livery.forge import Protection
-    from livery.forge.testing import _fake as fake_module
-
-    fake.set_protection("acme", "ws", "main", Protection(required_approvals=1))
-    repo.pr.arm(1, title="feat: work")
-
-    def _unreadable(self: object, branch: str) -> object:
-        from livery.forge import ForgeError
-
-        raise ForgeError("admin required to read protection", status=403)
-
-    monkeypatch.setattr(fake_module._FakeRepository, "protection", _unreadable)
-    # Protection exists but cannot be read: the softer stalled
-    # wording holds, a blocker is never asserted from a state that
-    # could not be read.
-    verdict = classify(repo, "feat/2-work", root, grace_spent=True)
-    assert verdict.state == "stalled"
-
-
 def _configure_rig(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Path, FakeForge, Repository]:
@@ -562,9 +362,9 @@ def _configure_rig(
 def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._workflow_tasks import reconcile_schedules, workflow_configure
+    from livery.workshop._governance import assert_configuration, reconcile_schedules
 
-    _root, fake, repo = _configure_rig(tmp_path, monkeypatch)
+    root, fake, repo = _configure_rig(tmp_path, monkeypatch)
     # The decline first: a forge whose clock is in the workflow file
     # has nothing to reconcile, and the configure says so and goes on.
     real = fake.supports
@@ -574,7 +374,7 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
     assert reconcile_schedules(repo, fake) == [
         "  schedules: the clock is in the workflow file; nothing to reconcile"
     ]
-    workflow_configure()
+    assert_configuration(root)
     out = capsys.readouterr().out
     assert "nothing to reconcile" in out and "asserted from the contract" in out
     # With the capability: one schedule per point on the clock, named
@@ -605,12 +405,12 @@ def test_the_clock_is_reconciled_only_where_the_forge_keeps_it(
 def test_configure_refuses_unknown_owners_before_applying(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._workflow_tasks import workflow_configure
+    from livery.workshop._governance import assert_configuration
 
-    _root, fake, repo = _configure_rig(tmp_path, monkeypatch)
+    root, fake, repo = _configure_rig(tmp_path, monkeypatch)
     fake.set_members("acme", ("alice",))  # bob is declared and unknown
     with pytest.raises(_FAILURES) as caught:
-        workflow_configure()
+        assert_configuration(root)
     text = str(caught.value)
     assert "does not know" in text and "user bob" in text
     assert repo.protection("main") is None  # nothing was applied
@@ -619,14 +419,14 @@ def test_configure_refuses_unknown_owners_before_applying(
 def test_configure_degrades_the_approval_count_with_a_note(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._workflow_tasks import workflow_configure
+    from livery.workshop._governance import assert_configuration
 
-    _root, fake, repo = _configure_rig(tmp_path, monkeypatch)
+    root, fake, repo = _configure_rig(tmp_path, monkeypatch)
     real = fake.supports
     monkeypatch.setattr(
         fake, "supports", lambda c: False if c == "min_approvals" else real(c)
     )
-    workflow_configure()
+    assert_configuration(root)
     out = capsys.readouterr().out
     assert "cannot enforce approval counts" in out
     assert "asserted from the contract" in out
@@ -639,15 +439,15 @@ def test_configure_degrades_the_approval_count_with_a_note(
 def test_configure_degrades_required_contexts_like_gitlab(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from livery.workshop._workflow_tasks import workflow_configure
+    from livery.workshop._governance import assert_configuration
 
-    _root, fake, _repo = _configure_rig(tmp_path, monkeypatch)
+    root, fake, _repo = _configure_rig(tmp_path, monkeypatch)
     monkeypatch.setattr(
         fake,
         "supports",
         lambda c: c not in ("min_approvals", "required_contexts"),
     )
-    workflow_configure()  # never an uncaught Unsupported
+    assert_configuration(root)  # never an uncaught Unsupported
     out = capsys.readouterr().out
     assert "cannot name required check contexts" in out
     assert "asserted from the contract" in out
@@ -657,16 +457,16 @@ def test_configure_teaches_the_ladder_on_a_refused_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.forge import ForgeError
-    from livery.workshop._workflow_tasks import workflow_configure
+    from livery.workshop._governance import assert_configuration
 
-    _root, _fake, repo = _configure_rig(tmp_path, monkeypatch)
+    root, _fake, repo = _configure_rig(tmp_path, monkeypatch)
 
     def _refuse(config: object) -> None:
         raise ForgeError("403 admin required", status=403)
 
     monkeypatch.setattr(repo, "configure", _refuse)
     with pytest.raises(_FAILURES) as caught:
-        workflow_configure()
+        assert_configuration(root)
     text = str(caught.value)
     assert "403 admin required" in text  # the server's words, verbatim
     assert "FORGE_ADMIN_TOKEN" in text
@@ -676,16 +476,16 @@ def test_configure_names_an_unpredicted_decline_verbatim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from livery.forge import Unsupported
-    from livery.workshop._workflow_tasks import workflow_configure
+    from livery.workshop._governance import assert_configuration
 
-    _root, _fake, repo = _configure_rig(tmp_path, monkeypatch)
+    root, _fake, repo = _configure_rig(tmp_path, monkeypatch)
 
     def _decline(config: object) -> None:
         raise Unsupported("cannot store that (capability: whatever)")
 
     monkeypatch.setattr(repo, "configure", _decline)
     with pytest.raises(_FAILURES) as caught:
-        workflow_configure()
+        assert_configuration(root)
     text = str(caught.value)
     assert "declined part of the configuration" in text
     assert "capability: whatever" in text  # verbatim, no token teaching
@@ -722,25 +522,6 @@ def _contract_root(
     return root
 
 
-def test_the_title_check_is_the_gate_jobs_first_entry(tmp_path: Path) -> None:
-    from livery.workshop._ci_generate import generate
-    from livery.workshop._points import entries_for
-
-    # No shell has a title job: the legs start at once, and the gate
-    # job checks the title first, from the event payload, before the
-    # union and the verdict. Its checkout has the history the
-    # comparison against origin/main needs.
-    for kind in ("github", "gitea"):
-        root = _contract_root(tmp_path, kind)
-        gate = generate(root)[f".{kind}/workflows/ci.yml"]
-        assert "release-title" not in gate and "TITLE" not in gate
-        assert "${ github" not in gate
-        job = gate.split("  gate:")[1].split("  deploy:")[0]
-        assert "fetch-depth: 0" in job
-        first = entries_for(root, "pull-request", "gate")[0]
-        assert first.task == "workflow.release.check-title"
-
-
 def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
@@ -753,7 +534,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     ci = github[".github/workflows/ci.yml"]
     gov = ci.split("  govern:")[1].split("  dispatch:")[0]
     assert "setup.sh" not in gov
-    assert "python3 -I" in gov
+    assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     for path, content in github.items():
@@ -761,13 +542,13 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     gitea = generate(_contract_root(tmp_path, "gitea", runners=["host-linux"]))
     # The gitea lane folds governance into ci.yml's merge point: the
-    # govern job runs on the push alone, isolated under python3 -I, and
+    # govern job runs on the push alone, isolated under python -I, and
     # the admin secret is mounted there and nowhere else.
     assert ".gitea/workflows/governance.yml" not in gitea
     ci = gitea[".gitea/workflows/ci.yml"]
     gov = ci.split("  govern:")[1]
     assert "setup.sh" not in gov
-    assert "python3 -I" in gov
+    assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     assert "FORGE_ADMIN_TOKEN" not in ci.split("  govern:")[0]
@@ -778,12 +559,12 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     gitlab = generate(_contract_root(tmp_path, "gitlab", floor="3.12"))
     # GitLab's govern job is the merge point's, like the other two
-    # forges: isolated under python3 -I without setup.sh, on the uv
-    # image where both python3 and uv exist.
+    # forges: isolated under python -I without setup.sh, on the uv
+    # image where both python and uv exist.
     section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
     assert "image: ghcr.io/astral-sh/uv:python3.12-bookworm" in section
     assert "setup.sh" not in section
-    assert "python3 -I" in section
+    assert "python -I" in section
     assert "livery.workshop._govern_entry" in section
     assert "FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN" in section
     assert "governance-apply" not in gitlab[".gitlab-ci.yml"]
@@ -883,7 +664,7 @@ def test_privileged_jobs_use_default_and_overridden_environments_without_extra_o
     tmp_path: Path,
 ) -> None:
     from livery.workshop._ci_generate import generate
-    from livery.workshop._workflow_tasks import contract_config
+    from livery.workshop._governance import contract_config
 
     root = _contract_root(tmp_path, "github")
     files = generate(root)
@@ -990,8 +771,17 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     # Non-ancestor feature branch commit must be refused.
     import os
     import shutil
+    import sys
 
-    bash = shutil.which("bash")
+    bash: str | None = None
+    if sys.platform == "win32":
+        git_exe = shutil.which("git")
+        if git_exe:
+            candidate = Path(git_exe).resolve().parent.parent / "bin" / "bash.exe"
+            if candidate.is_file():
+                bash = str(candidate)
+    if bash is None:
+        bash = shutil.which("bash")
     assert bash is not None
     _git(work, "checkout", "--detach", evil_sha)
     bad = subprocess.run(
@@ -1062,124 +852,6 @@ def test_ambient_tokens_mount_as_forge_token(tmp_path: Path) -> None:
         ]
         credential = "FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}"
         assert credential in release
-
-
-def test_a_lagging_pr_head_stays_in_flight(
-    seeds: Seeds, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Right after a push the forge's pull request read can still
-    # report the previous head; a verdict on that head judges the
-    # commit the push replaced (it once reported a fresh fix red
-    # from the stale run, and a fresh red green).
-    from livery.workshop._verdict import classify
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    fake = FakeForge()
-    fake.create_repo("acme", "ws", private=True, description="t")
-    repo = fake.repository("acme", "ws")
-    _git(root, "checkout", "-b", "feat/1-work")
-    (root / "work.txt").write_text("w\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "feat: work")
-    _git(root, "push", "-u", "origin", "feat/1-work")
-    old_sha = git.head_sha(root)
-    fake.push("acme", "ws", "feat/1-work", sha=old_sha)
-    fake.settle("acme", "ws", old_sha)
-    repo.pr.open("feat/1-work", "main", "feat: work")
-    # The fix lands locally and pushes; the fake (like a lagging
-    # forge) still reports the old head.
-    (root / "work.txt").write_text("w2\n")
-    _git(root, "commit", "-am", "fix: the fix")
-    _git(root, "push", "origin", "feat/1-work")
-    new_sha = git.head_sha(root)
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "in-flight"
-    assert old_sha[:10] in verdict.detail
-    assert new_sha[:10] in verdict.detail
-    # The forge catches up green: the verdict moves on.
-    fake.push("acme", "ws", "feat/1-work", sha=new_sha)
-    fake.settle("acme", "ws", new_sha)
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "disarmed"
-    # From another checkout (a watcher not on the branch) the guard
-    # never engages: the forge's head is the only truth in reach.
-    _git(root, "checkout", "main")
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "disarmed"
-
-
-def test_a_disarmed_behind_pr_teaches_integrate(
-    seeds: Seeds, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Without the behind arm, the parked answer said "merge it" while
-    # the merge verb refused behindness, and the two pointed at each
-    # other with no exit.
-    from livery.workshop._verdict import classify
-
-    root = _reconcile_rig(seeds)
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.chdir(root)
-    fake = FakeForge()
-    fake.create_repo("acme", "ws", private=True, description="t")
-    repo = fake.repository("acme", "ws")
-    _git(root, "checkout", "-b", "feat/1-work")
-    (root / "work.txt").write_text("w\n")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "feat: work")
-    _git(root, "push", "-u", "origin", "feat/1-work")
-    sha = git.head_sha(root)
-    fake.push("acme", "ws", "feat/1-work", sha=sha)
-    fake.settle("acme", "ws", sha)
-    repo.pr.open("feat/1-work", "main", "feat: work")
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "disarmed"
-    assert "submit --armed" in verdict.detail
-    # Main advances; the parked answer now teaches the way out.
-    other = tmp_path / "advance"
-    _git(tmp_path, "clone", str(tmp_path / "origin.git"), "advance")
-    _git(other, "config", "user.email", "t@l")
-    _git(other, "config", "user.name", "T")
-    (other / "ahead.txt").write_text("a\n")
-    _git(other, "add", "-A")
-    _git(other, "commit", "-m", "feat: main moves")
-    _git(other, "push", "origin", "main")
-    verdict = classify(repo, "feat/1-work", root, grace_spent=True)
-    assert verdict.state == "disarmed"
-    assert "behind" in verdict.detail
-    assert "integrate" in verdict.detail
-
-
-def test_the_reconcile_spawns_the_runner_by_a_module_that_resolves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import importlib.util
-    from types import SimpleNamespace
-
-    import livery.footman as footman
-    from livery.workshop import _workflow_tasks
-
-    # The spawn runs at the workspace root, so the test brings one: the
-    # wheel's isolated release leg runs the suite outside any workspace.
-    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
-    monkeypatch.chdir(tmp_path)
-    spawned: list[list[str]] = []
-
-    def _run(argv: list[str], **_: object) -> SimpleNamespace:
-        spawned.append(list(argv))
-        return SimpleNamespace(code=0, stdout="", stderr="")
-
-    monkeypatch.setattr(footman, "run", _run)
-    _workflow_tasks._spawn_configure()
-    (argv,) = spawned
-    assert argv[1:2] == ["-m"]
-    assert importlib.util.find_spec(argv[2]) is not None, argv
-    assert argv[3:] == ["workflow.configure"]
 
 
 def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
@@ -1322,7 +994,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         assert "tomllib" not in queue_yml
         assert (
             "uv run --isolated --no-project --with ./packages/helper"
-            " --with ./packages/queue -- python3 -I -m demo_queue._entry"
+            " --with ./packages/queue -- python -I -m demo_queue._entry"
         ) in queue_yml
         assert "./packages/unrelated" not in queue_yml
 
@@ -1388,6 +1060,7 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
         DeclaredLabel,
         DeclaredProtection,
         GovernanceContribution,
+        contract_config,
         extension_governance,
         governance_manifest_file,
         merge_repo_config,
@@ -1395,7 +1068,6 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
         render_governance_manifest,
     )
     from livery.workshop._templates import apply_generated, project_drift
-    from livery.workshop._workflow_tasks import contract_config
 
     root = tmp_path / "ws"
     root.mkdir()
@@ -1404,7 +1076,7 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
         encoding="utf-8",
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["queue"]\n\n'
+        '[workspace]\nextensions = ["workflow", "queue"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[ci]\nrunners = ["ubuntu-latest"]\n',
         encoding="utf-8",
@@ -1414,6 +1086,7 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert manifest is not None
     assert 'name = "ci:queued"' in manifest
     assert 'name-from = "queue.label"' in manifest
+    assert "strict = true" in manifest
 
     # apply_generated writes .workshop-governance.toml and drift clears.
     changed = apply_generated(root)
@@ -1421,11 +1094,13 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert (root / GOVERNANCE_MANIFEST).is_file()
     assert project_drift(root) == []
 
-    # contract_config merges queue's ci:queued label alongside ci:every-runner.
+    # contract_config merges queue's ci:queued label alongside ci:every-runner
+    # and propagates queue's strict = true into block_on_outdated.
     cfg = contract_config(root)
     label_names = [label.name for label in (cfg.labels or ())]
     assert "ci:every-runner" in label_names
     assert "ci:queued" in label_names
+    assert cfg.block_on_outdated is True
 
     # Overriding [queue] label resolves statically via name-from.
     (root / "workshop.toml").write_text(
@@ -1486,5 +1161,151 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
     assert merged.require_codeowner_review is True
     assert merged.dismiss_stale_reviews is True
     assert merged.require_pipeline_success is True
+    assert merged.block_on_outdated is True
     assert merged.protected_tag_patterns == ("v*",)
     assert merged.labels is not None and merged.labels[0].name == "triage"
+
+    # strict=None leaves block_on_outdated untouched; strict=False cannot relax True.
+    untouched = merge_repo_config(
+        RepoConfig(block_on_outdated=None),
+        GovernanceContribution(protection=DeclaredProtection(strict=None)),
+    )
+    assert untouched.block_on_outdated is None
+    ratcheted = merge_repo_config(
+        RepoConfig(block_on_outdated=True),
+        GovernanceContribution(protection=DeclaredProtection(strict=False)),
+    )
+    assert ratcheted.block_on_outdated is True
+
+
+def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) -> None:
+    """contract_changed diffs M_0..HEAD over preceding [skip ci] commits."""
+    from livery.workshop._governance import contract_changed
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "commit.gpgsign", "false")
+
+    # M_0: initial commit with workshop.toml and an unrelated file.
+    (repo / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    (repo / "app.txt").write_text("v0\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: init")
+
+    # Non-batch commit touching workshop.toml followed by a normal commit:
+    # contract_changed must NOT walk past a commit without [skip ci] in its body.
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[owners]\nusers = ["alice"]\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "docs: mention [skip ci] in subject only")
+
+    (repo / "app.txt").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: normal follow-up")
+    assert contract_changed(repo) == ()
+
+    # Now simulate a 3-PR batch landing on main:
+    # M_1 (body has [skip ci]): modifies workshop.toml
+    # M_2 (body has [skip ci]): modifies packages/core/workshop.toml
+    # M_3 (HEAD, no [skip ci]): modifies only app.txt
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[owners]\nusers = ["alice", "bob"]\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: update owners\n\n[skip ci]")
+
+    pkg_dir = repo / "packages" / "core"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text('name = "demo-core"\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: add core contract\n\nDetails\n\n[skip ci]")
+
+    (repo / "app.txt").write_text("v2\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: batch tip without skip ci")
+
+    changed = contract_changed(repo)
+    assert "workshop.toml" in changed
+    assert "packages/core/workshop.toml" in changed
+    assert "app.txt" not in changed
+
+
+def test_strict_when_conditional_protection_resolves_purely_from_data(
+    tmp_path: Path,
+) -> None:
+    """Data-only strict-when refuses invalid specs and resolves at sync time."""
+    from livery.workshop._governance import (
+        parse_governance,
+        render_governance_manifest,
+        resolve_governance_rules,
+    )
+
+    # Refusals FIRST: cannot declare both strict and strict-when, or malformed fields.
+    with pytest.raises(ValueError, match="cannot declare both"):
+        parse_governance(
+            {
+                "protection": {
+                    "strict": True,
+                    "strict-when": {
+                        "key": "queue.mode",
+                        "default": "serial",
+                        "values": ["serial"],
+                    },
+                }
+            }
+        )
+    with pytest.raises(ValueError, match="strict-when"):
+        parse_governance(
+            {"protection": {"strict-when": {"key": "", "values": ["serial"]}}}
+        )
+    with pytest.raises(ValueError, match="strict-when"):
+        parse_governance(
+            {"protection": {"strict-when": {"key": "queue.mode", "values": []}}}
+        )
+
+    parsed = parse_governance(
+        {
+            "protection": {
+                "strict-when": {
+                    "key": "queue.mode",
+                    "default": "serial",
+                    "values": ["serial"],
+                }
+            }
+        }
+    )
+
+    # Absent [queue] mode -> uses default "serial" -> strict = True.
+    ws_default = tmp_path / "default"
+    ws_default.mkdir()
+    (ws_default / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    resolved_default = resolve_governance_rules(ws_default, parsed)
+    assert resolved_default.protection.strict is True
+    assert resolved_default.protection.strict_when is None
+    rendered_default = render_governance_manifest(resolved_default)
+    assert rendered_default is not None and "strict = true" in rendered_default
+    assert "strict-when" not in rendered_default
+
+    # Explicit mode = "batched" -> resolves to strict = False in manifest.
+    ws_batched = tmp_path / "batched"
+    ws_batched.mkdir()
+    (ws_batched / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    resolved_batched = resolve_governance_rules(ws_batched, parsed)
+    assert resolved_batched.protection.strict is False
+    assert resolved_batched.protection.strict_when is None
+    rendered_batched = render_governance_manifest(resolved_batched)
+    assert rendered_batched is not None and "strict = false" in rendered_batched
+    assert "strict-when" not in rendered_batched

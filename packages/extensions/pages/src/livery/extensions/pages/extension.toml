@@ -7,29 +7,23 @@ description = "Pages site-hosting destination: deploys built sites to GitHub Pag
 api-version = 1
 plugin = "livery.extensions.pages"
 
-[contract.root.pages]
-types = ["table"]
-doc = "Pages site-hosting destination settings for GitHub Pages and GitLab Pages"
+[destinations.kinds.site]
+doc = "static site deployment target"
 
-[contract.root.pages.enabled]
-types = ["bool"]
-doc = "whether Pages deployment renders on supported CI hosts; inferred from [docs] publish and forge kind when absent"
+[destinations.providers.pages]
+kind = "site"
+doc = "GitHub Pages and GitLab Pages site hosting via host-keyed CI jobs"
+hosts = ["github-actions", "gitlab-ci"]
+environment = "github-pages"
 
-[contract.root.pages.path]
+[destinations.providers.pages.options.concurrency-group]
 types = ["str"]
-doc = "built site directory uploaded to Pages; \"site\" when absent"
-
-[contract.root.pages.environment]
-types = ["str"]
-doc = "GitHub deployment environment name for Pages; \"github-pages\" when absent"
-
-[contract.root.pages.concurrency-group]
-types = ["str"]
-doc = "concurrency group name serializing Pages deployments; \"pages\" when absent"
+doc = "concurrency group name serializing Pages deployments; 'pages' when absent"
 
 # Join the merge gate job to upload the Pages artifact on GitHub Actions and
 # retain site/ as an artifact for GitLab Pages.
 [ci.jobs.merge.gate]
+deploy = true
 when = "livery.extensions.pages._contract:pages_enabled"
 
 [ci.jobs.merge.gate.per-host.github-actions]
@@ -47,6 +41,7 @@ artifact-paths = ["site"]
 needs = ["gate"]
 access = "write"
 host-only = true
+deploy = true
 always = true
 if = "needs.gate.result == 'success'"
 environment = "github-pages"

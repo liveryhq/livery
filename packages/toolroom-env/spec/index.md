@@ -80,24 +80,45 @@ than mutated.
 
 ## Pointer signing and two-level key hierarchy
 
-Public keys use the algorithm-prefixed string format
-`ed25519:<base64-32-bytes>`. A key's `keyid` is
-`sha256:<hex(sha256(ascii(public_key_string)))>`.
+Public keys use an algorithm-prefixed string format:
+
+- `ed25519:<base64-32-bytes>` for raw Ed25519 keys (online rotating CI signing
+  keys, YubiKey 5.7+ PIV Ed25519 keys, or software seeds).
+- `sk-ssh-ed25519:<base64-32-bytes>:<application>` for OpenSSH FIDO2
+  hardware-backed Ed25519 keys (default application `ssh:`).
+
+A key's `keyid` is `sha256:<hex(sha256(ascii(public_key_string)))>`.
 
 Signatures live in an algorithm-tagged multi-signature envelope
 `signatures: [{alg, keyid, sig}]` computed over the canonical JSON
-(`canonical()`) of the document with the `signatures` key removed.
-Unknown `alg` entries are ignored so future post-quantum algorithms can
-dual-sign without breaking existing clients.
+(`canonical()`) of the document with the `signatures` key removed:
 
-Two-level key delegation:
+- `alg: "ed25519"` carries a base64-encoded 64-byte raw RFC 8032 signature.
+- `alg: "ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
+  blob signed by a standard Ed25519 SSH key or SSH agent (such as 1Password's
+  SSH agent / `op-ssh-sign` via `-Y sign -n livery-toolroom-keys` for
+  `keys.json` or `-n livery-toolroom-pointer` for `pointer.json`), verified
+  against an `ed25519:<base64>` public key.
+- `alg: "sk-ssh-ed25519"` carries a base64-encoded OpenSSH `SSHSIG` v1 binary
+  blob (from `ssh-keygen -Y sign -n livery-toolroom-keys` for `keys.json` or
+  `-n livery-toolroom-pointer` for `pointer.json`). Clients verify the `SSHSIG`
+  framing, namespace, embedded FIDO2 public key and application, FIDO2 User
+  Presence flag (`0x01`), and Ed25519 signature over
+  `sha256(application) || flags || counter || sha256(signed_data)` using only
+  standard-library primitives.
+- Unknown `alg` entries are ignored so future post-quantum algorithms can
+  dual-sign without breaking existing clients.
 
-1. An offline root key (pinned in the client for
-   `https://tools.livery.sh` or configured via `[toolroom] index-key`)
-   signs `keys.json` delegating one or more rotating online `pointer`
-   keys with RFC 3339 UTC `expires` timestamps.
+Two-level key delegation with multi-root trust anchors:
+
+1. One or more offline root keys (pinned in `DEFAULT_INDEX_KEYS` for
+   `https://tools.livery.sh` or configured via comma-separated `[toolroom]
+   index-key`) form a 1-of-N root anchor set (supporting primary + backup
+   hardware security keys). Any pinned root key may sign `keys.json` to
+   delegate one or more rotating online `pointer` keys with RFC 3339 UTC
+   `expires` timestamps.
 2. Each publish signs `pointer.json` with an active delegated key (or
-   directly with the root key).
+   directly with a root key).
 3. On HTTP(S) indexes, or whenever `[toolroom] index-key` is configured,
    clients verify `pointer.json` (fetching `keys.json` when a signature
    references a delegated `keyid`) and refuse unsigned, tampered,

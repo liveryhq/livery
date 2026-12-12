@@ -19,7 +19,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from datetime import UTC, datetime
 from email.message import Message
 from http.client import HTTPMessage
 from typing import IO, Any, Protocol
@@ -487,3 +488,22 @@ class JsonClient:
             " server has more: reporting a truncated listing would be a"
             " guess. Narrow the query."
         )
+
+
+def _timestamp_key(stamp: str) -> tuple[int, float, str]:
+    """Comparable sort key for an ISO-8601 timestamp string."""
+    try:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return (0, 0.0, stamp)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return (1, parsed.timestamp(), stamp)
+
+
+def latest_timestamp(stamps: Iterable[str]) -> str:
+    """Return the newest non-empty ISO-8601 timestamp in *stamps*, or ``""``."""
+    non_empty = [stamp for stamp in stamps if stamp]
+    if not non_empty:
+        return ""
+    return max(non_empty, key=_timestamp_key)

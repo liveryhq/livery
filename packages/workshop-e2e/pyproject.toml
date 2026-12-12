@@ -1,0 +1,57 @@
+# The package's own: edit it directly, nothing rewrites it.
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-workshop-e2e"
+version = "0.0.1"
+description = "Self-testing end-to-end loop and scale bench for the livery workshop."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-footman>=0.62.0",
+    "livery-forge>=0.9.0",
+    "livery-git>=0.4.0",
+    "livery-lodge>=0.0.1",
+    "livery-toolroom>=0.12.1",
+    "livery-toolroom-env>=0.5.1",
+    "livery-workshop>=0.12.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "livery-strongroom>=0.5.1",
+    "pyyaml>=6.0.3",
+    "types-pyyaml",
+    "livery-extensions-conan>=0.0.1",
+    "livery-extensions-queue>=0.0.1",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+# Self-testing verbs (`fm ci.e2e`, `fm ci.scale`), mounted
+# through footman's project rung in workspaces that depend on this package
+# directly (never shipped inside consumer installs of livery-workshop).
+[project.entry-points."footman.tasks"]
+"livery.workshop_e2e" = "livery.workshop_e2e._mount"
+
+[project.entry-points."footman.builtin"]
+"livery.workshop_e2e" = "livery.workshop_e2e._mount"
+
+# Reports the e2e loop workspace size during `fm janitor`.
+[project.entry-points."footman.sweepers"]
+"livery.workshop_e2e" = "livery.workshop_e2e._sweep:sweep"
+
+[tool.uv.build-backend]
+module-name = "livery.workshop_e2e"

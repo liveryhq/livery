@@ -1,0 +1,20 @@
+# Seeded from the python-cmake-library template at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+"""The package exposes its C/C++ headers and CMake config directory."""
+
+from __future__ import annotations
+
+import {{ import_path }} as package
+
+
+def test_imports_and_exposes_native_directories() -> None:
+    from importlib.metadata import version
+
+    assert package.__version__ == version("{{ package_name }}")
+    assert (package.include_dir() / "{{ project_slug }}" / "{{ project_slug }}.hpp").is_file()
+    assert (package.cmake_dir() / "{{ project_slug }}Config.cmake").is_file()
+
+
+def test_the_public_surface_is_pinned() -> None:
+    assert set(package.__all__) == {"__version__", "cmake_dir", "include_dir"}

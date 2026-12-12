@@ -52,7 +52,7 @@ def test_the_isolated_legs_run_for_real_on_a_dependency_free_member(
         '__version__ = "0.2.0"\n'
     )
     from livery.extensions.python import _backend
-    from livery.workshop._release_driver import MemberPlan, validate_member
+    from livery.extensions.workflow._release_driver import MemberPlan, validate_member
 
     packages = {p.directory.name: p for p in discover_packages(root)}
     plan = MemberPlan(packages["core"], "0.2.0")
@@ -248,7 +248,7 @@ def test_the_leg_reads_the_repos_declared_indexes(tmp_path: Path) -> None:
     )
     assert _index_args(tmp_path) == (
         "--index",
-        "http://gitea:3000/api/packages/livery/pypi/simple",
+        "loop=http://gitea:3000/api/packages/livery/pypi/simple",
     )
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\n'

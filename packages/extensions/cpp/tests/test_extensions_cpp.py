@@ -360,27 +360,3 @@ def test_a_c_or_cpp_package_names_no_module(tmp_path: Path) -> None:
 
 
 # --- the loop -------------------------------------------------------------------
-
-
-def test_the_loop_s_dev_wheels_hold_this_distribution() -> None:
-    # The loop's plain pass creates loop-cpp from cpp-package, which
-    # lists conan, and loop-native from nanobind-module, which lists
-    # nanobind; both require cpp. The dev wheels the pass builds and
-    # publishes before the birth hold this distribution, so the newborn
-    # installs it beside theirs.
-    from livery.workshop._composition import closure
-    from livery.workshop._e2e import LOOP_MEMBERS, dev_members, loop_stack
-    from livery.workshop._extensions import installed_declaration
-
-    # The loop's members need cmake, conan and nanobind, so the stack is
-    # read where all three are installed.
-    skip_unless_installed("cmake", "conan", "nanobind")
-    root = Path(__file__).resolve().parents[4]
-    templates = {member.name: member.template for member in LOOP_MEMBERS}
-    assert templates["loop-cpp"] == "cpp-package"
-    assert templates["loop-native"] == "nanobind-module"
-    # The canonical list leaves cpp out, since conan and nanobind
-    # require it, and the stack's set holds it.
-    assert "cpp" not in loop_stack()
-    assert "cpp" in closure(loop_stack(), installed_declaration)
-    assert "extensions/cpp" in dev_members(root, loop_stack())

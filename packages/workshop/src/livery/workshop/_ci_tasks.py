@@ -21,7 +21,12 @@ same rows to predict each platform's wall at one to several shards
 and propose the counts (livery.workshop._balance), and
 ``ci.footprint`` sums the same rows into runner-minutes per runner
 label, priced where GitHub would bill them
-(livery.workshop._footprint); the hidden
+(livery.workshop._footprint), ``ci.flaky`` lists flaky tests still
+active on the current checkout from the proved record
+(livery.workshop._proved), and ``ci.narrowing`` reports per-item
+blast-radius, undeclared cross-package coupling, and branch diff
+selection from the proved record (livery.workshop._narrowing_report);
+the hidden
 ``ci.metrics.collect`` is the gate job's writer ``ci.run`` schedules,
 the hidden ``ci.fold`` folds each platform's shards into one leg
 before the judges read, and the hidden ``ci.leg`` is each check leg's
@@ -31,12 +36,13 @@ one write of its row.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import doc, fail, group, pre_tasks, task
+from livery.footman import doc, fail, group, pre_tasks
 from livery.forge import (
     Annotation,
     ForgeError,
@@ -49,7 +55,6 @@ from livery.forge import (
 from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
 from livery.workshop._points import TRACE
-from livery.workshop._submit import PullRef
 from livery.workshop._verdict import (
     EXIT_CI_FAILED,
     EXIT_PENDING,
@@ -59,10 +64,13 @@ from livery.workshop._verdict import (
     ForgeUnreachable,
     JobWatch,
     Pending,
-    classify,
     follow,
-    follow_pull_request,
 )
+
+PullRef = Annotated[
+    str,
+    doc("pull request number (optional leading #); the current branch's PR when empty"),
+]
 
 ci = group("ci", help="The head commit's CI runs")
 
@@ -89,67 +97,33 @@ def _resolved() -> tuple[Repository, Path]:
     return this_repository(root), root
 
 
+def _resolved_admin() -> tuple[Repository, Path]:
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    from livery.workshop._forge_lane import admin_repository
+
+    repo, _var = admin_repository(root)
+    return repo, root
+
+
 def _target_pr(
     repo: Repository, root: Path, ref: str, *, allow_closed: bool = False
 ) -> PullRequest | None:
     """Resolve an explicit pull request number, or None when absent."""
+    del root
     if not ref:
         return None
-    from livery.workshop._submit import pull_request_named
-
-    return pull_request_named(repo, root, ref, allow_closed=allow_closed)
-
-
-def status_flow(repo: Repository, root: Path, *, pr: PullRequest | None = None) -> int:
-    """Print where the branch (or *pr*) stands; return that state's exit code."""
-    branch = pr.head_branch if pr is not None else git.current_branch(root)
-    verdict = classify(repo, branch, root, pr=pr)
-    print(f"  {verdict.state}: {verdict.detail}")
-    return verdict.exit_code
-
-
-@task
-def status(
-    pr: PullRef = "",
-    watch: Annotated[bool, doc("follow until it lands or needs a person")] = False,
-    workflow: Annotated[bool, doc("the reserved workflows instead")] = False,
-    interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
-) -> None:
-    """Say where the branch's pull request (or the one numbered) stands; exit its code.
-
-    Exit 0 covers merged, in flight, and no pull request; each blocker
-    state keeps its own stable code (see livery.workshop._verdict), and
-    the printed sentence always says what to do next. ``--watch``
-    follows instead of reading once: the same classification, polled
-    until the pull request lands or a person is needed. ``--workflow``
-    reads the reserved workflows instead, one line each with its
-    state, author, and, for a mid-publish release, the members whose
-    receipt tag is already cut.
-    """
-    if pr and workflow:
-        fail("name a pull request or --workflow, not both")
-    repo, root = _resolved()
-    if workflow:
-        from livery.workshop._workflow_state import workflow_states
-        from livery.workshop._workflow_tasks import render_workflows
-
-        render_workflows(workflow_states(repo, root))
-        return
-    target = _target_pr(repo, root, pr, allow_closed=True)
-    if watch:
-        follow_pull_request(
-            repo,
-            target.head_branch if target is not None else git.current_branch(root),
-            root,
-            pr_number=target.number if target is not None else 0,
-            interval=interval,
-            timeout=timeout,
-        )
-        return
-    code = status_flow(repo, root, pr=target)
-    if code:
-        raise SystemExit(code)
+    cleaned = ref.strip().lstrip("#")
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        fail(f"{ref!r} is not a pull request number: pass digits (e.g. 42 or #42)")
+    number = int(cleaned)
+    found = repo.pr.get(number)
+    if found is None:
+        fail(f"PR #{number} does not exist in this repository")
+    if not allow_closed and found.state != "open":
+        fail(f"PR #{number} is {found.state}")
+    return found
 
 
 def _head_sha(repo: Repository, root: Path) -> str:
@@ -1301,20 +1275,119 @@ def _conclusion_words(repo: Repository, run: Run, job: Job) -> str:
     return f"cancelled, superseded by run {found.run.id} {where}"
 
 
-def _verified_skip(root: Path | None, run_id: str) -> bool:
-    """Whether *run_id*'s plan verified HEAD's tree and skipped check legs."""
+def _verified_plan(root: Path | None, run_id: str) -> object | None:
+    """Return the `VerifiedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
     if root is None or not run_id:
-        return False
+        return None
     from livery.git import remote_snapshot
     from livery.workshop._proved import head_tree_id
     from livery.workshop._shard import read_verified_plan
 
     tree_id = head_tree_id(root)
     if not tree_id:
-        return False
+        return None
     with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
         verified, why = read_verified_plan(root, run_id)
-    return not why and verified is not None and verified.tree == tree_id
+    if why or verified is None or verified.tree != tree_id:
+        return None
+    return verified
+
+
+def _verified_skip(root: Path | None, run_id: str) -> bool:
+    """Whether *run_id*'s plan verified HEAD's tree and skipped check legs."""
+    return _verified_plan(root, run_id) is not None
+
+
+def _narrowed_plan(root: Path | None, run_id: str) -> object | None:
+    """Return the `NarrowedPlan` on ``plan/<run_id>`` matching HEAD's tree, or None."""
+    if root is None or not run_id:
+        return None
+    from livery.git import remote_snapshot
+    from livery.workshop._proved import head_tree_id
+    from livery.workshop._shard import read_narrowed_plan
+
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None
+    with remote_snapshot(state_store(root), fetch=(f"plan/{run_id}",)):
+        narrowed, why = read_narrowed_plan(root, run_id)
+    if why or narrowed is None or narrowed.tree != tree_id:
+        return None
+    return narrowed
+
+
+#: Seconds between polls when a needed job still reports non-completed.
+_VERDICT_SETTLE_INTERVAL = 5.0
+
+#: Maximum seconds ``ci.verdict`` waits for stale non-completed job status to settle.
+_VERDICT_SETTLE_TIMEOUT = 60.0
+
+
+def _judge_jobs(
+    repo: Repository,
+    forge_run: Run,
+    jobs: tuple[Job, ...],
+    *,
+    needs: tuple[str, ...],
+    job: str,
+    require_legs: bool,
+    check_skipped: bool,
+    docs_skipped: bool,
+) -> tuple[list[str], tuple[str, ...]]:
+    """Judge one ``jobs`` snapshot: ``(red_lines, unsettled_needed_names)``.
+
+    ``unsettled_needed_names`` is non-empty only when every red line is a
+    needed job (or ``legs`` when required) still reporting a non-terminal
+    status (``running`` or ``queued``). Any terminal failure or missing job
+    clears it so the caller stops immediately rather than polling.
+    """
+    red: list[str] = []
+    unsettled: list[str] = []
+    terminal_red = False
+
+    def _record(found: Job, *, allow_skipped: bool = False) -> None:
+        nonlocal terminal_red
+        if found.status != "completed":
+            unsettled.append(found.name)
+            red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
+            return
+        allowed = ("success", "skipped") if allow_skipped else ("success",)
+        if found.conclusion not in allowed:
+            terminal_red = True
+            red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
+
+    if require_legs:
+        legs_jobs = [j for j in jobs if j.name == "legs"]
+        if not legs_jobs:
+            terminal_red = True
+            red.append("legs: not among the run's jobs")
+        for found in legs_jobs:
+            _record(found)
+    for needed in needs:
+        matching = [
+            j
+            for j in jobs
+            if j.name == needed or j.name.startswith((f"{needed} (", f"{needed}: ["))
+        ]
+        if (check_skipped and needed == "check") or (docs_skipped and needed == "docs"):
+            for found in matching:
+                _record(found, allow_skipped=True)
+            continue
+        if not matching:
+            terminal_red = True
+            red.append(f"{needed}: not among the run's jobs")
+        for found in matching:
+            _record(found)
+    for found in jobs:
+        if found.name == job or any(line.startswith(found.name) for line in red):
+            continue
+        if found.status == "completed" and found.conclusion not in (
+            "success",
+            "skipped",
+        ):
+            terminal_red = True
+            red.append(f"{found.name}: {found.conclusion}")
+    return red, () if terminal_red else tuple(unsettled)
 
 
 def _evaluate_verdict(
@@ -1323,9 +1396,15 @@ def _evaluate_verdict(
     needs: tuple[str, ...],
     job: str,
     root: Path | None = None,
-) -> tuple[list[str], tuple[Job, ...], bool]:
-    """Evaluate the run's verdict; returns ``(red_lines, jobs, verified_skip)``."""
-    from livery.workshop._ci_context import run_context
+    settle_interval: float = _VERDICT_SETTLE_INTERVAL,
+    settle_timeout: float = _VERDICT_SETTLE_TIMEOUT,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> tuple[list[str], tuple[Job, ...], bool, object | None]:
+    """Evaluate the run's verdict: ``(red_lines, jobs, verified_skip, narrowed)``."""
+    from livery.workshop._ci_context import is_main_push, run_context
+    from livery.workshop._points import main_check_policy
+    from livery.workshop._shard import NarrowedPlan, VerifiedPlan
 
     run = run_context()
     if run is None:
@@ -1333,6 +1412,7 @@ def _evaluate_verdict(
             ["not a CI run: the verdict reads the run's jobs from the forge"],
             (),
             False,
+            None,
         )
     runs = repo.checks.runs(head_sha=run.head_sha) if run.head_sha else ()
     forge_run = next((r for r in runs if str(r.id) == run.run_id), None)
@@ -1341,53 +1421,66 @@ def _evaluate_verdict(
             [f"the forge lists no run {run.run_id} for {run.head_sha[:12]}"],
             (),
             False,
+            None,
         )
-    jobs = tuple(repo.checks.jobs(forge_run.id))
-    from livery.workshop._points import main_check_policy
-
     main_check_never = (
-        root is not None
-        and run.event == "push"
-        and run.ref == "refs/heads/main"
-        and main_check_policy(root) == "never"
+        root is not None and is_main_push(run) and main_check_policy(root) == "never"
     )
-    verified_skip = main_check_never or _verified_skip(root, run.run_id)
-    red: list[str] = []
-    if verified_skip and not main_check_never:
-        legs_jobs = [j for j in jobs if j.name == "legs"]
-        if not legs_jobs:
-            red.append("legs: not among the run's jobs")
-        for found in legs_jobs:
-            if found.status != "completed" or found.conclusion != "success":
-                red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
-    for needed in needs:
-        matching = [
-            j for j in jobs if j.name == needed or j.name.startswith(f"{needed} (")
-        ]
-        if verified_skip and needed == "check":
-            for found in matching:
-                if found.status != "completed" or found.conclusion not in (
-                    "success",
-                    "skipped",
-                ):
-                    red.append(
-                        f"{found.name}: {_conclusion_words(repo, forge_run, found)}"
-                    )
-            continue
-        if not matching:
-            red.append(f"{needed}: not among the run's jobs")
-        for found in matching:
-            if found.status != "completed" or found.conclusion != "success":
-                red.append(f"{found.name}: {_conclusion_words(repo, forge_run, found)}")
-    for found in jobs:
-        if found.name == job or any(line.startswith(found.name) for line in red):
-            continue
-        if found.status == "completed" and found.conclusion not in (
-            "success",
-            "skipped",
-        ):
-            red.append(f"{found.name}: {found.conclusion}")
-    return red, jobs, verified_skip
+    raw_verified = _verified_plan(root, run.run_id)
+    verified_plan = raw_verified if isinstance(raw_verified, VerifiedPlan) else None
+    verified_skip = main_check_never or verified_plan is not None
+    raw_narrowed = None if verified_skip else _narrowed_plan(root, run.run_id)
+    narrowed = raw_narrowed if isinstance(raw_narrowed, NarrowedPlan) else None
+    check_skipped = verified_skip or (narrowed is not None and narrowed.skip_check)
+    docs_skipped = (narrowed is not None and narrowed.skip_docs) or (
+        verified_plan is not None
+        and verified_plan.kind == "batch-member"
+        and verified_plan.superseded
+    )
+    require_legs = (verified_skip and not main_check_never) or (
+        narrowed is not None and (narrowed.skip_check or narrowed.skip_docs)
+    )
+    last_red: list[str] = []
+    last_jobs: tuple[Job, ...] = ()
+
+    def _poll() -> tuple[list[str], tuple[Job, ...]] | Pending:
+        nonlocal last_red, last_jobs
+        jobs = tuple(repo.checks.jobs(forge_run.id))
+        red, unsettled = _judge_jobs(
+            repo,
+            forge_run,
+            jobs,
+            needs=needs,
+            job=job,
+            require_legs=require_legs,
+            check_skipped=check_skipped,
+            docs_skipped=docs_skipped,
+        )
+        last_red, last_jobs = red, jobs
+        if unsettled and settle_timeout > 0:
+            listed = ", ".join(unsettled)
+            return Pending(
+                "  verdict: waiting for forge to settle completed job status: "
+                f"{listed}",
+                key=f"unsettled:{listed}",
+            )
+        return red, jobs
+
+    try:
+        red, jobs = follow(
+            repo if hasattr(repo, "rate_budget") else None,
+            _poll,
+            subject="ci.verdict",
+            interval=settle_interval,
+            timeout=settle_timeout,
+            quiet=None,
+            retried=(),
+            clock=clock,
+            sleep=sleep,
+        )
+    except FollowTimedOut:
+        red, jobs = last_red, last_jobs
+    return red, jobs, verified_skip, narrowed
 
 
 def verdict_flow(
@@ -1396,6 +1489,10 @@ def verdict_flow(
     needs: tuple[str, ...],
     job: str,
     root: Path | None = None,
+    settle_interval: float = _VERDICT_SETTLE_INTERVAL,
+    settle_timeout: float = _VERDICT_SETTLE_TIMEOUT,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> list[str]:
     """The red jobs of this run among *needs*, and any other red job; empty is green.
 
@@ -1403,18 +1500,48 @@ def verdict_flow(
     display name's prefix (``check (ubuntu-latest, 3.14)`` answers to
     ``check``). A needed job the forge does not list at all counts as
     red: the verdict never passes on a job it could not see. When
-    ``plan/<run_id>`` carries a verified-tree early-out matching HEAD's
-    tree, ``legs`` must have succeeded and ``check`` may be skipped.
+    ``plan/<run_id>`` carries a verified-tree early-out or PR narrowing
+    plan matching HEAD's tree, ``legs`` must have succeeded and the
+    narrowed jobs (``check`` and, for ``notes-only`` PRs, ``docs``) may
+    be skipped. When no terminal failure is present and one or more
+    needed jobs still report a non-terminal status, polls via
+    [livery.workshop.follow][] for up to *settle_timeout* seconds so a
+    stale forge listing after a completed job or rerun settles before
+    declaring red.
     """
-    red, _jobs, _verified = _evaluate_verdict(repo, needs=needs, job=job, root=root)
+    red, _jobs, _verified, _narrowed = _evaluate_verdict(
+        repo,
+        needs=needs,
+        job=job,
+        root=root,
+        settle_interval=settle_interval,
+        settle_timeout=settle_timeout,
+        clock=clock,
+        sleep=sleep,
+    )
     return red
 
 
-def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
+def _stamp_green_tree(
+    root: Path,
+    jobs: tuple[Job, ...],
+    *,
+    narrowed: object | None = None,
+) -> None:
     """Stamp ``proved/trees/<head_tree>.json`` after a green verdict; fails open."""
     from livery.workshop._ci_context import run_context
-    from livery.workshop._proved import head_tree_id, leg_base, stamp_proved_tree
-    from livery.workshop._shard import platform_leg
+    from livery.workshop._legs import main_expected_legs
+    from livery.workshop._proved import (
+        QUEUE_BATCHES,
+        TREES,
+        head_tree_id,
+        is_queue_branch,
+        leg_base,
+        read_batch_provenance,
+        stamp_batch_proved_trees,
+        stamp_proved_tree,
+    )
+    from livery.workshop._shard import NarrowedPlan, platform_leg
     from livery.workshop._speed import leg_label
 
     run = run_context()
@@ -1426,32 +1553,112 @@ def _stamp_green_tree(root: Path, jobs: tuple[Job, ...]) -> None:
     tree_id = head_tree_id(root)
     if not tree_id:
         return
-    proved_legs = sorted(
-        {
-            platform_leg(leg_label(j.name))
-            for j in jobs
-            if (j.name == "check" or j.name.startswith("check ("))
-            and j.status == "completed"
-            and j.conclusion == "success"
-        }
-    )
+    narrowed_plan = narrowed if isinstance(narrowed, NarrowedPlan) else None
+    if narrowed_plan is not None and narrowed_plan.skip_check:
+        proved_legs = list(main_expected_legs(root))
+    else:
+        from livery.workshop._speed import platform_display
+
+        proved_legs = sorted(
+            {
+                platform_leg(leg_label(platform_display(j.name)))
+                for j in jobs
+                if (j.name == "check" or j.name.startswith(("check (", "check: [")))
+                and j.status == "completed"
+                and j.conclusion == "success"
+            }
+        )
+        if "check" in proved_legs:
+            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
+        if (
+            proved_legs
+            and narrowed_plan is not None
+            and narrowed_plan.tier == "platform-neutral"
+        ):
+            proved_legs = sorted(set(proved_legs) | set(main_expected_legs(root)))
     if not proved_legs:
         return
+    degraded_runners: tuple[str, ...] = ()
+    stamp_legs = list(proved_legs)
+    if run.event == "pull_request":
+        from livery.workshop._degrade import active_degraded_runners
+        from livery.workshop._shard import read_degraded_runners
+
+        degraded_set: set[str] = set()
+        planned_degraded, _plan_why = read_degraded_runners(
+            root, run.run_id, expected_tree=tree_id
+        )
+        degraded_set.update(planned_degraded)
+        degraded_set.update(entry.runner for entry in active_degraded_runners(root))
+        degraded_runners = tuple(
+            sorted(
+                runner
+                for runner in degraded_set
+                if not any(leg.startswith(f"check-{runner}-") for leg in proved_legs)
+            )
+        )
+        if degraded_runners:
+            all_main = main_expected_legs(root)
+            non_degraded_main = {
+                leg
+                for leg in all_main
+                if not any(
+                    leg.startswith(f"check-{runner}-") for runner in degraded_runners
+                )
+            }
+            if non_degraded_main.issubset(set(proved_legs)):
+                stamp_legs = sorted(set(proved_legs) | set(all_main))
     branch = leg_base(run)
+    sha = run.head_sha or git.head_sha(root)
+    raw_branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+    if is_queue_branch(raw_branch):
+        target_store = state_store(root)
+        with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name, TREES.name)):
+            prov, prov_why = read_batch_provenance(root, raw_branch, store=target_store)
+            if not prov_why and prov is not None and prov.expected_trees:
+                member_trees = tuple(
+                    t for t in prov.expected_trees if t and t != tree_id
+                )
+                why = stamp_batch_proved_trees(
+                    root,
+                    tip_tree=tree_id,
+                    member_trees=member_trees,
+                    branch=branch,
+                    run_id=run.run_id,
+                    sha=sha,
+                    legs=stamp_legs,
+                    degraded=degraded_runners,
+                    store=target_store,
+                )
+                if why:
+                    print(f"  proved: batch tree {tree_id[:12]} not stamped ({why})")
+                else:
+                    print(
+                        f"  proved: stamped batch tree {tree_id[:12]}"
+                        f" (+{len(member_trees)} member tree(s), {branch},"
+                        f" {len(stamp_legs)} leg(s))"
+                    )
+                return
     why = stamp_proved_tree(
         root,
         tree_id=tree_id,
         branch=branch,
         run_id=run.run_id,
-        sha=run.head_sha or git.head_sha(root),
-        legs=proved_legs,
+        sha=sha,
+        legs=stamp_legs,
+        degraded=degraded_runners,
     )
     if why:
         print(f"  proved: tree {tree_id[:12]} not stamped ({why})")
     else:
+        degraded_note = (
+            f"; degraded, skipped: {', '.join(degraded_runners)}"
+            if degraded_runners
+            else ""
+        )
         print(
             f"  proved: stamped tree {tree_id[:12]} ({branch},"
-            f" {len(proved_legs)} leg(s))"
+            f" {len(stamp_legs)} leg(s){degraded_note})"
         )
 
 
@@ -1465,15 +1672,16 @@ def ci_verdict(
     Runs in the gate job, the one required context, after the jobs
     it needs have completed. It asks the forge for the run's jobs, so
     the YAML carries no expression over them; a job it cannot see is
-    red, never assumed. On a green verdict whose check legs ran, stamps
-    HEAD's git tree id on ``proved/trees`` so an up-to-date merge to
-    ``main`` can early-out its check matrix.
+    red, never assumed. On a green verdict whose check legs ran (or
+    were legitimately narrowed on a PR), stamps HEAD's git tree id on
+    ``proved/trees`` so an up-to-date merge to ``main`` can early-out
+    its check matrix.
     """
     import os as _os
 
     repo, root = _resolved()
     names = tuple(name.strip() for name in needs.split(",") if name.strip())
-    red, jobs, verified_skip = _evaluate_verdict(
+    red, jobs, verified_skip, narrowed = _evaluate_verdict(
         repo,
         needs=names,
         job=_os.environ.get("GITHUB_JOB", "gate"),
@@ -1483,7 +1691,7 @@ def ci_verdict(
         fail("the run is red:\n  " + "\n  ".join(red))
     print(f"  green: {', '.join(names) or 'every job'} succeeded")
     if not verified_skip:
-        _stamp_green_tree(root, jobs)
+        _stamp_green_tree(root, jobs, narrowed=narrowed)
 
 
 def leg_flow(root: Path, *, job: str, trace: Path) -> None:
@@ -1536,16 +1744,19 @@ def ci_leg(
 def fold_flow(root: Path) -> None:
     """Fold each platform's shards on the run's refs into one leg; print every line."""
     from livery.git import remote_snapshot
-    from livery.workshop._ci_context import run_context
+    from livery.workshop._ci_context import is_main_push, run_context
     from livery.workshop._fold import fold_run
 
     run = run_context()
     if run is None:
         print("  not a CI run: a platform's shards are folded by CI only")
         return
-    with remote_snapshot(
-        state_store(root), fetch=(f"run/{run.run_id}/", f"plan/{run.run_id}")
-    ):
+    fetch = (
+        (f"run/{run.run_id}/", f"plan/{run.run_id}", "proved/trees")
+        if is_main_push(run)
+        else (f"run/{run.run_id}/", f"plan/{run.run_id}")
+    )
+    with remote_snapshot(state_store(root), fetch=fetch):
         fold_run(root, run)
 
 
@@ -1725,27 +1936,6 @@ def ci_metrics_record(
     """
     repo, root = _resolved()
     record_flow(root, repo, point=trigger, job=job)
-
-
-@ci.task(name="migrate-scheduled", hidden=True)
-def ci_migrate_scheduled(
-    dry_run: Annotated[
-        bool, doc("print what would be migrated without writing or deleting refs")
-    ] = False,
-) -> None:
-    """One-off migration renaming ``nightly`` store series to ``scheduled``.
-
-    Migrates ``durations/nightly*``, ``metrics`` rows, and
-    ``refs/workshop-trace/run/*/nightly*`` on origin. Idempotent: safe to
-    re-run; temporary until origin's refs are migrated.
-    """
-    from livery.workshop._series import migrate_scheduled_store
-
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    for line in migrate_scheduled_store(root, dry_run=dry_run):
-        print(line)
 
 
 profile = ci.group("profile", help="A run as one timeline")
@@ -2033,3 +2223,347 @@ def ci_footprint(
     """
     repo, root = _resolved()
     footprint_flow(root, repo, since=since)
+
+
+def flaky_flow(
+    root: Path,
+    *,
+    include_all: bool = False,
+    leg: str = "",
+    as_json: bool = False,
+    store: git.StateStore | None = None,
+) -> list[str]:
+    """Return formatted lines for ``fm ci.flaky``."""
+    import json as _json
+
+    from livery.workshop._proved import collect_flaky_records
+
+    all_records, why = collect_flaky_records(root, leg=leg, store=store)
+    if why:
+        fail(why)
+    active_records = [rec for rec in all_records if rec.active]
+    resolved_count = len(all_records) - len(active_records)
+    selected = list(all_records) if include_all else active_records
+
+    if as_json:
+        return [
+            _json.dumps([rec.to_dict() for rec in selected], indent=1, sort_keys=True)
+        ]
+
+    qualifier = f" ({leg})" if leg else ""
+    if not selected:
+        if include_all:
+            return [f"  no flaky tests recorded{qualifier}"]
+        suffix = (
+            f" ({resolved_count} resolved; pass --all to list)"
+            if resolved_count
+            else ""
+        )
+        return [f"  no active flaky tests{qualifier}{suffix}"]
+
+    if include_all:
+        header = (
+            f"  flaky{qualifier}: {len(selected)} record(s)"
+            f" ({len(active_records)} active, {resolved_count} resolved)"
+        )
+    else:
+        resolved_note = (
+            f" ({resolved_count} resolved; pass --all to list)"
+            if resolved_count
+            else ""
+        )
+        header = (
+            f"  flaky{qualifier}: {len(selected)} active flaky test(s){resolved_note}"
+        )
+
+    lines = [header]
+    for rec in selected:
+        detail = f" ({rec.reason})" if rec.status == "resolved" and rec.reason else ""
+        lines.append(
+            f"  {rec.unit}  [{rec.leg}]  green={rec.green} red={rec.red}"
+            f"  {rec.status}{detail}  {rec.last_seen or '(unstamped)'}"
+        )
+    return lines
+
+
+@ci.task(name="flaky")
+def ci_flaky(
+    all_: Annotated[
+        bool, doc("include historical resolved flakes whose fingerprint moved")
+    ] = False,
+    leg: Annotated[str, doc("filter to one platform leg")] = "",
+    json: Annotated[bool, doc("emit structured JSON output")] = False,
+) -> None:
+    """List flaky tests recorded in the proved store.
+
+    Aggregates ``green`` and ``red`` verdict counts across loaded ``proved``
+    refs per ``(leg, unit, fingerprint)`` so a test green on ``main`` and red
+    on a branch at the same fingerprint surfaces as flaky. By default lists
+    only active flakes whose recorded read-set or unit fingerprint still
+    matches the current checkout on disk; fixing a flaky test moves its
+    fingerprint and clears it automatically. Pass ``--all`` to include
+    historical resolved flakes still inside the proved window.
+    """
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    for line in flaky_flow(root, include_all=all_, leg=leg, as_json=json):
+        print(line)
+
+
+@ci.task(name="narrowing")
+def ci_narrowing(
+    leg: Annotated[
+        str, doc("main leg to inspect; defaults to the Linux check leg")
+    ] = "",
+    top: Annotated[int, doc("maximum entries per section (0 for all)")] = 20,
+    undeclared: Annotated[
+        bool, doc("only show reads outside declared package dependency closures")
+    ] = False,
+    diff: Annotated[
+        bool, doc("explain which tests the current branch diff would select")
+    ] = False,
+    base: Annotated[str, doc("base branch for --diff")] = "main",
+    json: Annotated[bool, doc("emit structured JSON output")] = False,
+) -> None:
+    """Inspect test-narrowing blast radius, undeclared coupling, and diff selection.
+
+    Reads per-item read-sets from ``proved/main/<leg>`` and item durations
+    from ``durations/<leg>`` (falling back cleanly to the offline mirror when
+    origin is unreachable). Prints a summary, the top blast-radius files and
+    directories ranked by invalidated items and seconds, and the widest tests
+    by out-of-closure reads. ``--undeclared`` focuses purely on accidental
+    reads outside declared ``[[depends]]`` closures; ``--diff`` explains
+    which recorded test items the current branch's changes against ``--base``
+    would trigger.
+    """
+    from livery.workshop._narrowing_report import narrowing_flow
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    lines, why = narrowing_flow(
+        root,
+        leg=leg,
+        top=top,
+        undeclared=undeclared,
+        diff=diff,
+        base=base,
+        as_json=json,
+    )
+    if why:
+        fail(why)
+    for line in lines:
+        print(line)
+
+
+def degrade_flow(
+    repo: Repository,
+    root: Path,
+    *,
+    skip: str = "",
+    duration: str = "4h",
+    clear: bool = False,
+    status: bool = False,
+    as_json: bool = False,
+    now: object = None,
+) -> None:
+    """Manage the time-bounded ``LIVERY_SKIP_RUNNERS`` CI outage valve.
+
+    ``--skip=<runner>`` validates that every named runner is listed in
+    ``[ci] runners`` and that at least one runner remains active, parses
+    *duration* (capped at 24h), merges with any non-expired existing entries,
+    and stores ``LIVERY_SKIP_RUNNERS`` via ``repo.variables.set``.
+    ``--clear`` deletes ``LIVERY_SKIP_RUNNERS``. ``--status`` (or no action
+    flags) reads ``LIVERY_SKIP_RUNNERS`` and reports active bypasses and
+    remaining TTL.
+    """
+    import json as _json
+    from datetime import UTC, datetime
+
+    from livery.workshop._degrade import (
+        SKIP_RUNNERS_VAR,
+        DegradedRunner,
+        configured_runners,
+        format_degraded_runners,
+        format_duration,
+        parse_degraded_runners,
+        parse_duration,
+    )
+
+    if clear and skip:
+        fail("pass either --skip or --clear, not both")
+    if clear and status:
+        fail("pass either --clear or --status, not both")
+    if skip and status:
+        fail("pass either --skip or --status, not both")
+
+    current = now if isinstance(now, datetime) else datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+
+    def _entry_dict(entry: DegradedRunner) -> dict[str, object]:
+        return {
+            "runner": entry.runner,
+            "expires_at": entry.format_expiry(),
+            "remaining_seconds": int(entry.remaining(now=current).total_seconds()),
+        }
+
+    if clear:
+        try:
+            repo.variables.delete(SKIP_RUNNERS_VAR)
+        except ForgeError as exc:
+            fail(f"could not clear {SKIP_RUNNERS_VAR}: {exc}")
+        if as_json:
+            print(
+                _json.dumps(
+                    {
+                        "variable": SKIP_RUNNERS_VAR,
+                        "cleared": True,
+                        "degraded": [],
+                    }
+                )
+            )
+        else:
+            print(f"  cleared {SKIP_RUNNERS_VAR} (no runners degraded)")
+        return
+
+    if skip:
+        requested = list(
+            dict.fromkeys(piece.strip() for piece in skip.split(",") if piece.strip())
+        )
+        if not requested:
+            fail("--skip requires at least one runner label")
+        try:
+            delta = parse_duration(duration)
+        except ValueError as exc:
+            fail(str(exc))
+        configured = configured_runners(root)
+        unknown = [runner for runner in requested if runner not in configured]
+        if unknown:
+            fail(
+                f"unknown runner(s): {', '.join(unknown)};"
+                f" [ci] runners lists {', '.join(configured)}"
+            )
+        try:
+            existing_raw = repo.variables.get(SKIP_RUNNERS_VAR)
+        except ForgeError as exc:
+            fail(f"could not read {SKIP_RUNNERS_VAR}: {exc}")
+        existing_entries = parse_degraded_runners(
+            existing_raw or "", now=current, warn=lambda _msg: None
+        )
+        expires_at = (current + delta).replace(microsecond=0)
+        merged_by_name: dict[str, DegradedRunner] = {
+            entry.runner: entry
+            for entry in existing_entries
+            if entry.runner in configured
+        }
+        for runner in requested:
+            merged_by_name[runner] = DegradedRunner(
+                runner=runner, expires_at=expires_at
+            )
+        remaining = [runner for runner in configured if runner not in merged_by_name]
+        if not remaining:
+            fail(
+                f"refused: cannot degrade all [ci] runners"
+                f" ({', '.join(configured)}); at least one runner must remain active"
+            )
+        merged = tuple(merged_by_name[name] for name in sorted(merged_by_name))
+        encoded = format_degraded_runners(merged)
+        try:
+            repo.variables.set(SKIP_RUNNERS_VAR, encoded)
+        except ForgeError as exc:
+            fail(f"could not set {SKIP_RUNNERS_VAR}: {exc}")
+        if as_json:
+            print(
+                _json.dumps(
+                    {
+                        "variable": SKIP_RUNNERS_VAR,
+                        "value": encoded,
+                        "degraded": [_entry_dict(entry) for entry in merged],
+                    }
+                )
+            )
+        else:
+            for entry in merged:
+                rem = format_duration(entry.remaining(now=current))
+                print(
+                    f"  DEGRADED: skipping {entry.runner} until"
+                    f" {entry.format_expiry()} ({rem} remaining)"
+                )
+            print(f"  set {SKIP_RUNNERS_VAR}={encoded}")
+        return
+
+    # Status mode (explicit --status or invoked with no action flags).
+    try:
+        raw = repo.variables.get(SKIP_RUNNERS_VAR)
+    except ForgeError as exc:
+        fail(f"could not read {SKIP_RUNNERS_VAR}: {exc}")
+    active = parse_degraded_runners(raw or "", now=current)
+    if as_json:
+        print(
+            _json.dumps(
+                {
+                    "variable": SKIP_RUNNERS_VAR,
+                    "degraded": [_entry_dict(entry) for entry in active],
+                }
+            )
+        )
+        return
+    if not active:
+        print("  no runners degraded")
+        return
+    for entry in active:
+        rem = format_duration(entry.remaining(now=current))
+        print(
+            f"  DEGRADED: skipping {entry.runner} until"
+            f" {entry.format_expiry()} ({rem} remaining)"
+        )
+
+
+@ci.task(name="degrade")
+def ci_degrade(
+    skip: Annotated[
+        str,
+        doc("runner label(s) to bypass on pull requests, comma-separated"),
+    ] = "",
+    for_: Annotated[
+        str,
+        doc("TTL duration for the bypass (e.g. 30m, 4h, 1d; max 24h)"),
+    ] = "4h",
+    clear: Annotated[
+        bool,
+        doc("clear all degraded runner bypasses (delete LIVERY_SKIP_RUNNERS)"),
+    ] = False,
+    status: Annotated[
+        bool,
+        doc("show active degraded runners and remaining TTL"),
+    ] = False,
+    json: Annotated[
+        bool,
+        doc("emit machine-readable JSON output"),
+    ] = False,
+) -> None:
+    """Temporarily bypass an outaged CI runner platform with automatic TTL expiry.
+
+    Stores a time-bounded ``LIVERY_SKIP_RUNNERS`` repository CI variable on the
+    forge (``<runner>@<iso-utc-expiry>``, capped at 24h) so pull requests keep
+    merging during a hosted runner outage with zero commits. Scheduled audits
+    and manual ``workflow_dispatch`` runs ignore degraded mode. At least one
+    runner from ``[ci] runners`` always remains active.
+    """
+    if skip or clear:
+        repo, root = _resolved_admin()
+    else:
+        repo, root = _resolved()
+    degrade_flow(
+        repo,
+        root,
+        skip=skip,
+        duration=for_,
+        clear=clear,
+        status=status,
+        as_json=json,
+    )

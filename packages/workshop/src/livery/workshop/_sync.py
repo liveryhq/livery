@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 
 import livery.footman as footman
 from livery import git
@@ -139,7 +139,7 @@ def _rebase_step(
     With *upstream*, only the commits after it move: a stacked branch's
     own. Foreign-authored commits gate the rebase: rewriting them
     orphans every other copy of the branch, so the shared-branch case
-    goes through ``fm integrate`` (a merge) unless a person says
+    goes through ``fm rebase --merge`` (a merge) unless a person says
     otherwise. A conflicted rebase is never entered silently: an
     interactive run may choose to resolve it now, everything else
     parks with the teaching. A rebase stopped by anything other than a
@@ -161,7 +161,8 @@ def _rebase_step(
             print(
                 f"  left {branch} behind {onto}: it carries commits by"
                 f" {listed}, and rewriting them orphans every other copy."
-                f" Bring the base in by merge instead: `{footman.prog()} integrate`."
+                " Bring the base in by merge instead:"
+                f" `{footman.prog()} rebase --merge`."
             )
             return False
     outcome, said = _try_rebase(root, onto, upstream)
@@ -193,7 +194,7 @@ def _rebase_step(
     print(
         f"  left {branch} behind {onto}: the rebase has conflicts. Run"
         f" `{footman.prog()} sync` interactively to resolve them, or bring the base in"
-        f" by merge with `{footman.prog()} integrate`."
+        f" by merge with `{footman.prog()} rebase --merge`."
     )
     return False
 
@@ -247,65 +248,13 @@ def restack(
     return True
 
 
-def _repository(root: Path) -> Any:
-    from livery.workshop._forge_lane import this_repository
-
-    return this_repository(root)
-
-
-def _leave_merged_branch(
-    root: Path,
-    branch: str,
-    *,
-    reserved: bool = False,
-) -> bool:
-    """Step off *branch* when its pull request merged; True when handled.
-
-    Shared by reserved ``workflow/`` branches and ordinary feature
-    branches. In the main checkout, delegates to ``finish_branch``
-    (switching back to an up-to-date ``main`` and deleting the local
-    branch) when ``only_local_work`` is empty. In a linked worktree,
-    skips rebasing a merged branch and points to ``fm finish`` so
-    ``fm sync`` never yanks a shell's working directory out from under
-    it. A reserved branch whose pull request has not merged stays owned
-    by the workflow engine (returns True); an unmerged feature branch
-    returns False so normal sync continues.
-    """
-    from livery.workshop._submit import merged_pull_request, only_local_work
-    from livery.workshop._sweep import _is_linked_worktree, finish_branch
-
-    try:
-        repo = _repository(root)
-        pull = merged_pull_request(repo, root, branch)
-    except Exception:
-        repo = None
-        pull = None
-    if repo is None or pull is None:
-        if reserved:
-            print(
-                f"  {branch}: a reserved branch; the engine owns it until its pull"
-                " request merges"
-            )
-            return True
+def _run_sync_branch_hooks(root: Path, branch: str) -> bool:
+    """Ask listed extensions' ``sync.branch`` hooks to handle *branch*."""
+    if not (root / "workshop.toml").is_file():
         return False
-    why = only_local_work(root, branch, merged_head=pull.head_sha)
-    if why:
-        print(f"  {branch}: PR #{pull.number} merged, but the branch holds {why}; kept")
-        return True
-    if not reserved and _is_linked_worktree(root):
-        print(
-            f"  {branch}: PR #{pull.number} merged; run `{footman.prog()} finish`"
-            " to remove this worktree"
-        )
-        return True
-    print(f"  {branch}: PR #{pull.number} merged; stepping off")
-    finish_branch(
-        root, branch, current=branch, dry_run=False, allow_switch=True, repo=repo
-    )
-    return True
+    from livery.workshop._queries import SYNC_BRANCH_HOOK, answer
 
-
-_leave_merged_reserved = _leave_merged_branch
+    return any(hook(root, branch) for hook in answer(root, SYNC_BRANCH_HOOK))
 
 
 def continue_on_moved_code(
@@ -573,8 +522,7 @@ def bring_current(root: Path, *, interactive: bool, fetched: bool = False) -> No
             print(f"  main is {behind} behind and the fast-forward was refused:")
             print(f"  {error}")
         return
-    if branch.startswith("workflow/"):
-        _leave_merged_branch(root, branch, reserved=True)
+    if _run_sync_branch_hooks(root, branch):
         return
     if not git.is_clean(root):
         print("  uncommitted changes: the branch stays where it is")
@@ -582,8 +530,6 @@ def bring_current(root: Path, *, interactive: bool, fetched: bool = False) -> No
     rebased = False
     remote_exists = branch in git.remote_branches(root, "")
     behind_base = git.run(root, "rev-list", "--count", f"{branch}..origin/main").strip()
-    if (not remote_exists or behind_base != "0") and _leave_merged_branch(root, branch):
-        return
     if remote_exists:
         ahead_remote = git.run(
             root, "rev-list", "--count", f"origin/{branch}..{branch}"
@@ -902,6 +848,12 @@ def sync_checkout(
         print(f"  {why}; syncing from what the machine holds")
     sync_workspace_files(root, local_only=local_only)()
     sync_locked_tools(root, frozen=frozen or locked, offline=offline)()
+    # Enter the newly materialised toolenv into this task's environment before
+    # prepare_installs (e.g. sync.conan) and uv_sync (native builds) spawn tools.
+    from livery.workshop._env_tasks import apply_entry
+
+    ctx = footman.current()
+    apply_entry(root, ctx.env if ctx.in_task else os.environ)
     prepare_installs(root)()
     shifted = uv_sync(root, _uv_flags(frozen=frozen, locked=locked, offline=offline))()
     # Before anything reads an extension again: one the install moved is
@@ -909,6 +861,14 @@ def sync_checkout(
     continue_on_moved_extensions(root, shifted)
     deliver_files(root, local_only=local_only)()
     if not local_only:
+        from livery.workshop._forge_config import refresh_forge_config
+
+        pin = refresh_forge_config(root, offline=offline)
+        if pin is not None:
+            print(
+                f"  workshop-config: {pin['forge']}/{pin['owner']}/workshop-config"
+                f" @ {pin['sha'][:12]}"
+            )
         write_generated(root)()
     # The receipt records this sync, so the next command's sync
     # compares instead of syncing again.
@@ -1156,8 +1116,14 @@ def _deliver_files(root: Path, *, local_only: bool) -> None:
 
 
 def _write_generated(root: Path) -> None:
+    from livery.workshop._ci_generate import disabled_deploy_jobs
     from livery.workshop._templates import apply_generated
 
+    skipped = disabled_deploy_jobs(root)
+    if skipped:
+        print(
+            f"  ci: skipping deploy job(s) {', '.join(skipped)} ([ci] deploy = false)"
+        )
     for path in apply_generated(root):
         print(f"  generated: {path}")
 
@@ -1213,50 +1179,6 @@ def materialise_tools(root: Path, *, offline: bool = False) -> list[str]:
     lines += [f"  tools: {m.note}" for m in done if m.note]
     lines += [f"  tools: could not materialise: {m.failure}" for m in done if m.failure]
     return lines + post_sync_tools(root, strict=False, offline=offline)
-
-
-@task
-def integrate() -> None:
-    """Bring ``origin/main`` into the current branch by merge.
-
-    The shared-branch spelling: a merge never rewrites, so every
-    other copy of the branch stays valid, and the squash erases the
-    merge commit at landing. A conflict in the render's receipts alone
-    is merged key by key and committed; any other conflict stops with
-    git's own words: resolve, commit, and re-run.
-    """
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    branch = git.current_branch(root)
-    if not branch or branch == "main" or branch.startswith("workflow/"):
-        fail(
-            "integrate brings origin/main into a feature branch, and"
-            f" you are on {branch or '(detached)'!r}."
-        )
-    if not git.is_clean(root):
-        fail(
-            "the working tree has uncommitted changes: commit them first,"
-            " so the merge has one parent to speak for you."
-        )
-    before = git.head_sha(root)
-    try:
-        git.integrate(root, "main")
-    except git.GitError as error:
-        if not resolve_receipts(root):
-            fail(
-                f"the merge stopped on conflicts:\n{error}\n  Resolve them,"
-                " `git commit`, and the branch is current; re-running any verb"
-                " is the recovery."
-            )
-        git.run(root, "commit", "--no-edit")
-    if git.head_sha(root) == before:
-        print("  already current with origin/main")
-        return
-    print(f"  merged origin/main into {branch}")
-    for line in sweep_residue(root):
-        print(line)
-    match_lock(root, since=before)
 
 
 #: The files whose change across a HEAD move leaves the venv behind:

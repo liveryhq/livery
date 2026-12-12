@@ -135,9 +135,11 @@ _declared() {
 # stands: a runner that keeps its caches across jobs sets them in its
 # own environment, and the temp is only where nothing is set.
 if [ "${1:-}" = github ]; then
-__GITHUB_PLACE__    UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
-    __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$RUNNER_TEMP/footman}"
-    export UV_CACHE_DIR __DATA_DIR_VAR__
+__GITHUB_PLACE__    if [ -n "${RUNNER_TEMP:-}" ]; then
+        UV_CACHE_DIR="${UV_CACHE_DIR:-$RUNNER_TEMP/uv-cache}"
+        __DATA_DIR_VAR__="${__DATA_DIR_VAR__:-$RUNNER_TEMP/footman}"
+        export UV_CACHE_DIR __DATA_DIR_VAR__
+    fi
 elif [ "${1:-}" = gitlab ]; then
 __GITLAB_PLACE__fi
 __DECLARED__# Any uv on PATH bootstraps the venv and the first sync; when none is
@@ -199,10 +201,15 @@ _run sync --locked >&2 \\
 # for the steps after. Nothing installs after this line: the sync
 # above left the venv complete.
 if [ "${1:-}" = github ]; then
-    eval "$(_run env.emit posix --github)"
+    _emitted="$(_run env.emit posix --github)" \\
+        || { echo "setup: __PROG__ env.emit posix --github failed" >&2; \\
+             return 1 2>/dev/null || exit 1; }
 else
-    eval "$(_run env.emit posix)"
+    _emitted="$(_run env.emit posix)" \\
+        || { echo "setup: __PROG__ env.emit posix failed" >&2; \\
+             return 1 2>/dev/null || exit 1; }
 fi
+eval "$_emitted"
 """
 
 

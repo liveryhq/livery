@@ -309,6 +309,8 @@ def load_tree(
                 raise HookError(
                     "pre_tasks", getattr(run, "__name__", repr(run)), exc
                 ) from exc
+            if inv._redirect is not None:
+                break
     # The single-threaded moment is over: every later reader — a per-task hook
     # on a pool thread, a body call — sees the same invocation, unwritable.
     inv.freeze()

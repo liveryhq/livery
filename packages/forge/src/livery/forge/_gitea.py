@@ -26,14 +26,16 @@ from typing import Any
 from urllib.parse import quote
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
@@ -51,6 +53,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -248,23 +251,20 @@ class GiteaForge:
         return self._version
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """Gitea hosts all four: its package registry serves them.
+        """Resolve *owner*'s hosted package registry URL for *kind* on Gitea.
 
-        ``python`` answers the pypi registry base (its ``/simple``
-        child is the read index, the base itself takes uploads);
-        ``conan`` the conan remote; ``cargo`` the Cargo sparse registry;
-        ``container`` the image reference prefix, which on Gitea is the
-        web host itself.
+        Accepts any package protocol supported by Gitea's Package Registry
+        (``pypi``/``python``, ``conan``, ``cargo``, ``oci``/``container``,
+        ``npm``, ``go``, ``nuget``, ``maven``, ``helm``, ``rubygems``,
+        ``composer``, ``generic``, etc.) and raises Unsupported for unknown
+        protocol names.
         """
         host = self._web_root
-        if kind == "python":
-            return f"{host}/api/packages/{owner}/pypi"
-        if kind == "conan":
-            return f"{host}/api/packages/{owner}/conan"
-        if kind == "cargo":
-            return f"{host}/api/packages/{owner}/cargo"
-        bare = host.split("://", 1)[-1]
-        return f"{bare}/{owner}"
+        pkg_type = _gitea_package_type(kind)
+        if pkg_type == "container":
+            bare = host.split("://", 1)[-1]
+            return f"{bare}/{owner}"
+        return f"{host}/api/packages/{owner}/{pkg_type}"
 
     def supports(self, capability: Capability) -> bool:
         """Gitea offers every named capability."""
@@ -276,7 +276,17 @@ class GiteaForge:
             "dismiss_stale_reviews",
             "ci_secrets",
             "schedule_events",
+            "admin_orgs",
+            "admin_users",
+            "runner_tokens",
+            "repo_import",
+            "package_delete",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this Gitea server."""
+        return _GiteaAdmin(self, self._client)
 
     def repository(self, owner: str, name: str) -> Repository:
         """The view onto one repository. Cheap, no network."""
@@ -437,6 +447,223 @@ class GiteaForge:
             )
 
 
+_GITEA_PROTOCOL_ALIASES: dict[str, str] = {
+    "python": "pypi",
+    "oci": "container",
+}
+
+#: Package protocols natively hosted by Gitea's Package Registry.
+_GITEA_PACKAGE_PROTOCOLS: frozenset[str] = frozenset(
+    {
+        "alpine",
+        "arch",
+        "cargo",
+        "chef",
+        "composer",
+        "conan",
+        "conda",
+        "container",
+        "cran",
+        "debian",
+        "generic",
+        "go",
+        "helm",
+        "maven",
+        "npm",
+        "nuget",
+        "pub",
+        "pypi",
+        "rpm",
+        "rubygems",
+        "swift",
+        "vagrant",
+    }
+)
+
+
+def _gitea_package_type(kind: RegistryKind) -> str:
+    cleaned = kind.strip().lower()
+    pkg_type = _GITEA_PROTOCOL_ALIASES.get(cleaned, cleaned)
+    if pkg_type not in _GITEA_PACKAGE_PROTOCOLS:
+        raise Unsupported(f"gitea hosts no {kind!r} package registry")
+    return pkg_type
+
+
+class _GiteaAdmin:
+    """Administrative operations against Gitea's REST v1 API."""
+
+    def __init__(self, forge: GiteaForge, client: JsonClient) -> None:
+        self._forge = forge
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        existing = self._client.request(f"/orgs/{quote(name)}", none_on=(404,))
+        if existing is None:
+            self._client.request(
+                "/orgs",
+                method="POST",
+                data={"username": name, "visibility": visibility},
+            )
+            return
+        if str(existing.get("visibility") or "") != visibility:
+            self._client.request(
+                f"/orgs/{quote(name)}",
+                method="PATCH",
+                data={"visibility": visibility},
+            )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        existing = self._client.request(f"/users/{quote(username)}", none_on=(404,))
+        if existing is not None:
+            return
+        self._client.request(
+            "/admin/users",
+            method="POST",
+            data={
+                "username": username,
+                "email": email,
+                "password": password,
+                "must_change_password": False,
+                "visibility": "public",
+            },
+        )
+        if admin:
+            self._client.request(
+                f"/admin/users/{quote(username)}",
+                method="PATCH",
+                data={"login_name": username, "source_id": 0, "admin": True},
+            )
+
+    def ensure_org_member(self, org: str, username: str) -> None:
+        teams = self._client.request(f"/orgs/{quote(org)}/teams") or []
+        team_id: int | None = None
+        for team in teams:
+            if str(team.get("name") or "").lower() == "owners":
+                team_id = int(team["id"])
+                break
+        if team_id is None and teams:
+            team_id = int(teams[0]["id"])
+        if team_id is None:
+            raise ForgeError(
+                f"organisation {org!r} has no teams to add {username!r} to",
+                status=404,
+                method="GET",
+                endpoint=f"/orgs/{quote(org)}/teams",
+            )
+        self._client.request(
+            f"/teams/{team_id}/members/{quote(username)}",
+            method="PUT",
+        )
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        data = self._client.request(
+            f"/users/{quote(username)}/tokens",
+            method="POST",
+            data={"name": name, "scopes": list(scopes or ("all",))},
+        )
+        return str((data or {}).get("sha1") or "")
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if owner and repo:
+            endpoint = (
+                f"/repos/{quote(owner)}/{quote(repo)}"
+                "/actions/runners/registration-token"
+            )
+        elif owner:
+            endpoint = f"/orgs/{quote(owner)}/actions/runners/registration-token"
+        else:
+            endpoint = "/admin/actions/runners/registration-token"
+        data = self._client.request(endpoint, method="POST")
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        body: dict[str, Any] = {
+            "clone_addr": source_url,
+            "repo_owner": owner,
+            "repo_name": name,
+            "private": private,
+            "description": description,
+        }
+        if auth_token:
+            body["auth_token"] = auth_token
+        self._client.request("/repos/migrate", method="POST", data=body)
+        return self._forge.repository(owner, name)
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        del repo
+        pkg_type = _gitea_package_type(kind)
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/packages/{quote(owner)}?type={pkg_type}&limit=50&page={page}"
+                ),
+                subject=f"/packages/{owner}",
+            )
+        except ForgeError as error:
+            if error.status == 404:
+                return ()
+            raise
+        return tuple(
+            PackageVersion(
+                kind=kind, name=str(row["name"]), version=str(row["version"])
+            )
+            for row in rows
+            if row.get("name") and row.get("version")
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        del repo
+        pkg_type = _gitea_package_type(kind)
+        result = self._client.request(
+            f"/packages/{quote(owner)}/{pkg_type}"
+            f"/{quote(name, safe='')}/{quote(version, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+        return result is not None
+
+
 class _GiteaRepository:
     """The livery.forge.Repository view onto one Gitea repository."""
 
@@ -453,6 +680,7 @@ class _GiteaRepository:
         self.issue: Issues = _GiteaIssues(forge, client, self._base)
         self.release: Releases = _GiteaReleases(client, self._base)
         self.schedule: Schedules = DeclinedSchedules("gitea")
+        self.variables: Variables = _GiteaVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -534,6 +762,7 @@ class _GiteaRepository:
             or config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             self._protect_default_branch(config)
         if config.protected_tag_patterns is not None:
@@ -589,6 +818,8 @@ class _GiteaRepository:
             )
         if config.dismiss_stale_reviews is not None:
             payload["dismiss_stale_approvals"] = config.dismiss_stale_reviews
+        if config.block_on_outdated is not None:
+            payload["block_on_outdated_branch"] = config.block_on_outdated
         existing = self._client.request(
             f"{self._base}/branch_protections/{quote(branch)}", none_on=(404,)
         )
@@ -639,6 +870,17 @@ class _GiteaRepository:
             )
             is not None
         )
+
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/branches/{quote(branch, safe='')}", none_on=(404,)
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("id") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
 
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when none is configured."""
@@ -725,6 +967,36 @@ def _label_ids(client: JsonClient, base: str) -> dict[str, int]:
     return {str(label["name"]): int(label["id"]) for label in labels}
 
 
+def _is_fork_pr(head: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
+    """Whether Gitea *head* and *base* pull request descriptors cross repositories."""
+    head_repo_id = head.get("repo_id")
+    base_repo_id = base.get("repo_id")
+    if head_repo_id is not None and base_repo_id is not None:
+        return bool(head_repo_id != base_repo_id)
+    head_repo = head.get("repo")
+    base_repo = base.get("repo")
+    if isinstance(head_repo, Mapping) and isinstance(base_repo, Mapping):
+        head_id = head_repo.get("id")
+        base_id = base_repo.get("id")
+        if head_id is not None and base_id is not None:
+            return bool(head_id != base_id)
+        head_full = str(head_repo.get("full_name") or "").lower()
+        base_full = str(base_repo.get("full_name") or "").lower()
+        if head_full and base_full:
+            return head_full != base_full
+    elif head_repo is None and "repo" in head and isinstance(base_repo, Mapping):
+        return True
+    head_label = str(head.get("label") or "")
+    base_label = str(base.get("label") or "")
+    if ":" in head_label:
+        if ":" not in base_label:
+            return True
+        return (
+            head_label.partition(":")[0].lower() != base_label.partition(":")[0].lower()
+        )
+    return False
+
+
 def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """Gitea's pull request JSON, normalised."""
     state: ItemState = "open" if data.get("state") == "open" else "closed"
@@ -748,6 +1020,8 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
         labels=tuple(
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
+        created_at=_when(data.get("created_at")),
+        is_fork=_is_fork_pr(head, base),
     )
 
 
@@ -872,27 +1146,40 @@ class _GiteaPullRequests:
             f"{self._base}/pulls/{number}", method="PATCH", data={"state": "open"}
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged pull request is success.
 
-        Gitea refuses the second merge with a 405, so the refusal is
-        absorbed only after verifying the pull request really merged;
-        every other 405 or 409 passes through verbatim.
+        Gitea refuses a second merge with 405 once the first has committed,
+        and answers 500 (``PullRequest[n] already merged``) when two
+        concurrent merge calls race; either refusal is absorbed only after
+        verifying the pull request really merged, while every other 405, 409,
+        or 500 passes through verbatim.
         """
+        payload: dict[str, object] = {
+            "Do": "squash",
+            "merge_title_field": title,
+            "merge_message_field": message,
+        }
+        if expected_head:
+            payload["head_commit_id"] = expected_head
         try:
             self._client.request(
                 f"{self._base}/pulls/{number}/merge",
                 method="POST",
-                data={
-                    "Do": "squash",
-                    "merge_title_field": title,
-                    "merge_message_field": message,
-                },
+                data=payload,
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status in (405, 500):
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def arm(self, number: int, *, title: str, message: str = "") -> None:
@@ -1041,12 +1328,46 @@ class _GiteaPullRequests:
             none_on=(404,),
         )
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/issues/{number}/timeline?page={page}&limit=50",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/issues/{number}/timeline",
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("type") != "label":
+                continue
+            # Gitea marks label removals on the timeline with an empty body.
+            if "body" in event and not event.get("body"):
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = _when(event.get("created_at"))
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
+
     def update_branch(self, number: int) -> None:
         """Merge base into pull request *number*'s head server-side.
 
         Gitea serves ``POST /repos/{owner}/{repo}/pulls/{index}/update``
         and answers 409 (or 422 naming a conflict) when the branches
         conflict; both normalise to status 409 carrying the server's words.
+        When the head branch is already up to date with base (such as under
+        a concurrent queue tick), Gitea answers HTTP 500 with
+        ``"HeadBranch of PR <n> is up to date"``; absorb that refusal as an
+        idempotent no-op.
         """
         try:
             self._client.request(
@@ -1054,7 +1375,8 @@ class _GiteaPullRequests:
                 method="POST",
             )
         except ForgeError as exc:
-            if exc.status == 422 and "conflict" in exc.detail.lower():
+            lowered = exc.detail.lower()
+            if exc.status == 422 and "conflict" in lowered:
                 raise ForgeError(
                     str(exc),
                     status=409,
@@ -1062,7 +1384,33 @@ class _GiteaPullRequests:
                     endpoint=exc.endpoint,
                     detail=exc.detail,
                 ) from exc
+            if exc.status == 500 and "is up to date" in lowered:
+                return
             raise
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Compares ``head_sha...base_branch`` on Gitea: ``total_commits``
+        (or the commit list length) counts commits on the base branch
+        absent from the head. Closed, missing, or uncomparable refs
+        answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/compare/{quote(pr.head_sha, safe='')}"
+            f"...{quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return int(data.get("total_commits") or len(data.get("commits") or ())) > 0
+
+    def head_ref(self, number: int) -> str:
+        """Gitea's fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
 
 
 class _GiteaChecks:
@@ -1144,6 +1492,7 @@ class _GiteaChecks:
                     started_at=_when(entry.get("started_at")),
                     completed_at=_when(entry.get("completed_at")),
                     ref=str(entry.get("head_branch") or ""),
+                    attempt=max(1, int(entry.get("run_attempt") or 1)),
                 )
             )
         runs.sort(key=lambda run: run.id, reverse=True)
@@ -1539,4 +1888,46 @@ class _GiteaIssues:
             f"{self._base}/issues/{number}",
             method="PATCH",
             data={"state": "open"},
+        )
+
+
+class _GiteaVariables:
+    """The plaintext Actions variable operations of one Gitea repository."""
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read repository Actions variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        # Gitea serves ActionVariable under ``data`` (falling back to ``value``).
+        raw = data.get("data")
+        if raw is None:
+            raw = data.get("value", "")
+        return str(raw)
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update repository Actions variable *name*."""
+        encoded = quote(name)
+        exists = self._client.request(
+            f"{self._base}/actions/variables/{encoded}", none_on=(404,)
+        )
+        method = "PUT" if exists is not None else "POST"
+        self._client.request(
+            f"{self._base}/actions/variables/{encoded}",
+            method=method,
+            data={"value": value},
+        )
+
+    def delete(self, name: str) -> None:
+        """Delete repository Actions variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}",
+            method="DELETE",
+            none_on=(404,),
         )

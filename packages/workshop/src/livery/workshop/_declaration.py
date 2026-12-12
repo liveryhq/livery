@@ -99,6 +99,11 @@ if TYPE_CHECKING:
         TrustLevel,
     )
     from livery.workshop._contract_keys import ContractKind, Declared, Type
+    from livery.workshop._destinations import (
+        DestinationFieldSpec,
+        DestinationKindSpec,
+        DestinationProviderSpec,
+    )
     from livery.workshop._governance import GovernanceContribution
     from livery.workshop._influence import InputEntry, Inputs
     from livery.workshop._phases import PhaseContext, PhaseSpec
@@ -108,6 +113,7 @@ if TYPE_CHECKING:
         TriggerContribution,
     )
     from livery.workshop._queries import QuerySpec
+    from livery.workshop._registries import RegistryKindSpec
     from livery.workshop._steps import StepRecord
     from livery.workshop._words import Words
 
@@ -195,6 +201,9 @@ class Additions:
     credentials: tuple[CredentialSpec, ...] = ()
     oidc: tuple[OidcAudience, ...] = ()
     hosts: tuple[HostContribution, ...] = ()
+    registries: tuple[RegistryKindSpec, ...] = ()
+    destination_kinds: tuple[DestinationKindSpec, ...] = ()
+    destination_providers: tuple[DestinationProviderSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -231,6 +240,8 @@ class DeclaredOutput:
             compared).
         when: Optional guard expression over render data and birth
             answers; when false, the fragment is not delivered.
+        executable: Whether the delivered file is marked executable on
+            POSIX (execute bits alongside read bits).
     """
 
     target: str
@@ -238,6 +249,7 @@ class DeclaredOutput:
     local: bool = False
     once: bool = False
     when: str = ""
+    executable: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,6 +345,9 @@ class Declaration:
         env: The environment variables it needs, in the file's order.
         governance: Static repository governance contributions declared
             under ``[governance]``, parsed without importing extension code.
+        platform_neutral: Whether ``[ci] platform-neutral = true`` is declared
+            so packages holding this extension default to single-runner CI on
+            pull requests.
     """
 
     extension: str
@@ -374,6 +389,7 @@ class Declaration:
     )
     env: tuple[DeclaredVariable, ...] = ()
     governance: GovernanceContribution | None = None
+    platform_neutral: bool = False
 
 
 _LOCATED: dict[tuple[str, tuple[str, ...]], Path] = {}
@@ -539,10 +555,33 @@ def _read(
             f"{path}:\n" + "\n".join(f"  {line}" for line in problems)
         )
     reader.shipped_for(data)
+    from livery.workshop import _phases, _queries
+
     own = phase_specs_of(data, path, extension=extension)
-    reader.specs = _known_phases(own, path)
+    identity = data.get("extension", {})
+    direct_scope = frozenset(
+        (
+            extension,
+            *(str(name) for name in identity.get("requires", ())),
+            *readable,
+        )
+    )
+    reader.own_phases = own
+    reader.direct_scope = direct_scope
+    if own:
+        reader.specs = _known_phases(own, path)
+        reader.specs_stage = 2
+    else:
+        reader.specs = dict(_phases.base_phases())
+        reader.specs_stage = 0
     own_queries = query_specs_of(data, path, extension=extension, package=package)
-    reader.query_specs = _known_queries(own_queries, path)
+    reader.own_queries = own_queries
+    if own_queries:
+        reader.query_specs = _known_queries(own_queries, path)
+        reader.query_specs_stage = 2
+    else:
+        reader.query_specs = dict(_queries.base_queries())
+        reader.query_specs_stage = 0
     from livery.workshop._categories import known_categories
 
     own_categories = {str(name) for name in data.get("categories", ())}
@@ -638,6 +677,7 @@ def _read(
         templates=templates,
         env=reader.variables(data),
         governance=governance,
+        platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
     )
 
 
@@ -654,6 +694,11 @@ class _Reader:
         #: The declared queries an answer in this file may name, the
         #: same way.
         self.query_specs: dict[str, QuerySpec] = {}
+        self.own_phases: dict[str, PhaseSpec] = {}
+        self.own_queries: dict[str, QuerySpec] = {}
+        self.direct_scope: frozenset[str] = frozenset()
+        self.specs_stage: int = 0
+        self.query_specs_stage: int = 0
         #: The category names an inputs entry in this file may name.
         self.categories: set[str] = set()
 
@@ -669,6 +714,16 @@ class _Reader:
         the nearest spelling.
         """
         found = self.specs.get(name)
+        if found is None and self.specs_stage < 1 and self.direct_scope:
+            self.specs = _known_phases(
+                self.own_phases, self.path, within=self.direct_scope
+            )
+            self.specs_stage = 1
+            found = self.specs.get(name)
+        if found is None and self.specs_stage < 2:
+            self.specs = _known_phases(self.own_phases, self.path)
+            self.specs_stage = 2
+            found = self.specs.get(name)
         if found is None:
             near = difflib.get_close_matches(name, list(self.specs), n=1)
             hint = f"; did you mean {near[0]!r}?" if near else ""
@@ -712,6 +767,12 @@ class _Reader:
         credentials, cred_oidc = self.ci_credentials(data, prefix)
         oidc = (*cred_oidc, *self.ci_oidc(data, prefix))
         hosts = self.ci_hosts(data, prefix)
+        registries = registry_specs_of(data, self.path) if not prefix else ()
+        dest_kinds, dest_providers = (
+            destination_specs_of(data, self.path, extension=self.extension)
+            if not prefix
+            else ((), ())
+        )
         extra_triggers = {item.point.name: item.point for item in triggers}
         jobs: list[JobContribution] = []
         for point, named in data.get("ci", {}).get("jobs", {}).items():
@@ -733,6 +794,9 @@ class _Reader:
             credentials=credentials,
             oidc=oidc,
             hosts=hosts,
+            registries=registries,
+            destination_kinds=dest_kinds,
+            destination_providers=dest_providers,
         )
 
     def ci_triggers(
@@ -1157,6 +1221,7 @@ class _Reader:
             environment_url=str(entry.get("environment-url", "")),
             if_condition=str(entry.get("if", "")),
             host_only=bool(entry.get("host-only", False)),
+            deploy=bool(entry.get("deploy", False)),
             when=self.reference(entry["when"], (*where, "when"))
             if "when" in entry
             else None,
@@ -1173,24 +1238,24 @@ class _Reader:
             note=str(entry.get("note", "")),
             joins=joins,
         )
+
+        def _entry(raw: object, *, judges: bool = False) -> Entry:
+            parts = str(raw).split()
+            return Entry(
+                point,
+                name,
+                parts[0] if parts else "",
+                tuple(parts[1:]),
+                source=self.extension,
+                judges=judges,
+                access=access,
+            )
+
         return JobContribution(
             point,
             job,
-            entries=tuple(
-                Entry(point, name, str(task), source=self.extension, access=access)
-                for task in entry.get("entries", ())
-            )
-            + tuple(
-                Entry(
-                    point,
-                    name,
-                    str(task),
-                    source=self.extension,
-                    judges=True,
-                    access=access,
-                )
-                for task in entry.get("judges", ())
-            ),
+            entries=tuple(_entry(task) for task in entry.get("entries", ()))
+            + tuple(_entry(task, judges=True) for task in entry.get("judges", ())),
             gates=bool(entry.get("gates", False)),
             extension=self.extension,
         )
@@ -1531,6 +1596,7 @@ class _Reader:
             local=bool(table.get("local", False)),
             once=once,
             when=when,
+            executable=bool(table.get("executable", False)),
         )
 
     def variables(self, data: dict[str, Any]) -> tuple[DeclaredVariable, ...]:
@@ -1670,6 +1736,16 @@ class _Reader:
         """
         where = (*prefix, "queries", name)
         spec = self.query_specs.get(name)
+        if spec is None and self.query_specs_stage < 1 and self.direct_scope:
+            self.query_specs = _known_queries(
+                self.own_queries, self.path, within=self.direct_scope
+            )
+            self.query_specs_stage = 1
+            spec = self.query_specs.get(name)
+        if spec is None and self.query_specs_stage < 2:
+            self.query_specs = _known_queries(self.own_queries, self.path)
+            self.query_specs_stage = 2
+            spec = self.query_specs.get(name)
         if spec is None:
             near = difflib.get_close_matches(name, list(self.query_specs), n=1)
             hint = f"; did you mean {near[0]!r}?" if near else ""
@@ -2429,7 +2505,12 @@ def template_declarations(extension: str, package: str) -> tuple[DeclaredTemplat
     )
 
 
-def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec]:
+def _known_queries(
+    own: dict[str, QuerySpec],
+    path: Path,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, QuerySpec]:
     """Every declared query an answer in a file may name: the installed ones and *own*.
 
     Raises:
@@ -2439,7 +2520,7 @@ def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec
     from livery.workshop import _queries
     from livery.workshop._contract_keys import shown
 
-    known = dict(_queries.declared_queries())
+    known = dict(_queries.declared_queries(within))
     for name, spec in own.items():
         held = known.get(name)
         if held is not None and held.extension != spec.extension:
@@ -2451,7 +2532,12 @@ def _known_queries(own: dict[str, QuerySpec], path: Path) -> dict[str, QuerySpec
     return known
 
 
-def _known_phases(own: dict[str, PhaseSpec], path: Path) -> dict[str, PhaseSpec]:
+def _known_phases(
+    own: dict[str, PhaseSpec],
+    path: Path,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, PhaseSpec]:
     """Every declared phase a file may name: the installed declarations' and *own*.
 
     Raises:
@@ -2460,7 +2546,7 @@ def _known_phases(own: dict[str, PhaseSpec], path: Path) -> dict[str, PhaseSpec]
     """
     from livery.workshop import _phases
 
-    known = dict(_phases.declared_phases())
+    known = dict(_phases.declared_phases(within))
     for name, spec in own.items():
         held = known.get(name)
         if held is not None and held.extension != spec.extension:
@@ -2481,11 +2567,13 @@ def _step_tables(table: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def installed_provides() -> dict[str, frozenset[str]]:
+def installed_provides(
+    *, within: frozenset[str] | None = None
+) -> dict[str, frozenset[str]]:
     """Every output key an installed extension or the base provides, by phase.
 
     Reads builtin steps and every installed extension's ``extension.toml``
-    (top-level and ``[for.<target>]`` tables) without importing anything.
+    (or only those in *within* when given) without importing anything.
     Used to distinguish a read no extension of any set could ever provide
     (refused statically) from one whose provider is merely absent from a
     given package's set (skipped cleanly at runtime and shown in
@@ -2504,6 +2592,8 @@ def installed_provides() -> dict[str, frozenset[str]]:
                 key for key, _kind in record.provides
             )
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         path = declaration_file(entry.value.partition(":")[0])
         if path is None:
             continue
@@ -2658,25 +2748,27 @@ def task_docs(directory: Path) -> dict[str, str]:
     """
     package = ".".join(directory.parts[-1:])
     modules: dict[str, ast.Module] = {}
-    for path in sorted(directory.rglob("*.py")):
+    for path in sorted(directory.rglob("*.py"), key=lambda p: p.as_posix()):
         relative = path.relative_to(directory).with_suffix("")
         dotted = ".".join(part for part in relative.parts if part != "__init__")
         modules[dotted] = ast.parse(path.read_text("utf-8"), filename=str(path))
     groups: dict[tuple[str, str], str] = {}
-    for _round in range(2):
+    for _round in range(3):
         for dotted, tree in modules.items():
             for node in tree.body:
                 found = _group_assigned(node, dotted, groups)
                 if found is not None:
                     groups[(dotted, found[0])] = found[1]
-    for dotted, tree in modules.items():
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module is not None:
-                source = node.module.rpartition(f"{package}.")[2]
-                for alias in node.names:
-                    group = groups.get((source, alias.name))
-                    if group is not None:
-                        groups.setdefault((dotted, alias.asname or alias.name), group)
+        for dotted, tree in modules.items():
+            for node in tree.body:
+                if isinstance(node, ast.ImportFrom) and node.module is not None:
+                    source = node.module.rpartition(f"{package}.")[2]
+                    for alias in node.names:
+                        group = groups.get((source, alias.name))
+                        if group is not None:
+                            groups.setdefault(
+                                (dotted, alias.asname or alias.name), group
+                            )
     tasks: dict[str, str] = {}
     for dotted, tree in modules.items():
         for node in tree.body:
@@ -2737,6 +2829,450 @@ def _group_assigned(
     return None
 
 
+def registry_specs(package: str) -> tuple[RegistryKindSpec, ...]:
+    """The ``[registries.<kind>]`` specs declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return registry_specs_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def registry_specs_of(data: dict[str, Any], path: Path) -> tuple[RegistryKindSpec, ...]:
+    """Parse ``[registries.<kind>]`` declarations from parsed *data*."""
+    from livery.workshop._registries import RESERVED_REGISTRY_KEYS, RegistryKindSpec
+
+    raw = data.get("registries")
+    if not raw:
+        return ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: [registries] must be a table")
+    specs: list[RegistryKindSpec] = []
+    for kind_name, table in raw.items():
+        kind = str(kind_name).strip()
+        if not kind or kind in RESERVED_REGISTRY_KEYS:
+            raise DeclarationError(
+                f"{path}: [registries.{kind}] uses a reserved policy key name;"
+                f" reserved: {', '.join(sorted(RESERVED_REGISTRY_KEYS))}"
+            )
+        if not isinstance(table, dict):
+            raise DeclarationError(f"{path}: [registries.{kind}] must be a table")
+        env_raw = table.get("env-vars", ())
+        env_vars = (
+            tuple(str(item) for item in env_raw) if isinstance(env_raw, list) else ()
+        )
+        specs.append(
+            RegistryKindSpec(
+                kind=kind,
+                env_vars=env_vars,
+                protocol=str(table.get("protocol", "") or "").strip(),
+                doc=str(table.get("doc", "") or "").strip(),
+                credential_var=str(table.get("credential-var", "") or "").strip(),
+                ecosystem_read=str(table.get("ecosystem-read", "") or "").strip(),
+                ecosystem_publish=str(table.get("ecosystem-publish", "") or "").strip(),
+                oidc_audience=str(table.get("oidc-audience", "") or "").strip(),
+                oidc_reads_as=str(table.get("oidc-reads-as", "") or "").strip(),
+                forge_simple_suffix=bool(table.get("forge-simple-suffix", False)),
+                releases_fallback=bool(table.get("releases-fallback", False)),
+                prerelease=bool(table.get("prerelease", False)),
+            )
+        )
+    return tuple(specs)
+
+
+def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declared]:
+    """Generate root ``[[registries.<kind>]]`` contract keys from *specs*."""
+    from livery.workshop._contract_keys import Declared
+
+    found: list[Declared] = []
+    for spec in specs:
+        kind = spec.kind
+        list_doc = (
+            spec.doc or f"ordered {kind} registry destinations ([[registries.{kind}]])"
+        )
+        found.append(Declared("root", f"registries.{kind}", ("list",), (), list_doc))
+        found.append(
+            Declared(
+                "root",
+                f"registries.{kind}[]",
+                ("table",),
+                (),
+                (
+                    f"one {kind} registry destination: a URL, local folder,"
+                    " or store = 'releases'"
+                ),
+            )
+        )
+        prefix = f"registries.{kind}[]"
+        found.extend(
+            [
+                Declared(
+                    "root",
+                    f"{prefix}.audience",
+                    ("str",),
+                    (),
+                    "OIDC token audience override when oidc = true",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.oidc",
+                    ("bool",),
+                    (),
+                    (
+                        f"whether this {kind} destination authenticates with"
+                        " OIDC trusted publishing"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.publish",
+                    ("str",),
+                    (),
+                    (
+                        f"upload endpoint for this {kind} registry;"
+                        " defaults to url when absent"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.repository",
+                    ("str",),
+                    (),
+                    "owner/repo for a read-only release store when store = 'releases'",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.store",
+                    ("str",),
+                    ("releases",),
+                    (
+                        "use forge releases as the artifact store;"
+                        " cannot be combined with url or publish"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.token-env",
+                    ("str",),
+                    (),
+                    "environment variable carrying this entry's credential",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.url",
+                    ("str",),
+                    (),
+                    f"{kind} registry read address or local folder",
+                ),
+            ]
+        )
+        if spec.prerelease:
+            found.append(
+                Declared(
+                    "root",
+                    f"{prefix}.prerelease",
+                    ("str",),
+                    (
+                        "disallow",
+                        "allow",
+                        "if-necessary",
+                        "explicit",
+                        "if-necessary-or-explicit",
+                    ),
+                    (
+                        "prerelease resolution policy for this registry;"
+                        " tool default when absent"
+                    ),
+                )
+            )
+    return found
+
+
+def _parse_field_specs(
+    raw: object, *, where: str, path: Path
+) -> tuple[DestinationFieldSpec, ...]:
+    from livery.workshop._contract_keys import TYPES
+    from livery.workshop._destinations import DestinationFieldSpec
+
+    if not raw:
+        return ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: {where} must be a table")
+    specs: list[DestinationFieldSpec] = []
+    for field_name, table in raw.items():
+        name = str(field_name).strip()
+        if not name or "." in name:
+            raise DeclarationError(f"{path}: {where}.{name}: invalid field name")
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: field declaration must be a table"
+            )
+        types = table.get("types")
+        if not (
+            isinstance(types, list) and types and all(item in TYPES for item in types)
+        ):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: types must list one or more of"
+                f" {', '.join(TYPES)}"
+            )
+        values = table.get("values", [])
+        doc = table.get("doc", "")
+        if not isinstance(values, list) or not isinstance(doc, str):
+            raise DeclarationError(
+                f"{path}: {where}.{name}: values must be a list of strings, doc a str"
+            )
+        specs.append(
+            DestinationFieldSpec(
+                name=name,
+                types=tuple(str(item) for item in types),
+                values=tuple(str(item) for item in values),
+                doc=doc,
+            )
+        )
+    return tuple(specs)
+
+
+def destination_specs(
+    package: str, *, extension: str = ""
+) -> tuple[tuple[DestinationKindSpec, ...], tuple[DestinationProviderSpec, ...]]:
+    """The ``[destinations]`` kinds and providers declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return (), ()
+    return destination_specs_of(
+        _parsed(path, path.read_text("utf-8")), path, extension=extension
+    )
+
+
+def destination_specs_of(
+    data: dict[str, Any], path: Path, *, extension: str = ""
+) -> tuple[tuple[DestinationKindSpec, ...], tuple[DestinationProviderSpec, ...]]:
+    """Parse ``[destinations.kinds.*]`` and ``[destinations.providers.*]``."""
+    from livery.workshop._destinations import (
+        ENVELOPE_KEYS,
+        DestinationKindSpec,
+        DestinationProviderSpec,
+    )
+
+    raw = data.get("destinations")
+    if not raw:
+        return (), ()
+    if not isinstance(raw, dict):
+        raise DeclarationError(f"{path}: [destinations] must be a table")
+
+    kinds: list[DestinationKindSpec] = []
+    raw_kinds = raw.get("kinds") or {}
+    if not isinstance(raw_kinds, dict):
+        raise DeclarationError(f"{path}: [destinations.kinds] must be a table")
+    for kind_name, table in raw_kinds.items():
+        kind = str(kind_name).strip()
+        if not kind or "." in kind:
+            raise DeclarationError(f"{path}: [destinations.kinds.{kind}]: invalid name")
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: [destinations.kinds.{kind}] must be a table"
+            )
+        fields_specs = _parse_field_specs(
+            table.get("fields"),
+            where=f"[destinations.kinds.{kind}.fields]",
+            path=path,
+        )
+        overlap = sorted({item.name for item in fields_specs} & ENVELOPE_KEYS)
+        if overlap:
+            raise DeclarationError(
+                f"{path}: [destinations.kinds.{kind}.fields] cannot redeclare"
+                f" core envelope key(s): {', '.join(overlap)}"
+            )
+        kinds.append(
+            DestinationKindSpec(
+                kind=kind,
+                doc=str(table.get("doc", "") or "").strip(),
+                fields=fields_specs,
+                extension=extension,
+            )
+        )
+
+    providers: list[DestinationProviderSpec] = []
+    raw_providers = raw.get("providers") or {}
+    if not isinstance(raw_providers, dict):
+        raise DeclarationError(f"{path}: [destinations.providers] must be a table")
+    for prov_name, table in raw_providers.items():
+        name = str(prov_name).strip()
+        if not name or "." in name:
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}]: invalid name"
+            )
+        if not isinstance(table, dict):
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}] must be a table"
+            )
+        target_kind = str(table.get("kind", "") or "").strip()
+        if not target_kind:
+            raise DeclarationError(
+                f"{path}: [destinations.providers.{name}] must set 'kind'"
+            )
+        hosts_raw = table.get("hosts", ())
+        hosts = (
+            tuple(str(item) for item in hosts_raw)
+            if isinstance(hosts_raw, list)
+            else ()
+        )
+        iso_args_raw = table.get("isolated-args", ())
+        iso_args = (
+            tuple(str(item) for item in iso_args_raw)
+            if isinstance(iso_args_raw, list)
+            else ()
+        )
+        creds_raw = table.get("credentials", ())
+        creds = (
+            tuple(str(item) for item in creds_raw)
+            if isinstance(creds_raw, list)
+            else ()
+        )
+        opt_specs = _parse_field_specs(
+            table.get("options"),
+            where=f"[destinations.providers.{name}.options]",
+            path=path,
+        )
+        providers.append(
+            DestinationProviderSpec(
+                name=name,
+                kind=target_kind,
+                doc=str(table.get("doc", "") or "").strip(),
+                local=bool(table.get("local", False)),
+                hosts=hosts,
+                main=str(table.get("main", "") or "").strip(),
+                isolated=str(table.get("isolated", "") or "").strip(),
+                isolated_package=str(table.get("isolated-package", "") or "").strip(),
+                isolated_args=iso_args,
+                environment=str(table.get("environment", "") or "").strip(),
+                credentials=creds,
+                options=opt_specs,
+                extension=extension,
+            )
+        )
+    return tuple(kinds), tuple(providers)
+
+
+def destination_contract_keys(package: str) -> tuple[Declared, ...]:
+    """Root ``[[destinations.<kind>]]`` contract keys declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return destination_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def destination_contract_keys_for_specs(
+    kinds: tuple[DestinationKindSpec, ...],
+) -> tuple[Declared, ...]:
+    """Generate root ``[[destinations.<kind>]]`` contract keys from *kinds*."""
+    from livery.workshop._contract_keys import Declared
+
+    if not kinds:
+        return ()
+    found: list[Declared] = []
+    for spec in kinds:
+        kind = spec.kind
+        list_doc = (
+            spec.doc or f"declared {kind} deployment targets ([[destinations.{kind}]])"
+        )
+        prefix = f"destinations.{kind}[]"
+        found.extend(
+            [
+                Declared("root", f"destinations.{kind}", ("list",), (), list_doc),
+                Declared(
+                    "root",
+                    prefix,
+                    ("table",),
+                    (),
+                    f"one {kind} deployment target",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.name",
+                    ("str",),
+                    (),
+                    "unique logical target name",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.path",
+                    ("str",),
+                    (),
+                    "local built output directory or file to deploy",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.provider",
+                    ("str",),
+                    (),
+                    "deployment provider name handling this target in normal mode",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.environment",
+                    ("str",),
+                    (),
+                    "optional protected CI deployment environment override",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.enabled",
+                    ("bool",),
+                    (),
+                    "whether this target is active; true when absent",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.options",
+                    ("table",),
+                    (),
+                    "provider-specific options (ignored in local mode)",
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.options.*",
+                    ("any",),
+                    (),
+                    "provider-specific option key validated by the selected provider",
+                ),
+            ]
+        )
+        for field_spec in spec.fields:
+            found.append(
+                Declared(
+                    "root",
+                    f"{prefix}.{field_spec.name}",
+                    cast("tuple[Type, ...]", field_spec.types),
+                    field_spec.values,
+                    field_spec.doc,
+                )
+            )
+    return tuple(found)
+
+
+def destination_contract_keys_of(
+    data: dict[str, Any], path: Path
+) -> tuple[Declared, ...]:
+    """Generate root ``[[destinations.<kind>]]`` contract keys from *data*."""
+    kinds, _ = destination_specs_of(data, path)
+    return destination_contract_keys_for_specs(kinds)
+
+
+def registry_contract_keys(package: str) -> tuple[Declared, ...]:
+    """Root ``[[registries.<kind>]]`` contract keys declared beside *package*."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    return registry_contract_keys_of(_parsed(path, path.read_text("utf-8")), path)
+
+
+def registry_contract_keys_of(data: dict[str, Any], path: Path) -> tuple[Declared, ...]:
+    """Generate root ``[[registries.<kind>]]`` contract keys from *data*."""
+    if not data.get("registries"):
+        return ()
+    return tuple(_registry_contract_keys(registry_specs_of(data, path)))
+
+
 def contract_keys(package: str) -> tuple[Declared, ...]:
     """The contract keys the declaration beside *package* owns; empty without one.
 
@@ -2756,12 +3292,7 @@ def contract_keys(package: str) -> tuple[Declared, ...]:
 def contract_keys_of(
     data: dict[str, Any], path: Path, *, contracts: tuple[str, ...] = CONTRACTS
 ) -> tuple[Declared, ...]:
-    """The contract keys *data*'s ``[contract]`` tables declare, judged.
-
-    *contracts* are the contracts the file may declare keys in: a
-    workspace's for an extension; the base's own file declares the keys
-    of ``extension.toml`` as well.
-    """
+    """The contract keys *data*'s ``[contract]`` tables declare, judged."""
     found: list[Declared] = []
     for contract, table in data.get("contract", {}).items():
         if contract not in contracts:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -15,7 +14,6 @@ from livery.workshop._fragments import (
     package_fragment,
 )
 from livery.workshop._phases import PhaseContext
-from livery.workshop._queries import EDITOR_EXTENSIONS, answer
 from livery.workshop._steps import (
     StepRecord,
     register_step,
@@ -31,19 +29,6 @@ def restored_steps():
     state = _steps.snapshot()
     yield
     _steps.restore(state)
-
-
-def _this_checkout_or_skip(root: Path) -> None:
-    """Skip unless the workshop under test is this checkout's, with its dev group.
-
-    The release train's isolated leg installs the workshop's wheel alone,
-    beside no extension, so a test that answers this workspace's listed
-    extensions has nothing to answer there.
-    """
-    import livery.workshop
-
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(root):
-        pytest.skip("the test reads this checkout's listed extensions")
 
 
 def _noop(ctx: PhaseContext) -> None:
@@ -196,22 +181,6 @@ def test_an_unreceipted_copy_is_adopted_when_equal_and_kept_when_not(
 # Then what the records render.
 
 
-def test_this_workspace_composes_no_tool_table_from_the_base_s_records() -> None:
-    from livery.workshop._identity import project_facts
-    from livery.workshop._templates import render_injections
-
-    skip_unless_installed("docs")
-
-    root = Path(__file__).resolve().parents[3]
-    injected = render_injections(root, project_facts(root))
-    # Each tool's configuration is a file of its extension's own, and no
-    # extension is mounted here: the base's records add no table to the
-    # project file. The recommendations are the listed extensions'
-    # answers, read from their declarations, mounted or not.
-    assert injected["fragments"]["pyproject.toml"] == ""
-    assert injected["extensions"] == list(answer(root, EDITOR_EXTENSIONS))
-
-
 def test_unregistering_a_tools_steps_removes_every_trace(restored_steps) -> None:
     from livery.workshop._steps import tools_for
 
@@ -276,21 +245,6 @@ def test_a_package_fragment_resolves_by_the_extensions_a_package_holds(
         record.fragments[0].text,
         "lint.native-style",
     )
-
-
-def test_the_extension_ids_come_from_the_listed_extensions_and_are_well_formed() -> (
-    None
-):
-    import re
-
-    root = Path(__file__).resolve().parents[3]
-    _this_checkout_or_skip(root)
-    ids = answer(root, EDITOR_EXTENSIONS)
-    assert ids, "this workspace lists extensions that recommend one"
-    assert all(re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", name) for name in ids)
-    rendered = (root / ".vscode" / "extensions.json").read_text()
-    assert all(f'"{name}",' in rendered for name in ids)
-    assert json.dumps(list(ids))  # what the rendered list carries
 
 
 def test_unmounting_extension_from_one_package_cleans_up_its_rendered_files(

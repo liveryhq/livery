@@ -1,6 +1,6 @@
 # The package's own: edit it directly, nothing rewrites it.
 [build-system]
-requires = ["uv_build>=0.11,<0.13"]
+requires = ["uv_build>=0.11,<0.14"]
 build-backend = "uv_build"
 
 [project]
@@ -35,7 +35,7 @@ dependencies = [
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-strongroom>=0.5.1"]
+test = ["livery-strongroom>=0.5.1", "livery-extensions-workflow>=0.0.1"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

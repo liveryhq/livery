@@ -164,30 +164,37 @@ def shell_launch_plan(kind: str, *, root: Path, tmp_dir: Path) -> ShellLaunch:
     )
 
 
-def _realise(kind: str) -> ShellLaunch:
+def _realise(kind: str, *, root: Path | None = None) -> ShellLaunch:
     """The plan for *kind*, with its rc files written to disk."""
     import livery.footman as footman
 
     resolved = kind or default_kind()
     tmp_dir = footman.scratch_dir("shell")
-    plan = shell_launch_plan(resolved, root=footman.cwd(), tmp_dir=tmp_dir)
+    plan = shell_launch_plan(resolved, root=root or footman.cwd(), tmp_dir=tmp_dir)
     for path, content in plan.files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     return plan
 
 
-def launch_shell(kind: str = "") -> None:
+def launch_shell(kind: str = "", *, root: Path | None = None) -> None:
     """Open the entered shell; never returns on POSIX, waits on Windows.
 
     POSIX execs, nothing left behind. Windows has no real exec, so
     the launcher waits and forwards the exit code: the console needs
     an owner.
+
+    Args:
+        kind: Shell kind (``"bash"``, ``"zsh"``, ``"pwsh"``), or empty
+            for the host default.
+        root: Workspace root the launched shell enters; defaults to
+            ``footman.cwd()``.
     """
-    plan = _realise(kind)
+    plan = _realise(kind, root=root)
     env = {**os.environ, **plan.env}
     if sys.platform == "win32":
-        result = subprocess.run(plan.argv, env=env, cwd=os.getcwd(), check=False)
+        cwd = str(root) if root is not None else os.getcwd()
+        result = subprocess.run(plan.argv, env=env, cwd=cwd, check=False)
         raise SystemExit(result.returncode)
     os.execvpe(plan.argv[0], plan.argv, env)
 

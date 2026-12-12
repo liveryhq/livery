@@ -10,6 +10,7 @@ branch's record or main's.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -21,6 +22,7 @@ from livery.extensions.coverage._leg import (
     suites_that_ran,
     units_of,
 )
+from livery.extensions.coverage._record import recorded as _DEFAULT_RECORDED
 from livery.footman import fail
 
 if TYPE_CHECKING:
@@ -33,22 +35,76 @@ if TYPE_CHECKING:
 ABSENT = "absent"
 
 
+def _platform_neutral_planned_legs(root: Path, run: RunContext) -> set[str] | None:
+    """Return planned leg labels when ``plan/<run_id>`` narrowed to platform-neutral."""
+    from livery.workshop import head_tree_id, read_narrowed_plan, read_shard_plan
+
+    if not run.run_id:
+        return None
+    narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
+    if (
+        narrowed_why
+        or narrowed is None
+        or narrowed.tier != "platform-neutral"
+        or narrowed.tree != head_tree_id(root)
+    ):
+        return None
+    planned, plan_why = read_shard_plan(root, run.run_id)
+    if plan_why or not planned:
+        return None
+    return set(planned)
+
+
 def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     """The check legs the gate produces, and the ones *run*'s event runs.
 
     A pull request runs the legs ``[ci] pull-request-runners`` names,
     the first runner's alone while that key is absent, unless it
-    carries [livery.workshop.EVERY_RUNNER_LABEL][]; every other event
+    carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan/<run_id>``
+    narrowed the pull request to platform-neutral packages, only the
+    planned single-runner legs are due. On pull requests, runners
+    bypassed via degraded mode (``LIVERY_SKIP_RUNNERS`` or recorded on
+    ``plan/<run_id>``) are excluded from *due* while remaining in *every*
+    so coverage carries their suites from the records. Every other event
     runs them all. Both empty without a root contract, as a test
     workspace may be.
     """
-    from livery.workshop import EVERY_RUNNER_LABEL, check_legs, pull_request_legs
+    from livery.workshop import (
+        EVERY_RUNNER_LABEL,
+        active_degraded_runners,
+        check_legs,
+        head_tree_id,
+        pull_request_legs,
+        read_degraded_runners,
+    )
 
     if not (root / "workshop.toml").is_file():
         return [], []
     every = check_legs(root)
     narrowed = run.event == "pull_request" and EVERY_RUNNER_LABEL not in run.labels
-    due = pull_request_legs(root) if narrowed else every
+    due = list(pull_request_legs(root) if narrowed else every)
+    if narrowed:
+        planned = _platform_neutral_planned_legs(root, run)
+        if planned is not None:
+            due = [label for label in due if label in planned]
+    if run.event == "pull_request":
+        degraded_names: set[str] = set()
+        if run.run_id:
+            planned_degraded, _plan_why = read_degraded_runners(
+                root, run.run_id, expected_tree=head_tree_id(root)
+            )
+            degraded_names.update(planned_degraded)
+        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
+        if degraded_names:
+            kept = [
+                leg
+                for leg in due
+                if not any(
+                    leg.startswith(f"check-{runner}-") for runner in degraded_names
+                )
+            ]
+            if kept:
+                due = kept
     return every, due
 
 
@@ -129,7 +185,10 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         LegScope,
         ci_run,
         head_tree_id,
+        is_main_push,
+        is_superseded_batch_member,
         main_check_policy,
+        read_narrowed_plan,
         read_verified_plan,
     )
 
@@ -150,19 +209,46 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             if not verified_why and verified is not None:
                 current_tree = head_tree_id(root)
                 if current_tree and verified.tree == current_tree:
+                    if verified.kind == "batch-member":
+                        note = (
+                            "; superseded on origin/main" if verified.superseded else ""
+                        )
+                        print(
+                            f"  coverage: tree {verified.tree[:12]} is a"
+                            f" batch-member (run {verified.run},"
+                            f" {verified.branch}); check skipped, coverage"
+                            f" unchanged{note}"
+                        )
+                    else:
+                        print(
+                            f"  coverage: tree {verified.tree[:12]} proved on run"
+                            f" {verified.run} ({verified.branch}); check skipped,"
+                            " coverage parts promoted to main"
+                        )
+                    return ()
+            narrowed, narrowed_why = read_narrowed_plan(root, run.run_id)
+            if not narrowed_why and narrowed is not None and narrowed.skip_check:
+                current_tree = head_tree_id(root)
+                if current_tree and narrowed.tree == current_tree:
                     print(
-                        f"  coverage: tree {verified.tree[:12]} proved on run"
-                        f" {verified.run} ({verified.branch}); check skipped,"
-                        " coverage parts promoted to main"
+                        f"  coverage: {narrowed.tier} PR (tree"
+                        f" {narrowed.tree[:12]}); check skipped, coverage"
+                        " unchanged"
                     )
                     return ()
-        if (
-            run.event == "push"
-            and run.ref == "refs/heads/main"
-            and main_check_policy(root) == "never"
-        ):
-            print("  coverage: main-check=never; check skipped on main")
-            return ()
+        if is_main_push(run):
+            member_tree, superseded = is_superseded_batch_member(root, run=run)
+            if member_tree is not None:
+                note = "; superseded on origin/main" if superseded else ""
+                print(
+                    f"  coverage: tree {member_tree.tree[:12]} is a batch-member"
+                    f" of {member_tree.batch_tree[:12]}; check skipped, coverage"
+                    f" unchanged{note}"
+                )
+                return ()
+            if main_check_policy(root) == "never":
+                print("  coverage: main-check=never; check skipped on main")
+                return ()
         fail(
             f"no check leg left its parts on run {run.run_id}'s refs: every leg"
             f" puts its scope and its parts there ({RUN_FILE}) at its end, and"
@@ -170,12 +256,30 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
     every, due = expected_legs(root, run)
     present = {leg.label for leg in legs}
+    degraded_names: set[str] = set()
+    if run.event == "pull_request":
+        from livery.workshop import active_degraded_runners, read_degraded_runners
+
+        if run.run_id:
+            planned_degraded, _plan_why = read_degraded_runners(
+                root, run.run_id, expected_tree=head_tree_id(root)
+            )
+            degraded_names.update(planned_degraded)
+        degraded_names.update(entry.runner for entry in active_degraded_runners(root))
     for label in every:
         if label in present or label in due:
             continue
+        is_degraded = any(
+            label.startswith(f"check-{runner}-") for runner in degraded_names
+        )
+        cause = (
+            "degraded mode / LIVERY_SKIP_RUNNERS"
+            if is_degraded
+            else "[ci] pull-request-runners"
+        )
         print(
             f"  coverage: leg {label} did not run on this pull request"
-            " ([ci] pull-request-runners); every suite carried from the records"
+            f" ({cause}); every suite carried from the records"
         )
         legs.append(Leg(label, label, ABSENT, (), {}))
     units = expand_units(root, units_of(root, packages))
@@ -538,23 +642,35 @@ def _numbered_like(
     return found
 
 
+def _read_for_preload(root: Path, *, leg: str, base: str, load_facts: bool) -> Record:
+    from livery.extensions.coverage import _record
+
+    if load_facts or _record.recorded is not _DEFAULT_RECORDED:
+        return _record.recorded(root, leg=leg, base=base)
+    return _record.recorded(root, leg=leg, base=base, load_facts=False)
+
+
 def _preload_records(
     root: Path,
     legs: list[Leg],
     bases: tuple[str, ...],
     target: str,
+    *,
+    always: bool = False,
+    load_facts: bool = True,
 ) -> dict[tuple[str, str], Record]:
     """Pre-read every leg's coverage records concurrently from the local snapshot.
 
     Fetches any missing prefixes once on the calling thread, then parses the
-    per-platform JSON trees in parallel across worker threads. Only active when
-    more than one leg is present so single-leg runs pay no thread-pool overhead.
+    per-platform JSON trees in parallel across worker threads. Skips thread-pool
+    overhead on single-leg union runs unless *always* is true (for example
+    partial persistence, which still benefits from a single batched fetch).
     """
-    from livery.extensions.coverage._record import EXTENSION, recorded
+    from livery.extensions.coverage._record import EXTENSION
     from livery.workshop import proved_parts_prefixes, state_store
 
     labels = [leg.label for leg in legs if leg.label and not leg.why]
-    if len(labels) <= 1:
+    if not labels or (not always and len(labels) <= 1):
         return {}
     wanted_bases = tuple(dict.fromkeys((*bases, *([target] if target else ()))))
     pairs = [(base, label) for label in labels for base in wanted_bases]
@@ -566,7 +682,9 @@ def _preload_records(
     ):
         loaded = list(
             pool.map(
-                lambda pair: recorded(root, leg=pair[1], base=pair[0]),
+                lambda pair: _read_for_preload(
+                    root, leg=pair[1], base=pair[0], load_facts=load_facts
+                ),
                 pairs,
             )
         )
@@ -622,8 +740,20 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     alone, and its full gate measured everything anyway.
     """
     from livery.extensions.coverage._record import MAIN, record_bases
-    from livery.workshop import verified_branch
+    from livery.workshop import (
+        QUEUE_BATCHES,
+        is_queue_branch,
+        read_batch_provenance,
+        state_store,
+        verified_branch,
+    )
 
+    if run.event == "push" and is_queue_branch(run.ref) and not run.is_fork_pr:
+        branch = run.ref.removeprefix("refs/heads/")
+        with git.remote_snapshot(state_store(root), fetch=(QUEUE_BATCHES.name,)):
+            prov, prov_why = read_batch_provenance(root, branch)
+        extra = prov.lookup_bases() if not prov_why and prov is not None else ()
+        return record_bases(branch, extra_bases=extra), branch
     if run.event == "push":
         proving = verified_branch(root)
         if proving.reason:
@@ -640,3 +770,104 @@ def _record_bases(root: Path, run: RunContext) -> tuple[tuple[str, ...], str]:
     if run.event == "pull_request" and run.head_ref and not run.is_fork_pr:
         return record_bases(run.head_ref), run.head_ref
     return (MAIN,), ""
+
+
+def _should_persist_unit(own: Record, path: str, unit: Unit, run_id: str) -> bool:
+    """Whether *unit* from *run_id* should be written to *own* on partial failure."""
+    existing = own.units.get(path)
+    if existing is None:
+        return True
+    if existing.closure == unit.closure:
+        return False
+    if not existing.run or not run_id:
+        return True
+    if existing.run.isdigit() and run_id.isdigit():
+        return int(existing.run) <= int(run_id)
+    return existing.run <= run_id
+
+
+def persist_partial_legs(
+    root: Path, run: RunContext, platforms: tuple[str, ...]
+) -> None:
+    """Save passing platforms' measured coverage to a branch record on partial failure.
+
+    Invoked by ``ci.fold`` via ``ci.fold.partial`` only when at least one other
+    platform failed to fold (so ``coverage.union`` will not run). Never writes
+    to ``main`` or fork pull requests, and never overwrites a unit already
+    recorded by a newer run id.
+    """
+    from livery.extensions.coverage._record import (
+        MAIN,
+        put_record,
+        run_contexts,
+        run_legs,
+    )
+
+    bases, target = _record_bases(root, run)
+    if not target or target == MAIN or run.is_fork_pr:
+        return
+    legs, why = run_legs(root, run)
+    if why or not legs:
+        return
+    wanted = set(platforms)
+    passing = [
+        leg
+        for leg in sorted(legs, key=lambda item: item.key)
+        if leg.label in wanted and not leg.why and leg.units
+    ]
+    if not passing:
+        return
+    preloaded = _preload_records(
+        root, passing, bases, target, always=True, load_facts=False
+    )
+    for leg in passing:
+        own = preloaded.get((target, leg.label)) or _read_for_preload(
+            root, leg=leg.label, base=target, load_facts=False
+        )
+        if own.failed:
+            continue
+        fresh = {
+            path: unit
+            for path, unit in leg.units.items()
+            if _should_persist_unit(own, path, unit, run.run_id)
+        }
+        if not fresh:
+            continue
+        held = {
+            base: preloaded[(base, leg.label)]
+            for base in bases
+            if (base, leg.label) in preloaded
+        }
+        like = _numbered_like(root, held, bases, target, leg.label)
+        named = run_contexts([fresh])
+        put_why = put_record(
+            root,
+            run,
+            leg=leg.label,
+            fresh=fresh,
+            remove=(),
+            base=target,
+            held=own,
+            numbered_like=like,
+            run_contexts=named,
+        )
+        if put_why:
+            print(
+                f"  coverage record (partial): {target}/{leg.label} not written"
+                f" ({put_why})"
+            )
+            continue
+        print(
+            f"  coverage record (partial): {target}/{leg.label}: saved"
+            f" {len(fresh)} measured unit(s) from passing leg"
+        )
+
+
+def partial_persisters(
+    root: Path,
+) -> dict[str, Callable[[Path, RunContext, tuple[str, ...]], None]]:
+    """Answer ``ci.fold.partial``: persist passing legs' coverage on partial failure."""
+    from livery.extensions.coverage._record import EXTENSION
+
+    del root
+    return {EXTENSION: persist_partial_legs}

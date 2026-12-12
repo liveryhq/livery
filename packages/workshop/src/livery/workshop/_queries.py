@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from livery.forge import PullRequest, Registry, Repository
     from livery.git import Keyed, Series
     from livery.workshop._balance import Proposal
+    from livery.workshop._ci_context import RunContext
     from livery.workshop._composition import Lookup
     from livery.workshop._declaration import Declaration, DeclaredValue, Reference
     from livery.workshop._influence import Changes
@@ -266,6 +267,49 @@ class Folder(Protocol):
         ...
 
 
+class FoldPartialHandler(Protocol):
+    """Persist branch-scoped proved-parts for platforms that folded cleanly.
+
+    Invoked by ``ci.fold`` only when at least one other platform failed to
+    fold (so downstream gate judges will not run), keeping extension
+    proved-parts in lockstep with the proved rows flushed for passing
+    platforms.
+    """
+
+    def __call__(
+        self,
+        root: Path,
+        run: RunContext,
+        platforms: tuple[str, ...],
+    ) -> None:
+        """Persist proved-parts for *platforms* that completed on *run*."""
+        ...
+
+
+class LegExtraItems(Protocol):
+    """Report extra test items a leg entry will run beyond gate selection.
+
+    Used by ``fm ci.legs`` when sizing shards so a leg with substantial
+    uncached measurement work does not shrink to a single shard.
+    """
+
+    def __call__(
+        self,
+        root: Path,
+        *,
+        leg: str,
+        suites: tuple[Package, ...],
+        selected: frozenset[str],
+        skipped_fingerprints: Mapping[str, str],
+        scope: str,
+        scope_packages: tuple[str, ...],
+        run: RunContext | None,
+        extra_bases: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        """Return root-relative extra test items that will run on *leg*."""
+        ...
+
+
 class ArmHandler(Protocol):
     """Handle arming a pull request for merge in place of ``repo.pr.arm``.
 
@@ -282,6 +326,7 @@ class ArmHandler(Protocol):
         *,
         title: str,
         message: str,
+        urgent: bool = False,
     ) -> None:
         """Arm pull request *number* for merge.
 
@@ -291,6 +336,7 @@ class ArmHandler(Protocol):
             number: Pull request number to arm.
             title: Squash merge title.
             message: Squash merge message body.
+            urgent: True to request urgent priority ahead of normal FIFO.
         """
         ...
 
@@ -330,6 +376,99 @@ class BalanceProposer(Protocol):
         Args:
             root: Workspace root directory.
             rows: Metrics series rows, newest first.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class ChangeRequest:
+    """A proposed automated change to send to the repository.
+
+    Attributes:
+        branch: Suggested topic branch name (e.g. ``"chore/balance-20261207"``).
+        type: Conventional commit type (e.g. ``"chore"``).
+        subject: Imperative subject without the ``type(scope): `` prefix.
+        scope: Optional conventional scope (e.g. ``"ci"``).
+        body: Optional commit or pull request body text.
+        apply: Optional callable receiving the workspace root that mutates
+            files in place before committing.
+        armed: Whether auto-merge is requested when the active workflow
+            supports arming.
+        armed_reason: Human-readable reason for *armed* (or why unarmed).
+        urgent: Whether urgent queue priority is requested when arming.
+        allow_empty: Allow an empty commit (for example a birth setup check).
+        push_target: Optional git push remote or authenticated URL override.
+        local_check: Whether the workflow runs the local gate before sending.
+        repo: Optional already-connected forge repository handle.
+    """
+
+    branch: str
+    type: str
+    subject: str
+    scope: str = ""
+    body: str = ""
+    apply: Callable[[Path], None] | None = None
+    armed: bool = False
+    armed_reason: str = ""
+    urgent: bool = False
+    allow_empty: bool = False
+    push_target: str = ""
+    local_check: bool = True
+    repo: Repository | None = None
+
+
+@dataclass(frozen=True)
+class ChangeResult:
+    """Outcome of sending a change through ``change.send``.
+
+    Attributes:
+        kind: How the change was sent: ``"pull-request"``, ``"push"``, or
+            ``"noop"``.
+        reference: Human-readable reference (e.g. ``"PR #42"`` or commit SHA).
+        armed: Whether auto-merge was armed.
+        pr_number: Pull request number when *kind* is ``"pull-request"``,
+            otherwise ``0``.
+    """
+
+    kind: str
+    reference: str
+    armed: bool = False
+    pr_number: int = 0
+
+
+class ChangeSender(Protocol):
+    """Send an automated workspace change according to the active workflow.
+
+    Extensions answer ``change.send`` with a sender callable. The default
+    ``workflow`` extension sends a change by branching, committing, and
+    opening a pull request; a direct-push workflow commits and pushes to the
+    default branch directly.
+    """
+
+    def __call__(self, root: Path, request: ChangeRequest) -> ChangeResult:
+        """Send *request* from workspace *root* and return its `ChangeResult`.
+
+        Args:
+            root: Workspace root directory.
+            request: Change specification to apply, commit, and deliver.
+        """
+        ...
+
+
+class SyncBranchHook(Protocol):
+    """Inspect a non-default branch before ``fm sync`` fast-forwards or rebases it.
+
+    Extensions answer ``sync.branch`` with hooks that return ``True`` when
+    they handled *branch* (for example stepping off a branch whose pull
+    request merged, or leaving a reserved ``workflow/`` branch untouched).
+    """
+
+    def __call__(self, root: Path, branch: str) -> bool:
+        """Handle *branch* in *root*, returning True to skip default branch sync.
+
+        Args:
+            root: Workspace root directory.
+            branch: Currently checked-out branch name.
         """
         ...
 
@@ -416,6 +555,10 @@ CHECKOUT_INPUTS: Query[Mapping[str, str]] = Query("checkout-inputs")
 #: refuses; a file nobody folds is red by name in the fold.
 FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 
+#: Post-fold hooks run on partial failures (when at least one platform failed
+#: to fold while other platforms folded cleanly), keyed by extension name.
+FOLD_PARTIAL: Query[Mapping[str, FoldPartialHandler]] = Query("ci.fold.partial")
+
 #: What test items each package holds for a shardable test step, by step
 #: name: each callable takes a [livery.workshop.Package][] and returns
 #: sorted root-relative test item paths. Used by ``fm ci.legs`` to size
@@ -423,6 +566,11 @@ FOLDERS: Query[Mapping[str, Folder]] = Query("ci.fold")
 TEST_ITEMS: Query[Mapping[str, Callable[[Package], tuple[str, ...]]]] = Query(
     "ci.test-items"
 )
+
+#: Extra test items a leg entry will run beyond gate selection, keyed by each
+#: answering extension's proved-parts namespace. Used by ``fm ci.legs`` to
+#: prefetch proved-parts and size shards accurately.
+LEG_EXTRA_ITEMS: Query[Mapping[str, LegExtraItems]] = Query("ci.leg.extra-items")
 
 #: What one answer to `REACHES` says of a change: each changed path it
 #: widens, to why it widens and the paths of the members it reaches.
@@ -463,6 +611,31 @@ STATUS_VERDICT: Query[tuple[VerdictContributor, ...]] = Query("status.verdict")
 #: builtin shard balancer.
 BALANCE_PROPOSALS: Query[tuple[BalanceProposer, ...]] = Query("ci.balance.proposals")
 
+#: Automated change delivery seam answered by the active workflow extension.
+CHANGE_SEND: Query[ChangeSender | None] = Query("change.send")
+
+#: Non-default branch hooks run before ``fm sync`` fast-forwards or rebases.
+SYNC_BRANCH_HOOK: Query[tuple[SyncBranchHook, ...]] = Query("sync.branch")
+
+
+def send_change(root: Path, request: ChangeRequest) -> ChangeResult:
+    """Send *request* through the active workflow's ``change.send`` seam.
+
+    Asks the workspace's listed extensions for [livery.workshop.CHANGE_SEND][].
+    Refuses cleanly when no extension answers it, naming the seam so a caller
+    or custom workflow knows what to register.
+    """
+    from livery.footman import fail
+
+    sender = answer(root, CHANGE_SEND)
+    if sender is None:
+        fail(
+            "no workflow extension answers `change.send`: list `workflow` in"
+            " `[workspace] extensions` (or register a custom `change.send`"
+            " provider) to send automated changes"
+        )
+    return sender(root, request)
+
 
 @functools.cache
 def base_queries() -> dict[str, QuerySpec]:
@@ -481,12 +654,16 @@ def base_queries() -> dict[str, QuerySpec]:
 
 
 @functools.cache
-def declared_queries() -> dict[str, QuerySpec]:
+def declared_queries(
+    within: frozenset[str] | None = None,
+) -> dict[str, QuerySpec]:
     """Every declared query by name: the base's, then each installed extension's.
 
-    An installed extension's declaration is read whether the workspace
-    lists it or not, so an answer to its query reads the same anywhere;
-    a query nobody listed declares is asked by nobody.
+    When *within* is given, only installed extensions whose names appear in
+    *within* are read. When ``None`` (the default), every installed
+    extension's declaration is read whether the workspace lists it or not, so
+    an answer to its query reads the same anywhere; a query nobody listed
+    declares is asked by nobody.
 
     Raises:
         DeclarationError: when two extensions declare one query.
@@ -496,6 +673,8 @@ def declared_queries() -> dict[str, QuerySpec]:
 
     found = dict(base_queries())
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         for spec in query_declarations(entry.name, entry.value.partition(":")[0]):
             held = found.get(spec.name)
             if held is not None and held.extension != spec.extension:
@@ -508,12 +687,19 @@ def declared_queries() -> dict[str, QuerySpec]:
     return found
 
 
-def query_spec(name: str) -> QuerySpec:
+def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
     """The declared query *name*; refuses naming the declared ones.
 
     Raises:
         QueryError: when no extension declares *name*.
     """
+    base = base_queries()
+    if name in base:
+        return base[name]
+    if within is not None:
+        scoped = declared_queries(within)
+        if name in scoped:
+            return scoped[name]
     specs = declared_queries()
     found = specs.get(name)
     if found is None:
@@ -651,6 +837,17 @@ def _one_answer(
     return tuple(items)
 
 
+def _subject_scope(subject: Package | Path, lookup: Lookup) -> frozenset[str]:
+    """The extensions in play for *subject*, used to scope query lookup."""
+    if isinstance(subject, Path):
+        from livery.workshop._extensions import extension_names
+
+        return frozenset(extension_names(subject))
+    from livery.workshop._composition import closure
+
+    return frozenset(closure(subject.extensions, lookup))
+
+
 def answers(
     subject: Package | Path, query: Query[T], *, lookup: Lookup | None = None
 ) -> dict[str, T]:
@@ -675,7 +872,11 @@ def answers(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
-    spec = query_spec(query.name)
+    spec = (
+        base_queries()[query.name]
+        if query.name in base_queries()
+        else query_spec(query.name, within=_subject_scope(subject, lookup))
+    )
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
         declared = lookup(name)
@@ -709,7 +910,11 @@ def answer(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
-    spec = query_spec(query.name)
+    spec = (
+        base_queries()[query.name]
+        if query.name in base_queries()
+        else query_spec(query.name, within=_subject_scope(subject, lookup))
+    )
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:
         return cast("T", spec.default)
@@ -729,8 +934,11 @@ def workspace_answers(root: Path, *, lookup: Lookup | None = None) -> dict[str, 
     A rendered template reads ``queries["python.dev-group"]`` through
     it; a name no extension declares at the workspace level is absent.
     """
+    from livery.workshop._extensions import extension_names
+
+    scope = frozenset(extension_names(root))
     return {
         name: answer(root, Query(name), lookup=lookup)
-        for name, spec in declared_queries().items()
+        for name, spec in declared_queries(scope).items()
         if spec.level == WORKSPACE_LEVEL
     }

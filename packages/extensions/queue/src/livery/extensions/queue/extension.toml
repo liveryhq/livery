@@ -16,10 +16,26 @@ doc = "the serial merge queue's settings for this workspace"
 types = ["str"]
 doc = "the pull request label that marks membership in the merge queue; \"ci:queued\" when absent"
 
+[contract.root.queue.urgent-label]
+types = ["str"]
+doc = "the pull request label that marks urgent membership ahead of normal FIFO; \"ci:urgent\" when absent"
+
 [contract.root.queue.mode]
 types = ["str"]
-values = ["serial"]
-doc = "the queue execution mode: \"serial\"; \"serial\" when absent"
+values = ["serial", "batched", "speculative"]
+doc = "the queue execution mode: \"serial\", \"batched\", or \"speculative\"; \"serial\" when absent"
+
+[contract.root.queue.max-batch-size]
+types = ["int"]
+doc = "maximum pull requests combined in one batch in batched or speculative mode; 5 when absent (minimum 1)"
+
+[contract.root.queue.max-speculative]
+types = ["int"]
+doc = "maximum concurrent speculative trains in speculative mode; 2 when absent (minimum 1)"
+
+[contract.root.queue.batch-window-seconds]
+types = ["int"]
+doc = "seconds the queue runner waits to coalesce bursts before launching a partial batch; 10 when absent (0..60)"
 
 [contract.root.queue.poll-seconds]
 types = ["int"]
@@ -32,9 +48,21 @@ name-from = "queue.label"
 color = "0e8a16"
 description = "pull request is queued for serial merge"
 
-# Permanent workflow seams: intercept arming to queue the PR, and report queue
-# position in `fm status` / `follow_pull_request`.
+[[governance.labels]]
+name = "ci:urgent"
+name-from = "queue.urgent-label"
+color = "d93f0b"
+description = "pull request is queued for urgent merge ahead of normal FIFO"
+
+[governance.protection.strict-when]
+key = "queue.mode"
+default = "serial"
+values = ["serial"]
+
+# Permanent workflow seams: intercept arming to queue the PR, report queue
+# position in `fm status` / `follow_pull_request`, and register queue/state.
 [queries]
+"store.series" = "livery.extensions.queue._batch:store_series"
 "submit.arm" = "livery.extensions.queue._hooks:arm_handler"
 "status.verdict" = "livery.extensions.queue._hooks:verdict_contributors"
 
@@ -42,9 +70,9 @@ description = "pull request is queued for serial merge"
 # `uv run --isolated --no-project` + `python3 -I` with `environment: automation`.
 [ci.triggers.queue]
 workflow = "queue.yml"
-events = ["push", "pull_request_target", "workflow_run", "workflow_dispatch"]
-pull-request-types = ["labeled"]
-note = "Serial merge queue: advances on pushes to main, PR labeling, completed CI runs, or manual dispatch."
+events = ["push", "workflow_run", "schedule", "workflow_dispatch"]
+cron = "0 * * * *"
+note = "Serial merge queue: advances on pushes to main, completed CI runs, an hourly polling fallback, or manual dispatch."
 
 [ci.triggers.queue.workflow-run]
 workflows = ["ci"]
@@ -57,6 +85,8 @@ cancel-in-progress = false
 [ci.jobs.queue.queue]
 access = "write"
 environment = "automation"
+fetch = "full"
+pushes = true
 isolated = "livery.extensions.queue._entry"
 isolated-package = "livery-extensions-queue"
 note = "Run one deterministic tick of the serial merge queue in Tier 1 isolation."

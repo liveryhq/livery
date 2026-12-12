@@ -14,8 +14,6 @@ from livery.workshop._packages import Package
 from livery.workshop._sync import sync_workspace
 from workshop_links import link_entries as materialise
 
-ROOT = Path(__file__).resolve().parents[3]
-
 
 def _workspace(tmp_path: Path) -> Path:
     (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
@@ -62,6 +60,10 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr("livery.workshop._lifecycle.sync", _prepare)
     monkeypatch.setattr("livery.workshop._uv.run_uv", _step("uv"))
     monkeypatch.setattr("livery.workshop._shipped_files.deliver", _step("deliver", []))
+    monkeypatch.setattr(
+        "livery.workshop._forge_config.refresh_forge_config",
+        lambda *_a, **_kw: None,
+    )
     monkeypatch.setattr(
         "livery.workshop._templates.apply_generated", _step("generated", [])
     )
@@ -521,65 +523,6 @@ def test_no_longer_shipped_entries_are_pruned(tmp_path: Path) -> None:
     assert (repo / ".claude" / "skills" / "new" / "SKILL.md").is_file()
 
 
-def _tracked_state() -> str:
-    return subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-
-
-def test_the_monorepo_is_in_sync() -> None:
-    # The dogfood check. A fresh checkout has no .workshop/ and no
-    # materialised links (both gitignored), so the first sync may
-    # speak; after it, a second run says nothing and no tracked file
-    # changed, so the committed state and the shipped content agree.
-    import livery.workshop
-
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(ROOT):
-        # The release train's isolated leg runs this suite against the
-        # installed wheel; syncing the monorepo from there would
-        # re-point the repository's real links at the scratch venv.
-        # The dogfood check means the editable checkout syncing itself.
-        pytest.skip("dogfood: only the editable checkout syncs itself")
-    from livery.workshop import _steps
-    from livery.workshop._extensions import (
-        declaration,
-        enabled_steps,
-        extension_names,
-        register_declared,
-    )
-
-    # A sync runs after the mount, which registers the listed
-    # extensions' steps and with them what they deliver; the registry
-    # is put back after.
-    state = _steps.snapshot()
-    try:
-        enabled = enabled_steps(ROOT)
-        for name in extension_names(ROOT):
-            found = declaration(name)
-            if found is not None:
-                register_declared(name, found.additions, enabled=enabled)
-        before = _tracked_state()
-        first = sync_workspace(ROOT)
-        assert sync_workspace(ROOT) == []
-        after = _tracked_state()
-    finally:
-        _steps.restore(state)
-    # A failure names what moved, so a runner-only difference is readable
-    # from the log alone.
-    moved = subprocess.run(
-        ["git", "diff", "--", "pyproject.toml", ".workshop-rendered", ".gitignore"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    assert after == before, f"{first}\n{moved}"
-
-
 def test_the_sweep_reaches_no_further_than_the_fragments(tmp_path: Path) -> None:
     """The refusal first: the sweep walks its own directory and no other.
 
@@ -976,3 +919,47 @@ def test_an_install_that_leaves_every_extension_where_it_was_hands_nothing_over(
     assert handed == []
     assert steps.index("uv") < steps.index("deliver")
     assert (root / "relocating.txt").read_text() == f"shipped from {delivered}\n"
+
+
+def test_sync_enters_tool_environment_before_prepare_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`sync_checkout` enters `.toolenv/` before `prepare install`."""
+    from livery.workshop import _env_tasks, _sync
+
+    order: list[str] = []
+
+    def _step(name: str) -> object:
+        def _factory(*_a: object, **_k: object) -> object:
+            def _run() -> None:
+                order.append(name)
+
+            return _run
+
+        return _factory
+
+    def _apply_entry(_root: Path, _env: object) -> tuple[str, ...]:
+        order.append("apply_entry")
+        return ()
+
+    def _uv_factory(*_a: object, **_k: object) -> object:
+        def _run() -> tuple[str, ...]:
+            order.append("uv")
+            return ()
+
+        return _run
+
+    monkeypatch.setattr(_sync, "sync_workspace_files", _step("workspace"))
+    monkeypatch.setattr(_sync, "sync_locked_tools", _step("tools"))
+    monkeypatch.setattr(_env_tasks, "apply_entry", _apply_entry)
+    monkeypatch.setattr(_sync, "prepare_installs", _step("prepare"))
+    monkeypatch.setattr(_sync, "uv_sync", _uv_factory)
+    monkeypatch.setattr(_sync, "continue_on_moved_extensions", lambda *a, **k: None)
+    monkeypatch.setattr(_sync, "deliver_files", _step("deliver"))
+    monkeypatch.setattr(_sync, "write_generated", _step("generated"))
+    monkeypatch.setattr(
+        "livery.workshop._reconcile.record_receipt", lambda *a, **k: None
+    )
+
+    assert _sync.sync_checkout(tmp_path, offline=True) is True
+    assert order.index("tools") < order.index("apply_entry") < order.index("prepare")

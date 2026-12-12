@@ -31,17 +31,19 @@ import subprocess
 import time
 from collections.abc import Iterator, Mapping
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
-from livery.forge._http import JsonClient, Opener
+from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._types import (
     Annotation,
@@ -57,6 +59,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -265,7 +268,17 @@ class GitlabForge:
             "scoped_secrets",
             "schedule_events",
             "pipeline_schedules",
+            "admin_orgs",
+            "admin_users",
+            "runner_tokens",
+            "repo_import",
+            "package_delete",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this GitLab server."""
+        return _GitlabAdmin(self, self._client)
 
     def _probe_min_approvals(self) -> bool:
         """Whether this instance's licence grants approval rules.
@@ -324,7 +337,7 @@ class GitlabForge:
                 subject=f"/groups/{owner}/subgroups",
             )
         except ForgeError as error:
-            if error.status == 404:
+            if error.status in (301, 404):
                 return ()
             raise
         return tuple(sorted(str(row.get("full_path", "")) for row in rows))
@@ -556,6 +569,319 @@ class GitlabForge:
         return self.repository(fork_owner, fork_name)
 
 
+_GITLAB_PROTOCOL_ALIASES: dict[str, str] = {
+    "python": "pypi",
+    "go": "golang",
+}
+
+#: Package types accepted by GitLab's project packages REST API.
+_GITLAB_PACKAGE_TYPES: frozenset[str] = frozenset(
+    {
+        "composer",
+        "conan",
+        "debian",
+        "generic",
+        "golang",
+        "helm",
+        "maven",
+        "ml_model",
+        "npm",
+        "nuget",
+        "pypi",
+        "rpm",
+        "rubygems",
+        "terraform_module",
+    }
+)
+
+
+def _norm_pkg_name(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+def _inject_oauth_token(source_url: str, auth_token: str) -> str:
+    if not auth_token:
+        return source_url
+    parts = urlsplit(source_url)
+    if not parts.netloc or "@" in parts.netloc:
+        return source_url
+    return urlunsplit(
+        (
+            parts.scheme,
+            f"oauth2:{quote(auth_token, safe='')}@{parts.netloc}",
+            parts.path,
+            parts.query,
+            parts.fragment,
+        )
+    )
+
+
+class _GitlabAdmin:
+    """Administrative operations against GitLab's REST v4 API."""
+
+    def __init__(self, forge: GitlabForge, client: JsonClient) -> None:
+        self._forge = forge
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        encoded = quote(name, safe="")
+        existing = self._client.request(f"/groups/{encoded}", none_on=(404,))
+        if existing is None:
+            leaf = name.rsplit("/", 1)[-1]
+            body: dict[str, Any] = {
+                "name": leaf,
+                "path": leaf,
+                "visibility": visibility,
+            }
+            if "/" in name:
+                parent = name.rsplit("/", 1)[0]
+                body["parent_id"] = self._forge._namespace_id(parent)
+            self._client.request("/groups", method="POST", data=body)
+            return
+        if str(existing.get("visibility") or "") != visibility:
+            self._client.request(
+                f"/groups/{encoded}",
+                method="PUT",
+                data={"visibility": visibility},
+            )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        if any(str(row.get("username") or "") == username for row in matches):
+            return
+        self._client.request(
+            "/users",
+            method="POST",
+            data={
+                "username": username,
+                "name": username,
+                "email": email,
+                "password": password,
+                "skip_confirmation": True,
+                "admin": admin,
+            },
+        )
+
+    def ensure_org_member(self, org: str, username: str) -> None:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        uid: int | None = None
+        for row in matches:
+            if str(row.get("username") or "") == username:
+                uid = int(row["id"])
+                break
+        if uid is None:
+            raise ForgeError(
+                f"no user {username!r} on this GitLab",
+                status=404,
+                method="GET",
+                endpoint=f"/users?username={quote(username)}",
+            )
+        encoded = quote(org, safe="")
+        try:
+            self._client.request(
+                f"/groups/{encoded}/members",
+                method="POST",
+                data={"user_id": uid, "access_level": 50},
+            )
+        except ForgeError as error:
+            if error.status != 409:
+                raise
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        matches = self._client.request(f"/users?username={quote(username)}") or []
+        uid: int | None = None
+        for row in matches:
+            if str(row.get("username") or "") == username:
+                uid = int(row["id"])
+                break
+        if uid is None:
+            raise ForgeError(
+                f"no user {username!r} on this GitLab",
+                status=404,
+                method="GET",
+                endpoint=f"/users?username={quote(username)}",
+            )
+        data = self._client.request(
+            f"/users/{uid}/personal_access_tokens",
+            method="POST",
+            data={"name": name, "scopes": list(scopes or ("api",))},
+        )
+        return str((data or {}).get("token") or "")
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if owner and repo:
+            project = self._client.request(f"/projects/{_path(owner, repo)}")
+            body: dict[str, Any] = {
+                "runner_type": "project_type",
+                "project_id": int(project["id"]),
+            }
+        elif owner:
+            group = self._client.request(f"/groups/{quote(owner, safe='')}")
+            body = {
+                "runner_type": "group_type",
+                "group_id": int(group["id"]),
+            }
+        else:
+            body = {"runner_type": "instance_type", "run_untagged": True}
+        data = self._client.request("/user/runners", method="POST", data=body)
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        body: dict[str, Any] = {
+            "name": name,
+            "path": name,
+            "import_url": _inject_oauth_token(source_url, auth_token),
+            "visibility": "private" if private else "public",
+            "description": description,
+        }
+        me = self._forge.whoami()
+        if owner != me:
+            body["namespace_id"] = self._forge._namespace_id(owner)
+        data = self._client.request("/projects", method="POST", data=body)
+        deadline = time.monotonic() + 120.0
+        status = str((data or {}).get("import_status") or "")
+        while status in ("scheduled", "started") and time.monotonic() < deadline:
+            time.sleep(0.5)
+            polled = self._client.request(
+                f"/projects/{_path(owner, name)}", none_on=(404,)
+            )
+            if polled is None:
+                break
+            status = str(polled.get("import_status") or "")
+            if status == "failed":
+                reason = str(polled.get("import_error") or "import failed")
+                raise ForgeError(
+                    f"gitlab import of {owner}/{name} failed: {reason}",
+                    method="POST",
+                    endpoint="/projects",
+                    detail=reason,
+                )
+        if status in ("scheduled", "started"):
+            raise ForgeError(
+                f"gitlab import of {owner}/{name} did not finish within 120s"
+                f" (status: {status})",
+                method="POST",
+                endpoint="/projects",
+            )
+        return self._forge.repository(owner, name)
+
+    def _gitlab_package_type(self, kind: RegistryKind) -> str:
+        cleaned = kind.strip().lower()
+        mapped = _GITLAB_PROTOCOL_ALIASES.get(cleaned, cleaned)
+        if mapped not in _GITLAB_PACKAGE_TYPES:
+            raise Unsupported(
+                f"gitlab packages API does not support {kind} package listing/deletion"
+            )
+        return mapped
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        if not repo:
+            raise ForgeError(
+                "gitlab packages are project-scoped: pass repo=<name>",
+                method="GET",
+                endpoint=f"/projects/{owner}/packages",
+            )
+        pkg_type = self._gitlab_package_type(kind)
+        encoded = _path(owner, repo)
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/projects/{encoded}/packages?package_type={pkg_type}"
+                    f"&per_page=100&page={page}"
+                ),
+                subject=f"/projects/{owner}/{repo}/packages",
+            )
+        except ForgeError as error:
+            if error.status in (301, 404):
+                return ()
+            raise
+        return tuple(
+            PackageVersion(
+                kind=kind, name=str(row["name"]), version=str(row["version"])
+            )
+            for row in rows
+            if row.get("name") and row.get("version")
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        if not repo:
+            raise ForgeError(
+                "gitlab packages are project-scoped: pass repo=<name>",
+                method="DELETE",
+                endpoint=f"/projects/{owner}/packages",
+            )
+        pkg_type = self._gitlab_package_type(kind)
+        encoded = _path(owner, repo)
+        try:
+            rows = self._client.paginate(
+                lambda page: self._client.request(
+                    f"/projects/{encoded}/packages?package_type={pkg_type}"
+                    f"&per_page=100&page={page}"
+                ),
+                subject=f"/projects/{owner}/{repo}/packages",
+            )
+        except ForgeError as error:
+            if error.status in (301, 404):
+                return False
+            raise
+        target = _norm_pkg_name(name)
+        deleted = False
+        for row in rows:
+            row_name = str(row.get("name") or "")
+            row_version = str(row.get("version") or "")
+            if _norm_pkg_name(row_name) == target and row_version == version:
+                pkg_id = row.get("id")
+                result = self._client.request(
+                    f"/projects/{encoded}/packages/{pkg_id}",
+                    method="DELETE",
+                    none_on=(404,),
+                )
+                if result is not None:
+                    deleted = True
+        return deleted
+
+
 #: How long a new project's default branch protection may take to appear
 #: before the create stops waiting for it, and how often it looks.
 _NEW_PROTECTION_WAIT = 60.0
@@ -585,6 +911,7 @@ class _GitlabRepository:
         self.issue: Issues = _GitlabIssues(forge, client, self._base)
         self.release: Releases = _GitlabReleases(client, self._base, forge._web_root)
         self.schedule: Schedules = _GitlabSchedules(client, self._base)
+        self.variables: Variables = _GitlabVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -671,7 +998,9 @@ class _GitlabRepository:
         if config.delete_branch_on_merge is not None:
             patch["remove_source_branch_after_merge"] = config.delete_branch_on_merge
         # allow_auto_merge needs no switch: merge when pipeline
-        # succeeds is always available on GitLab.
+        # succeeds is always available on GitLab. block_on_outdated is
+        # ignored cleanly: GitLab Free offers no branch-protection
+        # strict toggle.
         if config.require_pipeline_success is not None:
             # The one server-side block GitLab's protection offers:
             # it binds the UI's merge button too, for everyone.
@@ -853,6 +1182,18 @@ class _GitlabRepository:
             is not None
         )
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/repository/branches/{quote(branch, safe='')}",
+            none_on=(404,),
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("id") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
+
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when the branch is open.
 
@@ -970,6 +1311,12 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """
     raw_state = str(data.get("state", ""))
     state: ItemState = "open" if raw_state in ("opened", "locked") else "closed"
+    source_project_id = data.get("source_project_id")
+    target_project_id = data.get("target_project_id")
+    is_fork = target_project_id is not None and (
+        (source_project_id is not None and source_project_id != target_project_id)
+        or (source_project_id is None and "source_project_id" in data)
+    )
     return PullRequest(
         number=int(data["iid"]),
         title=str(data.get("title", "")),
@@ -987,6 +1334,8 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             data.get("squash_commit_sha") or data.get("merge_commit_sha") or ""
         ),
         labels=tuple(str(label) for label in (data.get("labels") or [])),
+        created_at=str(data.get("created_at") or ""),
+        is_fork=is_fork,
     )
 
 
@@ -1185,7 +1534,14 @@ class _GitlabPullRequests:
             data={"state_event": "reopen"},
         )
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Squash-merge now; merging an already merged request is success.
 
         GitLab refuses the second merge with a 405, so the refusal is
@@ -1194,29 +1550,41 @@ class _GitlabPullRequests:
         cannot be merged" it answers while the mergeability recompute
         runs after a pipeline included; a caller classifies that one
         through livery.forge.PullRequests.merge_hold. The head sha rides
-        along: newer GitLab refuses a merge without one ("SHA must be
-        provided when merging"), and pinning it also means the merge
-        takes exactly the head this call read, never a racing push.
+        along: *expected_head* when given, otherwise the head read from
+        the merge request, since newer GitLab refuses a merge without
+        ``sha`` ("SHA must be provided when merging") and pinning the
+        verified SHA prevents merging a racing push.
         """
         squash_message = f"{title}\n\n{message}" if message else title
-        current = self.get(number)
-        if current is None:
-            raise ForgeError(f"merge request {number} does not exist", status=404)
+        sha = expected_head
+        if not sha:
+            current = self.get(number)
+            if current is None:
+                raise ForgeError(f"merge request {number} does not exist", status=404)
+            sha = current.head_sha
+        payload: dict[str, Any] = {
+            "sha": sha,
+            "squash": True,
+            "squash_commit_message": squash_message,
+            "should_remove_source_branch": self._delete_source_branch(),
+        }
+        if message:
+            # Under GitLab's default merge_method="merge", squash=True still
+            # creates a 2-parent merge commit whose message comes from
+            # merge_commit_message (ignoring squash_commit_message on the
+            # merge commit itself and dropping trailers such as [skip ci]).
+            payload["merge_commit_message"] = squash_message
         try:
             self._client.request(
                 f"{self._base}/merge_requests/{number}/merge",
                 method="PUT",
-                data={
-                    "sha": current.head_sha,
-                    "squash": True,
-                    "squash_commit_message": squash_message,
-                    "should_remove_source_branch": self._delete_source_branch(),
-                },
+                data=payload,
             )
         except ForgeError as exc:
-            already = self.get(number)
-            if exc.status == 405 and already is not None and already.merged:
-                return
+            if exc.status == 405:
+                already = self.get(number)
+                if already is not None and already.merged:
+                    return
             raise
 
     def merge_hold(self, number: int) -> str:
@@ -1241,16 +1609,19 @@ class _GitlabPullRequests:
         current = self.get(number)
         if current is None:
             raise ForgeError(f"merge request {number} does not exist", status=404)
+        payload: dict[str, Any] = {
+            "sha": current.head_sha,
+            "merge_when_pipeline_succeeds": True,
+            "squash": True,
+            "squash_commit_message": squash_message,
+            "should_remove_source_branch": self._delete_source_branch(),
+        }
+        if message:
+            payload["merge_commit_message"] = squash_message
         self._client.request(
             f"{self._base}/merge_requests/{number}/merge",
             method="PUT",
-            data={
-                "sha": current.head_sha,
-                "merge_when_pipeline_succeeds": True,
-                "squash": True,
-                "squash_commit_message": squash_message,
-                "should_remove_source_branch": self._delete_source_branch(),
-            },
+            data=payload,
         )
 
     def disarm(self, number: int) -> bool:
@@ -1407,6 +1778,35 @@ class _GitlabPullRequests:
             data={"remove_labels": name},
         )
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to MR *number*, or ``""``."""
+        try:
+            events = self._client.paginate(
+                lambda page: (
+                    self._client.request(
+                        f"{self._base}/merge_requests/{number}"
+                        f"/resource_label_events?page={page}&per_page=100",
+                        none_on=(404,),
+                    )
+                    or []
+                ),
+                subject=f"{self._base}/merge_requests/{number}/resource_label_events",
+                size=100,
+            )
+        except ForgeError:
+            return ""
+        stamps: list[str] = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("action") != "add":
+                continue
+            event_label = event.get("label")
+            if not isinstance(event_label, dict) or event_label.get("name") != label:
+                continue
+            created = str(event.get("created_at") or "")
+            if created:
+                stamps.append(created)
+        return latest_timestamp(stamps)
+
     def update_branch(self, number: int) -> None:
         """Rebase merge request *number* onto its target branch server-side.
 
@@ -1437,6 +1837,30 @@ class _GitlabPullRequests:
                 endpoint=endpoint,
                 detail=detail,
             )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether merge request *number*'s head is behind its target branch.
+
+        Compares ``from=head_sha&to=base_branch`` on GitLab: any commit
+        in the answer lives on the target branch and not in the head.
+        Closed, missing, or uncomparable refs answer False.
+        """
+        pr = self.get(number)
+        if pr is None or pr.state != "open" or not pr.base_branch or not pr.head_sha:
+            return False
+        data = self._client.request(
+            f"{self._base}/repository/compare"
+            f"?from={quote(pr.head_sha, safe='')}"
+            f"&to={quote(pr.base_branch, safe='')}",
+            none_on=(404, 422),
+        )
+        if not isinstance(data, dict):
+            return False
+        return bool(data.get("commits"))
+
+    def head_ref(self, number: int) -> str:
+        """GitLab's fetch ref for merge request *number*."""
+        return f"refs/merge-requests/{number}/head"
 
 
 def _matches(pr: PullRequest, wanted: StateFilter) -> bool:
@@ -1860,12 +2284,26 @@ class _GitlabReleases:
     def download_asset(self, tag: str, name: str) -> bytes:
         """The bytes behind the release link *name*.
 
-        The link points at the project's upload store on the same
-        host, which answers the lane's credential.
+        On GitLab 18.x, project markdown upload web URLs
+        (``/-/project/<id>/uploads/<secret>/<file>``) on private projects
+        redirect ``PRIVATE-TOKEN`` requests to ``/users/sign_in`` instead of
+        serving the file; rewriting them to the authenticated API route
+        ``/api/v4/projects/<id>/uploads/<secret>/<file>`` downloads the
+        exact bytes.
         """
         for asset in self.assets(tag):
             if asset.name == name:
-                return self._client.download(asset.url)
+                url = asset.url
+                matched = re.search(
+                    r"/-/project/(\d+)/uploads/([^/]+/[^/?#]+)$",
+                    url,
+                )
+                if matched:
+                    project_id, tail = matched.group(1), matched.group(2)
+                    url = (
+                        f"{self._client.api_base}/projects/{project_id}/uploads/{tail}"
+                    )
+                return self._client.download(url)
         raise ForgeError(f"release {tag} has no asset named {name}", status=404)
 
     def _released(self, tag: str) -> Release:
@@ -2133,3 +2571,51 @@ class _GitlabIssues:
             subject=f"{self._base}/issues/{number}/notes",
         )
         return tuple(_as_comment(row) for row in rows if not row.get("system"))
+
+
+class _GitlabVariables:
+    """The plaintext CI variable operations of one GitLab project.
+
+    Variables written here are non-masked and non-protected so merge
+    request pipelines can read them directly.
+    """
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read project CI variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/variables/{quote(name, safe='')}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        return str(data.get("value", ""))
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update a plain non-masked, non-protected project variable."""
+        encoded = quote(name, safe="")
+        exists = self._client.request(
+            f"{self._base}/variables/{encoded}", none_on=(404,)
+        )
+        body: dict[str, object] = {
+            "key": name,
+            "value": value,
+            "masked": False,
+            "protected": False,
+        }
+        if exists is None:
+            self._client.request(f"{self._base}/variables", method="POST", data=body)
+        else:
+            self._client.request(
+                f"{self._base}/variables/{encoded}", method="PUT", data=body
+            )
+
+    def delete(self, name: str) -> None:
+        """Delete project CI variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/variables/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )

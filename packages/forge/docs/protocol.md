@@ -47,6 +47,11 @@ and discovery joins the protocol only when a workflow demands it.
 | `min_approvals` | protection can require approving reviews (and a codeowner's) before merge | yes | yes | per instance: GitLab licence-gates approval rules, and `supports` probes the licence once per connection |
 | `schedule_events` | the merge-scheduling history of a pull request can be read | yes | yes | yes (reconstructed from system notes and state events) |
 | `job_annotations` | structured per-job annotations can be read back (`Checks.job_annotations`) | yes | no | no (`Job.failure_reason` carries runner-level reasons directly) |
+| `admin_orgs` | organisations or groups can be created and updated (`Admin.ensure_org`) | no | yes | yes |
+| `admin_users` | user accounts can be created and personal access tokens minted (`Admin.ensure_user`, `Admin.create_token`) | no | yes | yes |
+| `runner_tokens` | CI runner registration tokens can be minted (`Admin.runner_registration_token`) | yes (org/repo scope) | yes | yes |
+| `repo_import` | repositories can be imported/migrated server-side (`Admin.import_repo`) | no | yes | yes |
+| `package_delete` | published package versions can be listed and deleted (`Admin.list_packages`, `Admin.delete_package_version`) | no | yes | yes (project-scoped; `python` and `conan`) |
 
 ## The verbs
 
@@ -55,6 +60,7 @@ and discovery joins the protocol only when a workflow demands it.
 | Verb | Does |
 | --- | --- |
 | `whoami()` | the token's login name; the first probe of anything unattended |
+| `admin` | the `Admin` view for server-level administrative operations |
 | `server_version()` | the server's version; backends with a floor raise `Unsupported` naming it |
 | `supports(capability)` | the honesty valve |
 | `repository(owner, name)` | the `Repository` view; cheap, no network |
@@ -118,6 +124,7 @@ reached on (see `quirks.md`).
 | `add_labels(number, names)` | puts the named labels on the pull request, idempotent; a name the repository does not carry is refused by name before anything is written, on every backend, since GitHub and GitLab would otherwise create it. `PullRequest.labels` reads them back |
 | `remove_label(number, name)` | removes *name* from the pull request; idempotent when the pull request or repository does not carry it |
 | `update_branch(number)` | brings the pull request's head up to date with its base branch server-side; raises `ForgeError` with status 409 on a merge conflict |
+| `is_behind(number)` | True when the open pull request's base branch has commits absent from its head commit; False when up to date, closed/merged, missing, or uncomparable |
 
 The arming contract: pushing to an armed pull request races the
 server-side merge, and the merge can take the pre-push head. Disarm,
@@ -161,6 +168,18 @@ the waiting caller.
 | `comment(number, body)` | evidence the body cannot carry |
 | `comments(number)` | the thread back, oldest first: each comment's author, time and body; a forge's own system notes are left out |
 | `close(number)` | closes; closing a closed issue is a no-op, so re-running is the recovery |
+
+### `admin`: server administration
+
+| Verb | Does |
+| --- | --- |
+| `ensure_org(name, *, visibility)` | idempotent org/group creation and visibility update; capability `admin_orgs` |
+| `ensure_user(username, email, password, *, admin)` | idempotent user creation; capability `admin_users` |
+| `create_token(username, name, *, scopes)` | mint a personal access token; capability `admin_users` |
+| `runner_registration_token(*, owner, repo)` | mint a runner registration token (instance, org, or repo scope); capability `runner_tokens` |
+| `import_repo(owner, name, source_url, *, auth_token, private, description)` | server-side repository import/migration; capability `repo_import` |
+| `list_packages(owner, *, kind, repo)` | list published package versions (owner-scoped on Gitea, project-scoped on GitLab); capability `package_delete` |
+| `delete_package_version(owner, kind, name, version, *, repo)` | idempotent deletion of one published package version (`True` deleted, `False` absent); capability `package_delete` |
 
 ### `Registry`: one method, apart from the forge
 

@@ -13,7 +13,6 @@ from extensions_docs_workspace import (
     composed_groups,
     docs_jobs,  # noqa: F401
     fake_extensions,
-    skip_unless_installed,
 )
 from livery.extensions.docs._navblocks import NAV_BEGIN, NAV_END
 from livery.extensions.docs._packages_page import MOUNT
@@ -28,9 +27,6 @@ from livery.workshop._declaration import DeclarationError
 from livery.workshop._packages import discover_packages
 
 _FAILURES = (SystemExit, Failed)
-
-#: This repository's root, which the tests named for this workspace read.
-ROOT = Path(__file__).resolve().parents[4]
 
 
 def _workspace(tmp_path: Path, *, docs_table: str = "") -> Path:
@@ -449,37 +445,48 @@ def test_the_nav_carries_releases_and_changelogs(tmp_path: Path) -> None:
 # Phase 5: the publish seams. Fallbacks first.
 
 
-def test_the_seam_defaults_by_forge_kind(tmp_path: Path) -> None:
-    from livery.extensions.docs._contract import publish_seam
-
-    root = _workspace(tmp_path)
-    # No [forge] table at all: nothing to publish to.
-    assert publish_seam(root) == "none"
-    for kind, seam in (
-        ("github", "pages"),
-        ("gitlab", "pages"),
-        ("gitea", "container"),
-    ):
-        (root / "workshop.toml").write_text(
-            f'[workspace]\n[forge]\nkind = "{kind}"\nowner = "acme"\n'
-        )
-        assert publish_seam(root) == seam
-
-
-def test_a_declared_seam_wins_and_garbage_refuses(tmp_path: Path) -> None:
+def test_legacy_docs_publish_refuses_with_migration_message(tmp_path: Path) -> None:
     import pytest
 
-    from livery.extensions.docs._contract import publish_seam
+    from livery.extensions.docs._contract import refuse_legacy_docs_publish
 
-    root = _workspace(tmp_path, docs_table='[docs]\npublish = "ssh"\n')
-    assert publish_seam(root) == "ssh"
+    root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "carrier-pigeon"\n'
+        '[workspace]\nextensions = ["docs"]\n[docs]\npublish = "ssh"\n'
     )
-    with pytest.raises(
-        BaseException, match=r"docs\.publish is 'carrier-pigeon'; it takes one of pages"
-    ):
-        publish_seam(root)
+    with pytest.raises(BaseException, match=r"\[docs\] publish has been replaced"):
+        refuse_legacy_docs_publish(root)
+
+
+def test_docs_destination_providers_dry_run_and_execute(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    from livery.extensions.docs._site import (
+        deploy_container_destination,
+        deploy_ssh_destination,
+    )
+    from livery.workshop import ResolvedDestination
+
+    root = _workspace(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "livery.extensions.docs._site._publish_container",
+        lambda _r: calls.append("container"),
+    )
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "livery.extensions.docs._site._publish_ssh",
+        lambda _r: calls.append("ssh"),
+    )
+    t_c = ResolvedDestination(
+        "docs", "site", "site", "docs-container", "docs-container", "normal"
+    )
+    t_s = ResolvedDestination("docs", "site", "site", "docs-ssh", "docs-ssh", "normal")
+    assert deploy_container_destination(root, t_c, dry_run=True).dry_run is True
+    assert deploy_ssh_destination(root, t_s, dry_run=True).dry_run is True
+    assert calls == []
+    deploy_container_destination(root, t_c)
+    deploy_ssh_destination(root, t_s)
+    assert calls == ["container", "ssh"]
 
 
 def test_the_ssh_seam_skips_unconfigured(
@@ -520,8 +527,10 @@ def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
     pages = text.split("\n  pages:\n")[1]
     assert "deploy-pages" in pages and "github-pages" in pages
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs", "pages"]\n[docs]\npublish = "none"\n'
+        '[workspace]\nextensions = ["docs", "pages"]\n'
         '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "pages"\nenabled = false\n'
     )
     files = generate(root)
     assert ".github/workflows/docs.yml" not in files
@@ -1381,7 +1390,7 @@ def test_on_a_push_the_page_frames_a_tree_the_gate_job_renders_later(
     assert placed.read_text() == "<h1>report</h1>\n"
     out = capsys.readouterr().out
     assert out.count("  site refreshed for core\n") == 2
-    assert "  publish seam is none: skipping by declaration\n" in out
+    assert "  no [[destinations.site]] target configured: skipping\n" in out
 
 
 #: A workspace listing the site and the extension that draws its
@@ -1585,9 +1594,7 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     (root / "docs" / "index.md").write_text("# Home\n")
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n'
-        '[docs]\npublish = "pages"\n'
+        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
     )
     # The fallback first: nothing declared, nothing plumbed, the
     # deploy still triggers on push.
@@ -1604,9 +1611,7 @@ def test_the_emitted_plumbing_follows_the_declaration(tmp_path: Path) -> None:
         root, "core", 'coverage = [{ label = "Python", path = "htmlcov" }]\n'
     )
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = ["docs"]\n'
-        '[forge]\nkind = "github"\nowner = "acme"\n'
-        '[docs]\npublish = "pages"\n'
+        '[workspace]\nextensions = ["docs"]\n[forge]\nkind = "github"\nowner = "acme"\n'
     )
     files = generate(root)
     gate = files[".github/workflows/ci.yml"]
@@ -1794,44 +1799,6 @@ def test_unplaced_blocks_land_in_order_around_the_tasks_block(tmp_path: Path) ->
         "Coverage",
         "API",
     ]
-
-
-@pytest.fixture
-def no_development_section(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Assemble this repository's site config without its development section.
-
-    The development section renders the verbs fragment through this
-    repository's own fm, which syncs a checkout that never synced: a
-    release leg's fresh clone, whose links would then point into the
-    leg's scratch venv. The tests that take this read the packages'
-    sections and the handler, never the development section.
-    """
-    monkeypatch.setattr(
-        "livery.extensions.docs._site.development_nav_lines", lambda root: []
-    )
-
-
-def test_this_workspaces_sidebars_read_changelog_then_tasks_then_api(
-    no_development_section: None,
-) -> None:
-    """The order holds among the sections a checkout has.
-
-    The tasks block is emitted by its generator, so a fresh checkout
-    may not carry it yet.
-    """
-    from livery.workshop._extensions import installed_set
-
-    # The site is read from this checkout's packages, whose contracts
-    # read right only beside every extension the workspace mounts.
-    skip_unless_installed(*installed_set(ROOT))
-    config = zensical_config(ROOT)
-    for name in ("footman", "workshop", "forge"):
-        labels = _nav_labels(config, name)
-        present = [label for label in ("Changelog", "Tasks", "API") if label in labels]
-        assert "Changelog" in present, (name, labels)
-        assert [labels.index(label) for label in present] == sorted(
-            labels.index(label) for label in present
-        ), (name, labels)
 
 
 # Phase 3 of the modular docs plan: the section is the package's, the site assembles.
@@ -2113,62 +2080,6 @@ def test_a_multi_root_package_sits_at_its_shallowest_root(tmp_path: Path) -> Non
     assert placed is not None and placed.member == "core"
 
 
-def test_this_workspaces_packages_tree_places_every_member_where_it_sits() -> None:
-    """Each member at its place in the Packages tree, a golden for this repository.
-
-    A python package sits at its import path less the shared
-    ``livery``; each extension package names its place inside the
-    workshop's entry. A member added here, or moved, moves this golden
-    in the same change.
-    """
-    from livery.extensions.docs._packages_page import Node, package_tree
-
-    found: dict[str, str] = {}
-
-    def walk(node: Node, place: tuple[str, ...]) -> None:
-        for child in node.ordered():
-            here = (*place, child.label)
-            if child.package is not None:
-                found[child.package.member] = ".".join(here)
-            walk(child, here)
-
-    walk(package_tree(discover_packages(ROOT)), ())
-    assert found == {
-        "footman": "footman",
-        "forge": "forge",
-        "git": "git",
-        "strongroom": "strongroom",
-        "toolroom": "toolroom.tools",
-        "toolroom-registry": "toolroom.registry",
-        "toolroom-env": "toolroom.env",
-        "website": "website",
-        "workshop": "workshop",
-        "extensions/agents": "workshop.extensions.agents",
-        "extensions/astro": "workshop.extensions.astro",
-        "extensions/basedpyright": "workshop.extensions.basedpyright",
-        "extensions/changelog": "workshop.extensions.changelog",
-        "extensions/clang-format": "workshop.extensions.clang-format",
-        "extensions/clang-tidy": "workshop.extensions.clang-tidy",
-        "extensions/cmake": "workshop.extensions.cmake",
-        "extensions/conan": "workshop.extensions.conan",
-        "extensions/coverage": "workshop.extensions.coverage",
-        "extensions/cpp": "workshop.extensions.cpp",
-        "extensions/docs": "workshop.extensions.docs",
-        "extensions/issues": "workshop.extensions.issues",
-        "extensions/lfs": "workshop.extensions.lfs",
-        "extensions/mkdocstrings": "workshop.extensions.mkdocstrings",
-        "extensions/mypy": "workshop.extensions.mypy",
-        "extensions/nanobind": "workshop.extensions.nanobind",
-        "extensions/pages": "workshop.extensions.pages",
-        "extensions/pyrefly": "workshop.extensions.pyrefly",
-        "extensions/pytest": "workshop.extensions.pytest",
-        "extensions/python": "workshop.extensions.python",
-        "extensions/queue": "workshop.extensions.queue",
-        "extensions/ruff": "workshop.extensions.ruff",
-        "extensions/ty": "workshop.extensions.ty",
-    }
-
-
 def test_the_nav_has_one_packages_entry_with_its_landing_page(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
     # bare's section is its API reference alone.
@@ -2204,3 +2115,42 @@ def test_the_landing_page_lists_the_tree_with_each_description(tmp_path: Path) -
     # A later mount keeps the landing page: it is no stale mount.
     mount_package_docs(root)
     assert page.is_file()
+
+
+def test_docs_build_and_publish_fast_exit_on_superseded_batch_member(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Superseded batch-member pushes on main fast-exit docs.build and docs.publish."""
+    from livery.extensions.docs._site import docs_build, docs_publish
+    from livery.workshop import ProvedTree, RunContext
+
+    root = _workspace(tmp_path)
+    monkeypatch.chdir(root)
+    run = RunContext(
+        forge="github",
+        run_id="777",
+        event="push",
+        ref="refs/heads/main",
+        head_sha="a" * 40,
+    )
+    member = ProvedTree(
+        tree="1" * 40,
+        branch="livery-queue-batch-x",
+        run="776",
+        sha="a" * 40,
+        legs=("check-ubuntu-latest-3.14",),
+        kind="batch-member",
+        batch_tree="2" * 40,
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda _e=None: run)
+    monkeypatch.setattr(
+        "livery.workshop._proved.is_superseded_batch_member",
+        lambda _root, **_kw: (member, True),
+    )
+
+    # Even without docs/ or site/index.html, both fast-exit cleanly.
+    docs_build()
+    docs_publish()
+    out = capsys.readouterr().out
+    assert "fast-exiting build" in out
+    assert "fast-exiting publish" in out

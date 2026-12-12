@@ -314,27 +314,28 @@ def test_the_verb_defaults_to_the_workspaces_generated_index(tmp_path, monkeypat
     assert (tmp_path / "docs" / "tools" / _index.POINTER).is_file()
 
 
-def test_the_checked_in_records_build_and_the_bench_declares_the_generator():
-    """Every checked-in record builds into an index via the declared generator.
+def test_the_checked_in_records_build_and_keys_verify_against_the_default_root():
+    """Checked-in records build and ``keys.json`` chains to ``DEFAULT_INDEX_KEYS``.
 
-    The build is what the site's generator runs, so it must succeed on
-    the checkout as it is.
+    The build and key delegation are what ``tools-publish.yml`` runs on
+    ``main``, so both must hold on the checkout as it is.
     """
+    import json
     import tempfile
-    import tomllib
 
+    from livery.toolroom.env import _catalogue, _signing
     from livery.toolroom.registry import _tasks as tools
 
     records = pathlib.Path(tools._records_dir())
     if not records.is_dir():
         pytest.skip("the checked-in records are a checkout fact")
-    contract = records.parent / "workshop.toml"
-    declared = tomllib.loads(contract.read_text(encoding="utf-8"))["docs"]
-    # The index lands under the root's docs/tools/, which the generator
-    # declares, so the site's build removes it once nothing lists it.
-    assert declared["generators"] == [
-        {"verb": "toolroom.index.build", "outputs": ["docs/tools/"]}
-    ]
+    keys_path = records.parent / "keys.json"
+    assert keys_path.is_file()
+    verified = _signing.verify_keys_document(
+        json.loads(keys_path.read_text(encoding="utf-8")),
+        root_key=_catalogue.DEFAULT_INDEX_KEYS,
+    )
+    assert verified
     with tempfile.TemporaryDirectory() as scratch:
         built = _index.build(records, pathlib.Path(scratch) / "index")
     assert len(built.rebuilt) >= 31
@@ -511,3 +512,16 @@ def test_index_build_supports_download_only_records_and_two_level_signing(tmp_pa
     assert listed.allowed_origins == ("https://github.com/jqlang/jq/releases/",)
     with pytest.raises(CatalogueError, match=r"never read"):
         cat.observation("jq", "1.7.1")
+
+
+def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:
+    from livery.toolroom.env import Catalogue
+
+    records_dir = pathlib.Path(__file__).resolve().parents[1] / "records"
+    cat = Catalogue.of_records(records_dir)
+    listed = cat.listed("gitlab_runner")
+    assert "19.1.1" in listed.versions
+    for host in ("macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"):
+        dep = cat.deployment("gitlab_runner", "19.1.1", host)
+        assert dep.url.startswith("https://gitlab-runner-downloads.s3.amazonaws.com/")
+        assert len(dep.sha256) == 64

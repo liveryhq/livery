@@ -15,11 +15,19 @@ unified table combining:
 from __future__ import annotations
 
 import getpass
+import html
+import json
 import os
-from collections.abc import Mapping
+import re
+import secrets
+import threading
+import webbrowser
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
+from urllib.parse import parse_qs, urlsplit
 
 import livery.footman as footman
 from livery.footman import doc, fail, group, suggest
@@ -28,9 +36,11 @@ from livery.workshop._contract import load_contract
 from livery.workshop._extensions import workspace_root
 from livery.workshop._governance import ci_environments
 from livery.workshop._tokens import (
+    DEFAULT_APP_SECRETS,
     _lookup,
     all_identity_configs,
     host_qualifier,
+    identity_config,
     in_ci,
 )
 
@@ -480,6 +490,363 @@ def credential_status(
             print(f"        setup:  `{prog} credential.setup {cred.name}`")
 
 
+def _github_roots(forge_url: str) -> tuple[str, str]:
+    """Derive ``(api_url, web_url)`` for github.com or GitHub Enterprise."""
+    web = (forge_url or "https://github.com").rstrip("/")
+    if web in ("https://github.com", "http://github.com"):
+        return "https://api.github.com", "https://github.com"
+    return f"{web}/api/v3", web
+
+
+def _default_manifest_app_name(project_name: str, role: str) -> str:
+    """Default GitHub App name bounded to GitHub's 34-character limit."""
+    base = re.sub(r"[^A-Za-z0-9-]+", "-", f"{project_name}-{role}").strip("-")
+    if not base:
+        base = f"livery-{role}"
+    return base[:34].rstrip("-")
+
+
+def _format_identity_stanza(role: str, app_id: int, *, secret: str = "") -> str:
+    """Format the ``[forge.identity.<role>]`` TOML stanza for ``workshop.toml``."""
+    lines = [
+        f"[forge.identity.{role}]",
+        'source = "app"',
+        f"app-id = {app_id}",
+    ]
+    if secret:
+        lines.append(f'secret = "{secret}"')
+    return "\n".join(lines)
+
+
+def _write_private_pem(path: Path, pem: str) -> None:
+    """Write *pem* to *path* with owner-only (0600) permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(pem)
+    except BaseException:
+        raise
+    os.chmod(path, 0o600)
+
+
+def setup_github_app_manifest(
+    root: Path,
+    role: Literal["automation", "admin", "org"],
+    *,
+    org: str = "",
+    personal: bool = False,
+    app_name: str = "",
+    environment: str = "",
+    scope: Literal["repo", "desk"] = "repo",
+    output_dir: str = "",
+    no_browser: bool = False,
+    dry_run: bool = False,
+    timeout: float = 300.0,
+    forge: Forge | None = None,
+    repo: Repository | None = None,
+    opener: Any = None,
+    open_browser: Callable[[str], Any] | None = None,
+    on_server_ready: Callable[[str], None] | None = None,
+) -> str:
+    """Create a private GitHub App for *role* via GitHub's 2-click Manifest flow.
+
+    Starts a temporary localhost-only HTTP server on ``127.0.0.1:0`` serving
+    ``/start`` (which auto-POSTs the App Manifest to GitHub with a random CSRF
+    ``state`` token) and ``/callback`` (which verifies ``state`` and exchanges
+    GitHub's one-time ``code`` for the App ID and RSA private key PEM).
+
+    The raw PEM private key is never printed to stdout or returned in the
+    summary; it is stored directly into the configured protected environment
+    secret, the desk shared env (``scope="desk"``), or a ``0600`` PEM file
+    under *output_dir*.
+    """
+    from livery.forge import (
+        MANIFEST_PERMISSIONS,
+        CreatedGitHubApp,
+        ForgeError,
+        build_app_manifest,
+        exchange_manifest_code,
+        manifest_form_url,
+        parse_rsa_private_key_pem,
+        render_manifest_redirect_html,
+    )
+    from livery.workshop._governance import place_secret
+
+    if personal and org.strip():
+        fail("pass either --org or --personal for --manifest, not both")
+
+    contract = load_contract(root / "workshop.toml")
+    forge_table = contract.get("forge") or {}
+    forge_kind = str(forge_table.get("kind", "")).strip() or "github"
+    if forge_kind != "github":
+        fail(
+            f"--manifest is only supported on GitHub"
+            f" (contract declares forge kind {forge_kind!r})"
+        )
+    forge_url = str(forge_table.get("url", "")).strip()
+    api_url, web_url = _github_roots(forge_url)
+    cfg = identity_config(contract, role)
+    envs = ci_environments(contract)
+    env_by_role = {
+        "automation": envs["automation"],
+        "admin": envs["govern"],
+        "org": envs["govern"],
+    }
+    target_env = environment.strip() or env_by_role[role]
+    secret_name = cfg.secret or DEFAULT_APP_SECRETS[role]
+
+    workspace_table = contract.get("workspace") or {}
+    project_name = str(workspace_table.get("name", "")).strip() or root.resolve().name
+    effective_name = app_name.strip() or _default_manifest_app_name(project_name, role)
+    if personal:
+        is_org = False
+        target_owner = ""
+    elif org.strip():
+        is_org = True
+        target_owner = org.strip()
+    elif cfg.owner:
+        is_org = True
+        target_owner = cfg.owner
+    else:
+        is_org = False
+        target_owner = ""
+
+    form_url = manifest_form_url(target_owner, is_org=is_org, web_url=web_url)
+    homepage_url = f"{web_url}/{cfg.owner}/{project_name}" if cfg.owner else web_url
+    perms = MANIFEST_PERMISSIONS[role]
+    perms_text = ", ".join(f"{k}:{v}" for k, v in sorted(perms.items()))
+    prog = footman.prog()
+
+    print(f"GitHub App Manifest setup for role {role!r}:")
+    print(f"  app-name:    {effective_name}")
+    if is_org:
+        print(
+            f"  owner:       {target_owner} (organisation;"
+            " pass --personal for a personal account)"
+        )
+    else:
+        print("  owner:       personal GitHub account")
+    print(f"  form-url:    {form_url}")
+    print(f"  permissions: {perms_text}")
+    print(f"  secret:      {secret_name} (CI environment: {target_env})")
+
+    if dry_run:
+        flags = ["--manifest"]
+        if personal:
+            flags.append("--personal")
+        elif org.strip():
+            flags.append(f"--org={org.strip()}")
+        if output_dir.strip():
+            flags.append(f"--output-dir={output_dir.strip()}")
+        cmd = f"{prog} credential.setup {role} {' '.join(flags)}"
+        print(f"  next:        {cmd}")
+        return f"{role}: dry-run complete; no GitHub App created (run `{cmd}`)"
+
+    state = secrets.token_urlsafe(24)
+    done = threading.Event()
+    result_box: dict[str, CreatedGitHubApp | Exception] = {}
+    start_html_box: list[str] = [""]
+
+    class _ManifestHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def _send_bytes(self, status: int, body: bytes, *, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def do_GET(self) -> None:
+            parsed = urlsplit(self.path)
+            if parsed.path in ("/", "/start"):
+                self._send_bytes(
+                    200,
+                    start_html_box[0].encode("utf-8"),
+                    content_type="text/html; charset=utf-8",
+                )
+                return
+            if parsed.path != "/callback":
+                self._send_bytes(
+                    404,
+                    b"Not Found\n",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+            params = parse_qs(parsed.query)
+            returned_state = params.get("state", [""])[0]
+            if not returned_state or not secrets.compare_digest(returned_state, state):
+                self._send_bytes(
+                    400,
+                    b"Invalid or missing state parameter (CSRF check failed).\n",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+            code = params.get("code", [""])[0].strip()
+            if not code:
+                self._send_bytes(
+                    400,
+                    b"Missing code parameter in GitHub callback.\n",
+                    content_type="text/plain; charset=utf-8",
+                )
+                return
+            try:
+                created = exchange_manifest_code(code, api_url=api_url, opener=opener)
+            except ForgeError as error:
+                result_box["error"] = error
+                escaped_err = html.escape(str(error), quote=True)
+                self._send_bytes(
+                    502,
+                    (
+                        "<!DOCTYPE html><html lang='en'><body>"
+                        f"<h1>GitHub App creation failed</h1><p>{escaped_err}</p>"
+                        "</body></html>\n"
+                    ).encode(),
+                    content_type="text/html; charset=utf-8",
+                )
+                done.set()
+                return
+            result_box["app"] = created
+            escaped_name = html.escape(created.name or effective_name, quote=True)
+            escaped_install = html.escape(created.install_url, quote=True)
+            body = (
+                "<!DOCTYPE html>\n"
+                '<html lang="en"><head><meta charset="utf-8">'
+                "<title>GitHub App Created</title></head>\n"
+                "<body>\n"
+                f"  <h1>Created GitHub App: {escaped_name} (ID {created.app_id})</h1>\n"
+                "  <p>You can close this tab and return to your terminal.</p>\n"
+                f'  <p><a href="{escaped_install}">Install this App on GitHub</a></p>\n'
+                "</body></html>\n"
+            ).encode()
+            self._send_bytes(200, body, content_type="text/html; charset=utf-8")
+            done.set()
+
+    server = HTTPServer(("127.0.0.1", 0), _ManifestHandler)
+    port = server.server_address[1]
+    start_url = f"http://127.0.0.1:{port}/start"
+    callback_url = f"http://127.0.0.1:{port}/callback"
+    manifest_doc = build_app_manifest(
+        effective_name,
+        url=homepage_url,
+        redirect_url=callback_url,
+        role=role,
+        public=False,
+        description=f"Livery {role} identity for {project_name}",
+    )
+    start_html_box[0] = render_manifest_redirect_html(
+        form_url, manifest_doc, state=state
+    )
+
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.05},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        print(f"  local-url:   {start_url}")
+        if on_server_ready is not None:
+            on_server_ready(start_url)
+        if not no_browser:
+            launcher = open_browser or webbrowser.open
+            launcher(start_url)
+        else:
+            print("  browser:     skipped (--no-browser); open the local-url above")
+        finished = done.wait(timeout=timeout)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+    if not finished:
+        fail(
+            f"timed out after {int(timeout)}s waiting for GitHub App manifest callback"
+        )
+    if "error" in result_box:
+        fail(f"GitHub App manifest exchange failed: {result_box['error']}")
+    created_app = cast("CreatedGitHubApp", result_box["app"])
+
+    try:
+        parse_rsa_private_key_pem(created_app.pem)
+    except Exception as error:
+        fail(
+            f"GitHub App #{created_app.app_id}: returned invalid RSA private key"
+            f" PEM ({error}); nothing stored"
+        )
+
+    storage_summary: str
+    if output_dir.strip():
+        out_root = Path(output_dir.strip()).expanduser().resolve()
+        file_stem = created_app.slug or f"github-app-{created_app.app_id}"
+        pem_path = out_root / f"{file_stem}.private-key.pem"
+        meta_path = out_root / f"{file_stem}.app.json"
+        _write_private_pem(pem_path, created_app.pem)
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "app_id": created_app.app_id,
+                    "slug": created_app.slug,
+                    "name": created_app.name,
+                    "html_url": created_app.html_url,
+                    "install_url": created_app.install_url,
+                    "owner_login": created_app.owner_login,
+                    "client_id": created_app.client_id,
+                    "role": role,
+                    "secret": secret_name,
+                    "environment": target_env,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        storage_summary = (
+            f"saved private key (0600) to {pem_path} and metadata to {meta_path}"
+        )
+    elif scope == "desk":
+        from livery.workshop._env_tasks import _shared_dir
+        from livery.workshop._envfile import set_value
+
+        shared_path = _shared_dir() / ".repo.shared.env"
+        set_value(shared_path, secret_name, created_app.pem)
+        storage_summary = f"stored {secret_name} in {shared_path}"
+    else:
+        storage_summary = place_secret(
+            root,
+            secret_name,
+            created_app.pem,
+            environment=target_env,
+            forge=forge,
+            repo=repo,
+        )
+
+    stanza = _format_identity_stanza(role, created_app.app_id, secret=cfg.secret)
+    print(
+        f"  created:     {created_app.name or effective_name}"
+        f" (App #{created_app.app_id}, slug={created_app.slug or 'n/a'})"
+    )
+    if created_app.owner_login:
+        print(f"  owned-by:    {created_app.owner_login}")
+    print(f"  stored:      {storage_summary}")
+    print(f"  install:     {created_app.install_url}")
+    print(
+        "               Install on 'All repositories' (org-wide so future"
+        f" `{prog} new.project` repos inherit it automatically) or selected"
+        " repositories."
+    )
+    print("  workshop.toml:")
+    for line in stanza.splitlines():
+        print(f"    {line}")
+    return f"{role}: created GitHub App #{created_app.app_id}; {storage_summary}"
+
+
 def setup_credential(
     root: Path,
     name: str,
@@ -490,11 +857,22 @@ def setup_credential(
     scope: Literal["repo", "desk"] = "repo",
     dry_run: bool = False,
     interactive: bool = False,
+    manifest: bool = False,
+    org: str = "",
+    personal: bool = False,
+    app_name: str = "",
+    no_browser: bool = False,
+    output_dir: str = "",
     forge: Forge | None = None,
     repo: Repository | None = None,
+    opener: Any = None,
+    open_browser: Callable[[str], Any] | None = None,
+    on_server_ready: Callable[[str], None] | None = None,
 ) -> str:
     """Guide or perform setup for declared credential *name*.
 
+    When *manifest* is True, runs the 2-click GitHub App Manifest browser flow
+    for forge identity roles (``automation``, ``admin``, ``org``).
     When *dry_run* is True or no value is provided in non-interactive mode,
     prints the setup instructions and exact command without mutating anything.
     When a value is provided (or prompted interactively), validates it (for
@@ -502,13 +880,43 @@ def setup_credential(
     the target scope (never echoing the secret value).
     """
     from livery.forge import ROLE_PERMISSIONS, parse_rsa_private_key_pem
-    from livery.workshop._workflow_tasks import place_secret
+    from livery.workshop._governance import place_secret
 
     creds = {c.name: c for c in all_credentials(root)}
     cred = creds.get(name)
     if cred is None:
         known = ", ".join(sorted(creds))
         fail(f"unknown credential {name!r}; known credentials: {known}")
+
+    if manifest:
+        if cred.role == "automation":
+            manifest_role: Literal["automation", "admin", "org"] = "automation"
+        elif cred.role == "admin":
+            manifest_role = "admin"
+        elif cred.role == "org":
+            manifest_role = "org"
+        else:
+            fail(
+                f"--manifest is only supported for forge identity roles"
+                f" (automation, admin, org); got {cred.name!r}"
+            )
+        return setup_github_app_manifest(
+            root,
+            manifest_role,
+            org=org,
+            personal=personal,
+            app_name=app_name,
+            environment=environment,
+            scope=scope,
+            output_dir=output_dir,
+            no_browser=no_browser,
+            dry_run=dry_run,
+            forge=forge,
+            repo=repo,
+            opener=opener,
+            open_browser=open_browser,
+            on_server_ready=on_server_ready,
+        )
 
     prog = footman.prog()
     print(
@@ -610,6 +1018,36 @@ def credential_setup(
         bool,
         doc("print setup instructions and command without storing anything"),
     ] = False,
+    manifest: Annotated[
+        bool,
+        doc("create a private GitHub App via the 2-click browser manifest flow"),
+    ] = False,
+    org: Annotated[
+        str,
+        doc(
+            "with --manifest, GitHub organisation owning the App"
+            " (default: [forge] owner unless --personal)"
+        ),
+    ] = "",
+    personal: Annotated[
+        bool,
+        doc("with --manifest, create the App under your personal GitHub account"),
+    ] = False,
+    app_name: Annotated[
+        str,
+        doc("with --manifest, custom name for the created GitHub App"),
+    ] = "",
+    no_browser: Annotated[
+        bool,
+        doc("with --manifest, print the local URL instead of opening a browser"),
+    ] = False,
+    output_dir: Annotated[
+        str,
+        doc(
+            "with --manifest, save the PEM (0600) and metadata JSON into this"
+            " directory instead of storing repository secrets"
+        ),
+    ] = "",
 ) -> None:
     """Configure a declared core or extension credential in its protected scope.
 
@@ -617,7 +1055,10 @@ def credential_setup(
     extension's ``[credentials.<name>]``), prints its purpose and creation URL,
     validates PEM keys for ``source = "app"`` roles, and stores the secret in
     the forge's protected scope (or desk shared env with ``--scope=desk``).
-    Non-interactive runs without ``--value`` or ``--from-env`` print the exact
+    With ``--manifest`` on ``automation``, ``admin``, or ``org``, starts a
+    local loopback callback server to create a private GitHub App in two clicks
+    and store its generated private key automatically. Non-interactive runs
+    without ``--value``, ``--from-env``, or ``--manifest`` print the exact
     command and change nothing.
     """
     root = workspace_root()
@@ -632,5 +1073,11 @@ def credential_setup(
         scope=scope,
         dry_run=dry_run,
         interactive=footman.attended(),
+        manifest=manifest,
+        org=org,
+        personal=personal,
+        app_name=app_name,
+        no_browser=no_browser,
+        output_dir=output_dir,
     )
     print(f"  {summary}")

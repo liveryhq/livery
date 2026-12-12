@@ -457,6 +457,26 @@ def _posix_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+def _posix_path_entry(entry: str) -> str:
+    r"""Convert a Windows drive path ``C:\foo\bar`` to MSYS ``/c/foo/bar``.
+
+    A raw drive path in a colon-delimited POSIX ``PATH`` splits at the drive
+    colon (``C:\...`` becomes ``C`` and ``\...``), dropping tools on other
+    drives in Git Bash / MSYS2. Non-drive paths pass through unchanged.
+    """
+    if (
+        len(entry) >= 3
+        and entry[0].isalpha()
+        and entry[1] == ":"
+        and entry[2] in ("\\", "/")
+    ):
+        rest = entry[2:].replace("\\", "/")
+        return f"/{entry[0].lower()}{rest}"
+    if len(entry) == 2 and entry[0].isalpha() and entry[1] == ":":
+        return f"/{entry[0].lower()}"
+    return entry
+
+
 def _check_emittable(name: str, value: str) -> None:
     import re
 
@@ -496,7 +516,9 @@ def emit_lines(delta: EnvDelta, dialect: str) -> list[str]:
             joined = ";".join(entry.replace("'", "''") for entry in delta.paths)
             lines.append(f"$env:PATH = '{joined};' + $env:PATH")
         else:
-            joined = ":".join(_posix_quote(entry) for entry in delta.paths)
+            joined = ":".join(
+                _posix_quote(_posix_path_entry(entry)) for entry in delta.paths
+            )
             lines.append(f'export PATH={joined}:"$PATH"')
     return lines
 
@@ -803,6 +825,22 @@ def env_show(
     for index, entry in enumerate(environ.get("PATH", "").split(os.pathsep), 1):
         marker = "" if Path(entry).is_dir() else "  (missing)"
         print(f"    {index:>2}  {entry}{marker}")
+    from livery.workshop._forge_config import active_forge_config
+
+    forge_cfg = active_forge_config(root)
+    if forge_cfg is not None:
+        pin_note = "pinned" if forge_cfg.pinned else "live"
+        print(
+            f"  Workshop config: {forge_cfg.repo_url}"
+            f" ({forge_cfg.sha[:12]}, {pin_note})"
+        )
+        for item in forge_cfg.entries:
+            replaced = (
+                f" (replaces committed {item.committed!r})"
+                if item.committed is not None and item.committed != item.value
+                else ""
+            )
+            print(f"    {item.path} = {item.value!r}  ({item.layer}){replaced}")
 
 
 @env.task(name="set", interactive=True)

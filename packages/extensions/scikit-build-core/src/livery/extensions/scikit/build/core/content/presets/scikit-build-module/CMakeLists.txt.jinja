@@ -1,0 +1,13 @@
+# Seeded from the scikit-build-module template at
+# birth; this file is the workspace's own. Edit it directly:
+# nothing rewrites it.
+cmake_minimum_required(VERSION 3.24)
+project({{ project_slug }}_native LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Python {{ python_floor }} COMPONENTS Interpreter Development.Module REQUIRED)
+
+Python_add_library(_native MODULE src/{{ source_path }}/_native.cpp WITH_SOABI)
+install(TARGETS _native DESTINATION {{ source_path }})

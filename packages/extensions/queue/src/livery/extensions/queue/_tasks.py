@@ -19,8 +19,8 @@ from livery.extensions.queue._engine import (
     queue_tick,
     read_queue_config,
 )
-from livery.footman import Arg, doc, fail, group
-from livery.forge import ForgeError, PullRequest, Repository
+from livery.footman import doc, fail, group
+from livery.forge import ForgeError, PullRequest, Repository, Unsupported
 from livery.workshop import this_forge, this_repository, workspace_root
 
 queue = group("queue", help="Serial merge queue over labelled pull requests")
@@ -93,6 +93,7 @@ def _watch_loop(
     *,
     base_branch: str,
     interval: int,
+    root: Path | None = None,
     sleep: Callable[[float], None] | None = None,
     max_ticks: int | None = None,
 ) -> None:
@@ -105,9 +106,16 @@ def _watch_loop(
             result = queue_tick(
                 repo,
                 label=cfg.label,
+                urgent_label=cfg.urgent_label,
                 required_context=cfg.required_context,
                 base_branch=base_branch,
                 forge_kind=cfg.forge_kind,
+                root=root,
+                mode=cfg.mode,
+                max_batch_size=cfg.max_batch_size,
+                max_speculative=cfg.max_speculative,
+                batch_window_seconds=cfg.batch_window_seconds,
+                sleep=sleep,
             )
             summary = (
                 "empty"
@@ -131,13 +139,19 @@ def _watch_loop(
 @queue.task(name="tick")
 def tick() -> None:
     """Run one deterministic tick of the serial merge queue."""
-    _root_dir, repo, cfg, base = _context()
+    root, repo, cfg, base = _context()
     result = queue_tick(
         repo,
         label=cfg.label,
+        urgent_label=cfg.urgent_label,
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
+        root=root,
+        mode=cfg.mode,
+        max_batch_size=cfg.max_batch_size,
+        max_speculative=cfg.max_speculative,
+        batch_window_seconds=cfg.batch_window_seconds,
     )
     _print_tick(result)
 
@@ -150,28 +164,61 @@ def watch(
     ] = 0,
 ) -> None:
     """Poll the serial merge queue on the configured cadence until interrupted."""
-    _root_dir, repo, cfg, base = _context()
+    root, repo, cfg, base = _context()
     cadence = interval if interval > 0 else cfg.poll_seconds
-    _watch_loop(repo, cfg, base_branch=base, interval=cadence)
+    _watch_loop(repo, cfg, base_branch=base, interval=cadence, root=root)
+
+
+def _print_degraded_banner(repo: Repository) -> None:
+    """Print a loud banner when ``LIVERY_SKIP_RUNNERS`` is actively set."""
+    from livery.workshop import (
+        SKIP_RUNNERS_VAR,
+        format_duration,
+        parse_degraded_runners,
+    )
+
+    try:
+        raw = repo.variables.get(SKIP_RUNNERS_VAR)
+    except (ForgeError, Unsupported):
+        return
+    if not raw:
+        return
+    active = parse_degraded_runners(raw, warn=lambda _msg: None)
+    for entry in active:
+        remaining = format_duration(entry.remaining())
+        print(
+            f"  DEGRADED: skipping {entry.runner} until"
+            f" {entry.format_expiry()} ({remaining} remaining)"
+        )
 
 
 @queue.task(name="status")
 def status() -> None:
     """List queued pull requests in FIFO order with their current state."""
-    _root_dir, repo, cfg, base = _context()
+    root_dir, repo, cfg, base = _context()
+    _print_degraded_banner(repo)
     entries = queue_status(
         repo,
         label=cfg.label,
+        urgent_label=cfg.urgent_label,
         required_context=cfg.required_context,
         base_branch=base,
         forge_kind=cfg.forge_kind,
+        root=root_dir,
+        mode=cfg.mode,
     )
     if not entries:
         print("  queue empty")
         return
     for entry in entries:
+        parts: list[str] = [entry.state]
+        if entry.urgent:
+            parts.append("urgent")
+        if entry.batch_role:
+            parts.append(entry.batch_role)
+        badge = ", ".join(parts)
         print(
-            f"  {entry.position}. PR #{entry.pr_number} [{entry.state}]"
+            f"  {entry.position}. PR #{entry.pr_number} [{badge}]"
             f" {entry.title} — {entry.detail}"
         )
 
@@ -179,31 +226,50 @@ def status() -> None:
 @queue.task(name="add")
 def add(
     pr: Annotated[
-        Arg[str],
-        doc("pull request number; this branch's open PR when absent"),
+        str,
+        doc(
+            "pull request number (optional leading #); this branch's open PR when empty"
+        ),
     ] = "",
+    urgent: Annotated[
+        bool,
+        doc("queue with urgent priority ahead of normal FIFO"),
+    ] = False,
 ) -> None:
     """Add the queue label to a pull request (this branch's PR when omitted)."""
     root, repo, cfg, _base = _context()
     found = _resolve_pr(repo, root, pr)
     if found.state != "open":
         fail(f"PR #{found.number} is {found.state} and cannot be queued")
-    repo.pr.add_labels(found.number, (cfg.label,))
-    print(f"  queued PR #{found.number} ({cfg.label})")
+    target = cfg.urgent_label if urgent else cfg.label
+    repo.pr.add_labels(found.number, (target,))
+    suffix = f"{target}, urgent" if urgent else target
+    print(f"  queued PR #{found.number} ({suffix})")
 
 
 @queue.task(name="drop")
 def drop(
     pr: Annotated[
-        Arg[str],
-        doc("pull request number; this branch's open PR when absent"),
+        str,
+        doc(
+            "pull request number (optional leading #); this branch's open PR when empty"
+        ),
     ] = "",
 ) -> None:
-    """Remove the queue label from a pull request (this branch's PR when omitted)."""
+    """Remove queue labels from a pull request (this branch's PR when omitted)."""
     root, repo, cfg, _base = _context()
     found = _resolve_pr(repo, root, pr)
-    repo.pr.remove_label(found.number, cfg.label)
-    print(f"  dropped PR #{found.number} ({cfg.label})")
+    present = tuple(
+        name
+        for name in dict.fromkeys(
+            item for item in (cfg.urgent_label, cfg.label) if item
+        )
+        if name in found.labels
+    )
+    targets = present or (cfg.label,)
+    for name in targets:
+        repo.pr.remove_label(found.number, name)
+    print(f"  dropped PR #{found.number} ({', '.join(targets)})")
 
 
 __all__ = ["add", "drop", "queue", "status", "tick", "watch"]

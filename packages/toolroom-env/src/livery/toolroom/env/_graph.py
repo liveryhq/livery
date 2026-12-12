@@ -57,6 +57,8 @@ def _probe_version(argv: list[str]) -> str:
     try:
         completed = subprocess.run(
             argv,
+            cwd=Path.cwd(),
+            env=dict(os.environ),
             capture_output=True,
             text=True,
             check=False,

@@ -296,31 +296,36 @@ Starts once Tracks 2A and 2B merge.
 - [x] `fm check` exits 0.
 
 #### Track 3C (Remaining CV): Core Vocabulary Plan 7b — Extract `ci.e2e` loop and Workflow extension
+**Status:** Done (2026-12-07, `feat/wave-3c-workflow`).
+
 **Deliverables:**
 - Move `fm ci.e2e`, devenv, and scale bench out of core (removing ~10.4% of
-  core from consumer installs).
+  core from consumer installs) into `packages/workshop-e2e/` (`livery-workshop-e2e`),
+  mounted only in `livery` itself.
 - Split `_verdict.py` (run-watcher stays in core; PR classifier moves with the
-  workflow) and expose a public "send a change" seam for `ci.balance` and
-  `_new_project`.
-- Extract Willem's default trunk-based + release-PR workflow (`start`, `submit`,
-  `integrate`, `abandon`, `status`, release train, merged-worktree sweep) into
-  `packages/extensions/workflow/`, kept in the default preset so 95% of users
-  get it automatically.
+  workflow) and expose public `change.send` and `sync.branch` workspace seams
+  for `ci.balance`, `_new_project`, and `_sync`.
+- Extract Willem's default trunk-based + release-PR workflow (`start`, `commit`,
+  `submit`, `integrate`, `abandon`, `finish`, `status`, `workflow.*`, `release.*`,
+  merged-worktree sweep, static `[governance]`, and `rules.workflow.md`) into
+  `packages/extensions/workflow/` (`livery-extensions-workflow`), required by
+  `issues` so the default preset and `livery` carry it automatically.
 - Prove composability by testing one contrasting workflow (direct-push trunk +
   tag-triggered releases) built from the neutral core blocks alone.
 
 **Acceptance:**
-- `pytest packages/extensions/workflow/tests packages/workshop/tests` exits 0,
-  including a conformance test exercising the contrasting direct-push +
+- [x] `fm test.pytest -- packages/extensions/workflow/tests packages/workshop/tests` exits 0,
+  including `test_workflow_conformance.py` exercising the contrasting direct-push +
   tag-release workflow.
-- `fm check` exits 0.
+- [x] `fm test.pytest -- packages/extensions/issues/tests packages/extensions/queue/tests packages/workshop-e2e/tests` exits 0.
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
 | Temporary artifact | Introduced in | Replaced / removed by |
 | --- | --- | --- |
-| One-off store migration task (`nightly` -> `scheduled`) | Track 1A | Deleted in follow-up PR right after first `merge` run migrates origin's refs |
-| `bot` -> `automation` environment fallback warning in `fm security.check` | Track 1A | Removed once `livery` and active consumer repos rename `bot` to `automation` |
+| One-off store migration task (`nightly` -> `scheduled`) | Track 1A | Removed in Track 3A hardening PR after origin's `nightly` refs migrated |
+| `bot` -> `automation` environment fallback warning in `fm security.check` | Track 1A | Removed (no active consumer repos remaining on `bot`) |
 | Local-only `fm queue watch` as primary queue driver | Track 1B | Remains useful for local/offline/private-free runs; Track 3A adds unattended CI execution on top of the same `queue_tick` |
 
 ## Decision record
@@ -359,6 +364,12 @@ Starts once Tracks 2A and 2B merge.
 - 2026-12-07, Willem: forge identity configuration tables live under
   `[forge.identity.automation]`, `[forge.identity.admin]`, and
   `[forge.identity.org]` in `workshop.toml` (resolving Open #1).
+- 2026-12-07, Willem: **postpone (not forget)** splitting
+  `packages/extensions/release/` out of `packages/extensions/workflow/`
+  (keeping `conventional-release` inside `workflow` for now, with the
+  intent to split it later into a swappable release strategy alongside
+  future `tag-release`, `changeset-release`, and `continuous-release`
+  extensions).
 
 ## Open
 
@@ -373,3 +384,8 @@ Starts once Tracks 2A and 2B merge.
 3. **Batched/speculative queue mode (v2):** whether to add read-set-disjoint
    batching (`main + A + B + C`) as a follow-up after serial Slice 2 proves
    itself in daily 10-agent runs. Owner: Willem (post-Wave 3).
+4. **Release strategy split (postponed, not forgotten):** split
+   `packages/extensions/release/` (e.g., `conventional-release` as a swappable
+   release strategy alongside future `tag-release`, `changeset-release`, and
+   `continuous-release`) out of `packages/extensions/workflow/` once the
+   workflow seams settle. Owner: Willem (recorded 2026-12-07).

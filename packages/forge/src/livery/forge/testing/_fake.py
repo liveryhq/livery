@@ -30,12 +30,14 @@ from livery.forge._errors import (
     refuse_unknown_labels,
 )
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._types import (
     Annotation,
@@ -50,6 +52,7 @@ from livery.forge._types import (
     Issue,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -80,6 +83,11 @@ _ALL_CAPABILITIES: tuple[Capability, ...] = (
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
+    "admin_orgs",
+    "admin_users",
+    "runner_tokens",
+    "repo_import",
+    "package_delete",
 )
 
 
@@ -123,6 +131,17 @@ class Faults:
         rate_limit_reset: The reset time a `rate_limited` refusal
             names, as seconds since the epoch; None for a forge that
             does not say.
+        computing_mergeability: The next N calls to
+            livery.forge.PullRequests.merge_hold answer ``"unknown"``
+            before reporting the pull request's true mergeability
+            state, as GitHub does briefly after a push or workflow
+            completion while asynchronously recomputing mergeability.
+        stale_job_reads: The next N calls to livery.forge.Checks.jobs
+            report jobs as still ``"running"`` with an empty
+            ``conclusion`` and ``completed_at`` before reporting their
+            true state, as GitHub's ``/actions/runs/{run}/jobs`` listing
+            can do after a job finishes and unlocks downstream ``needs:``
+            jobs (especially after a ``--failed`` rerun).
     """
 
     lose_arm_schedule: int = 0
@@ -132,6 +151,8 @@ class Faults:
     drop_connections: int = 0
     rate_limited: int = 0
     rate_limit_reset: float | None = None
+    computing_mergeability: int = 0
+    stale_job_reads: int = 0
 
     def drop(self, endpoint: str) -> None:
         """Raise the armed poll fault: a spent budget first, then a dropped one."""
@@ -170,6 +191,8 @@ class _PullRequestState:
     events: list[ScheduleEvent] = field(default_factory=list)
     merged_sha: str = ""
     labels: list[str] = field(default_factory=list)
+    label_applied_at: dict[str, str] = field(default_factory=dict)
+    created_at: str = ""
     head_repo: str = ""
     base_sha: str = ""
     conflict: bool = False
@@ -211,6 +234,7 @@ class _RunState:
     ref: str = ""
     failure_reason: str = ""
     annotations: list[Annotation] = field(default_factory=list)
+    attempt: int = 1
 
 
 @dataclass
@@ -291,11 +315,37 @@ class FakeForge:
         self._repos: dict[tuple[str, str], _RepoState] = {}
         self._members: dict[str, tuple[str, ...]] = {}
         self._teams: dict[str, tuple[str, ...]] = {}
+        self._orgs: dict[str, str] = {}
+        self._users: dict[str, dict[str, object]] = {}
+        self._issued_tokens: dict[str, list[tuple[str, tuple[str, ...], str]]] = {}
+        self._packages: dict[tuple[str, str, RegistryKind], list[tuple[str, str]]] = {}
+        self._next_token = 1
         self._next_sha = 1
         self._next_run = 1
         self._next_job = 1
+        self._next_event = 1
 
     # -- the protocol half -------------------------------------------------
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this in-memory forge."""
+        return _FakeAdmin(self)
+
+    def add_package(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> None:
+        """Test helper: seed one published package version in memory."""
+        bucket = self._packages.setdefault((owner, repo, kind), [])
+        entry = (name, version)
+        if entry not in bucket:
+            bucket.append(entry)
 
     @property
     def token(self) -> str:
@@ -311,10 +361,13 @@ class FakeForge:
         return self._version
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """A deterministic registry root per kind, for tests."""
-        if kind == "container":
+        """A deterministic registry root per protocol kind, for tests."""
+        cleaned = kind.strip().lower()
+        if not cleaned:
+            raise Unsupported("registry kind must not be empty")
+        if cleaned in ("container", "oci"):
             return f"registry.fake.example/{owner}"
-        return f"https://fake.example/api/packages/{owner}/{kind}"
+        return f"https://fake.example/api/packages/{owner}/{cleaned}"
 
     def supports(self, capability: Capability) -> bool:
         """Whether *capability* was granted at construction."""
@@ -395,6 +448,16 @@ class FakeForge:
         """Test helper: set the verbatim merge hold returned by ``merge_hold``."""
         pr = self._require_pr(self._require_repo(owner, name), number)
         pr.hold = hold
+
+    def set_label_applied_at(
+        self, owner: str, name: str, number: int, label: str, timestamp: str
+    ) -> None:
+        """Test helper: override or clear when *label* was applied to PR *number*."""
+        pr = self._require_pr(self._require_repo(owner, name), number)
+        if timestamp:
+            pr.label_applied_at[label] = timestamp
+        else:
+            pr.label_applied_at.pop(label, None)
 
     def set_failure_reason(self, owner: str, name: str, job: int, reason: str) -> None:
         """Test helper: set a job's structured failure reason (GitLab-style)."""
@@ -589,6 +652,11 @@ class FakeForge:
         self._next_sha += 1
         return sha
 
+    def _event_stamp(self) -> str:
+        stamp = _stamp(self._next_event * 60)
+        self._next_event += 1
+        return stamp
+
     def _start_run(
         self,
         state: _RepoState,
@@ -732,6 +800,7 @@ class _FakeRepository:
         self.issue: Issues = _FakeIssues(fake, owner, name)
         self.release: Releases = _FakeReleases(fake, owner, name)
         self.schedule: Schedules = _FakeSchedules(fake, owner, name)
+        self.variables: Variables = _FakeVariables(fake, owner, name)
         self._fake = fake
 
     @property
@@ -813,6 +882,7 @@ class _FakeRepository:
             config.min_approvals is not None
             or config.require_codeowner_review is not None
             or config.dismiss_stale_reviews is not None
+            or config.block_on_outdated is not None
         ):
             branch = state.default_branch
             current = state.protections.get(branch, Protection())
@@ -832,7 +902,11 @@ class _FakeRepository:
                     if config.dismiss_stale_reviews is not None
                     else current.dismiss_stale_reviews
                 ),
-                block_on_outdated=current.block_on_outdated,
+                block_on_outdated=(
+                    config.block_on_outdated
+                    if config.block_on_outdated is not None
+                    else current.block_on_outdated
+                ),
                 block_on_rejected=current.block_on_rejected,
                 required_contexts=current.required_contexts,
             )
@@ -885,6 +959,11 @@ class _FakeRepository:
         """Whether *branch* exists."""
         state = self._fake._require_repo(self._owner, self._name)
         return branch in state.branches
+
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        state = self._fake._require_repo(self._owner, self._name)
+        return state.branches.get(branch)
 
     def protection(self, branch: str) -> Protection | None:
         """The protection set through FakeForge.set_protection, or None."""
@@ -976,6 +1055,8 @@ class _FakePullRequests:
             author=pr.author,
             merged_sha=pr.merged_sha,
             labels=tuple(pr.labels),
+            created_at=pr.created_at,
+            is_fork=bool(pr.head_repo),
         )
 
     def open(
@@ -1025,6 +1106,7 @@ class _FakePullRequests:
             base_branch=base,
             head_repo=fork_owner,
             base_sha=state.branches[base],
+            created_at=self._fake._event_stamp(),
         )
         state.next_pr += 1
         state.prs[pr.number] = pr
@@ -1100,7 +1182,14 @@ class _FakePullRequests:
             )
         pr.state = "open"
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately; a merged one is success."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
@@ -1108,6 +1197,18 @@ class _FakePullRequests:
             return
         if pr.state != "open":
             raise ForgeError(f"pull request {number} is not open", status=405)
+        head_state = (
+            self._fake._repos.get((pr.head_repo, self._name), state)
+            if pr.head_repo
+            else state
+        )
+        current_head = head_state.branches.get(pr.head_branch, pr.head_sha)
+        if expected_head and current_head != expected_head:
+            raise ForgeError(
+                f"pull request {number}: head commit {current_head}"
+                f" does not match expected {expected_head}",
+                status=409,
+            )
         if pr.conflict:
             raise ForgeError(
                 f"pull request {number}: merge conflict between {pr.base_branch}"
@@ -1208,6 +1309,9 @@ class _FakePullRequests:
         """Published hold state, or empty when nothing holds the pull request."""
         state = self._state()
         pr = self._fake._require_pr(state, number)
+        if self._fake.faults.computing_mergeability > 0:
+            self._fake.faults.computing_mergeability -= 1
+            return "unknown"
         if pr.hold:
             return pr.hold
         if pr.conflict:
@@ -1245,12 +1349,21 @@ class _FakePullRequests:
         for name in names:
             if name not in pr.labels:
                 pr.labels.append(name)
+                pr.label_applied_at[name] = self._fake._event_stamp()
 
     def remove_label(self, number: int, name: str) -> None:
         """Remove *name* from pull request *number*; absent label is a no-op."""
         pr = self._fake._require_pr(self._state(), number)
         if name in pr.labels:
             pr.labels.remove(name)
+        pr.label_applied_at.pop(name, None)
+
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to PR *number*, or ``""``."""
+        pr = self._state().prs.get(number)
+        if pr is None:
+            return ""
+        return pr.label_applied_at.get(label, "")
 
     def update_branch(self, number: int) -> None:
         """Advance pull request *number* onto its base; refuse conflicts with 409."""
@@ -1285,6 +1398,19 @@ class _FakePullRequests:
             outcome="success",
             ref=pr.head_branch,
         )
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s base branch has advanced past its base."""
+        state = self._state()
+        pr = state.prs.get(number)
+        if pr is None or pr.state != "open":
+            return False
+        current_base = state.branches.get(pr.base_branch, "")
+        return bool(pr.base_sha and current_base and current_base != pr.base_sha)
+
+    def head_ref(self, number: int) -> str:
+        """The fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
 
 
 class _FakeChecks:
@@ -1343,6 +1469,7 @@ class _FakeChecks:
                 started_at=run.started_at,
                 completed_at=run.completed_at,
                 ref=run.ref,
+                attempt=run.attempt,
             )
             for run in selected
         )
@@ -1350,6 +1477,20 @@ class _FakeChecks:
     def jobs(self, run: int) -> tuple[Job, ...]:
         """Every job of run *run*: one, in this fake."""
         run_state = self._fake._require_run(self._state(), run)
+        if self._fake.faults.stale_job_reads > 0:
+            self._fake.faults.stale_job_reads -= 1
+            return (
+                Job(
+                    id=run_state.job_id,
+                    name="gate",
+                    status="running",
+                    conclusion="",
+                    started_at=run_state.started_at,
+                    completed_at="",
+                    steps=run_state.steps,
+                    failure_reason="",
+                ),
+            )
         return (
             Job(
                 id=run_state.job_id,
@@ -1396,6 +1537,7 @@ class _FakeChecks:
         run_state.log = ""
         run_state.failure_reason = ""
         run_state.annotations.clear()
+        run_state.attempt += 1
 
     def cancel_run(self, run: int, *, force: bool = False) -> None:
         """Cancel run *run*; ``force`` needs the force_cancel capability."""
@@ -1829,6 +1971,13 @@ class FakeDriver:
     ) -> None:
         """The fake is immediately consistent."""
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """The fake's branch update is synchronous: only verify the SHA changed."""
+        pr = self.fake.repository(repo_owner, repo_name).pr.get(number)
+        assert pr is not None and pr.head_sha != previous_sha
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:
@@ -1841,3 +1990,181 @@ class FakeDriver:
     def required_context(self) -> str:
         """The fake reports checks under the plain job name."""
         return "gate"
+
+
+class _FakeVariables:
+    """In-memory repository CI variables backed by ``_RepoState.variables``."""
+
+    def __init__(self, fake: FakeForge, owner: str, name: str) -> None:
+        self._fake = fake
+        self._owner = owner
+        self._name = name
+
+    def get(self, name: str) -> str | None:
+        """Read variable *name*, or None when absent."""
+        return self._fake._require_repo(self._owner, self._name).variables.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update variable *name* with *value*."""
+        self._fake._require_repo(self._owner, self._name).variables[name] = value
+
+    def delete(self, name: str) -> None:
+        """Delete variable *name*; absent is a no-op."""
+        self._fake._require_repo(self._owner, self._name).variables.pop(name, None)
+
+
+def _norm_pkg(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+class _FakeAdmin:
+    """In-memory implementation of livery.forge.Admin."""
+
+    def __init__(self, fake: FakeForge) -> None:
+        self._fake = fake
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        if not self._fake.supports("admin_orgs"):
+            raise Unsupported("fake declines admin_orgs")
+        self._fake._orgs[name] = visibility
+        self._fake._members.setdefault(name, (self._fake._user,))
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username not in self._fake._users:
+            self._fake._users[username] = {
+                "email": email,
+                "password": password,
+                "admin": admin,
+            }
+
+    def ensure_org_member(self, org: str, username: str) -> None:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username != self._fake._user and username not in self._fake._users:
+            raise ForgeError(
+                f"no user {username!r} on this forge",
+                status=404,
+                method="PUT",
+                endpoint=f"/orgs/{org}/members/{username}",
+            )
+        existing = set(self._fake._members.get(org, ()))
+        existing.add(username)
+        self._fake._members[org] = tuple(sorted(existing))
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        if not self._fake.supports("admin_users"):
+            raise Unsupported("fake declines admin_users")
+        if username != self._fake._user and username not in self._fake._users:
+            raise ForgeError(
+                f"no user {username!r} on this forge",
+                status=404,
+                method="POST",
+                endpoint=f"/users/{username}/tokens",
+            )
+        seq = self._fake._next_token
+        self._fake._next_token += 1
+        secret = f"fake-pat-{username}-{seq}"
+        self._fake._issued_tokens.setdefault(username, []).append(
+            (name, scopes, secret)
+        )
+        return secret
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if not self._fake.supports("runner_tokens"):
+            raise Unsupported("fake declines runner_tokens")
+        seq = self._fake._next_token
+        self._fake._next_token += 1
+        scope = f"{owner}/{repo}" if owner and repo else (owner or "instance")
+        return f"fake-runner-token-{scope}-{seq}"
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        if not self._fake.supports("repo_import"):
+            raise Unsupported("fake declines repo_import")
+        if not source_url:
+            raise ForgeError(
+                "import_repo requires a non-empty source_url",
+                status=422,
+                method="POST",
+                endpoint="/repos/migrate",
+            )
+        return self._fake.create_repo(
+            owner, name, private=private, description=description
+        )
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        if not self._fake.supports("package_delete"):
+            raise Unsupported("fake declines package_delete")
+        items = list(self._fake._packages.get((owner, repo, kind), ()))
+        if repo:
+            for entry in self._fake._packages.get((owner, "", kind), ()):
+                if entry not in items:
+                    items.append(entry)
+        return tuple(
+            PackageVersion(kind=kind, name=name, version=version)
+            for name, version in items
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        if not self._fake.supports("package_delete"):
+            raise Unsupported("fake declines package_delete")
+        target = _norm_pkg(name)
+        keys: list[tuple[str, str, RegistryKind]] = [(owner, repo, kind)]
+        if repo:
+            keys.append((owner, "", kind))
+        deleted = False
+        for key in keys:
+            bucket = self._fake._packages.get(key)
+            if not bucket:
+                continue
+            kept = [
+                entry
+                for entry in bucket
+                if not (_norm_pkg(entry[0]) == target and entry[1] == version)
+            ]
+            if len(kept) < len(bucket):
+                self._fake._packages[key] = kept
+                deleted = True
+        return deleted

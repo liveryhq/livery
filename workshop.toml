@@ -39,10 +39,6 @@ extensions = [
     # measured, and the site's coverage pages drawn from it, in a
     # distribution of its own, livery-extensions-coverage.
     "coverage",
-    # Optional work tracking: the `fm issue.*` verbs, issue-linked `start`
-    # and `submit` closing, and static issues governance, in a distribution
-    # of its own, livery-extensions-issues.
-    "issues",
     # The site's python API reference, its handler's tables in the
     # site's config, and the docstring checks, in a distribution of its
     # own, livery-extensions-mkdocstrings. It requires docs, the site's
@@ -65,14 +61,18 @@ extensions = [
     # tests are python, and so is tasks.py: the root's tests hold the
     # root's set, so the python steps judge them and pytest runs them.
     "python",
-    # The cross-forge serial merge queue, advancing queued PRs in Tier 1
-    # isolation via queue.yml, in livery-extensions-queue.
+    # The cross-forge merge queue (serial or batched), advancing queued PRs
+    # in Tier 1 isolation via queue.yml, in livery-extensions-queue.
     "queue",
     # The python formatter and linter, configured by the root ruff.toml.
     "ruff",
     # The type checker over every platform at once, configured by the
     # root ty.toml.
     "ty",
+    # Optional work tracking: the `fm issue.*` verbs, issue-linked `start`
+    # and `submit` closing, and static issues governance, in a distribution
+    # of its own, livery-extensions-issues.
+    "issues",
 ]
 
 # The steps the listed extensions declare off, turned on here at each
@@ -94,6 +94,11 @@ enabled = ["claude", "antigravity"]
 # settings and pointed at liveryhq.github.io.
 site-url = "https://docs.livery.sh/"
 description = "The livery ecosystem: one forge interface and the workshop that runs every project on it."
+
+[[destinations.site]]
+name = "docs"
+path = "site"
+provider = "pages"
 
 [forge]
 kind = "github"
@@ -128,6 +133,8 @@ requires = [
     "cmake_conan",
     "clang_format@!windows-arm",
     "clang_tidy@!windows-arm",
+    "rumdl@!windows-arm",
+    "typos",
     # Microsoft's coverage engine, the measurer of a cpp-conan package
     # built with MSVC, which the workshop's own tests prove on the
     # Windows leg; the .NET SDK it runs on rides as its runtime, on
@@ -176,11 +183,6 @@ auto-balance = true
 # reused from the coverage store; a push run and a change outside
 # the packages pay the full gate.
 affected-legs = true
-# Explicitly set during merge-queue dogfooding (when queue is enabled,
-# main-check defaults to "never"): verifying proved/trees narrowing on
-# every push to main raises a loud error if a merge commit lands whose
-# tree was not already proved across all legs.
-main-check = "if-unproved"
 # The one status name branch protection requires, spelled by contract
 # so each forge's CI renders it rather than anyone retyping it.
 required-context = "gate"
@@ -194,6 +196,13 @@ profile = true
 # Keep the newest 20 runs of pushed Perfetto traces so origin's trace
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
+
+# Batched merge queue: combines ready same-tier PRs on synthetic
+# livery-queue/* branches with cross-branch proved-unit reuse, bisect-on-red,
+# urgent preemption, and [skip ci] intermediate landings while inheriting
+# queue's default [ci] main-check = "never".
+[queue]
+mode = "batched"
 
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,
@@ -231,16 +240,3 @@ trigger = "scheduled"
 task = "ci.e2e"
 args = ["--scenario=release", "--from-main"]
 once = true
-
-# The reaches into another distribution's private names the python
-# extension's private-reaches rule allows, each with the public seam
-# that will replace it. An entry no source uses any more refuses.
-[[python.private-reaches]]
-from = "livery-workshop"
-reaches = "livery.forge._registry.purge_gitlab_packages"
-reason = "the loop deletes published versions: the forge's admin protocol, phase 15"
-
-[[python.private-reaches]]
-from = "livery-workshop"
-reaches = "livery.forge._registry.purge_packages"
-reason = "the loop deletes published versions: the forge's admin protocol, phase 15"

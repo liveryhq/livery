@@ -26,6 +26,11 @@ Capability: TypeAlias = Literal[
     "pages_config",
     "pipeline_schedules",
     "job_annotations",
+    "admin_orgs",
+    "admin_users",
+    "runner_tokens",
+    "repo_import",
+    "package_delete",
 ]
 """What livery.forge.Forge.supports answers for, by name.
 
@@ -73,17 +78,38 @@ Capability: TypeAlias = Literal[
   check-run annotations; Gitea and GitLab decline by name (GitLab
   publishes runner-level failure reasons on [livery.forge.Job][]
   directly).
+- ``admin_orgs``: organisations or groups can be created and updated
+  through the admin protocol ([livery.forge.Admin.ensure_org][]).
+  Gitea and GitLab support this; GitHub declines by name.
+- ``admin_users``: user accounts can be created and personal access
+  tokens minted through the admin protocol
+  ([livery.forge.Admin.ensure_user][],
+  [livery.forge.Admin.create_token][]). Gitea and GitLab support
+  this; GitHub declines by name.
+- ``runner_tokens``: CI runner registration tokens can be minted
+  through the admin protocol
+  ([livery.forge.Admin.runner_registration_token][]). Supported on
+  Gitea, GitLab, and GitHub (org/repo scope on GitHub).
+- ``repo_import``: repositories can be imported/migrated server-side
+  from a remote URL ([livery.forge.Admin.import_repo][]). Gitea and
+  GitLab support this; GitHub declines by name.
+- ``package_delete``: published package versions in the forge's hosted
+  registries can be listed and deleted
+  ([livery.forge.Admin.list_packages][],
+  [livery.forge.Admin.delete_package_version][]). Gitea and GitLab
+  support this; GitHub declines by name.
 """
 
-RegistryKind: TypeAlias = Literal["python", "conan", "container", "cargo"]
-"""The artifact registries the ecosystem speaks, by protocol.
+RegistryKind: TypeAlias = str
+"""A package or artifact registry protocol name.
 
-``python`` is the simple index and its upload endpoint; ``conan``
-is a conan 2 remote; ``container`` is an OCI distribution registry;
-``cargo`` is a Cargo sparse/crate registry.
-The handles that speak these protocols are host-generic: any server
-or folder speaking the protocol works. A forge answers which of
-them it hosts through livery.forge.Forge.registry_url.
+Common protocol identifiers include ``pypi`` (aliased as ``python``),
+``conan``, ``cargo``, ``oci`` (aliased as ``container``), ``npm``,
+``go``, ``nuget``, ``maven``, ``helm``, ``rubygems``, ``composer``, and
+``generic``. The handles that speak these protocols are host-generic:
+any server or folder speaking the protocol works. A forge answers which
+protocols it hosts through livery.forge.Forge.registry_url and raises
+Unsupported for protocols it does not serve or cannot derive.
 """
 
 CheckState: TypeAlias = Literal["none", "pending", "success", "failure"]
@@ -250,6 +276,11 @@ class RepoConfig:
             reviews whenever a new commit is pushed to the pull
             request branch. Needs the ``dismiss_stale_reviews``
             capability.
+        block_on_outdated: True requires a pull request's head branch
+            to be up to date with its base before merging (GitHub's
+            ``required_status_checks.strict`` and Gitea's
+            ``block_on_outdated_branch``; ignored on GitLab, whose
+            free tier offers no branch-protection strict toggle).
         protected_tag_patterns: Tag name patterns (glob) whose
             tags, once created, cannot be deleted or re-pointed by
             an ordinary push. Who may create them follows each
@@ -293,6 +324,7 @@ class RepoConfig:
     min_approvals: int | None = None
     require_codeowner_review: bool | None = None
     dismiss_stale_reviews: bool | None = None
+    block_on_outdated: bool | None = None
     secrets: Mapping[str, str] | None = None
     environments: tuple[EnvironmentConfig, ...] | None = None
     environment_secrets: Mapping[str, Mapping[str, str]] | None = None
@@ -331,6 +363,11 @@ class PullRequest:
         labels: The label names on the pull request, as
             [livery.forge.PullRequests.add_labels][] sets them and a
             person sets them on the forge.
+        created_at: When the pull request was opened, ISO 8601; empty
+            when the forge did not say.
+        is_fork: True when the pull request's head comes from a fork
+            repository (including a deleted fork), False for a same-
+            repository branch.
     """
 
     number: int
@@ -345,6 +382,8 @@ class PullRequest:
     author: str = ""
     merged_sha: str = ""
     labels: tuple[str, ...] = ()
+    created_at: str = ""
+    is_fork: bool = False
 
 
 @dataclass(frozen=True)
@@ -399,6 +438,9 @@ class Run:
             name, the ref GitLab names. A caller that dispatched a
             workflow on a ref tells its run from another ref's by
             this. Empty when the forge did not say.
+        attempt: 1-based execution attempt for this run id. GitHub and
+            Gitea increment ``run_attempt`` when a run is re-run in
+            place; forges without in-place attempt numbering report 1.
     """
 
     id: int
@@ -412,6 +454,7 @@ class Run:
     started_at: str = ""
     completed_at: str = ""
     ref: str = ""
+    attempt: int = 1
 
 
 @dataclass(frozen=True)
@@ -736,3 +779,19 @@ class ScheduleEvent:
     kind: ScheduleEventKind
     actor: str = ""
     created: str = ""
+
+
+@dataclass(frozen=True)
+class PackageVersion:
+    """One published package version in a forge's hosted registry.
+
+    Attributes:
+        kind: The registry kind (``python``, ``conan``, ``container``,
+            ``cargo``).
+        name: The package name as the forge reports it.
+        version: The published version string.
+    """
+
+    kind: RegistryKind
+    name: str
+    version: str

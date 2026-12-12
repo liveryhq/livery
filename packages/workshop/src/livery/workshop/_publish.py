@@ -138,36 +138,48 @@ def discover_release(root: Path, ref: str) -> tuple[tuple[Package, str], ...]:
     return tuple((member, stated[member.path]) for member in in_order)
 
 
-_MINED_AT_RE = re.compile(r"^Mined-At: ([0-9a-f]{7,40})$", re.M)
+_CHANGELOG_AT_RE = re.compile(r"^Changelog-At: ([0-9a-f]{7,40})\r?$", re.M)
+# Temporary, replaced by: removed once every active repository has cut a
+# release carrying `Changelog-At:` (notes/20261207-queue-operations-and-loop-plan.md).
+_LEGACY_MINED_AT_RE = re.compile(r"^Mined-At: ([0-9a-f]{7,40})\r?$", re.M)
 
 
-def mined_at(message: str) -> str:
-    """The mining point a release squash's *message* records, or ``""``.
+def changelog_at(message: str) -> str:
+    """The changelog point a release squash's *message* records, or ``""``.
 
-    The driver writes ``Mined-At: <sha>`` into the pull request body,
-    which becomes the squash's message at the merge. A commit without
-    the line is not a release squash: a branch's own stamp commit, or
-    a squash whose body was rewritten. The wave and the dispatch judge
-    a commit by this one rule.
+    The driver writes ``Changelog-At: <sha>`` into the pull request body,
+    which becomes the squash's message at the merge. Historical release
+    squashes already on ``main`` may carry legacy ``Mined-At: <sha>``;
+    ``Changelog-At`` wins when both appear. A commit without either line
+    is not a release squash: a branch's own stamp commit, or a squash
+    whose body was rewritten. The wave and the dispatch judge a commit by
+    this one rule.
     """
-    match = _MINED_AT_RE.search(message)
+    match = _CHANGELOG_AT_RE.search(message) or _LEGACY_MINED_AT_RE.search(message)
     return match.group(1) if match else ""
+
+
+# Temporary, replaced by: kept alongside legacy `Mined-At:` read support so
+# callers importing `livery.workshop.mined_at` keep working until legacy
+# `Mined-At:` support is retired (notes/20261207-queue-operations-and-loop-plan.md).
+mined_at = changelog_at
 
 
 def movement_check(root: Path, package: Package, ref: str) -> None:
     """Refuse when commits the entry never saw ride in this squash.
 
-    The movement analysis's backstop. The driver records the mining
-    point in the squash body (``Mined-At: <sha>``), so the moved
-    range is exact: commits between the mining point and the squash's
-    parent touching this member's paths are code the stamped entry
-    does not cover. A squash without the line is not the driver's,
-    and publishing it is refused for the same reason.
+    The movement analysis's backstop. The driver records the changelog
+    point in the squash body (``Changelog-At: <sha>``; historical squashes
+    may carry legacy ``Mined-At: <sha>``), so the moved range is exact:
+    commits between that point and the squash's parent touching this
+    member's paths are code the stamped entry does not cover. A squash
+    without the line is not the driver's, and publishing it is refused
+    for the same reason.
     """
-    point = mined_at(git.commit_message(root, ref))
+    point = changelog_at(git.commit_message(root, ref))
     if not point:
         fail(
-            f"{package.name}: the squash at {ref[:10]} carries no Mined-At"
+            f"{package.name}: the squash at {ref[:10]} carries no Changelog-At"
             " line, so the movement backstop cannot run. Releases publish"
             " only from workflow.release squashes; re-run the release to"
             " produce one."
@@ -338,7 +350,6 @@ def publish_release(
     the job. Such a member's publish phase gets ``prebuilt`` true.
     """
     from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
-    from livery.workshop._release import verify_release
 
     resolved_ref = ref or git.head_sha(root)
     discovered = discover_release(root, resolved_ref)
@@ -694,8 +705,15 @@ def _uv_publish_dists(
     if token:
         command += ["--token", token]
     command += [str(path) for path in dist_files]
-    # Drop an empty UV_PUBLISH_TOKEN so uv stays on OIDC trusted publishing.
-    env = {k: v for k, v in os.environ.items() if k != "UV_PUBLISH_TOKEN" or v}
+    # Drop empty UV_PUBLISH_* vars so uv stays on OIDC trusted publishing,
+    # and drop username/password when explicit --token is passed (uv refuses both).
+    auth_vars = ("UV_PUBLISH_TOKEN", "UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if (k not in auth_vars or v)
+        and not (token and k in ("UV_PUBLISH_USERNAME", "UV_PUBLISH_PASSWORD"))
+    }
     result = subprocess.run(
         command,
         cwd=package.directory,
@@ -734,32 +752,35 @@ def isolated_publish_release(
     receipt tags in dependency order.
     """
     from livery.forge import SimpleRegistry
+    from livery.workshop._contract import unjudged
     from livery.workshop._registries import resolve_registries
-    from livery.workshop._release import verify_release
 
-    resolved_ref = ref or git.head_sha(root)
-    discovered = discover_release(root, resolved_ref)
-    ordered = tuple(package for package, _version in discovered)
-    manifest = {package.name: version for package, version in discovered}
-    verify_release_dists(root, resolved_ref)
+    with unjudged(live=True):
+        resolved_ref = ref or git.head_sha(root)
+        discovered = discover_release(root, resolved_ref)
+        ordered = tuple(package for package, _version in discovered)
+        manifest = {package.name: version for package, version in discovered}
+        verify_release_dists(root, resolved_ref)
 
-    resolved_publish_url = index_url
-    resolved_token = token
-    resolved_read_url = ""
-    resolved_oidc = False
-    if not resolved_publish_url or registry_for is None:
-        writable = [
-            t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
-        ]
-        target = (
-            writable[0] if writable else resolve_registries(root, _PYTHON_REGISTRY)[0]
-        )
-        if not resolved_publish_url:
-            resolved_publish_url = target.publish_url
-        if not resolved_token:
-            resolved_token = target.token
-        resolved_read_url = target.url
-        resolved_oidc = target.oidc
+        resolved_publish_url = index_url
+        resolved_token = token
+        resolved_read_url = ""
+        resolved_oidc = False
+        if not resolved_publish_url or registry_for is None:
+            writable = [
+                t for t in resolve_registries(root, _PYTHON_REGISTRY) if not t.read_only
+            ]
+            target = (
+                writable[0]
+                if writable
+                else resolve_registries(root, _PYTHON_REGISTRY)[0]
+            )
+            if not resolved_publish_url:
+                resolved_publish_url = target.publish_url
+            if not resolved_token:
+                resolved_token = target.token
+            resolved_read_url = target.url
+            resolved_oidc = target.oidc
 
     if not resolved_publish_url and any(p.publish for p in ordered):
         fail(
@@ -890,3 +911,70 @@ def isolated_publish_release(
             " walked past."
         )
     return tuple(receipts[p.path] for p in ordered)
+
+
+RELEASE_MANIFEST = MANIFEST
+
+
+@dataclass(frozen=True)
+class ReleasePlan:
+    """One verified release: the package and the version the tag names.
+
+    Attributes:
+        package: The workspace package being released.
+        version: The semver the tag carries.
+    """
+
+    package: Package
+    version: str
+
+
+def verify_release(
+    root: Path, tag: str, *, coreleased: frozenset[str] = frozenset()
+) -> ReleasePlan:
+    """Check *tag* against the tree; every finding fails verbatim."""
+    from livery.workshop._lifecycle import current_version, version_files
+    from livery.workshop._packages import holds_runtime_language, release_tag
+    from livery.workshop._release_notes import release_notes
+
+    found = release_tag(tag)
+    if found is None:
+        fail(f"tag {tag!r} does not match packages/<member>/v<semver>")
+    path, version = found
+    packages = {package.path: package for package in discover_packages(root)}
+    package = packages.get(path)
+    if package is None:
+        fail(f"tag names {path}, which is not a workspace package")
+    problems = []
+    declared = current_version(package)
+    if declared != version:
+        problems.append(f"tag says {version}, the package declares {declared}")
+    notes = release_notes(root)
+    if notes is not None:
+        problems += notes.verify(package, version)
+    if holds_runtime_language(package):
+        modules = [
+            home
+            for home in version_files(package)
+            if home.name == "__init__.py" and home.is_file()
+        ]
+        stamp = f'__version__ = "{version}"'
+        if modules and not any(
+            stamp in module.read_text("utf-8") for module in modules
+        ):
+            problems.append(f"no __init__.py under src/ declares {stamp}")
+    released = set(git.tags(root))
+    for edge in package.depends:
+        if not edge.floor:
+            continue
+        wanted = f"{edge.path}/v{edge.floor}"
+        if wanted in coreleased:
+            continue
+        if wanted not in released:
+            problems.append(
+                f"the floor on {edge.path} is {edge.floor}, and no tag"
+                f" {wanted} exists: floors must name released versions"
+            )
+    if problems:
+        fail(f"release {tag} refused:\n  " + "\n  ".join(problems))
+    return ReleasePlan(package=package, version=version)

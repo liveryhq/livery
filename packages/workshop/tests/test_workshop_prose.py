@@ -338,10 +338,6 @@ def test_the_verbs_fragment_reads_the_composed_tree_or_stays_out(
     assert render_verbs(root, HUMAN) != agent
 
 
-#: The root of this repository, whose own block the golden pins.
-ROOT = Path(__file__).resolve().parents[3]
-
-
 def _verbs_workspace(root: Path, monkeypatch: pytest.MonkeyPatch, entries: str) -> Path:
     """A workspace listing *entries*, a TOML array's items, under the runner fm."""
     import livery.footman as footman
@@ -583,40 +579,6 @@ def test_a_pipe_in_a_doc_is_escaped_in_the_site_s_table_alone(
     assert (
         "- `[acme] mode` in a package contract: how acme reads: fast | full\n"
         in render_verbs(root, AGENT)
-    )
-
-
-def test_this_repository_s_block_for_one_extension_matches_its_golden(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import shutil
-
-    import livery.footman as footman
-    from livery.workshop._capabilities import blocks, render_block, verbs_by_provider
-    from livery.workshop._extensions import installed_declaration, workspace_names
-    from workshop_goldens import FIXTURES, match
-
-    missing = [
-        name for name in workspace_names(ROOT) if not installed_declaration(name)
-    ]
-    if missing:
-        pytest.skip(f"not installed here: {', '.join(missing)}")
-    if shutil.which("fm") is None:
-        pytest.skip("no fm on PATH to list this repository's verbs")
-    monkeypatch.setattr(footman, "prog", lambda: "fm")
-    # The listing of this repository's own runner, never this process's.
-    monkeypatch.setattr(_prose, "_own_root", lambda: None)
-    _prose.forget_trees()
-    tree = _prose.composed_tree(ROOT)
-    assert tree is not None
-    found, _rest = blocks(ROOT, verbs_by_provider(tree))
-    (python,) = [block for block in found if block.extension == "python"]
-    rendered = {
-        f"python.{audience}.md": "\n".join(render_block(python, audience))
-        for audience in (AGENT, HUMAN)
-    }
-    match(
-        rendered, FIXTURES / "capability-block", tmp_path / "render", suffix=".golden"
     )
 
 

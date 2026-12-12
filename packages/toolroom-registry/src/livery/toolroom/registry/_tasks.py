@@ -3235,6 +3235,417 @@ def index_sign(
     return keyid
 
 
+@index_tasks.task(name="keygen")
+def index_keygen(
+    out: Annotated[
+        str,
+        doc(
+            "destination file for the 64-char hex Ed25519 signing seed"
+            " (written with 0600 permissions; keep outside git)"
+        ),
+    ],
+    overwrite: Annotated[
+        bool,
+        doc("allow replacing an existing seed file at --out"),
+    ] = False,
+) -> str:
+    """Generate a rotating online CI Ed25519 pointer signing keypair.
+
+    Writes the 32-byte seed (as 64 lowercase hex characters) to *out* with
+    owner-only permissions (``0600`` on POSIX) and prints only the public key
+    and ``keyid`` — private seed bytes are never echoed to stdout.
+    """
+    import os
+
+    from livery.toolroom.env import generate_keypair, key_id
+
+    dest = Path(out).expanduser().resolve()
+    if dest.exists() and not overwrite:
+        fail(f"{dest}: already exists (pass --overwrite to replace)")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    seed, pub = generate_keypair()
+    if os.name == "posix":
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.chmod(fd, 0o600)
+            os.write(fd, (seed.hex() + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+    else:  # pragma: no cover - Windows ACLs differ from POSIX mode bits
+        dest.write_text(seed.hex() + "\n", encoding="ascii")
+    kid = key_id(pub)
+    print(f"seed:       {dest}")
+    print(f"public-key: {pub}")
+    print(f"keyid:      {kid}")
+    return pub
+
+
+def _resolve_root_pub(raw: str) -> str:
+    """Accept a canonical key string, an OpenSSH .pub line, or a .pub file path."""
+    from livery.toolroom.env import (
+        KEY_PREFIX,
+        SK_KEY_PREFIX,
+        parse_openssh_public_key,
+        validate_public_key,
+    )
+
+    cleaned = raw.strip()
+    if not cleaned:
+        fail("root public key is empty")
+    if cleaned.startswith((KEY_PREFIX, SK_KEY_PREFIX)):
+        validate_public_key(cleaned)
+        return cleaned
+    candidate = Path(cleaned).expanduser()
+    if candidate.is_file():
+        cleaned = candidate.read_text(encoding="utf-8").strip()
+        if cleaned.startswith((KEY_PREFIX, SK_KEY_PREFIX)):
+            validate_public_key(cleaned)
+            return cleaned
+    return parse_openssh_public_key(cleaned)
+
+
+def _resolve_expiry(raw: str) -> str:
+    """Resolve an RFC 3339 UTC timestamp or ``<N>d`` duration into RFC 3339 UTC."""
+    from datetime import UTC, datetime, timedelta
+
+    cleaned = raw.strip()
+    if not cleaned:
+        fail("--expires is required (RFC 3339 UTC timestamp or '<N>d', e.g. '365d')")
+    if cleaned.endswith("d") and cleaned[:-1].isdigit():
+        days = int(cleaned[:-1])
+        if days < 1:
+            fail("--expires duration must be at least 1d")
+        target = datetime.now(tz=UTC).replace(microsecond=0) + timedelta(days=days)
+        return target.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return cleaned
+
+
+def _onepassword_agent_sockets() -> tuple[Path, ...]:
+    """Candidate 1Password SSH agent socket paths for the current platform."""
+    home = Path.home()
+    return (
+        home
+        / "Library"
+        / "Group Containers"
+        / "2BUA8C4S2C.com.1password"
+        / "t"
+        / "agent.sock",
+        home / ".1password" / "agent.sock",
+    )
+
+
+def _ssh_sign_environments(
+    ssh_agent: str,
+    *,
+    uses_agent: bool,
+    base_env: dict[str, str],
+) -> list[tuple[dict[str, str], str]]:
+    """Return ordered ``(env, note)`` attempts for ``ssh-keygen -Y sign``."""
+    import sys
+
+    explicit = ssh_agent.strip()
+    if explicit:
+        sock_path = Path(explicit).expanduser()
+        if sys.platform != "win32" and not sock_path.exists():
+            fail(f"{sock_path}: SSH agent socket not found")
+        env = dict(base_env)
+        env["SSH_AUTH_SOCK"] = str(sock_path)
+        return [(env, f"explicit SSH agent ({sock_path})")]
+
+    current_sock = base_env.get("SSH_AUTH_SOCK", "").strip()
+    discovered = [
+        sock
+        for sock in _onepassword_agent_sockets()
+        if sock.exists() and str(sock) != current_sock
+    ]
+    attempts: list[tuple[dict[str, str], str]] = []
+    if uses_agent and not current_sock and discovered:
+        for sock in discovered:
+            env = dict(base_env)
+            env["SSH_AUTH_SOCK"] = str(sock)
+            attempts.append((env, f"1Password SSH agent ({sock})"))
+        attempts.append((dict(base_env), ""))
+        return attempts
+
+    attempts.append((dict(base_env), ""))
+    if uses_agent:
+        for sock in discovered:
+            env = dict(base_env)
+            env["SSH_AUTH_SOCK"] = str(sock)
+            attempts.append((env, f"1Password SSH agent ({sock})"))
+    return attempts
+
+
+@index_tasks.task(name="delegate")
+def index_delegate(
+    public_key: Annotated[
+        str,
+        doc("delegated online CI pointer signing public key (ed25519:<base64>)"),
+    ],
+    expires: Annotated[
+        str,
+        doc("expiry as RFC 3339 UTC timestamp or '<N>d' duration (default: 365d)"),
+    ] = "365d",
+    out: Annotated[
+        str,
+        doc(
+            "destination keys.json path (default: packages/toolroom-registry/keys.json)"
+        ),
+    ] = "packages/toolroom-registry/keys.json",
+    root_ssh_key: Annotated[
+        str,
+        doc(
+            "path to an OpenSSH key / .pub file, or an inline OpenSSH public"
+            " key line (runs `ssh-keygen -Y sign -n livery-toolroom-keys` or"
+            " --ssh-program for SSH agents like 1Password)"
+        ),
+    ] = "",
+    ssh_program: Annotated[
+        str,
+        doc(
+            "SSH signing program implementing `-Y sign` (default: ssh-keygen;"
+            " e.g. /Applications/1Password.app/Contents/MacOS/op-ssh-sign)"
+        ),
+    ] = "ssh-keygen",
+    ssh_agent: Annotated[
+        str,
+        doc(
+            "SSH agent socket path (sets SSH_AUTH_SOCK; when omitted and"
+            " signing via a public key, auto-discovers 1Password's SSH agent"
+            " socket if the active agent does not hold the key)"
+        ),
+    ] = "",
+    root_pub: Annotated[
+        str,
+        doc(
+            "root public key string (sk-ssh-ed25519:... / ed25519:...) or path"
+            " to an OpenSSH .pub file (inferred from --root-ssh-key when omitted)"
+        ),
+    ] = "",
+    root_sig: Annotated[
+        str,
+        doc(
+            "path to a pre-computed OpenSSH .sig file (air-gapped hardware-key"
+            " signing) instead of invoking ssh-keygen"
+        ),
+    ] = "",
+    root_seed_env: Annotated[
+        str,
+        doc(
+            "environment variable holding a 32-byte raw Ed25519 root seed"
+            " (hex or base64, for software/PIV root keys)"
+        ),
+    ] = "",
+    append: Annotated[
+        bool,
+        doc("keep existing non-expired keys from --out for zero-downtime rotation"),
+    ] = False,
+) -> str:
+    """Write and verify a root-signed `keys.json` delegating an online signing key.
+
+    Supports three signing paths:
+
+    1. **SSH / 1Password / FIDO2 key (`--root-ssh-key`):** invokes
+       ``ssh-keygen -Y sign -n livery-toolroom-keys`` (or ``--ssh-program``,
+       such as 1Password's ``op-ssh-sign``) over the canonical unsigned
+       `keys.json` payload so the offline private key never touches disk or
+       leaves the hardware token/agent. Accepts a private/FIDO2 key file, a
+       ``.pub`` file, or an inline ``ssh-ed25519 ...`` /
+       ``sk-ssh-ed25519@openssh.com ...`` public key line.
+    2. **Pre-computed air-gapped SSHSIG (`--root-sig` + `--root-pub`):**
+       attaches and verifies an already-produced SSHSIG file.
+    3. **Raw Ed25519 seed (`--root-seed-env`):** signs with a 32-byte Ed25519
+       seed from the named environment variable.
+
+    Verifies the resulting `keys.json` with ``verify_keys_document`` before
+    writing to *out*.
+    """
+    import base64
+    import os
+    import subprocess
+    import tempfile
+    from datetime import UTC, datetime
+
+    from livery.strongroom import canonical
+    from livery.toolroom.env import (
+        KEYS_SCHEMA,
+        SSHSIG_KEYS_NAMESPACE,
+        DelegatedKey,
+        SignatureError,
+        attach_sshsig,
+        decode_public_key,
+        ed25519_public_key,
+        encode_public_key,
+        sign_keys_document,
+        verify_keys_document,
+    )
+
+    try:
+        decode_public_key(public_key.strip())
+    except SignatureError as error:
+        fail(f"invalid --public-key: {error}")
+
+    exp_iso = _resolve_expiry(expires)
+    dest = Path(out).expanduser().resolve()
+
+    delegated: list[DelegatedKey] = []
+    if append and dest.is_file():
+        try:
+            existing_doc = json.loads(dest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(f"{dest}: cannot read existing keys.json ({error})")
+        now = datetime.now(tz=UTC)
+        for item in existing_doc.get("keys", []):
+            if not isinstance(item, dict):
+                continue
+            key_str = str(item.get("key") or "")
+            exp_str = str(item.get("expires") or "")
+            role_str = str(item.get("role") or "pointer")
+            if not key_str or key_str == public_key.strip():
+                continue
+            try:
+                exp_dt = datetime.fromisoformat(exp_str.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if exp_dt > now:
+                delegated.append(DelegatedKey(key_str, exp_str, role=role_str))
+
+    delegated.append(DelegatedKey(public_key.strip(), exp_iso))
+    unsigned_doc: dict[str, Any] = {
+        "schema": KEYS_SCHEMA,
+        "keys": [item.to_json() for item in delegated],
+    }
+
+    methods = sum(bool(x) for x in (root_ssh_key, root_sig, root_seed_env))
+    if methods != 1:
+        fail(
+            "specify exactly one root signing method: --root-ssh-key,"
+            " --root-sig (with --root-pub), or --root-seed-env"
+        )
+
+    try:
+        if root_seed_env:
+            raw_seed = os.environ.get(root_seed_env, "").strip()
+            if not raw_seed:
+                fail(
+                    f"root signing seed environment variable {root_seed_env!r}"
+                    " is unset or empty"
+                )
+            try:
+                seed = (
+                    bytes.fromhex(raw_seed)
+                    if len(raw_seed) == 64
+                    else base64.b64decode(raw_seed, validate=True)
+                )
+            except ValueError as error:
+                fail(f"{root_seed_env}: malformed Ed25519 seed ({error})")
+            signed = sign_keys_document(seed, delegated)
+            resolved_root = encode_public_key(ed25519_public_key(seed))
+        elif root_sig:
+            if not root_pub:
+                fail("--root-sig requires --root-pub")
+            resolved_root = _resolve_root_pub(root_pub)
+            sig_path = Path(root_sig).expanduser().resolve()
+            if not sig_path.is_file():
+                fail(f"{sig_path}: signature file not found")
+            signed = attach_sshsig(
+                unsigned_doc,
+                resolved_root,
+                sig_path.read_text(encoding="utf-8"),
+                expected_namespace=SSHSIG_KEYS_NAMESPACE,
+            )
+        else:
+            cleaned_key = root_ssh_key.strip()
+            inline_pub = cleaned_key.startswith(
+                ("ssh-ed25519 ", "sk-ssh-ed25519@openssh.com ")
+            )
+            key_path: Path | None
+            if inline_pub:
+                key_path = None
+                pub_source = root_pub or cleaned_key
+            else:
+                key_path = Path(cleaned_key).expanduser().resolve()
+                if not key_path.is_file():
+                    fail(f"{key_path}: SSH key file not found")
+                default_pub = (
+                    str(key_path)
+                    if key_path.suffix == ".pub"
+                    else str(Path(f"{key_path}.pub"))
+                )
+                pub_source = root_pub or default_pub
+            resolved_root = _resolve_root_pub(pub_source)
+            payload = canonical(unsigned_doc)
+            program = ssh_program.strip() or "ssh-keygen"
+            uses_agent = inline_pub or (
+                key_path is not None and key_path.suffix == ".pub"
+            )
+            attempts = _ssh_sign_environments(
+                ssh_agent,
+                uses_agent=uses_agent,
+                base_env=dict(os.environ),
+            )
+            with tempfile.TemporaryDirectory(prefix="livery-delegate-") as tmpdir:
+                sign_key_path = key_path
+                if sign_key_path is None:
+                    sign_key_path = Path(tmpdir) / "root.pub"
+                    sign_key_path.write_text(cleaned_key + "\n", encoding="utf-8")
+                payload_path = Path(tmpdir) / "keys-unsigned.json"
+                payload_path.write_bytes(payload)
+                cmd = [
+                    program,
+                    "-Y",
+                    "sign",
+                    "-f",
+                    str(sign_key_path),
+                    "-n",
+                    SSHSIG_KEYS_NAMESPACE,
+                    str(payload_path),
+                ]
+                proc: subprocess.CompletedProcess[str] | None = None
+                for env, note in attempts:
+                    if note:
+                        print(f"  signing via {note}")
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        cwd=tmpdir,
+                        env=env,
+                    )
+                    if proc.returncode == 0:
+                        break
+                assert proc is not None
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout).strip()
+                    fail(f"{program} -Y sign failed ({proc.returncode}): {detail}")
+                sig_file = Path(f"{payload_path}.sig")
+                if sig_file.is_file():
+                    sig_text = sig_file.read_text(encoding="utf-8")
+                elif "-----BEGIN SSH SIGNATURE-----" in proc.stdout:
+                    sig_text = proc.stdout
+                else:
+                    fail(f"{program} -Y sign produced no .sig file")
+                signed = attach_sshsig(
+                    unsigned_doc,
+                    resolved_root,
+                    sig_text,
+                    expected_namespace=SSHSIG_KEYS_NAMESPACE,
+                )
+        active = verify_keys_document(signed, resolved_root)
+    except SignatureError as error:
+        fail(f"keys.json verification failed: {error}")
+
+    if not active:
+        fail("keys.json contains no active non-expired pointer key")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps(signed, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(f"wrote {dest} ({len(active)} active key(s), root {resolved_root})")
+    return str(dest)
+
+
 # The golden records and the stubs they render to, checked in beside the
 # registry's tests. A render change fails the gate until
 # `fm toolroom.goldens` moves them in the same change.

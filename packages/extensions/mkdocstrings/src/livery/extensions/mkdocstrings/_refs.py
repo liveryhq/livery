@@ -163,7 +163,7 @@ def _authored_pages(
     for prefix, tree in trees:
         if not tree.is_dir():
             continue
-        for page in sorted(tree.rglob("*.md")):
+        for page in sorted(tree.rglob("*.md"), key=lambda p: p.as_posix()):
             parts = page.relative_to(tree).parts
             if GENERATED_DIR in parts or (not prefix and parts[0] in SITE_TREES):
                 continue
@@ -247,7 +247,7 @@ def reference_problems(root: Path) -> list[str]:
     found = [
         (source, reference)
         for src in sources
-        for source in sorted(src.rglob("*.py"))
+        for source in sorted(src.rglob("*.py"), key=lambda p: p.as_posix())
         for reference in docstring_references(source)
         if reference.path.split(".")[0] in judged
     ]

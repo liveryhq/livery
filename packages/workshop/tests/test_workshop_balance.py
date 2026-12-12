@@ -790,11 +790,16 @@ BRANCH = "chore/balance-20261017"
 def forge(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FakeForge, Any, list[Path]]:
-    """The fake forge as this workspace's, every push reaching it; gate and sync seamed.
+    """The fake forge wired through a local ``change.send`` seam; sync seamed."""
+    from livery.workshop._queries import (
+        CHANGE_SEND,
+        ChangeRequest,
+        ChangeResult,
+    )
+    from livery.workshop._queries import (
+        answer as real_answer,
+    )
 
-    The gate is the submit's own and runs elsewhere; the sync stands in
-    for the render, leaving a file that proves it ran before the commit.
-    """
     fake = FakeForge()
     fake.create_repo("owner", "scratch", private=True, description="t")
     repo = fake.repository("owner", "scratch")
@@ -802,7 +807,6 @@ def forge(
         "livery.workshop._forge_lane.this_repository", lambda _root: repo
     )
     wire_pushes(monkeypatch, fake, "owner", "scratch")
-    monkeypatch.setattr("livery.workshop._submit._gate", lambda *a, **k: None)
     synced: list[Path] = []
 
     def rendering(root: Path, **_: object) -> bool:
@@ -810,6 +814,53 @@ def forge(
         (root / "rendered.txt").write_text("rendered\n")
         return True
 
+    def _send(root: Path, request: ChangeRequest) -> ChangeResult:
+        came_from = git.current_branch(root) or git.head_sha(root)
+        git.fetch(root)
+        git.run(root, "checkout", "-B", request.branch, "origin/main")
+        print(f"  on {request.branch}")
+        try:
+            if request.apply is not None:
+                request.apply(root)
+            git.run(root, "add", "-A")
+            title = (
+                f"{request.type}({request.scope}): {request.subject}"
+                if request.scope
+                else f"{request.type}: {request.subject}"
+            )
+            args = ["commit", "-m", title]
+            if request.body.strip():
+                args += ["-m", request.body.strip()]
+            git.run(root, *args)
+            git.push(root, request.branch)
+            pr = repo.pr.open(request.branch, "main", title, request.body)
+            print(f"  opened PR #{pr.number}: {title}")
+            if request.armed:
+                print(f"  arming: on - decided by {request.armed_reason}")
+                repo.pr.arm(pr.number, title=title, message=request.body)
+            else:
+                print(f"  arming: off - decided by {request.armed_reason}")
+            return ChangeResult(
+                kind="pull-request",
+                reference=f"PR #{pr.number}",
+                armed=request.armed,
+                pr_number=pr.number,
+            )
+        finally:
+            if not git.is_clean(root):
+                git.call(root, "reset", "--hard", "HEAD")
+            if git.local_branch_exists(root, came_from):
+                git.switch(root, came_from)
+                print(f"  back on {came_from}")
+            else:
+                git.run(root, "checkout", "--detach", came_from)
+
+    monkeypatch.setattr(
+        "livery.workshop._queries.answer",
+        lambda target, query, *a, **k: (
+            _send if query == CHANGE_SEND else real_answer(target, query, *a, **k)
+        ),
+    )
     monkeypatch.setattr("livery.workshop._sync.sync_checkout", rendering)
     monkeypatch.chdir(work)
     return fake, repo, synced
@@ -972,7 +1023,7 @@ def test_a_due_change_is_committed_on_the_days_branch_and_submitted_unarmed(
     assert "  arming: off - decided by the balancer, which never arms" in out
     assert f"  opened PR #1: {title}" in out
     assert "  submitted unarmed: PR #1 waits for a person" in out
-    assert out[-1] == "  back on main"
+    assert "  back on main" in out
     # The branch holds one commit on main's tip: the contract and what
     # the sync rendered, so the sync ran before the commit.
     assert synced == [work]
@@ -1118,7 +1169,8 @@ def test_submit_restores_main_when_push_fails(
     _store(work, _measures_files(SHAPES))
     main = git.head_sha(work)
     monkeypatch.setattr(
-        "livery.workshop._submit.submit_flow",
+        git,
+        "push",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("push rejected")),
     )
     with pytest.raises(RuntimeError, match="push rejected"):

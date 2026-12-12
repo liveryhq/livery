@@ -122,3 +122,13 @@ def record(
     except (Exception, SystemExit) as exc:
         return "", f"{type(exc).__name__}: {exc}"
     return ("", why) if why else (name, "")
+
+
+DIAGNOSTICS_SERIES = SERIES
+
+
+def record_diagnostic(
+    root: Path, repo: Repository, verdict: Verdict, *, branch: str
+) -> tuple[str, str]:
+    """Write one diagnostic bundle row; thin public alias of `record`."""
+    return record(root, repo, verdict, branch=branch)

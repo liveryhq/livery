@@ -1,9 +1,10 @@
 # Toolroom central registry and supply-chain verification
 
-Status: **complete** (2026-12-06; Phases 1-3 merged). Replaces Phases 5-7 of
-`notes/20261006-toolenv-plan.md`, split out from the client/toolenv plan
-(`notes/20261206-toolenv-client-plan.md`). Starts after Client Plan Phase 5
-freezes `packages/toolroom-env/spec/`.
+Status: **code & fixture tests merged** (2026-12-06; Phases 1-3); live
+deployment & operational items tracked in `## Open` (audited 2026-12-07).
+Replaces Phases 5-7 of `notes/20261006-toolenv-plan.md`, split out from the
+client/toolenv plan (`notes/20261206-toolenv-client-plan.md`). Starts after
+Client Plan Phase 5 freezes `packages/toolroom-env/spec/`.
 
 ## The goal
 
@@ -108,7 +109,7 @@ once consumers lock against the published central index.
       repository, cosign identity/issuer, minisign public key, checksum file,
       or `pin-on-first-sight`) and `allowed-origins` URL prefix list.
 - `packages/toolroom-registry/src/livery/toolroom/registry/_index.py`:
-  - Enforce immutability in `fm tools.index.build`: compare against the
+  - Enforce immutability in `fm toolroom.index.build`: compare against the
     previous published index and refuse any change to an existing version's
     artifact digest, naming tool, version, and both digests.
   - Emit `THIRD-PARTY-LICENSES` in the built index.
@@ -138,7 +139,7 @@ once consumers lock against the published central index.
 
 **Acceptance:**
 - `fm check` exits 0.
-- `fm tools.index.build` refuses a record edit that changes a published
+- `fm toolroom.index.build` refuses a record edit that changes a published
   version's digest (pinned by test).
 - `Catalogue.of_index` refuses a pointer signed by a wrong key or tampered
   after signing (pinned by test).
@@ -147,8 +148,10 @@ once consumers lock against the published central index.
 
 ### Phase 2: Automated vendor verification and ingestion on the registry side
 
-Status: **complete** (2026-12-06). Automate release discovery and cryptographic
-verification on the registry side before versions are admitted to the index.
+Status: **code & fixture tests merged** (2026-12-06; live host-matrix refresh
+run and Tier-1 `tools.livery.sh` isolated publish deferred to `## Open`).
+Automate release discovery and cryptographic verification on the registry side
+before versions are admitted to the index.
 
 **Deliverables:**
 - `packages/toolroom-registry/src/livery/toolroom/registry/_ingest.py` and
@@ -175,7 +178,7 @@ verification on the registry side before versions are admitted to the index.
     a parser or declarative surface is configured) so bulk tools do not
     multiply CI matrix cost.
 - `packages/toolroom-registry` / `toolroom` CLI:
-  - `fm tools.audit` (and optional `toolroom audit`): report lag between
+  - `fm toolroom.audit` (and optional `toolroom audit`): report lag between
     upstream latest and locked/indexed versions, and show each tool's recorded
     verification method (`attestation`, `cosign`, `minisign`, `checksum`, or
     `pin-on-first-sight`).
@@ -184,9 +187,9 @@ verification on the registry side before versions are admitted to the index.
 
 **Acceptance:**
 - `fm check` exits 0.
-- Fixture test with a fake upstream vendor: `fm tools.gather` discovers a new
-  release, verifies it against its rule, `fm tools.assemble` folds it in, and
-  `fm tools.index.build` publishes it.
+- Fixture test with a fake upstream vendor: `fm toolroom.gather` discovers a new
+  release, verifies it against its rule, `fm toolroom.assemble` folds it in, and
+  `fm toolroom.index.build` publishes it.
 - Fixture test: a release whose artifact fails its `verify` check is refused,
   named, and omitted from the built index.
 - One manually dispatched refresh run succeeds on the host matrix (run ID
@@ -194,14 +197,15 @@ verification on the registry side before versions are admitted to the index.
 
 ### Phase 3: Bulk conversion from mise and aqua
 
-Status: **complete** (2026-12-06). Convert download-only tool records from mise
-and aqua into `packages/toolroom-registry/records/` so the registry ships broad
-tool coverage out of the box (keeping everything in the `livery` monorepo; only
-split out to a separate repository if repo size later warrants it).
+Status: **converter merged** (2026-12-06; live bulk conversion waves tracked in
+`## Open`). Convert download-only tool records from mise and aqua into
+`packages/toolroom-registry/records/` so the registry ships broad tool coverage
+out of the box (keeping everything in the `livery` monorepo; only split out to a
+separate repository if repo size later warrants it).
 
 **Deliverables:**
 - `packages/toolroom-registry/src/livery/toolroom/registry/_convert.py`:
-  - `fm tools.convert` reading mise's registry and the aqua registry for
+  - `fm toolroom.convert` reading mise's registry and the aqua registry for
     download backends only (`aqua`, `github`, `gitlab`, `http`, `packslip`).
   - Convert as **download-only records** (no `--help` surface extraction
     until reviewed and opted in later).
@@ -214,19 +218,21 @@ split out to a separate repository if repo size later warrants it).
 
 **Acceptance:**
 - `fm check` exits 0.
-- `fm tools.convert --only=ruff` produces a record accepted by
-  `fm tools.verify` and lockable across hosts.
+- `fm toolroom.convert --only=ruff` produces a record accepted by
+  `fm toolroom.verify` and lockable across hosts.
 - Refusal test: converter refuses plugin/script/language-installer backends
   naming the backend.
-- `fm tools.index.build` writes `THIRD-PARTY-LICENSES` containing both MIT
+- `fm toolroom.index.build` writes `THIRD-PARTY-LICENSES` containing both MIT
   texts (pinned by test).
 
 ## Temporary, replaced by
 
 | Scaffold | Replaced by | Trigger |
 | --- | --- | --- |
-| Unsigned `pointer.json` | Signed `pointer.json` | Phase 1 |
+| Unsigned `pointer.json` | Signed `pointer.json` | Phase 1 (still unsigned in `docs/tools/` until `tools.livery.sh` isolated publish lands) |
 | Hand-maintained records alone | Automated verified ingestion and converter | Phases 2-3 |
+| Pinned `DEFAULT_INDEX_KEY` in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py` (unrecorded key provenance) | Willem's real offline root key + signed `keys.json` ceremony | Before first live `tools.livery.sh` publish |
+| `[docs] generators = [{ verb = "toolroom.index.build", outputs = ["docs/tools/"] }]` in `packages/toolroom-registry/workshop.toml` | Tier-1 isolated `build -> artifact -> isolated publish` workflow targeting `tools.livery.sh` | Destination Plan (Track 3B) + `tools.livery.sh` deploy |
 
 ## Decision record
 
@@ -256,7 +262,68 @@ split out to a separate repository if repo size later warrants it).
 - 2026-12-06, Willem: bulk-convert mise/aqua download tools as download-only
   records (review for `--help` extraction later) and keep records inside the
   `livery` monorepo, splitting only if repo size later warrants it.
+- 2026-12-07, phase-audit (Phases 1–3 at `8da7fe7211`):
+  - **Verified:**
+    - `fm check` exited 0 (`4m38s`; `livery-toolroom-registry`: 468 tests /
+      100.0% local coverage; `livery-toolroom-env`: 237 tests / 100.0% local
+      coverage; `drift.check`, `lint.doclinks`, `lint.docrefs`, `layering.*`
+      all green).
+    - `fm layering.graph` exited 0 (`1.2s`).
+    - `fm docs.build` exited 0 (`3m12s`, ran `toolroom.index.build` generator).
+    - Phase 1 pinned tests passed fresh: digest immutability refusal
+      (`test_index_build_refuses_mutating_a_published_artifact_digest`),
+      Ed25519 two-level signing & wrong/tampered pointer refusal
+      (`test_store_signing.py`, `spec/vectors/signing.json`), and `rename`
+      layout on POSIX/Windows (`test_rename_layout_installs_links_and_refuses_missing_or_escaping_paths`,
+      `test_aqua_rename_and_pin_on_first_sight_verify_and_install`).
+    - Phase 2 fixture tests passed fresh: fake-vendor gather -> verify ->
+      assemble -> index build pipeline and tampered-release omission
+      (`test_fake_vendor_gather_verify_assemble_and_index_build_pipeline`,
+      `test_verify_and_ingest.py`).
+    - Phase 3 fixture tests passed fresh: `toolroom.convert --only=ruff`
+      verifiable & lockable (`test_convert_only_ruff_produces_verifiable_and_lockable_record`),
+      non-download backend refusals naming the backend (`test_convert.py`),
+      and `THIRD-PARTY-LICENSES` containing both mise & aqua MIT texts
+      (`test_index_build_writes_third_party_licenses_with_mise_and_aqua_mit`).
+    - Contracts 1–6 hold in code and tests.
+  - **Drift found (reported, not silently fixed):**
+    - **Contract 7 & Phase 2 Deliverable/Acceptance gap:** No Tier-1 isolated
+      publish workflow (`build -> artifact -> isolated publish`) for
+      `tools.livery.sh` is emitted yet (`workshop.toml` still schedules
+      `toolroom.refresh --submit` on `scheduled.yml`, and
+      `packages/toolroom-registry/workshop.toml` still builds an unsigned index
+      into `docs/tools/` via `[docs] generators`), and Phase 2 acceptance item
+      4 (`One manually dispatched refresh run succeeds on the host matrix (run
+      ID recorded here)`) has **no recorded run ID** despite the plan being
+      marked `Status: complete` with `## Open: None`.
+    - **Undeclared temporary / unverified key provenance:**
+      `DEFAULT_INDEX_KEY = "ed25519:xut3YHF0O4eMnra9aquA2Sh9vVLM9fIUGCnzrnDm2fM="`
+      in `packages/toolroom-env/src/livery/toolroom/env/_catalogue.py:72` was
+      added in Phase 1 (`6e4d7ef00c`) with no recorded key-ceremony provenance;
+      confirm whether Willem holds its offline root private key or replace it
+      before `tools.livery.sh` goes live (added to Temporary table above).
+    - **Phase 3 bulk records not yet populated:** The converter implementation
+      landed, but `packages/toolroom-registry/records/` still contains only the
+      48 pre-existing records and `toolroom.convert --only=ruff` has so far
+      only been proven against local fixtures, not live upstream mise/aqua.
+    - **Verb namespace doc drift:** This plan,
+      `packages/toolroom-registry/docs/index.md:51`, and
+      `packages/toolroom-registry/src/livery/toolroom/registry/__init__.py:6`
+      refer to `fm tools.*`, whereas the mounted footman namespace is
+      `fm toolroom.*`.
+- 2026-12-07, audit follow-up: fixed `fm tools.*` -> `fm toolroom.*` across
+  this plan, `packages/toolroom-registry/docs/index.md`, and
+  `packages/toolroom-registry/src/livery/toolroom/registry/__init__.py`, and
+  moved deferred operational items honestly into `## Open`.
 
 ## Open
 
-None.
+1. **Manual host-matrix refresh run ID (Phase 2 Acceptance)** (Willem / agent):
+   dispatch one live refresh run on the host matrix and record its run ID here.
+
+*(Closed 2026-12-07/08: former Open #1 & #3 closed by Phase 3b of
+`notes/20261207-cloudflare-and-tools-index-plan.md` — real offline root key
+pinned in `DEFAULT_INDEX_KEYS`, `packages/toolroom-registry/keys.json` signed,
+unsigned `docs/tools/` generator retired, and `.github/workflows/tools-publish.yml`
+publishing `https://tools.livery.sh` on Cloudflare R2; former Open #4 closed by
+PR #2067 importing top 10 mise download-only tools.)*

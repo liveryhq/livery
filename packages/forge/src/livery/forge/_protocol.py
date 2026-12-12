@@ -49,6 +49,7 @@ from livery.forge._types import (
     EnvironmentInfo,
     Issue,
     Job,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -163,14 +164,24 @@ class PullRequests(Protocol):
         """
         ...
 
-    def merge_now(self, number: int, *, title: str, message: str = "") -> None:
+    def merge_now(
+        self,
+        number: int,
+        *,
+        title: str,
+        message: str = "",
+        expected_head: str = "",
+    ) -> None:
         """Merge pull request *number* immediately.
 
-        *title* is the squash commit subject, *message* its body. A
+        *title* is the squash commit subject, *message* its body. When
+        *expected_head* is non-empty, the forge pins the merge to that
+        head commit SHA and refuses with HTTP 409 if the pull request
+        has moved on, so a racing push cannot be merged unchecked. A
         refusal raises livery.forge.ForgeError with the status a
         caller branches on: 405 when the checks are not green, 409 on
-        a conflict. A caller that can wait arms instead
-        (livery.forge.PullRequests.arm).
+        a conflict or head SHA mismatch. A caller that can wait arms
+        instead (livery.forge.PullRequests.arm).
 
         Merging an already merged pull request is success: re-running
         a verb is its recovery procedure, and backends whose forge
@@ -277,6 +288,17 @@ class PullRequests(Protocol):
         """
         ...
 
+    def label_applied_at(self, number: int, label: str) -> str:
+        """When *label* was most recently applied to pull request *number*, ISO 8601.
+
+        Returns the forge's timestamp string for the newest event applying
+        *label* to pull request *number*, or ``""`` when no such event exists
+        or the event stream is unavailable. Callers ordering queued pull
+        requests fall back deterministically (such as to creation time or
+        pull request number) when this answers empty.
+        """
+        ...
+
     def update_branch(self, number: int) -> None:
         """Bring pull request *number*'s head up to date with its base branch.
 
@@ -285,6 +307,25 @@ class PullRequests(Protocol):
         [livery.forge.ForgeError][] when the update is refused, with
         status 409 on a merge conflict and the forge's own words in the
         message, or 404 when *number* names no pull request.
+        """
+        ...
+
+    def is_behind(self, number: int) -> bool:
+        """Whether pull request *number*'s head is behind its base branch.
+
+        Returns True when pull request *number* is open and its base branch
+        has commits absent from the pull request's head commit; False when
+        up to date, closed or merged, missing, or when the forge cannot
+        compare the two refs.
+        """
+        ...
+
+    def head_ref(self, number: int) -> str:
+        """The git ref on this forge carrying pull request *number*'s head.
+
+        Pure string building (nothing goes on the wire):
+        ``refs/pull/{number}/head`` on GitHub and Gitea,
+        ``refs/merge-requests/{number}/head`` on GitLab.
         """
         ...
 
@@ -613,6 +654,31 @@ class Issues(Protocol):
         ...
 
 
+class Variables(Protocol):
+    """One repository's plaintext CI variables, addressed by name.
+
+    Variables are non-secret configuration values exposed to CI workflows
+    (including pull request runs). Reads of an absent variable answer
+    None and deletes of an absent variable are idempotent no-ops.
+    """
+
+    def get(self, name: str) -> str | None:
+        """The value of variable *name*, or None when it does not exist."""
+        ...
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update variable *name* with *value*.
+
+        Idempotent: creates *name* when absent and updates it in place
+        when present.
+        """
+        ...
+
+    def delete(self, name: str) -> None:
+        """Delete variable *name*; one already absent is a no-op."""
+        ...
+
+
 class Repository(Protocol):
     """One repository on one forge.
 
@@ -655,6 +721,11 @@ class Repository(Protocol):
     @property
     def schedule(self) -> Schedules:
         """The pipeline schedule operations (capability ``pipeline_schedules``)."""
+        ...
+
+    @property
+    def variables(self) -> Variables:
+        """The plaintext CI variable operations."""
         ...
 
     def ensure_pages(self, *, build_type: str = "workflow") -> None:
@@ -705,6 +776,10 @@ class Repository(Protocol):
 
     def branch_exists(self, branch: str) -> bool:
         """Whether *branch* exists on the repository."""
+        ...
+
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
         ...
 
     def protection(self, branch: str) -> Protection | None:
@@ -775,6 +850,132 @@ class Repository(Protocol):
         ...
 
 
+class Admin(Protocol):
+    """Administrative operations on one forge server.
+
+    Every method is capability-gated: callers that can degrade probe
+    livery.forge.Forge.supports first, and a backend that declines a
+    capability raises livery.forge.Unsupported naming it. Every
+    mutating operation is idempotent (probe before acting or absorb
+    already-exists / already-gone).
+    """
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        """Ensure organisation or group *name* exists with *visibility*.
+
+        Idempotent: an existing organisation or group whose visibility
+        differs is updated to *visibility*; one that already matches is
+        left intact. Capability ``admin_orgs``.
+        """
+        ...
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        """Ensure user account *username* exists.
+
+        Idempotent: an existing account with *username* is left intact.
+        Capability ``admin_users``.
+        """
+        ...
+
+    def ensure_org_member(self, org: str, username: str) -> None:
+        """Ensure *username* is a member of organisation or group *org*.
+
+        Idempotent: a user already in *org* is left intact. Capability
+        ``admin_users``.
+        """
+        ...
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        """Mint a personal access token named *name* for *username*.
+
+        Returns the plaintext token secret. Empty *scopes* requests the
+        backend's default full API scope (``("all",)`` on Gitea,
+        ``("api",)`` on GitLab). Capability ``admin_users``.
+        """
+        ...
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        """Mint a CI runner registration token.
+
+        Empty *owner* and *repo* requests an instance-scoped token
+        (self-hosted Gitea and GitLab; raises livery.forge.Unsupported
+        on GitHub, which requires an org or repo scope). *owner* alone
+        requests an organisation/group token; *owner* and *repo*
+        requests a repository/project token. Capability
+        ``runner_tokens``.
+        """
+        ...
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        """Import a repository from *source_url* into *owner*/*name*.
+
+        Server-side migration/import. Returns the view onto the
+        imported repository. Capability ``repo_import``.
+        """
+        ...
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        """Every published *kind* package version under *owner* (or *owner*/*repo*).
+
+        Complete or raising, like every listing. On Gitea, packages
+        live at owner scope (*repo* is ignored); on GitLab, packages
+        live at project scope (*repo* is required, raising
+        livery.forge.ForgeError when empty). An owner or project with
+        no packages answers empty. Capability ``package_delete``.
+        """
+        ...
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        """Delete *name*==*version* of *kind* under *owner* (or *owner*/*repo*).
+
+        Idempotent: returns True when deleted and False when already
+        absent (404). On GitLab, *repo* is required. Capability
+        ``package_delete``.
+        """
+        ...
+
+
 class Forge(Protocol):
     """One forge server: identity, capabilities, and its repositories.
 
@@ -792,6 +993,11 @@ class Forge(Protocol):
         variables included, so a caller needing the lane's
         credential asks here instead of re-deriving it.
         """
+        ...
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this server."""
         ...
 
     def whoami(self) -> str:

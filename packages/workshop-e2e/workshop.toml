@@ -1,0 +1,75 @@
+# The package contract: everything the workshop knows about this
+# package it learns here. Declare dependencies on other workspace
+# members as [[depends]] edges with a kind and a floor.
+extensions = ["python"]
+name = "livery-workshop-e2e"
+description = "Self-testing end-to-end loop and scale bench for the livery workshop."
+
+[[depends]]
+path = "packages/workshop"
+kind = "runtime"
+floor = "0.12.0"
+
+[[depends]]
+path = "packages/forge"
+kind = "runtime"
+floor = "0.9.0"
+
+[[depends]]
+path = "packages/git"
+kind = "runtime"
+floor = "0.4.0"
+
+[[depends]]
+path = "packages/lodge"
+kind = "runtime"
+floor = "0.0.1"
+
+[[depends]]
+path = "packages/footman"
+kind = "runtime"
+floor = "0.62.0"
+
+[[depends]]
+path = "packages/toolroom"
+kind = "runtime"
+floor = "0.12.1"
+
+[[depends]]
+path = "packages/toolroom-env"
+kind = "runtime"
+floor = "0.5.1"
+
+[[depends]]
+path = "packages/strongroom"
+kind = "test"
+floor = "0.5.1"
+
+[[depends]]
+path = "packages/extensions/conan"
+kind = "test"
+floor = "0.0.1"
+
+[[depends]]
+path = "packages/extensions/queue"
+kind = "test"
+floor = "0.0.1"
+
+[coverage]
+# The e2e loop verb's orchestration is proven by the live loop against
+# the local forge, not by unit tests; this floor tracks the unit-tested
+# share of e2e_rows, scale, and loop helpers.
+floor = 70
+
+[docs]
+name = "workshop.e2e"
+
+[owners]
+users = ["willemkokke"]
+
+[release]
+# Internal workshop self-testing tooling, never published to PyPI.
+publish = false
+
+[tests]
+selection = "on"

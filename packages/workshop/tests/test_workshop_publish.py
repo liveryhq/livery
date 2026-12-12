@@ -19,7 +19,9 @@ from livery.workshop import _lifecycle, discover_release
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._publish import (
     Receipt,
+    changelog_at,
     floor_probe,
+    mined_at,
     movement_check,
     probe_until_served,
     publish_release,
@@ -82,7 +84,14 @@ def _member_list(root: Path, members: tuple[str, ...], version: str = "0.3.0") -
     )
 
 
-def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
+def _squash(
+    root: Path,
+    members: tuple[str, ...],
+    *,
+    mined_at: str = "",
+    trailer: str = "Changelog-At",
+    allow_empty: bool = False,
+) -> str:
     listed = ", ".join(f"livery-{m} v0.3.0" for m in members)
     for member in members:
         (root / "packages" / member / "CHANGELOG.md").write_text(
@@ -99,14 +108,13 @@ def _squash(root: Path, members: tuple[str, ...], *, mined_at: str = "") -> str:
             check=True,
         ).stdout.strip()
     )
-    _git(
-        root,
-        "commit",
-        "-m",
-        f"chore(release): released {listed}",
-        "-m",
-        f"Mined-At: {point}",
-    )
+    args = ["commit"]
+    if allow_empty:
+        args.append("--allow-empty")
+    args += ["-m", f"chore(release): released {listed}"]
+    if trailer:
+        args += ["-m", f"{trailer}: {point}"]
+    _git(root, *args)
     # The squash lives on the base: the recovery walks origin/main.
     _git(root, "push", "-q", "origin", "HEAD:main")
     return subprocess.run(
@@ -251,140 +259,6 @@ def test_a_version_the_index_already_serves_is_walked_past_before_upload(
     assert "packages/base/v0.3.0" in tags and "packages/left/v0.3.0" in tags
 
 
-def test_pending_release_wave_sees_only_an_unwaved_squash(train) -> None:
-    # The fallbacks first: plain history answers None, and a squash
-    # whose receipts are all cut answers None; only missing receipts
-    # name the recovery.
-    from livery.workshop._release_driver import pending_release_wave
-
-    root, _registry, _spans = train
-    assert pending_release_wave(root) is None
-    sha = _squash(root, ("base", "left"))
-    pending = pending_release_wave(root)
-    assert pending is not None
-    found, missing = pending
-    assert found == sha
-    assert missing == ("packages/base/v0.3.0", "packages/left/v0.3.0")
-    # A later release that is fully cut does not strand the older
-    # died wave: the oldest squash with an uncut receipt answers.
-    later = _squash(root, ("right",))
-    _git(root, "tag", "-a", "packages/right/v0.3.0", "-m", "right", later)
-    _git(root, "push", "origin", "--tags")
-    pending = pending_release_wave(root)
-    assert pending is not None and pending[0] == sha
-    for tag in missing:
-        _git(root, "tag", "-a", tag, "-m", tag, sha)
-    _git(root, "push", "origin", "--tags")
-    assert pending_release_wave(root) is None
-
-
-def test_abandon_refuses_without_a_died_wave_and_prepares_over_one(
-    train, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from livery.workshop import _release_driver
-    from livery.workshop._release_driver import pending_release_waves
-
-    root, _registry, _spans = train
-    monkeypatch.setattr(
-        "livery.workshop._extensions.workspace_root", lambda start=None: root
-    )
-    monkeypatch.setattr(
-        "livery.workshop._forge_lane.this_repository", lambda _root: object()
-    )
-    prepared: list[tuple[str, ...]] = []
-    monkeypatch.setattr(
-        _release_driver,
-        "ReleaseDriver",
-        lambda _root, _repo, members, **_kw: prepared.append(
-            tuple(m.directory.name for m in members)
-        ),
-    )
-    monkeypatch.setattr(_release_driver, "run_workflow", lambda *_a: None)
-    # The refusal first: nothing died, so there is nothing to abandon.
-    with pytest.raises(_FAILURES, match="no release squash has an uncut receipt"):
-        _release_driver.workflow_release("base", abandon=True)
-    assert prepared == []
-    # A died wave of the set: --abandon prepares a new release over it
-    # and names what it takes over, where a plain run re-dispatches.
-    older = _squash(root, ("base", "left"))
-    _release_driver.workflow_release("base", "left", abandon=True)
-    out = capsys.readouterr().out
-    assert (
-        f"release squash {older[:12]} abandoned; this release takes over its"
-        " uncut receipts: packages/base/v0.3.0, packages/left/v0.3.0" in out
-    )
-    assert prepared == [("base", "left")]
-    # Once the new release squash lands, the abandoned one is pending
-    # for nothing it named; the new squash carries the receipts.
-    (root / "packages" / "base" / "fixed.txt").write_text("the fix\n")
-    newer = _squash(root, ("base", "left"))
-    assert [sha for sha, _ in pending_release_waves(root)] == [newer]
-
-
-def test_a_later_release_squash_takes_over_a_packages_uncut_receipt(train) -> None:
-    from livery.workshop._release_driver import pending_release_waves
-
-    root, _registry, _spans = train
-    older = _squash(root, ("base", "left"))
-    newer = _squash(root, ("left",))
-    # The older squash keeps what no later squash names; the later one
-    # carries the package they share.
-    assert pending_release_waves(root) == (
-        (older, ("packages/base/v0.3.0",)),
-        (newer, ("packages/left/v0.3.0",)),
-    )
-
-
-def test_uncut_receipts_are_matched_to_the_requested_set(train) -> None:
-    # The fallback first: an uncut receipt outside the set names no
-    # recovery for it, so the requested release goes ahead.
-    from livery.workshop._packages import discover_packages
-    from livery.workshop._release_driver import uncut_in_set
-
-    root = train[0]
-    by_name = {p.directory.name: p for p in discover_packages(root)}
-    missing = ("packages/base/v0.3.0", "packages/left/v0.3.0")
-    assert uncut_in_set(missing, (by_name["right"],)) == ()
-    assert uncut_in_set(missing, (by_name["left"], by_name["right"])) == (
-        "packages/left/v0.3.0",
-    )
-    assert uncut_in_set((), (by_name["left"],)) == ()
-
-
-def test_the_recovery_finds_the_requested_sets_own_uncut_squash(train) -> None:
-    # Two uncut squashes at once, the older one another set's: the
-    # set-blind selection answers the older, the set's own selection
-    # answers the squash whose receipts touch the set, and a set with
-    # no uncut receipt anywhere gets None while the others still
-    # stand.
-    from livery.workshop._packages import discover_packages
-    from livery.workshop._release_driver import (
-        pending_release_wave,
-        pending_release_wave_for,
-        pending_release_waves,
-    )
-
-    root, _registry, _spans = train
-    by_name = {p.directory.name: p for p in discover_packages(root)}
-    assert pending_release_wave_for(root, (by_name["base"],)) is None
-    older = _squash(root, ("base",))
-    newer = _squash(root, ("left", "right"))
-    assert [sha for sha, _ in pending_release_waves(root)] == [older, newer]
-    # From a release branch cut before the squashes, whose own history
-    # lacks them, the recovery walks origin/main and still finds both.
-    _git(root, "checkout", "-q", "-b", "workflow/release/probe", f"{older}~1")
-    assert [sha for sha, _ in pending_release_waves(root)] == [older, newer]
-    _git(root, "checkout", "-q", "main")
-    assert pending_release_wave(root) == (older, ("packages/base/v0.3.0",))
-    assert pending_release_wave_for(root, (by_name["left"],)) == (
-        newer,
-        ("packages/left/v0.3.0", "packages/right/v0.3.0"),
-    )
-    own = pending_release_wave_for(root, (by_name["base"],))
-    assert own is not None and own[0] == older
-    assert pending_release_wave_for(root, (by_name["apex"],)) is None
-
-
 def test_discovery_ignores_rider_files_and_survives_a_wrong_title(train) -> None:
     # hse's shape: the title is presentation. A rider file in the
     # squash and a hand-mangled title change nothing about what the
@@ -406,23 +280,6 @@ def test_discovery_refuses_a_garbled_member_list(train) -> None:
     with pytest.raises(_FAILURES) as caught:
         discover_release(root, git.head_sha(root))
     assert "no readable .release-manifest.json" in str(caught.value)
-
-
-def test_the_member_pairs_name_each_member_from_its_contract_at_the_ref(
-    train,
-) -> None:
-    from livery.workshop._release_driver import member_pairs_at
-
-    root, _registry, _spans = train
-    assert member_pairs_at(root, "HEAD") is None
-    _member_list(root, ("base", "nowhere"))
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "chore: list")
-    # A directory with no contract at the ref keeps its directory name.
-    assert member_pairs_at(root, "HEAD") == [
-        ("livery-base", "0.3.0"),
-        ("nowhere", "0.3.0"),
-    ]
 
 
 def test_a_registrys_new_project_limit_stops_at_the_first_new_project(
@@ -594,6 +451,72 @@ def test_movement_after_prepare_refuses_naming_the_commits(train) -> None:
         movement_check(root, packages["base"], sha)
     message = str(caught.value)
     assert "sneaked" in message and "workflow.release" in message
+
+
+def test_changelog_at_parses_primary_legacy_both_and_malformed_trailers() -> None:
+    full = "a" * 40
+    short = "1234567"
+    other = "b" * 40
+    # Primary trailer (LF and CRLF, full and abbreviated SHA).
+    assert changelog_at(f"chore(release): released\n\nChangelog-At: {full}\n") == full
+    assert (
+        changelog_at(f"chore(release): released\r\n\r\nChangelog-At: {short}\r\n")
+        == short
+    )
+    # Historical release squashes on main carrying legacy Mined-At still parse.
+    assert changelog_at(f"chore(release): released\n\nMined-At: {full}\n") == full
+    assert mined_at(f"chore(release): released\n\nMined-At: {short}\n") == short
+    # When both appear in either order, Changelog-At deterministically wins.
+    assert changelog_at(f"Mined-At: {other}\nChangelog-At: {full}\n") == full
+    assert changelog_at(f"Changelog-At: {full}\nMined-At: {other}\n") == full
+    # Malformed trailers are deterministically rejected.
+    for bad in (
+        "",
+        "chore(release): released livery-base v0.3.0",
+        "Changelog-At: not-a-sha",
+        "Changelog-At: 123456",  # shorter than 7 hex chars
+        f"Changelog-At: {'a' * 41}",  # longer than 40 hex chars
+        "Changelog-At: ABCDEF1",  # uppercase hex
+        f"Changelog-At: {short} trailing",
+        f"  Changelog-At: {short}",  # indented
+        "Mined-At: not-a-sha",
+    ):
+        assert changelog_at(bad) == ""
+    # A malformed Changelog-At line falls back cleanly to a valid legacy Mined-At.
+    assert changelog_at(f"Changelog-At: not-a-sha\nMined-At: {other}\n") == other
+
+
+def test_movement_check_accepts_legacy_mined_at_and_refuses_missing_trailer(
+    train,
+) -> None:
+    root, _registry, _spans = train
+    packages = {p.directory.name: p for p in discover_packages(root)}
+    # A historical release squash on main with legacy Mined-At passes when clean.
+    clean_legacy = _squash(root, ("base",), trailer="Mined-At")
+    movement_check(root, packages["base"], clean_legacy)
+    # And still catches movement after the recorded Mined-At point.
+    point = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    sneak = root / "packages" / "base" / "src" / "livery" / "base" / "legacy_sneak.py"
+    sneak.write_text("y = 2\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "feat: sneaked past legacy trailer")
+    moved_legacy = _squash(
+        root, ("base",), mined_at=point, trailer="Mined-At", allow_empty=True
+    )
+    with pytest.raises(_FAILURES) as caught:
+        movement_check(root, packages["base"], moved_legacy)
+    assert "sneaked past legacy trailer" in str(caught.value)
+    # A squash without either trailer is refused naming Changelog-At.
+    missing = _squash(root, ("base",), trailer="", allow_empty=True)
+    with pytest.raises(_FAILURES) as caught:
+        movement_check(root, packages["base"], missing)
+    assert "carries no Changelog-At line" in str(caught.value)
 
 
 def test_the_floor_probe_refuses_an_unservable_floor(train) -> None:

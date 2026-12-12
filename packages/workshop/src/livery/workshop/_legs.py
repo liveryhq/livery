@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -26,8 +26,19 @@ from typing import TYPE_CHECKING, Any
 from livery import git
 from livery.footman import fail
 from livery.workshop._balance import Reading, readings
-from livery.workshop._ci_context import RunContext, run_context, state_store
+from livery.workshop._ci_context import (
+    RunContext,
+    is_main_push,
+    run_context,
+    state_store,
+)
 from livery.workshop._contract import load_contract
+from livery.workshop._degrade import (
+    SKIP_RUNNERS_VAR,
+    DegradedRunner,
+    active_degraded_runners,
+    apply_degraded_runners,
+)
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import Package, discover_packages, workspace_suite
 from livery.workshop._points import (
@@ -45,6 +56,10 @@ from livery.workshop._proved import (
     MAIN as PROVED_MAIN,
 )
 from livery.workshop._proved import (
+    PROVED_PARTS,
+    PROVED_TREE_BATCH_MEMBER,
+    PROVED_TREE_DIRECT,
+    QUEUE_BATCHES,
     Platform,
     ProvedTree,
     _installed_distributions,
@@ -52,15 +67,18 @@ from livery.workshop._proved import (
     current_platform,
     decide_units,
     head_tree_id,
+    is_queue_branch,
+    is_superseded_on_main,
     leg_base,
     lookup_proved_rows_for_decision,
     promote_proved_tree_to_main,
+    read_batch_provenance,
     read_proved_tree,
     shadow_select_items,
     unit_id,
 )
 from livery.workshop._pythons import gate_pythons
-from livery.workshop._queries import TEST_ITEMS, answer
+from livery.workshop._queries import LEG_EXTRA_ITEMS, TEST_ITEMS, answer
 from livery.workshop._shard import (
     ONE,
     checkout_time,
@@ -71,6 +89,7 @@ from livery.workshop._shard import (
 
 if TYPE_CHECKING:
     from livery.git import StateStore
+    from livery.workshop._graph import PRNarrowing
 
 
 def _configured_runners_and_shards(
@@ -106,6 +125,9 @@ def _prefetch_prefixes(
     runners: list[str],
     versions: list[str],
     run: RunContext | None,
+    *,
+    extra_bases: Sequence[str] = (),
+    extra_part_namespaces: Sequence[str] = (),
 ) -> tuple[str, ...]:
     """Store ref prefixes `plan_legs` reads, fetched once in a single snapshot."""
     prefixes: list[str] = ["metrics", "escapes"]
@@ -114,12 +136,29 @@ def _prefetch_prefixes(
         base = leg_base(run)
         if base != PROVED_MAIN:
             bases.append(base)
+        branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+        if is_queue_branch(branch):
+            prefixes.append(QUEUE_BATCHES.name)
+    for eb in extra_bases:
+        clean = eb.strip().removeprefix("refs/heads/")
+        if not clean:
+            continue
+        slugged = PROVED_MAIN if clean == PROVED_MAIN else git.slug(clean)
+        if slugged not in bases:
+            bases.append(slugged)
+    if extra_bases and QUEUE_BATCHES.name not in prefixes:
+        prefixes.append(QUEUE_BATCHES.name)
+    namespaces = tuple(
+        dict.fromkeys(git.slug(ns) for ns in extra_part_namespaces if ns)
+    )
     for runner in runners:
         for version in versions:
             leg_slug = git.slug(f"check-{runner}-{version}")
             prefixes.append(f"durations/{leg_slug}")
             for base in bases:
                 prefixes.append(f"{PROVED_FAMILY.name}/{base}/{leg_slug}")
+                for ns in namespaces:
+                    prefixes.append(f"{PROVED_PARTS.name}/{ns}/{base}/{leg_slug}")
     return tuple(dict.fromkeys(prefixes))
 
 
@@ -148,16 +187,17 @@ def _selected_items_for_leg(
     point: str,
     store: StateStore | None = None,
     installed_dists: Mapping[str, str] | None = None,
-) -> tuple[tuple[str, ...], str]:
-    """Compute which test items *leg* will execute; fails open to *all_items*."""
+    extra_bases: Sequence[str] = (),
+) -> tuple[tuple[str, ...], str, str, tuple[str, ...], dict[str, str]]:
+    """Compute selected test items and pinned scope for *leg*; fails open."""
     from livery.footman import Failed
-    from livery.workshop import _steps
+    from livery.workshop import _scope, _steps
     from livery.workshop._phases import PhaseContext
 
     if not all_items:
-        return (), ""
+        return (), "", _scope.NOTHING, (), {}
     if run is not None and run.event == "workflow_dispatch":
-        return all_items, "workflow_dispatch runs full gate"
+        return all_items, "workflow_dispatch runs full gate", _scope.FULL, (), {}
 
     leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
     target_platform = Platform(os=os_label, image="", python=version)
@@ -176,14 +216,17 @@ def _selected_items_for_leg(
         for suite_path in by_suite:
             candidates.append((record, suite_path))
 
+    has_proved_rows = False
     if candidates:
         primary, branch_rows, _why = lookup_proved_rows_for_decision(
             root,
             run=leg_run,
             platform=target_platform,
             store=store,
+            extra_bases=extra_bases,
         )
         if primary or branch_rows:
+            has_proved_rows = True
             packages = tuple(s for s in suites if s.path != "tests")
             ctx = PhaseContext(
                 root=root,
@@ -201,7 +244,22 @@ def _selected_items_for_leg(
             )
             skipped_units.update(decision.proved)
 
+    all_test_pkgs = {tgt for _, tgt in candidates if tgt != "."}
+    running_test_pkgs = {
+        tgt
+        for rec, tgt in candidates
+        if tgt != "." and unit_id(rec.name, tgt) not in skipped_units
+    }
+    pinned_pkgs: tuple[str, ...] = ()
+    if not has_proved_rows or (all_test_pkgs and running_test_pkgs >= all_test_pkgs):
+        pinned_scope = _scope.FULL
+    elif not running_test_pkgs:
+        pinned_scope = _scope.NOTHING
+    else:
+        pinned_scope, pinned_pkgs = _scope.AFFECTED, tuple(sorted(running_test_pkgs))
+
     selected: set[str] = set()
+    skipped_fps: dict[str, str] = {}
     file_cache: dict[str, str] = {}
     dir_cache: dict[str, str] = {}
     for step_name, by_suite in items_by_step.items():
@@ -230,6 +288,7 @@ def _selected_items_for_leg(
                 exact_image=False,
                 platform=target_platform,
                 check_missing_dists=same_os,
+                extra_bases=extra_bases,
                 file_cache=file_cache,
                 dir_cache=dir_cache,
                 installed_dists=installed_dists,
@@ -238,7 +297,10 @@ def _selected_items_for_leg(
                 selected.update(selectable)
             else:
                 selected.update(sel.selected)
-    return tuple(sorted(selected)), ""
+                for item in sel.skipped:
+                    if item in sel.fingerprints:
+                        skipped_fps[item] = sel.fingerprints[item]
+    return tuple(sorted(selected)), "", pinned_scope, pinned_pkgs, skipped_fps
 
 
 def _write_legs_output(
@@ -246,15 +308,61 @@ def _write_legs_output(
     matrix: Mapping[str, Any],
     *,
     skip_check: bool,
+    skip_docs: bool = False,
 ) -> None:
-    """Append ``matrix`` and ``skip_check`` outputs for GitHub/Gitea Actions."""
+    """Append ``matrix``, ``skip_check``, and ``skip_docs`` outputs for Actions."""
     if output is None:
         return
     encoded = json.dumps(matrix, separators=(",", ":"))
-    skip_flag = "true" if skip_check else "false"
+    skip_check_flag = "true" if skip_check else "false"
+    skip_docs_flag = "true" if skip_docs else "false"
     with output.open("a", encoding="utf-8") as handle:
         handle.write(f"matrix={encoded}\n")
-        handle.write(f"skip_check={skip_flag}\n")
+        handle.write(f"skip_check={skip_check_flag}\n")
+        handle.write(f"skip_docs={skip_docs_flag}\n")
+
+
+def _pr_narrowing(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+) -> PRNarrowing | None:
+    """Classify a pull request's changed files into its narrowing tier, or ``None``.
+
+    Applies only on non-fork ``pull_request`` runs without
+    ``EVERY_RUNNER_LABEL`` in a workspace declaring ``[ci] affected-legs``.
+    Fails open to ``None`` (full matrix) if the base ref is absent or git
+    cannot diff against it.
+    """
+    from livery.workshop._graph import classify_pr_changes
+    from livery.workshop._quality import affected_legs
+
+    if (
+        run is None
+        or run.event != "pull_request"
+        or run.is_fork_pr
+        or EVERY_RUNNER_LABEL in run.labels
+        or not run.base_ref
+        or not affected_legs(root)
+    ):
+        return None
+    base = run.base_ref
+    try:
+        paths = tuple(git.changed_paths(root, base))
+    except git.GitError:
+        try:
+            git.fetch(root)
+            paths = tuple(git.changed_paths(root, base))
+        except git.GitError as error:
+            print(f"  legs: no diff against origin/{base} ({error}); full matrix")
+            return None
+    narrowing = classify_pr_changes(
+        root,
+        packages,
+        paths,
+        before=lambda: git.merge_base(root, base),
+    )
+    return None if narrowing.tier == "full" else narrowing
 
 
 def main_expected_legs(root: Path) -> tuple[str, ...]:
@@ -281,10 +389,49 @@ def _queue_narrowing_error(
     return (
         f"queue mode narrowing invariant failed on main: commit {short_sha}"
         f" (tree {short_tree}) is not proved in proved/trees ({reason})."
-        f" With queue enabled and explicit [ci] main-check = {policy!r},"
+        f" With queue enabled ([ci] main-check = {policy!r}),"
         " every merge commit on main must match a tree already proved green"
         " across all legs so check narrows away to zero."
     )
+
+
+def _verify_batch_member_tree(
+    root: Path,
+    proved_tree: ProvedTree,
+    *,
+    expected_legs: tuple[str, ...],
+    store: StateStore | None = None,
+) -> tuple[ProvedTree | None, str]:
+    """Verify a ``batch-member`` tree references a directly proved ``batch_tree``."""
+    if not proved_tree.batch_tree:
+        return None, "batch-member tree has no batch_tree reference"
+    batch_tip, tip_why = read_proved_tree(root, proved_tree.batch_tree, store=store)
+    if tip_why:
+        return (
+            None,
+            "could not read referenced batch_tree"
+            f" {proved_tree.batch_tree[:12]}: {tip_why}",
+        )
+    if batch_tip is None:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]}"
+            " is missing from proved/trees",
+        )
+    if batch_tip.kind != PROVED_TREE_DIRECT:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]} has kind"
+            f" {batch_tip.kind!r}, expected {PROVED_TREE_DIRECT!r}",
+        )
+    missing = sorted(set(expected_legs) - set(batch_tip.legs))
+    if missing:
+        return (
+            None,
+            f"referenced batch_tree {proved_tree.batch_tree[:12]} missing proved"
+            f" leg(s): {', '.join(missing)}",
+        )
+    return batch_tip, ""
 
 
 def verify_queue_main_narrowing(
@@ -297,10 +444,12 @@ def verify_queue_main_narrowing(
 ) -> ProvedTree:
     """Verify HEAD's tree is proved across *expected_legs*, or fail loudly.
 
-    Called on ``push`` to ``main`` when the ``queue`` extension is enabled and
-    ``[ci] main-check`` is explicitly set to ``"if-unproved"`` or ``"always"``.
-    Raises [livery.footman.Failed][] with a clear diagnostic naming the
-    unproved commit/tree when narrowing did not hold.
+    Called on ``push`` to ``main`` whenever the ``queue`` extension is enabled
+    (including the default ``[ci] main-check = "never"`` as well as explicit
+    ``"if-unproved"`` and ``"always"``). For ``kind == "batch-member"`` trees,
+    verifies that the referenced ``batch_tree`` is directly proved across every
+    expected leg. Raises [livery.footman.Failed][] with a clear diagnostic
+    naming the unproved commit/tree when narrowing did not hold.
     """
     sha = active_run.head_sha or git.head_sha(root)
     tree_id = head_tree_id(root)
@@ -314,7 +463,10 @@ def verify_queue_main_narrowing(
             )
         )
     target_store = state_store(root) if store is None else store
-    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+    fetch = (
+        ("proved/trees", "escapes") if policy == "if-unproved" else ("proved/trees",)
+    )
+    with git.remote_snapshot(target_store, fetch=fetch):
         proved_tree, why = read_proved_tree(root, tree_id, store=store)
         if why:
             fail(
@@ -334,16 +486,30 @@ def verify_queue_main_narrowing(
                     reason="no proved/trees record for this tree",
                 )
             )
-        missing = sorted(set(expected_legs) - set(proved_tree.legs))
-        if missing:
-            fail(
-                _queue_narrowing_error(
-                    sha=sha,
-                    tree_id=tree_id,
-                    policy=policy,
-                    reason=f"missing proved leg(s): {', '.join(missing)}",
-                )
+        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            _batch_tip, member_why = _verify_batch_member_tree(
+                root, proved_tree, expected_legs=expected_legs, store=store
             )
+            if member_why:
+                fail(
+                    _queue_narrowing_error(
+                        sha=sha,
+                        tree_id=tree_id,
+                        policy=policy,
+                        reason=member_why,
+                    )
+                )
+        else:
+            missing = sorted(set(expected_legs) - set(proved_tree.legs))
+            if missing:
+                fail(
+                    _queue_narrowing_error(
+                        sha=sha,
+                        tree_id=tree_id,
+                        policy=policy,
+                        reason=f"missing proved leg(s): {', '.join(missing)}",
+                    )
+                )
         if policy == "if-unproved":
             escaped, escaped_why = active_escaped_packages(root, store=store)
             if escaped_why:
@@ -365,6 +531,11 @@ def verify_queue_main_narrowing(
                         reason=f"active escaped package(s): {listed}",
                     )
                 )
+    if proved_tree.degraded:
+        print(
+            f"  note: tree proved in degraded mode"
+            f" (skipped: {', '.join(proved_tree.degraded)})"
+        )
     return proved_tree
 
 
@@ -374,13 +545,16 @@ def promote_main_from_proved_tree(
     run: RunContext,
     store: StateStore | None = None,
     record: bool = True,
+    proved_tree: ProvedTree | None = None,
 ) -> bool:
     """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``.
 
     Used on ``push`` to ``main`` when effective ``[ci] main-check == "never"``
-    (so ``legs`` and ``check`` were skipped by the workflow). Returns True
-    when promotion succeeded, False when no proved tree existed or promotion
-    failed (logging a clear status line either way).
+    (so ``legs`` and ``check`` were skipped by the workflow). When *proved_tree*
+    is already verified by `verify_queue_main_narrowing`, skips re-reading
+    ``proved/trees``. Never prematurely promotes a ``batch-member`` tree:
+    records a ``batch-member`` verified plan instead and returns ``False``.
+    Returns True when a ``direct`` tree promoted cleanly, False otherwise.
     """
     expected_legs = main_expected_legs(root)
     tree_id = head_tree_id(root)
@@ -388,12 +562,42 @@ def promote_main_from_proved_tree(
         print("  fold: main-check=never; no tree or legs to promote")
         return False
     target_store = state_store(root) if store is None else store
-    with git.remote_snapshot(target_store, fetch=("proved/trees",)):
-        proved_tree, why = read_proved_tree(root, tree_id, store=store)
-        if why or proved_tree is None:
-            detail = why or "no proved/trees record"
+    fetch = () if proved_tree is not None else ("proved/trees",)
+    with git.remote_snapshot(target_store, fetch=fetch):
+        if proved_tree is None:
+            found, why = read_proved_tree(root, tree_id, store=store)
+            if why or found is None:
+                detail = why or "no proved/trees record"
+                print(
+                    f"  fold: main-check=never; tree {tree_id[:12]}"
+                    f" not promoted ({detail})"
+                )
+                return False
+            proved_tree = found
+        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            superseded = is_superseded_on_main(root, run.head_sha)
+            if record and run.run_id:
+                plan_why = write_shard_plan(
+                    root,
+                    run.run_id,
+                    {},
+                    store=store,
+                    verified_tree=tree_id,
+                    verified_branch=proved_tree.branch,
+                    verified_run=proved_tree.run,
+                    verified_kind=PROVED_TREE_BATCH_MEMBER,
+                    verified_superseded=superseded,
+                )
+                if plan_why:
+                    print(
+                        f"  fold: main-check=never; plan/{run.run_id} not written"
+                        f" ({plan_why})"
+                    )
+            suffix = "; superseded on origin/main" if superseded else ""
             print(
-                f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
+                f"  fold: main-check=never; tree {tree_id[:12]} is a"
+                f" batch-member of {proved_tree.batch_tree[:12]}; skipping"
+                f" premature promotion to main{suffix}"
             )
             return False
         promoted, promo_why = promote_proved_tree_to_main(
@@ -423,10 +627,26 @@ def promote_main_from_proved_tree(
                     f"  fold: main-check=never; plan/{run.run_id} not written"
                     f" ({plan_why})"
                 )
+    promoted_count = (
+        sum(
+            1
+            for leg in expected_legs
+            if not any(
+                leg.startswith(f"check-{runner}-") for runner in proved_tree.degraded
+            )
+        )
+        if proved_tree.degraded
+        else len(expected_legs)
+    )
+    degraded_note = (
+        f" (degraded, skipped: {', '.join(proved_tree.degraded)})"
+        if proved_tree.degraded
+        else ""
+    )
     print(
         f"  fold: main-check=never; promoted tree {tree_id[:12]} from run"
         f" {proved_tree.run} ({proved_tree.branch}) across"
-        f" {len(expected_legs)} leg(s)"
+        f" {promoted_count} leg(s){degraded_note}"
     )
     return True
 
@@ -443,18 +663,22 @@ def _try_verified_main_early_out(
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """Apply ``[ci] main-check`` policy and proved-tree early-out on ``main`` pushes.
 
-    - ``never``: promotes proved records if present and skips ``check``.
+    - ``never``: promotes direct proved records if present (never promoting
+      ``batch-member`` trees) and skips ``check`` (and ``docs`` when a
+      ``batch-member`` commit is already superseded on ``origin/main``).
     - ``always``: verifies queue narrowing when ``queue`` is enabled (failing
       loudly if unproved), then returns ``None`` so check legs always run.
     - ``if-unproved``: when ``queue`` is enabled, fails loudly if HEAD's tree
       is not proved across *expected_legs*; otherwise fails open on miss.
-      On hit, promotes proved + coverage records to ``main``, writes verified
-      plan metadata, and emits ``skip_check=true``.
+      On ``direct`` hit, promotes proved + coverage records to ``main``, writes
+      verified plan metadata, and emits ``skip_check=true``. On
+      ``batch-member`` hit, verifies ``batch_tree``, skips promotion, writes
+      batch-member plan metadata, and emits ``skip_check=true`` (plus
+      ``skip_docs=true`` when already superseded on ``origin/main``).
     """
     if (
         active_run is None
-        or active_run.event != "push"
-        or active_run.ref != "refs/heads/main"
+        or not is_main_push(active_run)
         or not active_run.run_id
         or not expected_legs
     ):
@@ -463,8 +687,34 @@ def _try_verified_main_early_out(
     in_queue = queue_enabled(root)
 
     if policy == "never":
-        promote_main_from_proved_tree(root, run=active_run, store=store, record=record)
-        _write_legs_output(output, placeholder_matrix, skip_check=True)
+        proved_tree = (
+            verify_queue_main_narrowing(
+                root,
+                active_run=active_run,
+                expected_legs=expected_legs,
+                policy=policy,
+                store=store,
+            )
+            if in_queue
+            else None
+        )
+        promote_main_from_proved_tree(
+            root,
+            run=active_run,
+            store=store,
+            record=record,
+            proved_tree=proved_tree,
+        )
+        skip_docs = False
+        if (
+            proved_tree is not None
+            and proved_tree.kind == PROVED_TREE_BATCH_MEMBER
+            and is_superseded_on_main(root, active_run.head_sha)
+        ):
+            skip_docs = True
+        _write_legs_output(
+            output, placeholder_matrix, skip_check=True, skip_docs=skip_docs
+        )
         return placeholder_matrix, {}
 
     if policy == "always":
@@ -496,6 +746,39 @@ def _try_verified_main_early_out(
             policy=policy,
             store=store,
         )
+        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+            superseded = is_superseded_on_main(root, active_run.head_sha)
+            if record:
+                plan_why = write_shard_plan(
+                    root,
+                    active_run.run_id,
+                    {},
+                    store=store,
+                    verified_tree=tree_id,
+                    verified_branch=proved_tree.branch,
+                    verified_run=proved_tree.run,
+                    verified_kind=PROVED_TREE_BATCH_MEMBER,
+                    verified_superseded=superseded,
+                )
+                if plan_why:
+                    fail(
+                        _queue_narrowing_error(
+                            sha=active_run.head_sha or git.head_sha(root),
+                            tree_id=tree_id,
+                            policy=policy,
+                            reason=f"plan/{active_run.run_id} not written: {plan_why}",
+                        )
+                    )
+            extra = " and docs (superseded on origin/main)" if superseded else ""
+            print(
+                f"  legs: tree {tree_id[:12]} is a batch-member of"
+                f" {proved_tree.batch_tree[:12]} (run {proved_tree.run});"
+                f" skipping check{extra} without premature promotion"
+            )
+            _write_legs_output(
+                output, placeholder_matrix, skip_check=True, skip_docs=superseded
+            )
+            return placeholder_matrix, {}
         promoted, promo_why = promote_proved_tree_to_main(
             root,
             proved_tree,
@@ -539,6 +822,41 @@ def _try_verified_main_early_out(
             if why or found_tree is None:
                 return None
             proved_tree = found_tree
+            if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+                _tip, member_why = _verify_batch_member_tree(
+                    root, proved_tree, expected_legs=expected_legs, store=store
+                )
+                if member_why:
+                    return None
+                superseded = is_superseded_on_main(root, active_run.head_sha)
+                if record:
+                    plan_why = write_shard_plan(
+                        root,
+                        active_run.run_id,
+                        {},
+                        store=store,
+                        verified_tree=tree_id,
+                        verified_branch=proved_tree.branch,
+                        verified_run=proved_tree.run,
+                        verified_kind=PROVED_TREE_BATCH_MEMBER,
+                        verified_superseded=superseded,
+                    )
+                    if plan_why:
+                        print(
+                            f"  legs: plan/{active_run.run_id} not written"
+                            f" ({plan_why}); running checks"
+                        )
+                        return None
+                extra = " and docs (superseded on origin/main)" if superseded else ""
+                print(
+                    f"  legs: tree {tree_id[:12]} is a batch-member of"
+                    f" {proved_tree.batch_tree[:12]} (run {proved_tree.run});"
+                    f" skipping check{extra} without premature promotion"
+                )
+                _write_legs_output(
+                    output, placeholder_matrix, skip_check=True, skip_docs=superseded
+                )
+                return placeholder_matrix, {}
             if not set(expected_legs).issubset(set(proved_tree.legs)):
                 return None
             promoted, promo_why = promote_proved_tree_to_main(
@@ -632,7 +950,80 @@ def plan_legs(
     if early_out is not None:
         return early_out
 
+    degraded_skipped: tuple[DegradedRunner, ...] = ()
+    if active_run is not None and active_run.event == "pull_request":
+        degraded = active_degraded_runners(root)
+        if degraded:
+            runners, degraded_skipped = apply_degraded_runners(runners, degraded)
+            for entry in degraded_skipped:
+                print(
+                    f"WARNING: degraded mode — skipping {entry.runner}"
+                    f" until {entry.format_expiry()} ({SKIP_RUNNERS_VAR})"
+                )
+            has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+    elif active_run is not None and active_run.event in (
+        "schedule",
+        "workflow_dispatch",
+    ):
+        degraded = active_degraded_runners(root)
+        if degraded:
+            names = ", ".join(entry.runner for entry in degraded)
+            print(
+                f"  legs: ignoring degraded mode on {active_run.event} run"
+                f" ({SKIP_RUNNERS_VAR}: {names})"
+            )
+
     packages = discover_packages(root)
+    narrowing = _pr_narrowing(root, packages, active_run)
+    narrowed_tier = ""
+    narrowed_tree = ""
+    if narrowing is not None and narrowing.skip_check:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            plan_ok = True
+            if record and active_run is not None and active_run.run_id:
+                plan_why = write_shard_plan(
+                    root,
+                    active_run.run_id,
+                    {},
+                    store=store,
+                    narrowed_tier=narrowing.tier,
+                    narrowed_tree=tree_id,
+                    skip_check=True,
+                    skip_docs=narrowing.skip_docs,
+                )
+                if plan_why:
+                    print(
+                        f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                        " running checks"
+                    )
+                    plan_ok = False
+            if plan_ok:
+                skipped = "check and docs" if narrowing.skip_docs else "check"
+                print(
+                    f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                    f" skipping {skipped}"
+                )
+                _write_legs_output(
+                    output,
+                    placeholder_matrix,
+                    skip_check=True,
+                    skip_docs=narrowing.skip_docs,
+                )
+                return placeholder_matrix, {}
+
+    all_runners = list(runners)
+    if narrowing is not None and narrowing.single_runner and len(runners) > 1:
+        tree_id = head_tree_id(root)
+        if tree_id:
+            runners = runners[:1]
+            narrowed_tier = narrowing.tier
+            narrowed_tree = tree_id
+            print(
+                f"  legs: {narrowing.tier} PR ({narrowing.reason});"
+                f" running {runners[0]} alone"
+            )
+
     ws_suite = workspace_suite(root)
     suites = (*packages, ws_suite) if ws_suite is not None else packages
 
@@ -651,16 +1042,43 @@ def plan_legs(
                 items_by_step[step_name] = by_suite
     all_items = tuple(sorted(all_items_set))
 
+    batch_extra_bases: tuple[str, ...] = ()
+    if (
+        has_split
+        and items_by_step
+        and active_run is not None
+        and not active_run.is_fork_pr
+    ):
+        run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
+        if is_queue_branch(run_branch):
+            target_store = state_store(root) if store is None else store
+            with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
+                prov, prov_why = read_batch_provenance(
+                    root, run_branch, store=target_store
+                )
+            if not prov_why and prov is not None:
+                batch_extra_bases = prov.lookup_bases()
+
+    extra_item_providers = (
+        answer(root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
+    )
     snapshot_ctx = (
         git.remote_snapshot(
             state_store(root) if store is None else store,
-            fetch=_prefetch_prefixes(runners, versions, active_run),
+            fetch=_prefetch_prefixes(
+                runners,
+                versions,
+                active_run,
+                extra_bases=batch_extra_bases,
+                extra_part_namespaces=tuple(sorted(extra_item_providers)),
+            ),
         )
         if has_split and items_by_step
         else nullcontext()
     )
 
     planned: dict[str, int] = {}
+    planned_scopes: dict[str, dict[str, Any]] = {}
     leg_counts: dict[tuple[str, str], int] = {}
     with snapshot_ctx:
         escaped: frozenset[str] = frozenset()
@@ -688,28 +1106,58 @@ def plan_legs(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int]:
+        ) -> tuple[str, str, int, str, int, str, int, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
-            selected, note = _selected_items_for_leg(
-                root,
-                leg=leg,
-                os_label=runner,
-                version=version,
-                suites=suites,
-                items_by_step=items_by_step,
-                all_items=all_items,
-                escaped=escaped,
-                run=active_run,
-                point=point,
-                store=store,
-                installed_dists=installed_dists,
+            selected, note, scope_name, scope_pkgs, skipped_fps = (
+                _selected_items_for_leg(
+                    root,
+                    leg=leg,
+                    os_label=runner,
+                    version=version,
+                    suites=suites,
+                    items_by_step=items_by_step,
+                    all_items=all_items,
+                    escaped=escaped,
+                    run=active_run,
+                    point=point,
+                    store=store,
+                    installed_dists=installed_dists,
+                    extra_bases=batch_extra_bases,
+                )
+            )
+            selected_set = frozenset(selected)
+            extra_items: set[str] = set()
+            for provider_name, provider in sorted(extra_item_providers.items()):
+                try:
+                    found_extra = provider(
+                        root,
+                        leg=leg,
+                        suites=suites,
+                        selected=selected_set,
+                        skipped_fingerprints=skipped_fps,
+                        scope=scope_name,
+                        scope_packages=scope_pkgs,
+                        run=active_run,
+                        extra_bases=batch_extra_bases,
+                    )
+                except Exception as error:
+                    print(
+                        f"  legs: {leg}: extra-items provider {provider_name}"
+                        f" failed ({error})"
+                    )
+                    continue
+                extra_items.update(
+                    item for item in found_extra if item not in selected_set
+                )
+            sizing_items = (
+                tuple(sorted(selected_set | extra_items)) if extra_items else selected
             )
             durations: dict[str, float] = {}
             if before is not None:
                 durations, _head, _rows, _why = read_durations(root, leg, before=before)
             reading = measured.get((runner, version))
             count = shards_for_selection(
-                selected,
+                sizing_items,
                 all_items,
                 durations,
                 max_shards=max_shards,
@@ -717,7 +1165,18 @@ def plan_legs(
                 other=reading.other if reading is not None and reading.enough else 0.0,
                 speed=reading.speed if reading is not None and reading.enough else 0.0,
             )
-            return (runner, version, max_shards, leg, count, note, len(selected))
+            return (
+                runner,
+                version,
+                max_shards,
+                leg,
+                count,
+                note,
+                len(selected),
+                len(extra_items),
+                scope_name,
+                scope_pkgs,
+            )
 
         if len(split_specs) > 1:
             with ThreadPoolExecutor(max_workers=len(split_specs)) as pool:
@@ -729,21 +1188,65 @@ def plan_legs(
         else:
             results = [_evaluate(spec) for spec in split_specs]
 
-        for runner, version, max_shards, leg, count, note, sel_count in results:
+        for (
+            runner,
+            version,
+            max_shards,
+            leg,
+            count,
+            note,
+            sel_count,
+            extra_count,
+            scope_name,
+            scope_pkgs,
+        ) in results:
             planned[leg] = count
             leg_counts[(runner, version)] = count
+            if count > 1:
+                planned_scopes[leg] = {
+                    "scope": scope_name,
+                    "packages": list(scope_pkgs),
+                }
+            extra_note = f" (+{extra_count} extra)" if extra_count else ""
             suffix = f" ({note})" if note else ""
             print(
                 f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
-                f" selected -> {count} of {max_shards} shard(s){suffix}"
+                f" selected{extra_note} -> {count} of {max_shards} shard(s){suffix}"
             )
 
     matrix = matrix_for_leg_counts(runners, versions, leg_counts, sharded=has_split)
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
     elif record and active_run is not None and active_run.run_id:
-        why = write_shard_plan(root, active_run.run_id, planned, store=store)
+        skipped_names = tuple(entry.runner for entry in degraded_skipped)
+        why = write_shard_plan(
+            root,
+            active_run.run_id,
+            planned,
+            store=store,
+            scopes=planned_scopes or None,
+            narrowed_tier=narrowed_tier,
+            narrowed_tree=narrowed_tree,
+            degraded_runners=skipped_names or None,
+            degraded_tree=head_tree_id(root) if skipped_names else "",
+        )
         if why:
             print(f"  legs: plan/{active_run.run_id} not written ({why})")
-    _write_legs_output(output, matrix, skip_check=False)
+            if narrowed_tier == "platform-neutral" and len(all_runners) > len(runners):
+                # Without plan/<run_id>, coverage.union cannot know the
+                # non-first runners were intentionally skipped; fail open.
+                fallback_counts: dict[tuple[str, str], int] = {}
+                fallback_planned: dict[str, int] = {}
+                for runner in all_runners:
+                    max_shards = configured.get(runner, 1)
+                    for version in versions:
+                        leg = f"check-{runner}-{version}"
+                        count = leg_counts.get((runner, version), max_shards)
+                        fallback_counts[(runner, version)] = count
+                        fallback_planned[leg] = count
+                matrix = matrix_for_leg_counts(
+                    all_runners, versions, fallback_counts, sharded=has_split
+                )
+                planned = fallback_planned
+    _write_legs_output(output, matrix, skip_check=False, skip_docs=False)
     return matrix, planned

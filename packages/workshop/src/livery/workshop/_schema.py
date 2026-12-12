@@ -164,7 +164,12 @@ def _schema(node: _Node) -> dict[str, Any]:
     return found
 
 
-def compose(contract: ContractKind, listed: frozenset[str] | None) -> dict[str, Any]:
+def compose(
+    contract: ContractKind,
+    listed: frozenset[str] | None,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, Any]:
     """The JSON Schema of *contract* for the base and the *listed* extensions.
 
     *listed* holds the names the contract's lists name the extensions by,
@@ -176,7 +181,8 @@ def compose(contract: ContractKind, listed: frozenset[str] | None) -> dict[str, 
     since an extension declares keys in a workspace's contracts and
     never in another extension's file: composing it reads no other
     owner's declarations, which a mount would otherwise read for every
-    installed extension.
+    installed extension. When *within* is given, only declarations from
+    extensions in *within* are read.
     """
     from livery.workshop._contract_keys import ALWAYS, declarations, extension_keys
 
@@ -184,7 +190,7 @@ def compose(contract: ContractKind, listed: frozenset[str] | None) -> dict[str, 
         keys = [(declared, "", "") for declared in extension_keys()]
     else:
         keys = []
-        for (kind, _path), owned in sorted(declarations().items()):
+        for (kind, _path), owned in sorted(declarations(within).items()):
             if kind != contract:
                 continue
             if listed is None or owned.owner in ALWAYS or owned.owner in listed:
@@ -214,10 +220,18 @@ def _unlisted_by(contract: ContractKind) -> str:
     return "neither [workspace] extensions nor a package's `extensions` lists"
 
 
-_COMPOSED: dict[tuple[ContractKind, frozenset[str] | None], tuple[object, Any]] = {}
+_COMPOSED: dict[
+    tuple[ContractKind, frozenset[str] | None, frozenset[str] | None],
+    tuple[object, Any],
+] = {}
 
 
-def composed(contract: ContractKind, listed: frozenset[str] | None) -> dict[str, Any]:
+def composed(
+    contract: ContractKind,
+    listed: frozenset[str] | None,
+    *,
+    within: frozenset[str] | None = None,
+) -> dict[str, Any]:
     """`compose`, once per set of declarations: what the judge validates against.
 
     The judge reads the composition the schema files are written from,
@@ -226,11 +240,14 @@ def composed(contract: ContractKind, listed: frozenset[str] | None) -> dict[str,
     """
     from livery.workshop._contract_keys import declarations, extension_keys
 
-    known: object = extension_keys() if contract == "extension" else declarations()
-    held = _COMPOSED.get((contract, listed))
+    known: object = (
+        extension_keys() if contract == "extension" else declarations(within)
+    )
+    key = (contract, listed, within)
+    held = _COMPOSED.get(key)
     if held is None or held[0] is not known:
-        held = (known, compose(contract, listed))
-        _COMPOSED[(contract, listed)] = held
+        held = (known, compose(contract, listed, within=within))
+        _COMPOSED[key] = held
     return cast("dict[str, Any]", held[1])
 
 

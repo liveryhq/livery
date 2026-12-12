@@ -40,6 +40,7 @@ from livery.workshop import selected_files
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from livery.extensions.python._installed import Installed
     from livery.extensions.python._parse import RuleContext
     from livery.workshop import (
         Neighbours,
@@ -126,12 +127,13 @@ def manifest(package: Package) -> Manifest:
     )
 
 
-def problems(context: RuleContext) -> list[str]:
+def problems(context: RuleContext, *, env: Installed | None = None) -> list[str]:
     """Each import no declaration accounts for, in package and source order.
 
     A package that holds the python extension is judged, each of its
     sources under ``src`` that the run reaches, as this extension's
-    ``references`` answer records them.
+    ``references`` answer records them. *env* overrides the workspace's
+    installed distributions when given.
     """
     from livery.extensions.python._backend import references
     from livery.workshop import extension_set, neighbours
@@ -142,18 +144,19 @@ def problems(context: RuleContext) -> list[str]:
         if "python" not in extension_set(package):
             continue
         declared = manifest(package)
-        shipped = f"{package.path}/src/"
-        for source in references(package):
-            if not source.path.startswith(shipped):
-                continue
+        for source in references(package, areas=("src",), around=around):
             if context.files is not None and source.path not in context.files:
                 continue
-            found += judged(source, declared, around)
+            found += judged(source, declared, around, env=env)
     return found
 
 
 def judged(
-    source: SourceReferences, declared: Manifest, around: Neighbours
+    source: SourceReferences,
+    declared: Manifest,
+    around: Neighbours,
+    *,
+    env: Installed | None = None,
 ) -> list[str]:
     """What *source* imports that *declared* does not account for, one line each.
 
@@ -161,10 +164,9 @@ def judged(
     distribution is named once per source, at the first reference that
     needs it. A namespace several distributions share is judged through
     the names under it that the source references, since those decide
-    which distribution the source needs.
+    which distribution the source needs. *env* overrides the workspace's
+    installed distributions when given.
     """
-    from livery.extensions.python._installed import installed
-
     judgeable = [
         reference
         for reference in source.references
@@ -178,11 +180,15 @@ def judged(
     programs = declared.loaded_by(source.module)
     reported: set[object] = set()
     found: list[str] = []
+    environment = env
     for reference in ordered:
         name = reference.name
         if _standard(name) or _member(name, around):
             continue
-        environment = installed()
+        if environment is None:
+            from livery.extensions.python._installed import installed
+
+            environment = installed()
         providers = environment.providers(name)
         if not providers:
             top = name.partition(".")[0]

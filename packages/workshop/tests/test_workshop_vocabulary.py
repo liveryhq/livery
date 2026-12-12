@@ -39,6 +39,7 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
         "the leg's interpreter as the key of the two matrix shapes",
     ),
     ("_fragments", "pyproject.toml"): (1, "the root pyproject's fragments"),
+    ("_isolated", "python"): (3, "the isolated venv's interpreter"),
     ("_packages", "python"): (
         1,
         "the runtime's language: a member holding it is a distribution of it",
@@ -70,34 +71,15 @@ RUNTIME: dict[tuple[str, str], tuple[int, str]] = {
 #: part of the kinds' removal (#1614), an issue, or a phase of the
 #: destination note; or the ruling that keeps it. Only falls.
 ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "nanobind"): (
-        1,
-        "the loop's check that a native member's wheels were built ahead;"
-        " phase 15 moves _e2e out of the base",
-    ),
-    ("_e2e", "pyproject.toml"): (
-        1,
-        "the loop's root project file, rendered again by the pass; phase 15"
-        " moves _e2e out of the base",
-    ),
     ("_new_project", "python"): (
         1,
         "fm new.project writes the stock list, which names python for the"
         " workspace's own tests; ruled to stay, #1673 F3",
     ),
     ("_publish", "python"): (1, "the python registry a publish targets; phase 13"),
-    ("_release", "python"): (1, "the python registry a release resolves; phase 13"),
-    ("_release_driver", "python"): (
-        1,
-        "the python registry the wave resolves; phase 13",
-    ),
     ("_templates", "python"): (
         1,
         "the python registry the root project file renders; phase 13",
-    ),
-    ("_update", "pyproject.toml"): (
-        1,
-        "a sibling's floor bumped in the project file; phase 13",
     ),
 }
 
@@ -106,15 +88,14 @@ def _words() -> set[str]:
     """The words the base never names: extensions composing a package, registry kinds.
 
     Each installed extension that composes something in a package, and
-    each kind of registry an artifact is published to.
+    each registry kind declared by installed extensions (plus deferred
+    ecosystem kinds such as cargo/container).
     """
-    from typing import get_args
-
-    from livery.forge import RegistryKind
     from livery.workshop._extensions import composes_per_package, installed_extensions
+    from livery.workshop._registries import all_registry_specs
 
     extensions = {name for name in installed_extensions() if composes_per_package(name)}
-    return extensions | set(get_args(RegistryKind))
+    return extensions | set(all_registry_specs()) | {"cargo", "container"}
 
 
 def _counts(
@@ -231,14 +212,6 @@ def test_every_allowance_entry_states_its_reason(key: tuple[str, str]) -> None:
 #: removes it: a part of the kinds' removal (#1614), an issue, or a phase
 #: of the destination note.
 TOOL_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "cmake"): (
-        1,
-        "the loop's host allowance; phase 15 moves _e2e out of the base",
-    ),
-    ("_e2e", "ninja"): (
-        1,
-        "the loop's host allowance; phase 15 moves _e2e out of the base",
-    ),
     ("_new_project", "ruff"): (1, "fm new.project writes the stock list, as ruled"),
     ("_new_project", "basedpyright"): (
         1,
@@ -342,12 +315,7 @@ def test_every_tool_allowance_entry_states_its_reason(key: tuple[str, str]) -> N
 
 #: The coverage extension's verbs the base still names:
 #: (module, verb) to (count, reason).
-VERB_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {
-    ("_e2e", "coverage.accept"): (
-        1,
-        "the loop's ratchet scenario lowers a mark through the extension's verb",
-    ),
-}
+VERB_ALLOWANCE: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 def _coverage_verbs() -> set[str]:

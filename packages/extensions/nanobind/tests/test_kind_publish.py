@@ -102,7 +102,7 @@ def cross_train(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "-m",
         "chore(release): released acme-geometry v0.3.0, acme-ext v0.3.0",
         "-m",
-        f"Mined-At: {sha}",
+        f"Changelog-At: {sha}",
     )
     monkeypatch.setattr("livery.workshop._publish.PROBE_POLL", 0.01, raising=False)
     monkeypatch.setenv("CONAN_REMOTE_URL", str(tmp_path / "share"))

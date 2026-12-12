@@ -52,7 +52,7 @@ _PLAIN_BRANCH_RE = re.compile(rf"^({'|'.join(_KINDS)})/([a-z0-9][a-z0-9-]*)$")
 
 def _ci_automerge() -> bool:
     """Resolve ``ci_automerge`` lazily so capture never imports ``_submit``."""
-    from livery.workshop import ci_automerge
+    from livery.extensions.workflow import ci_automerge
 
     return ci_automerge()
 
@@ -159,7 +159,7 @@ def _assign(root: Path, repo: Repository, work: Issue) -> None:
 
 def _remove_local(root: Path, branch: str) -> list[str]:
     """Remove the branch's worktree and local branch; return what was removed."""
-    from livery.workshop import worktree_for
+    from livery.extensions.workflow import worktree_for
 
     removed: list[str] = []
     tree = worktree_for(root, branch)
@@ -177,7 +177,7 @@ def _remove_local(root: Path, branch: str) -> list[str]:
 
 def _held_by_pull_request(repo: Repository, root: Path, branch: str) -> str:
     """Return why a close keeps *branch* and its worktree, or ``""``."""
-    from livery.workshop import worktree_for
+    from livery.extensions.workflow import worktree_for
 
     what = f"{branch} and its worktree" if worktree_for(root, branch) else branch
     try:
@@ -395,7 +395,7 @@ def issue_stop(
     if not branch:
         fail(f"no branch for issue #{number} exists locally or on the remote")
 
-    from livery.workshop import merged_pull_request, only_local_work
+    from livery.extensions.workflow import merged_pull_request, only_local_work
 
     work = repo.issue.get(number)
     state = work.state if work is not None else "unknown"
@@ -496,7 +496,7 @@ def issue_close(
         _close_with_record(repo, number, reason, message, held)
         return
 
-    from livery.workshop import merged_pull_request, only_local_work
+    from livery.extensions.workflow import merged_pull_request, only_local_work
 
     try:
         landed = merged_pull_request(repo, root, branch) if branch else None
@@ -580,7 +580,7 @@ def issue_reopen(
     _assign(root, repo, work)
 
 
-@footman.task(interactive=True, override=True)
+@footman.task(interactive=True, serial=True, override=True)
 def start(
     ref: Annotated[Arg[str], ask(), suggest(_open_numbers, strict=False)] = "",
     type: Annotated[str, doc("kind override: feat, fix, chore, docs, refactor")] = "",
@@ -618,19 +618,38 @@ def start(
     if not ref:
         fail(
             f"name what to start: an issue number (`{footman.prog()} start 123`),"
+            f" a pull request (`{footman.prog()} start pr/123`),"
             f' a quoted title (`{footman.prog()} start "fix the flaky watch"`), or'
             f" a branch (`{footman.prog()} start docs/the-plan`)"
         )
     if type and type not in _KINDS:
         fail(f"unknown type {type!r}: one of {', '.join(_KINDS)}")
+    from livery.extensions.workflow import parse_pr_ref, start_context
+    from livery.workshop import forge_kind
+
+    pr_number = parse_pr_ref(ref)
+    if pr_number is not None:
+        if type:
+            fail(f"--type cannot be combined with pull request reference {ref!r}")
+        if body:
+            fail(f"--body cannot be combined with pull request reference {ref!r}")
+        inherited()(
+            ref=ref,
+            from_=from_,
+            wip=wip,
+            worktree=worktree,
+            agent=agent,
+            prompt=prompt,
+            open=open,
+        )
+        return
     plain = _PLAIN_BRANCH_RE.match(ref)
     if plain is None and "/" in ref and " " not in ref:
         fail(
             f"{ref!r} is not a branch this verb starts: spell it"
             f" `<kind>/<slug>` with a kind of {', '.join(_KINDS)} and a"
-            " lowercase slug (`docs/the-plan`)"
+            " lowercase slug (`docs/the-plan`), or `pr/<N>` / `!<N>`"
         )
-    from livery.workshop import start_context
 
     if plain is not None:
         with start_context(started=f"{ref} (no issue; submit closes nothing)"):
@@ -646,6 +665,27 @@ def start(
         return
     root = _workspace()
     repo = _repo(root)
+    number, _title = parse_ref(ref)
+    if (
+        number
+        and forge_kind(root) != "gitlab"
+        and repo.issue.get(number) is None
+        and repo.pr.get(number) is not None
+    ):
+        if type:
+            fail(f"--type cannot be combined with pull request #{number}")
+        if body:
+            fail(f"--body cannot be combined with pull request #{number}")
+        inherited()(
+            ref=f"pr/{number}",
+            from_=from_,
+            wip=wip,
+            worktree=worktree,
+            agent=agent,
+            prompt=prompt,
+            open=open,
+        )
+        return
     work = _issue_for(repo, ref, type=type, body=body)
     _assign(root, repo, work)
     kind = _issue_kind(work.labels, type)
@@ -669,6 +709,12 @@ def start(
         )
 
 
+def _default_submit_timeout() -> int:
+    from livery.extensions.workflow import default_submit_timeout
+
+    return default_submit_timeout()
+
+
 @submit.default(serial=True, override=True)
 def submit_default(
     title: Annotated[str, doc("PR title; defaults to HEAD's subject")] = "",
@@ -681,6 +727,13 @@ def submit_default(
         footman.env("WORKSHOP_AUTOMERGE"),
         footman.default(_ci_automerge),
         doc("arm auto-merge (ladder: flag, WORKSHOP_AUTOMERGE, [ci] automerge)"),
+    ] = False,
+    urgent: Annotated[
+        bool,
+        doc(
+            "queue with urgent priority ahead of normal FIFO"
+            " (requires --armed and queue)"
+        ),
     ] = False,
     local_check: Annotated[
         bool, doc(f"run `{footman.prog()} check` locally before pushing")
@@ -697,9 +750,17 @@ def submit_default(
             " legs run on fewer"
         ),
     ] = False,
+    sync_pr: Annotated[
+        bool,
+        doc("update an existing open PR's title and body from HEAD"),
+    ] = False,
     follow: Annotated[bool, doc("watch until it lands or says what stopped it")] = True,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
+    timeout: Annotated[
+        int,
+        footman.default(_default_submit_timeout),
+        doc("watch deadline seconds (3600 with queue, 1800 otherwise)"),
+    ] = 1800,
 ) -> None:
     """Gate, push, open-or-reuse the PR, link its issue, arm, and watch it land.
 
@@ -720,7 +781,7 @@ def submit_default(
         print(f"  Closes #{linked} on merge")
         return with_closes(current_body, linked)
 
-    from livery.workshop import submit_body_context
+    from livery.extensions.workflow import submit_body_context
 
     with submit_body_context(_attach_closes):
         inherited()(
@@ -728,10 +789,12 @@ def submit_default(
             body=body,
             base=base,
             armed=armed,
+            urgent=urgent,
             local_check=local_check,
             fix=fix,
             force=force,
             every_runner=every_runner,
+            sync_pr=sync_pr,
             follow=follow,
             interval=interval,
             timeout=timeout,

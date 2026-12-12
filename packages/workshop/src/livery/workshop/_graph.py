@@ -18,13 +18,14 @@ the reflex and the CI legs scope work to it.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, TypeAlias
 
 from livery import git
 from livery.footman import group
-from livery.workshop._packages import Package, discover_packages
+from livery.workshop._packages import Package, discover_packages, is_platform_neutral
 
 graph = group("graph", help="The workspace dependency graph")
 
@@ -132,6 +133,137 @@ def is_prose(path: str) -> bool:
     is where markdown is judged, and it runs on every run.
     """
     return path.startswith(NOTES) or path.endswith(".md")
+
+
+#: Pull-request CI narrowing tier produced by `classify_pr_changes`.
+PRTier: TypeAlias = Literal["notes-only", "docs-only", "platform-neutral", "full"]
+
+
+@dataclass(frozen=True)
+class PRNarrowing:
+    """How a pull request's changed files narrow CI jobs and runners.
+
+    Attributes:
+        tier: One of ``notes-only``, ``docs-only``, ``platform-neutral``, or ``full``.
+        skip_check: Whether the ``check`` matrix can be skipped entirely.
+        skip_docs: Whether the ``docs`` build job can be skipped entirely.
+        single_runner: Whether the ``check`` matrix narrows to the first runner alone.
+        reason: Concise human-readable explanation of the tier decision.
+    """
+
+    tier: PRTier
+    skip_check: bool
+    skip_docs: bool
+    single_runner: bool
+    reason: str = ""
+
+
+def is_notes_only(paths: Sequence[str]) -> bool:
+    """Whether *paths* is non-empty and every changed file lives under ``notes/``."""
+    return bool(paths) and all(path.startswith(NOTES) for path in paths)
+
+
+def is_docs_path(packages: tuple[Package, ...], path: str) -> bool:
+    """Whether *path* is purely documentation, site assets, or prose.
+
+    Excludes Python files (including docs-generating scripts), anything under
+    ``examples/``, ``tests/``, or ``src/``, and hidden dot-directories so
+    executable code, examples, test fixtures, and workflow/agent templates are
+    never misclassified as docs-only.
+    """
+    if path.endswith(".py"):
+        return False
+    parts = path.split("/")
+    if "examples" in parts or "tests" in parts or "src" in parts:
+        return False
+    if any(part.startswith(".") for part in parts):
+        return False
+    if path.startswith(NOTES):
+        return True
+    if path == SITE_CONFIG or path.startswith(SITE_DOCS):
+        return True
+    if docs_page(packages, path) is not None:
+        return True
+    return path.endswith(".md")
+
+
+def classify_pr_changes(
+    root: Path,
+    packages: tuple[Package, ...],
+    paths: Iterable[str],
+    *,
+    before: str | Callable[[], str] = "",
+) -> PRNarrowing:
+    """Classify a pull request's changed *paths* into one of the 4 CI tiers.
+
+    1. ``notes-only``: every changed file is under ``notes/`` -> skips ``check``
+       and ``docs``.
+    2. ``docs-only``: every changed file is documentation/site/prose (and no
+       package, example, or Python script is affected) -> skips ``check``,
+       still runs ``docs``.
+    3. ``platform-neutral``: every affected package declares (or inherits from
+       its extensions) ``[ci] platform-neutral = true`` and every changed path
+       belongs to those packages or docs -> runs ``check`` on the first runner
+       alone.
+    4. ``full``: code, examples, docs-generating Python scripts, workspace
+       tests, or root configuration -> runs the full configured matrix.
+    """
+    changed = tuple(paths)
+    if not changed:
+        return PRNarrowing(
+            "full",
+            skip_check=False,
+            skip_docs=False,
+            single_runner=False,
+            reason="no changed paths",
+        )
+    if is_notes_only(changed):
+        return PRNarrowing(
+            "notes-only",
+            skip_check=True,
+            skip_docs=True,
+            single_runner=False,
+            reason=f"{len(changed)} path(s) under {NOTES}",
+        )
+    scope = affected_from_paths(root, packages, changed, before=before)
+    if (
+        scope is not None
+        and not scope.packages
+        and not scope.examples
+        and all(is_docs_path(packages, path) for path in changed)
+    ):
+        return PRNarrowing(
+            "docs-only",
+            skip_check=True,
+            skip_docs=False,
+            single_runner=False,
+            reason=f"{len(changed)} documentation path(s)",
+        )
+    if (
+        scope is not None
+        and scope.packages
+        and not scope.examples
+        and all(is_platform_neutral(package) for package in scope.packages)
+        and all(
+            is_docs_path(packages, path)
+            or any(path.startswith(package.path + "/") for package in scope.packages)
+            for path in changed
+        )
+    ):
+        names = ", ".join(package.path for package in scope.packages)
+        return PRNarrowing(
+            "platform-neutral",
+            skip_check=False,
+            skip_docs=False,
+            single_runner=True,
+            reason=f"platform-neutral package(s) only: {names}",
+        )
+    return PRNarrowing(
+        "full",
+        skip_check=False,
+        skip_docs=False,
+        single_runner=False,
+    )
 
 
 def affected_packages(root: Path, *, base: str = "main") -> tuple[Package, ...] | None:

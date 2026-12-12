@@ -70,7 +70,7 @@ def _pages(root: Path, packages: tuple[Package, ...]) -> list[Path]:
     for tree in _docs_trees(root, packages):
         pages += [
             page
-            for page in sorted(tree.rglob("*.md"))
+            for page in sorted(tree.rglob("*.md"), key=lambda p: p.as_posix())
             if GENERATED_DIR not in page.relative_to(tree).parts
             and not (
                 tree == root / "docs" and page.relative_to(tree).parts[0] in SITE_TREES

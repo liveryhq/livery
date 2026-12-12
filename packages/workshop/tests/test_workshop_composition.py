@@ -566,13 +566,21 @@ def test_what_composes_a_package_is_read_from_the_declarations(
 
 
 def test_the_proof_composes_exactly_astro_cmake_conan_cpp_nanobind_python() -> None:
-    skip_unless_installed("astro", "cmake", "nanobind")
+    skip_unless_installed("astro", "cmake", "nanobind", "scikit-build-core")
     composing = [
         name
         for name in _extensions.installed_extensions()
         if _extensions.composes_per_package(name)
     ]
-    assert composing == ["astro", "cmake", "conan", "cpp", "nanobind", "python"]
+    assert composing == [
+        "astro",
+        "cmake",
+        "conan",
+        "cpp",
+        "nanobind",
+        "python",
+        "scikit-build-core",
+    ]
 
 
 # A package's list composes: an entry that composes nothing refuses, and

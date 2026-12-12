@@ -48,7 +48,7 @@ observations and never written down.
 
 A consumer of the handles installs `livery-toolroom` alone. A
 workspace that keeps the handles current names the bench as an extension,
-and its verbs mount under `fm tools.*`:
+and its verbs mount under `fm toolroom.*`:
 
 - `fm toolroom.refresh` observes what is new on this platform and folds
   it into the records; with `--submit` it commits what moved on the
@@ -73,9 +73,11 @@ and its verbs mount under `fm tools.*`:
   `vfox`), script, and language-installer backends.
 - `fm toolroom.index.build` materialises every record into the index, a
   strongroom store served as static files with a pointer document
-  naming each tool's current tree, each version's surface one blob; the bench declares it as a docs
-  generator, so the site's build writes it under
-  `docs/tools` and the site's deploy serves it at `tools/`.
+  naming each tool's current tree, each version's surface one blob;
+  `.github/workflows/tools-publish.yml` builds it unprivileged and
+  publishes it signed to `https://tools.livery.sh` on Cloudflare R2.
+- `fm toolroom.index.keygen` and `fm toolroom.index.delegate` manage the
+  rotating online CI signing key and root-signed `keys.json` delegation.
 - `fm toolroom.docs` writes the per-tool pages into toolroom's docs
   tree, with the stubs they point at rendered beside them; toolroom
   declares it as its docs generator.
@@ -124,10 +126,14 @@ tool's verification method and upstream lag.
 
 Publishing separates build from signing (Tier 1 isolation):
 
-1. The build job runs `fm toolroom.index.build --into=<dir>` with no
-   signing credentials and uploads the built directory as a workflow
-   artifact.
-2. An isolated publish job on a protected branch downloads the artifact
-   and runs `fm toolroom.index.sign --into=<dir> --keys=keys.json`
-   using the rotating online Ed25519 pointer key delegated by the
-   offline root key.
+1. The build job runs `fm toolroom.index.build --into=dist/tools-index`
+   (comparing against `--previous=https://tools.livery.sh` once live to
+   enforce digest immutability) with no signing credentials and uploads
+   the built directory as a workflow artifact.
+2. The isolated `publish` job in the protected `tools-publish`
+   environment downloads the artifact and runs
+   `python3 -I -m livery.toolroom.registry._publish_entry` using the
+   rotating online Ed25519 pointer key (`TOOLROOM_SIGNING_SEED`),
+   verifying against `DEFAULT_INDEX_KEYS` + `keys.json` before syncing
+   incrementally to Cloudflare R2 (`objects/*` first, `keys.json` and
+   `pointer.json` strictly last).

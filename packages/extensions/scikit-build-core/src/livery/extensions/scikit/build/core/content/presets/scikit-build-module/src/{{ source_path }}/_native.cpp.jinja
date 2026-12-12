@@ -1,0 +1,35 @@
+// Seeded from the scikit-build-module template at
+// birth; this file is the workspace's own. Edit it directly:
+// nothing rewrites it.
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+namespace {
+
+PyObject* py_add(PyObject* /*self*/, PyObject* args) {
+    long long a = 0;
+    long long b = 0;
+    if (!PyArg_ParseTuple(args, "LL", &a, &b)) {
+        return nullptr;
+    }
+    return PyLong_FromLongLong(a + b);
+}
+
+PyMethodDef module_methods[] = {
+    {"add", py_add, METH_VARARGS, "Add two integers."},
+    {nullptr, nullptr, 0, nullptr},
+};
+
+PyModuleDef module_def = {
+    PyModuleDef_HEAD_INIT,
+    "_native",
+    "Native C++ extension module for {{ package_name }}.",
+    -1,
+    module_methods,
+};
+
+}  // namespace
+
+PyMODINIT_FUNC PyInit__native(void) {
+    return PyModule_Create(&module_def);
+}

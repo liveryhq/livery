@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Annotated
 
 import livery.footman as footman
-from livery.footman import Finding, doc, fail, group
+from livery.footman import Failed, Finding, doc, fail, group
 from livery.forge import Forge, Repository
 from livery.workshop._contract import load_contract
 from livery.workshop._extensions import workspace_root
@@ -57,6 +57,10 @@ SECRET_ROLES: dict[str, str] = {
 
 _RUNG_SECRET_RE = re.compile(r"RUNG_[A-Z0-9_]+\s*:\s*\$\{\{\s*secrets\.")
 _SECRET_REF_RE = re.compile(r"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}")
+_ANY_SECRET_EXPR_RE = re.compile(r"\bsecrets\.([A-Za-z0-9_]+)\b")
+_QUEUE_PRIVILEGED_SECRETS: frozenset[str] = frozenset(
+    {"FORGE_ADMIN_TOKEN", "FORGE_TOKEN", "PYPI_TOKEN", "UV_PUBLISH_TOKEN"}
+)
 _PR_JOBS = ("legs", "check", "docs", "gate")
 
 
@@ -375,10 +379,241 @@ def _isolated_block_ok(block: str, module: str) -> bool:
     return (
         module in block
         and "uv run --isolated --no-project" in block
-        and "python3 -I" in block
+        and ("python -I" in block or "python3 -I" in block)
         and "setup.sh" not in block
         and "tomllib" not in block
     )
+
+
+def _branch_pattern_matches_queue(pattern: str) -> bool:
+    """Whether an Actions ``branches:`` glob *pattern* matches a queue branch."""
+    cleaned = pattern.strip().strip("'\"")
+    if not cleaned or cleaned.startswith("!"):
+        return False
+    probe = "livery-queue/batch-1"
+    if cleaned in ("*", "**", "livery-queue/**", "livery-queue/*"):
+        return True
+    if cleaned.endswith("/**"):
+        return probe.startswith(cleaned[:-2])
+    escaped = re.escape(cleaned).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return re.fullmatch(escaped, probe) is not None
+
+
+def _actions_push_triggers_queue_branch(text: str) -> bool:
+    """Whether an Actions ``on: push:`` trigger can match ``livery-queue/**``."""
+    on_match = re.search(r"(?m)^on:\n", text)
+    if on_match is None:
+        return False
+    rest = text[on_match.end() :]
+    end_match = re.search(r"(?m)^[A-Za-z0-9_-]+:", rest)
+    on_block = rest[: end_match.start()] if end_match else rest
+    push_match = re.search(r"(?m)^  push:[ \t]*\n?", on_block)
+    if push_match is None:
+        return False
+    push_rest = on_block[push_match.end() :]
+    next_event = re.search(r"(?m)^  [A-Za-z0-9_-]+:", push_rest)
+    push_block = push_rest[: next_event.start()] if next_event else push_rest
+    branches_match = re.search(r"(?m)^    branches:[ \t]*(.*)$", push_block)
+    if branches_match is None:
+        # Bare `push:` with no `branches:` filter triggers on every branch.
+        return True
+    inline = branches_match.group(1).strip()
+    patterns: list[str] = []
+    if inline.startswith("[") and inline.endswith("]"):
+        patterns = [item.strip() for item in inline[1:-1].split(",") if item.strip()]
+    else:
+        after = push_block[branches_match.end() :]
+        for line in after.splitlines():
+            if not line.strip():
+                continue
+            if not line.startswith("      "):
+                break
+            stripped = line.strip()
+            if stripped.startswith("- "):
+                patterns.append(stripped[2:].strip())
+    return any(_branch_pattern_matches_queue(pat) for pat in patterns)
+
+
+def _actions_expr_guards_main_ref(expr: str) -> bool:
+    """Whether Actions ``if:`` *expr* blocks runs on ``livery-queue/**`` pushes."""
+    cleaned = expr.strip()
+    if not cleaned:
+        return False
+    # Every top-level `||` branch must either pin refs/heads/main or exclude push.
+    for branch in cleaned.split("||"):
+        part = branch.strip()
+        pins_main = (
+            "github.ref == 'refs/heads/main'" in part
+            or 'github.ref == "refs/heads/main"' in part
+        )
+        excludes_push = (
+            "github.event_name != 'push'" in part
+            or 'github.event_name != "push"' in part
+            or (
+                "github.event_name ==" in part
+                and "github.event_name == 'push'" not in part
+                and 'github.event_name == "push"' not in part
+            )
+        )
+        if not (pins_main or excludes_push):
+            return False
+    return True
+
+
+def _actions_block_privileges(block: str) -> list[str]:
+    """Privilege markers present in an Actions job or step *block*."""
+    reasons: list[str] = []
+    if re.search(r"(?m)^    environment:", block):
+        reasons.append("environment")
+    secrets = sorted(
+        {s for s in _ANY_SECRET_EXPR_RE.findall(block) if s != "GITHUB_TOKEN"}
+    )
+    if secrets:
+        reasons.append(f"secrets({', '.join(secrets)})")
+    if (
+        "actions/deploy-pages" in block
+        or "actions/upload-pages-artifact" in block
+        or re.search(r"(?m)^      pages:\s*write\b", block)
+    ):
+        reasons.append("pages deploy")
+    return reasons
+
+
+def _check_actions_queue_branch_isolation(
+    root: Path, wf: Path, text: str
+) -> list[Finding]:
+    """Fail if any privileged job or step in *wf* can run on ``livery-queue/**``."""
+    if not _actions_push_triggers_queue_branch(text):
+        return []
+    jobs_match = re.search(r"(?m)^jobs:\n", text)
+    if jobs_match is None:
+        return []
+    jobs_text = text[jobs_match.end() :]
+    headers = list(re.finditer(r"(?m)^  ([A-Za-z0-9_-]+):\n", jobs_text))
+    findings: list[Finding] = []
+    rel = wf.relative_to(root).as_posix()
+    for idx, match in enumerate(headers):
+        job_name = match.group(1)
+        start = match.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(jobs_text)
+        block = jobs_text[start:end]
+        if_match = re.search(r"(?m)^    if:\s*(.+)$", block)
+        job_if = if_match.group(1).strip() if if_match else ""
+        job_guarded = _actions_expr_guards_main_ref(job_if)
+
+        # Job-level privilege markers (environment, permissions: pages: write,
+        # deploy-pages, or non-GITHUB_TOKEN secrets outside guarded steps).
+        steps_match = re.search(r"(?m)^    steps:\n", block)
+        header_block = block[: steps_match.start()] if steps_match else block
+        steps_block = block[steps_match.end() :] if steps_match else ""
+        job_reasons = _actions_block_privileges(header_block)
+        if job_reasons and not job_guarded:
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"privileged job {job_name!r} in {rel}"
+                    f" ({', '.join(job_reasons)}) can trigger on livery-queue/**",
+                    "guard push triggers with github.ref == 'refs/heads/main'"
+                    " or remove 'livery-queue/**' from push branches",
+                )
+            )
+            continue
+
+        if job_guarded or not steps_block:
+            continue
+        for step_chunk in re.split(r"(?m)^      - ", steps_block)[1:]:
+            step_reasons = _actions_block_privileges(step_chunk)
+            if not step_reasons:
+                continue
+            step_if_match = re.search(r"(?m)^(?:        )?if:\s*(.+)$", step_chunk)
+            step_if = step_if_match.group(1).strip() if step_if_match else ""
+            if not _actions_expr_guards_main_ref(step_if):
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"privileged step in job {job_name!r} of {rel}"
+                        f" ({', '.join(step_reasons)}) can trigger on livery-queue/**",
+                        "guard the step or job with github.event_name == 'push'"
+                        " && github.ref == 'refs/heads/main'",
+                    )
+                )
+                break
+    return findings
+
+
+_GITLAB_RESERVED_KEYS: frozenset[str] = frozenset(
+    {
+        "workflow",
+        "stages",
+        "default",
+        "variables",
+        "include",
+        "image",
+        "services",
+        "before_script",
+        "after_script",
+        "cache",
+    }
+)
+
+
+def _check_gitlab_queue_branch_isolation(text: str) -> list[Finding]:
+    """Fail if any privileged GitLab job can trigger on ``livery-queue/**``."""
+    if "livery-queue" not in text:
+        return []
+    headers = list(re.finditer(r"(?m)^([A-Za-z0-9_.-]+):\n", text))
+    findings: list[Finding] = []
+    for idx, match in enumerate(headers):
+        job_name = match.group(1)
+        if job_name in _GITLAB_RESERVED_KEYS or job_name.startswith("."):
+            continue
+        start = match.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+        block = text[start:end]
+        reasons: list[str] = []
+        if re.search(r"(?m)^  environment:", block):
+            reasons.append("environment")
+        if job_name == "pages":
+            reasons.append("pages deploy")
+        for secret in sorted(_QUEUE_PRIVILEGED_SECRETS):
+            if f"${secret}" in block or f"${{{secret}}}" in block:
+                reasons.append(secret)
+        if job_name in ("govern", "publish", "queue") and not reasons:
+            reasons.append(f"{job_name} privileged job")
+        if not reasons:
+            continue
+        rules_match = re.search(r"(?m)^  rules:\n", block)
+        if rules_match is None:
+            findings.append(
+                Finding(
+                    "security: workflows",
+                    f"privileged job {job_name!r} in .gitlab-ci.yml"
+                    f" ({', '.join(reasons)}) lacks rules excluding livery-queue/**",
+                    "restrict privileged GitLab jobs to"
+                    ' $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
+                )
+            )
+            continue
+        rules_rest = block[rules_match.end() :]
+        next_key = re.search(r"(?m)^  [A-Za-z0-9_-]+:", rules_rest)
+        rules_block = rules_rest[: next_key.start()] if next_key else rules_rest
+        for cond in re.findall(r"(?m)^\s*(?:-\s+)?if:\s*(.+)$", rules_block):
+            expr = cond.strip().strip("'\"")
+            if "livery-queue" in expr or (
+                'CI_PIPELINE_SOURCE == "push"' in expr
+                and 'CI_COMMIT_BRANCH == "main"' not in expr
+            ):
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"privileged job {job_name!r} in .gitlab-ci.yml"
+                        f" ({', '.join(reasons)}) can trigger on livery-queue/**",
+                        "restrict privileged GitLab jobs to"
+                        ' $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"',
+                    )
+                )
+                break
+    return findings
 
 
 def _extra_isolated_jobs(root: Path) -> list[tuple[str, str, str, str]]:
@@ -475,6 +710,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                         f"run `{prog} sync` to regenerate .gitlab-ci.yml",
                     )
                 )
+        findings.extend(_check_gitlab_queue_branch_isolation(text))
         if not findings:
             findings.append(
                 Finding(
@@ -500,6 +736,7 @@ def _check_workflows(root: Path) -> list[Finding]:
                     f"run `{prog} sync` so .repo.env uses vars.*",
                 )
             )
+        findings.extend(_check_actions_queue_branch_isolation(root, wf, text))
 
     ci_path = wf_dir / "ci.yml"
     if ci_path.is_file():
@@ -710,7 +947,7 @@ def offline_security_findings(root: Path) -> list[Finding]:
 
 def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[Finding]:
     """Run live forge checks for protection, environments, and secret scopes."""
-    from livery.workshop._workflow_tasks import required_context_string
+    from livery.workshop._governance import required_context_string
 
     contract = load_contract(root / "workshop.toml")
     forge_table = contract.get("forge") or {}
@@ -806,16 +1043,6 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                         f" only (secrets: {listed})"
                     )
                 )
-        if "bot" in existing_envs and "bot" not in set(envs.values()):
-            findings.append(
-                Finding(
-                    "security: environment bot: legacy 'bot' environment is still"
-                    " present on GitHub; move its secrets to"
-                    f" {envs['automation']!r}"
-                    f" (`{prog} workflow.secret.set FORGE_TOKEN`) and delete the"
-                    " stale 'bot' environment"
-                )
-            )
         for secret in repo.secret_names():
             findings.append(
                 Finding(
@@ -867,6 +1094,12 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
     return findings
 
 
+_NO_ADMIN_CI_FINDING = (
+    "security: live checks skipped (no admin credential in CI;"
+    " verified by govern or a maintainer's desk)"
+)
+
+
 def security_findings(
     root: Path,
     *,
@@ -882,15 +1115,34 @@ def security_findings(
     kind = str((contract.get("forge") or {}).get("kind", ""))
     if not kind:
         return findings
+    ci = False
     try:
         if forge is None or repo is None:
-            from livery.workshop._forge_lane import this_forge, this_repository
+            from livery.workshop._forge_lane import admin_forge, admin_repository
+            from livery.workshop._tokens import in_ci
 
-            forge = forge or this_forge(root)
-            repo = repo or this_repository(root)
+            ci = in_ci()
+            armed_var = ""
+            if forge is None:
+                forge, armed_var = admin_forge(root)
+                if ci and not armed_var:
+                    findings.append(Finding(_NO_ADMIN_CI_FINDING))
+                    return findings
+            if repo is None:
+                repo, repo_armed_var = admin_repository(root)
+                if ci and not (armed_var or repo_armed_var):
+                    findings.append(Finding(_NO_ADMIN_CI_FINDING))
+                    return findings
         findings.extend(live_security_findings(root, forge, repo))
     except Exception as error:
-        findings.append(Finding(f"security: live checks skipped ({error})"))
+        if (
+            ci
+            and isinstance(error, Failed)
+            and "missing admin credential" in str(error)
+        ):
+            findings.append(Finding(_NO_ADMIN_CI_FINDING))
+        else:
+            findings.append(Finding(f"security: live checks skipped ({error})"))
     return findings
 
 
@@ -933,7 +1185,6 @@ def security_check(
             or "gitlab-free" in finding.what
             or "gitea:" in finding.what
             or "skipped" in finding.what
-            or "legacy 'bot'" in finding.what
         ):
             print(f"  WARN  {finding.what}")
         else:

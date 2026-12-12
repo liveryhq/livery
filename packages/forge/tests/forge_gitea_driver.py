@@ -105,8 +105,10 @@ class GiteaConformanceDriver:
         token: str,
         opener: Opener | None = None,
         live: bool = True,
+        runner_label: str = "ubuntu-latest",
     ) -> None:
         self._gitea = GiteaForge.connect(url=url, token=token, opener=opener)
+        self._runner_label = runner_label or "ubuntu-latest"
         # Cloud legs point the scratch at the e2e organisation; the
         # default stays the compose seed org.
         self._owner_org = os.environ.get("FORGE_E2E_OWNER") or "livery"
@@ -157,11 +159,36 @@ class GiteaConformanceDriver:
                 raise
             break
         assert repo is not None
+        workflow = WORKFLOW
+        if self._live:
+            if self._runner_label != "ubuntu-latest":
+                workflow = workflow.replace(
+                    "runs-on: ubuntu-latest",
+                    f"runs-on: {self._runner_label}",
+                    1,
+                )
+            # Host-mode macOS lacks wget, and Gitea 28.0.0 omits a trailing
+            # slash on GITHUB_SERVER_URL: normalise the separator and probe
+            # with curl when available while leaving replay cassettes untouched.
+            old_probe = (
+                "until wget -q -O /dev/null \\\n"
+                '                --header "Authorization: token $GITHUB_TOKEN"'
+                ' "$url" \\\n'
+                '                || git ls-remote -q "$authed$GITHUB_REPOSITORY"'
+            )
+            new_probe = (
+                "until curl -sf -o /dev/null"
+                ' -H "Authorization: token $GITHUB_TOKEN" "$url" \\\n'
+                "                || wget -q -O /dev/null"
+                ' --header "Authorization: token $GITHUB_TOKEN" "$url" \\\n'
+                '                || git ls-remote -q "${authed%/}/$GITHUB_REPOSITORY"'
+            )
+            workflow = workflow.replace(old_probe, new_probe, 1)
         self._commit_file(
             owner,
             name,
             path=".gitea/workflows/conf.yml",
-            content=WORKFLOW,
+            content=workflow,
             message="conf: seed workflow",
             branch="main",
             new=False,
@@ -302,6 +329,18 @@ class GiteaConformanceDriver:
             time.sleep(1)
         raise AssertionError(f"{branch} existence never became {present} within 60s")
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """Poll until pull request *number*'s head SHA advances past *previous_sha*."""
+        pulls = self._gitea.repository(repo_owner, repo_name).pr
+
+        def advanced() -> bool:
+            pr = pulls.get(number)
+            return pr is not None and pr.head_sha != previous_sha
+
+        self._poll(advanced, subject=f"pull request {number} head to advance")
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:
@@ -365,8 +404,17 @@ class GiteaConformanceDriver:
 
         Cloud accounts meter repositories, so a live run deletes its
         scratch as each scenario ends instead of leaving it for the
-        next run's leftover sweep.
+        next run's leftover sweep. Non-terminal Actions runs are
+        cancelled first because Gitea 28.0.0 SQLite leaves waiting jobs
+        orphaned after repo deletion, head-of-line blocking runner
+        ``FetchTask`` for the whole instance.
         """
         for owner, name in self._created:
+            with contextlib.suppress(ForgeError):
+                repo = self._gitea.repository(owner, name)
+                for run in repo.checks.runs():
+                    if run.status in ("queued", "in_progress"):
+                        with contextlib.suppress(ForgeError):
+                            repo.checks.cancel_run(run.id)
             with contextlib.suppress(ForgeError):
                 self._gitea.delete_repo(owner, name)

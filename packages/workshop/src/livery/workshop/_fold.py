@@ -56,8 +56,8 @@ from typing import Any
 
 import livery.footman as footman
 from livery import git
-from livery.footman import fail
-from livery.workshop._ci_context import RunContext, state_store
+from livery.footman import Failed, fail
+from livery.workshop._ci_context import RunContext, is_main_push, state_store
 from livery.workshop._metrics import (
     ROW_FILE,
     RUN_LEGS,
@@ -67,7 +67,13 @@ from livery.workshop._metrics import (
     run_leg_dirs,
     write_leg_bundle,
 )
-from livery.workshop._queries import FOLDERS, Folder, QueryError, answer
+from livery.workshop._queries import (
+    FOLD_PARTIAL,
+    FOLDERS,
+    Folder,
+    QueryError,
+    answer,
+)
 from livery.workshop._shard import (
     ONE,
     SHARD_FILE,
@@ -222,6 +228,21 @@ def expected_shards(root: Path, run: RunContext) -> dict[str, tuple[str, ...]]:
     legs = (
         pull_request_shards(root) if run.event == "pull_request" else check_shards(root)
     )
+    if run.event == "pull_request":
+        from livery.workshop._degrade import active_degraded_runners
+
+        degraded_names = {entry.runner for entry in active_degraded_runners(root)}
+        if degraded_names:
+            kept_legs = [
+                leg
+                for leg in legs
+                if not any(
+                    platform_leg(leg).startswith(f"check-{runner}-")
+                    for runner in degraded_names
+                )
+            ]
+            if kept_legs:
+                legs = kept_legs
     by_platform: dict[str, list[str]] = defaultdict(list)
     for leg in legs:
         by_platform[platform_leg(leg)].append(leg)
@@ -260,24 +281,58 @@ def fold_run(
     )
     from livery.workshop._points import main_check_policy, queue_enabled
     from livery.workshop._proved import head_tree_id
-    from livery.workshop._shard import read_shard_plan, read_verified_plan
+    from livery.workshop._shard import (
+        read_narrowed_plan,
+        read_shard_plan,
+        read_verified_plan,
+    )
 
-    is_main_push = run.event == "push" and run.ref == "refs/heads/main"
-    if is_main_push and main_check_policy(root) == "never":
-        promote_main_from_proved_tree(root, run=run, store=store)
+    main_push = is_main_push(run)
+    if main_push and main_check_policy(root) == "never":
+        proved_tree = (
+            verify_queue_main_narrowing(
+                root,
+                active_run=run,
+                expected_legs=main_expected_legs(root),
+                policy="never",
+                store=store,
+            )
+            if queue_enabled(root)
+            else None
+        )
+        promote_main_from_proved_tree(
+            root, run=run, store=store, proved_tree=proved_tree
+        )
         return
     if run.run_id:
         verified, verified_why = read_verified_plan(root, run.run_id, store=store)
         if not verified_why and verified is not None:
             current_tree = head_tree_id(root)
             if current_tree and verified.tree == current_tree:
+                if verified.kind == "batch-member":
+                    note = "; superseded on origin/main" if verified.superseded else ""
+                    print(
+                        f"  fold: tree {verified.tree[:12]} is a batch-member"
+                        f" (run {verified.run}, {verified.branch}); check"
+                        f" skipped, nothing to fold{note}"
+                    )
+                else:
+                    print(
+                        f"  fold: tree {verified.tree[:12]} proved on run"
+                        f" {verified.run} ({verified.branch}); check skipped,"
+                        " nothing to fold"
+                    )
+                return
+        narrowed, narrowed_why = read_narrowed_plan(root, run.run_id, store=store)
+        if not narrowed_why and narrowed is not None and narrowed.skip_check:
+            current_tree = head_tree_id(root)
+            if current_tree and narrowed.tree == current_tree:
                 print(
-                    f"  fold: tree {verified.tree[:12]} proved on run"
-                    f" {verified.run} ({verified.branch}); check skipped,"
-                    " nothing to fold"
+                    f"  fold: {narrowed.tier} PR (tree {narrowed.tree[:12]});"
+                    " check skipped, nothing to fold"
                 )
                 return
-    if is_main_push and queue_enabled(root):
+    if main_push and queue_enabled(root):
         verify_queue_main_narrowing(
             root,
             active_run=run,
@@ -309,6 +364,8 @@ def fold_run(
             fail(str(error))
     folded = 0
     flushed_refs: list[_Ref] = []
+    completed_platforms: list[str] = []
+    errors: list[str] = []
     for key in sorted(set(groups) | set(names)):
         platform = names.get(key, key)
         held = groups.get(key, [])
@@ -318,24 +375,52 @@ def fold_run(
             # Flush proved observations spooled by unsharded check legs.
             _flush_deferred_proved(root, store, held, run=run)
             flushed_refs.extend(held)
+            if held:
+                completed_platforms.append(platform)
             continue
         folded += 1
-        flushed_refs.extend(
-            _fold_platform(
-                root,
-                store,
-                run,
-                platform,
-                shards,
-                held,
-                wanted,
-                folders,
-                planned_count=planned_counts.get(platform),
+        try:
+            flushed_refs.extend(
+                _fold_platform(
+                    root,
+                    store,
+                    run,
+                    platform,
+                    shards,
+                    held,
+                    wanted,
+                    folders,
+                    planned_count=planned_counts.get(platform),
+                )
             )
-        )
+            completed_platforms.append(platform)
+        except Failed as error:
+            errors.append(str(error))
     _flush_deferred_measures(root, store, flushed_refs, run=run)
+    if errors:
+        if completed_platforms and not run.is_fork_pr:
+            _run_partial_fold_hooks(root, run, tuple(completed_platforms))
+        fail("\n".join(errors))
     if not folded:
         print("  fold: no check leg ran as shards; nothing to fold")
+
+
+def _run_partial_fold_hooks(
+    root: Path,
+    run: RunContext,
+    platforms: tuple[str, ...],
+) -> None:
+    """Invoke ``ci.fold.partial`` handlers for platforms that folded cleanly."""
+    try:
+        handlers = answer(root, FOLD_PARTIAL)
+    except QueryError as error:
+        print(f"  fold: partial hooks unavailable ({error})")
+        return
+    for name, handler in sorted(handlers.items()):
+        try:
+            handler(root, run, platforms)
+        except Exception as error:
+            print(f"  fold: partial hook {name} failed ({error})")
 
 
 def _flush_deferred_measures(

@@ -899,7 +899,7 @@ def _content_trees(root: Path) -> list[tuple[str, Path]]:
         src = directory / "src"
         if not src.is_dir():
             continue
-        for content in sorted(src.rglob("content")):
+        for content in sorted(src.rglob("content"), key=lambda p: p.as_posix()):
             if not content.is_dir():
                 continue
             if {"templates", "presets", "content"} & set(
@@ -938,7 +938,7 @@ def content_lint(
 
     problems = []
     for extension, content in _content_trees(root):
-        for path in sorted(content.rglob("*")):
+        for path in sorted(content.rglob("*"), key=lambda p: p.as_posix()):
             if not path.is_file() or "__pycache__" in path.parts:
                 continue
             if files is not None and path.relative_to(root).as_posix() not in files:

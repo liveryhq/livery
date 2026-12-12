@@ -273,7 +273,8 @@ def register_step(record: StepRecord) -> None:
                 f"step {record.name!r}: a phase and a step's name are one word"
                 f" each, not {part!r}; the step answers to <phase>.<step>"
             )
-    declared = _phases.declared_phases()
+    base = _phases.base_phases()
+    declared = base if record.phase in base else _phases.declared_phases()
     if record.phase not in declared:
         fail(
             f"step {record.name!r}: {record.phase} is not a declared phase; the"
@@ -480,13 +481,13 @@ def tools_for(extensions: Iterable[str]) -> tuple[tuple[str, str], ...]:
     """The tools the steps judging packages that hold *extensions* run.
 
     Each as a ``(tool, step)`` pair. A step judges such a package
-    when it names one of *extensions*; a workspace step names the
-    extensions its bodies judge the same way.
+    when it names one of *extensions* or names none (judging the
+    workspace whole).
     """
     held = set(extensions)
     found: list[tuple[str, str]] = []
     for record in _STEPS.values():
-        if held & set(record.extensions):
+        if not record.extensions or held & set(record.extensions):
             found.extend((tool, record.name) for tool in record.tools)
     return tuple(found)
 
@@ -759,7 +760,9 @@ def _makes_verb(phase: str) -> bool:
     """Whether *phase* gets a verb: it declares one."""
     from livery.workshop import _phases
 
-    spec = _phases.declared_phases().get(phase)
+    spec = _phases.base_phases().get(phase)
+    if spec is None:
+        spec = _phases.declared_phases().get(phase)
     return spec is None or spec.verb
 
 
@@ -1489,7 +1492,9 @@ def _gated(record: StepRecord) -> bool:
     """Whether the gate runs *record*: its phase declares itself gated."""
     from livery.workshop import _phases
 
-    spec = _phases.declared_phases().get(record.phase)
+    spec = _phases.base_phases().get(record.phase)
+    if spec is None:
+        spec = _phases.declared_phases().get(record.phase)
     return spec is None or spec.gated
 
 
@@ -1678,16 +1683,40 @@ def scoped_suite(ctx: PhaseContext, name: str) -> Package | None:
 
     The unit ([livery.workshop.workspace_suite][]) holds the root's
     set, so the step judges it while that set holds an extension the
-    step names. Its tests reach any package, so every run of the step
-    runs them then. None when the workspace has no ``tests``
-    directory. None as well when the step does not judge the unit, and
-    then a line says why.
+    step names. Its tests reach any package, so every whole or
+    package-scoped run of the step runs them then; a run over named
+    files (``ctx.files``) runs them only when a named file under
+    ``tests/`` is claimed by the step. None when the workspace has no
+    ``tests`` directory. None as well when the step does not judge the
+    unit, and then a line says why.
     """
-    from livery.workshop._packages import workspace_suite
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
 
     record = step_for(name)
     unit = workspace_suite(ctx.root)
-    if unit is None or judges_unit(record, unit):
+    if unit is None:
+        return None
+    if ctx.files:
+        prefix = f"{WORKSPACE_TESTS}/"
+        if ctx.catalogue is not None:
+            entries = record.category_reads
+            root_files = ctx.catalogue.get(ROOT_UNIT, ())
+            has_claimed = any(
+                relative.startswith(prefix)
+                and (
+                    not entries
+                    or any(
+                        e.category == category and _reaches(e, relative)
+                        for e in entries
+                    )
+                )
+                for relative, category in root_files
+            )
+            if not has_claimed:
+                return None
+        elif not any(path.startswith(prefix) for path in ctx.files):
+            return None
+    if judges_unit(record, unit):
         return unit
     wanted = " or ".join(record.extensions)
     which = "it" if len(record.extensions) == 1 else "one"

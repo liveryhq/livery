@@ -90,6 +90,9 @@ class Package:
         test_selection: Per-item test selection mode declared under
             ``[tests] selection`` (``off``, ``shadow``, or ``on``; default
             ``shadow``).
+        platform_neutral: Optional explicit ``[ci] platform-neutral``
+            override from the package's contract; ``None`` defers to the
+            package's extensions.
     """
 
     directory: Path
@@ -107,6 +110,7 @@ class Package:
     extensions: tuple[str, ...] = ()
     test_reads: tuple[str, ...] = ()
     test_selection: str = "shadow"
+    platform_neutral: bool | None = None
 
     @property
     def member(self) -> str:
@@ -339,6 +343,32 @@ def is_workspace_unit(package: Package) -> bool:
     return not package.path.startswith(f"{PACKAGES_DIR}/")
 
 
+def is_platform_neutral(package: Package) -> bool:
+    """Whether *package*'s CI checks are platform-neutral (single-runner safe).
+
+    The workspace's own unit (such as ``tests/``) is never platform-neutral.
+    Otherwise an explicit ``[ci] platform-neutral`` boolean on the package's
+    contract wins; when absent, returns ``True`` when the package holds at
+    least one extension and every extension in its closure declares
+    ``[ci] platform-neutral = true``.
+    """
+    if is_workspace_unit(package):
+        return False
+    if package.platform_neutral is not None:
+        return package.platform_neutral
+    from livery.workshop._composition import extension_set
+    from livery.workshop._extensions import installed_declaration
+
+    exts = extension_set(package)
+    if not exts:
+        return False
+    for name in exts:
+        decl = installed_declaration(name)
+        if decl is None or not decl.platform_neutral:
+            return False
+    return True
+
+
 #: The extension of the language the workshop runs on. A member
 #: holding it is a distribution of that language: discovery requires its
 #: project file, and it joins the uv workspace the venv is made from.
@@ -490,6 +520,9 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         tests_table = contract.get("tests") or {}
         test_reads = _validate_test_reads(member, tests_table.get("reads"))
         test_selection = _validate_test_selection(member, tests_table.get("selection"))
+        ci_table = contract.get("ci") or {}
+        raw_neutral = ci_table.get("platform-neutral")
+        platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None
         package = Package(
             directory=directory,
             path=f"{PACKAGES_DIR}/{member}",
@@ -501,6 +534,7 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
             extensions=tuple(str(name) for name in contract.get("extensions", ())),
             test_reads=test_reads,
             test_selection=test_selection,
+            platform_neutral=platform_neutral,
         )
         if (
             holds_runtime_language(package)

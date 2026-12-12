@@ -1,0 +1,47 @@
+# The workflow extension: trunk-based + pull-request + release-train workflow.
+# Read at every mount; its verbs arrive through its plugin.
+
+[extension]
+description = "Trunk-based + pull-request + release-train workflow: development verbs (`start`, `commit`, `submit`, `abandon`, `finish`, `status`), reserved-branch release train (`workflow.*`, `release.*`), static repository governance, and `change.send` / `sync.branch` seams."
+api-version = 1
+# The footman plugin that carries the workflow and release-train verbs.
+plugin = "livery.extensions.workflow"
+
+# Static repository governance data: read by govern without importing extension Python.
+[governance]
+squash-only = true
+delete-branch-on-merge = true
+allow-auto-merge = true
+protected-tag-patterns = ["packages/*/v*", "packages/*/*/v*"]
+
+[[governance.labels]]
+name = "ci:every-runner"
+color = "1d76db"
+description = "the gate runs every runner for this pull request"
+
+[governance.protection]
+require-pipeline-success = true
+required-contexts = ["gate"]
+
+# CI trigger joins: release-train checks on pull requests and merges, local
+# configure entry on merge.govern, and release build/publish entries.
+[ci.jobs.pull-request.gate]
+judges = ["workflow.release.check-title"]
+entries = ["workflow.release.check-fresh"]
+
+[ci.jobs.merge.gate]
+entries = ["workflow.release.dispatch"]
+
+[ci.jobs.merge.govern]
+entries = ["workflow.configure --if-changed"]
+
+[ci.jobs.release.build]
+entries = ["workflow.release.build --ref={ref}"]
+
+[ci.jobs.release.publish]
+entries = ["workflow.release.publish --ref={ref}"]
+
+# Core workspace seams answered by this workflow.
+[queries]
+"change.send" = "livery.extensions.workflow._hooks:change_sender"
+"sync.branch" = "livery.extensions.workflow._hooks:sync_branch_hooks"

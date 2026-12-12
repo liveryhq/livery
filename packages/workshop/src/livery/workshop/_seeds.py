@@ -58,7 +58,7 @@ engine keeps the composed files current; this module writes these once.
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -175,14 +175,16 @@ def base_templates() -> dict[str, DeclaredTemplate]:
         fail(str(error))
 
 
-def available_templates() -> dict[str, DeclaredTemplate]:
+def available_templates(
+    *, within: Iterable[str] | None = None
+) -> dict[str, DeclaredTemplate]:
     """Every template the base or an installed distribution declares, by name.
 
     Read from the declaration files alone, without judging the rest of
     an extension's file or importing anything, and whatever the
-    workspace lists: a birth from a template the workspace does not
-    offer names the extension that declares it. `installed_templates`
-    is the ones a workspace offers.
+    workspace lists (or only extensions in *within* when given): a birth
+    from a template the workspace does not offer names the extension that
+    declares it. `installed_templates` is the ones a workspace offers.
 
     Raises:
         Failed: for a template two extensions declare, naming both, and
@@ -197,9 +199,12 @@ def available_templates() -> dict[str, DeclaredTemplate]:
         installed_extensions,
     )
 
+    allowed = None if within is None else frozenset(within)
     found = list(base_templates().values())
     try:
         for extension in installed_extensions():
+            if allowed is not None and extension not in allowed:
+                continue
             found += template_declarations(extension, extension_package(extension))
     except DeclarationError as error:
         fail(str(error))
@@ -708,7 +713,7 @@ def _fragments(
         return []
     guards = dict(when_map or {})
     found: list[Fragment] = []
-    for source in sorted(base.rglob("*")):
+    for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
@@ -940,6 +945,7 @@ def create_package(
         SELF,
         composes_per_package,
         installed_declaration,
+        installed_set,
         root_set,
     )
     from livery.workshop._fragment_engine import (
@@ -1009,10 +1015,14 @@ def create_package(
 
     # Active owners for this package: base, workspace-level extensions,
     # and the extensions this package's contract lists (plus requirements).
-    workspace_wide = [ext for ext in root_set(root) if not composes_per_package(ext)]
+    scope = installed_set(root)
+    workspace_wide = [
+        ext for ext in root_set(root) if not composes_per_package(ext, within=scope)
+    ]
     pkg_exts = list(
         order_or_sorted(closure(listed, installed_declaration), installed_declaration)
     )
+    full["member_extensions"] = tuple(pkg_exts)
     owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))
     overrides = ownership_overrides(owners)
 
@@ -1025,7 +1035,7 @@ def create_package(
         # Kept package fragments (e.g. cmake's .gitignore, changelog's cliff.toml)
         kept_dir = content / PACKAGE_CONTENT
         if kept_dir.is_dir():
-            for source in sorted(kept_dir.rglob("*")):
+            for source in sorted(kept_dir.rglob("*"), key=lambda p: p.as_posix()):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
                 relative = (
@@ -1049,7 +1059,7 @@ def create_package(
         ):
             if not base_dir.is_dir():
                 continue
-            for source in sorted(base_dir.rglob("*")):
+            for source in sorted(base_dir.rglob("*"), key=lambda p: p.as_posix()):
                 if not source.is_file() or "__pycache__" in source.parts:
                     continue
                 relative = (

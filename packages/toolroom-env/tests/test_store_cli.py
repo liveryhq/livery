@@ -717,3 +717,75 @@ def test_cli_audit_reports_lag_yanked_unlisted_and_verification_method(
         == 0
     )
     assert "currenttool\t2.0.0\t2.0.0\tcurrent\tchecksum" in capsys.readouterr().out
+
+
+def test_cli_lock_honours_exclude_newer_flag_and_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`toolroom lock` applies `[toolroom] exclude-newer` and `--exclude-newer`."""
+    records_dir = tmp_path / "records"
+    Record(
+        "demo",
+        kind="pypi",
+        deltas=(
+            RecordDelta(
+                1,
+                "1.0.0",
+                "2026-01-01",
+                {},
+                surface=Surface(("Linux",), 1, "Demo tool."),
+                published_at="2026-01-01T00:00:00Z",
+            ),
+            RecordDelta(
+                2,
+                "2.0.0",
+                "2099-01-01",
+                {},
+                surface=Surface(("Linux",), 1),
+                published_at="2099-01-01T00:00:00Z",
+            ),
+        ),
+    ).save(records_dir)
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "toolroom.toml").write_text(
+        f'[toolroom]\nindex = "{records_dir.as_posix()}"\n'
+        'requires = ["demo"]\nexclude-newer = "30d"\n',
+        encoding="utf-8",
+    )
+    home_dir = tmp_path / "home"
+    monkeypatch.chdir(proj)
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                "--platform",
+                HERE,
+                "--no-graphs",
+            ]
+        )
+        == 0
+    )
+    assert Lock.load(proj / LOCK_FILE).tools["demo"].version == "1.0.0"
+
+    # CLI flag overrides config (explicit date in 2099 admits 2.0.0 on --relock).
+    assert (
+        _cli.main(
+            [
+                "--home",
+                str(home_dir),
+                "lock",
+                "--platform",
+                HERE,
+                "--no-graphs",
+                "--relock",
+                "--exclude-newer",
+                "2099-12-31",
+            ]
+        )
+        == 0
+    )
+    assert Lock.load(proj / LOCK_FILE).tools["demo"].version == "2.0.0"

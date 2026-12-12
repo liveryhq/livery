@@ -34,10 +34,12 @@ Every key under `[toolroom]`:
 | `requires` | Tool requirements (`name`, `name>=floor`, `name@scope`, `name?`) |
 | `hosts` | Target hosts or platforms locked in `toolroom.lock` |
 | `index` | Catalogue URL or local directory (defaults to the published index) |
+| `index-key` | Pinned Ed25519 root public key (`ed25519:<base64>`) verifying `pointer.json` / `keys.json` (defaults to the published index's key) |
 | `records` | Local directory of `.jsonl` tool records layered over `index` |
 | `overrides` | Tools allowed to replace matching names from `index` |
 | `sources` | Local or HTTP strongroom mirrors consulted before origin URLs |
 | `host-allowed` | Tools permitted to use a qualifying copy already on `PATH` |
+| `exclude-newer` | Supply-chain cooldown or UTC cutoff ignoring newer releases when locking (`30d`, `4w`, `72h`, `2026-11-01`, or RFC 3339 timestamp) |
 | `modes` | Per-tool provisioning mode (`link`, `path`, or `none`) |
 
 ## Global options
@@ -63,6 +65,8 @@ Options:
 - `--config <path>`: read `[toolroom]` from an explicit file.
 - `--index <source>`: override `[toolroom] index`.
 - `--records <path>`: override `[toolroom] records`.
+- `--exclude-newer <value>`: override `[toolroom] exclude-newer` (e.g.
+  `30d`, `4w`, `72h`, `2026-11-01`, or an RFC 3339 timestamp).
 - `--platform <token>`: restrict target hosts (repeatable or
   comma-separated).
 - `--relock`: ignore existing pins in `toolroom.lock` and resolve newest
@@ -117,6 +121,27 @@ Verify every receipt in `target` (default: `.toolenv`) against its lock
 file and on-disk files. Exits `0` when every tool matches, `1` on drift
 or missing artifacts. Pass `--lock <path>` to check against a specific
 lock file.
+
+### `toolroom audit [dir]`
+
+Report lag against the catalogue's latest non-yanked version, yank
+status, and recorded verification method (`attestation`, `cosign`,
+`minisign`, `checksum`, or `pin-on-first-sight`) for each tool in
+`toolroom.lock`.
+
+```bash
+toolroom audit
+toolroom audit --strict
+```
+
+Options:
+
+- `--lock <path>`: read an explicit `toolroom.lock`.
+- `--config <path>`: read `[toolroom]` from an explicit file.
+- `--index <source>`: override `[toolroom] index`.
+- `--records <path>`: override `[toolroom] records`.
+- `--offline`: read only cached store objects without touching the network.
+- `--strict`: exit `1` when any locked tool is behind, yanked, or unlisted.
 
 ### `toolroom remove [target]`
 

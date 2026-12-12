@@ -8,7 +8,7 @@ import pytest
 
 from livery.forge import ForgeError, Repository, Run
 from livery.forge.testing import FakeForge
-from livery.workshop import _e2e, _runs, _submit
+from livery.workshop import _runs
 from livery.workshop._ci_tasks import verdict_flow
 
 OWNER, NAME = "acme", "thing"
@@ -128,64 +128,6 @@ def test_a_moved_head_is_found_through_the_watched_branch(
     )
 
 
-# --- the loop's watcher ----------------------------------------------------------
-
-
-def test_the_watcher_fails_a_cancellation_nobody_took_over(
-    rig: tuple[FakeForge, Repository],
-) -> None:
-    fake, repo = rig
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    (run,) = repo.checks.runs()
-    repo.checks.cancel_run(run.id)
-    message = _refusal(lambda: _e2e.judge_runs(repo, repo.checks.runs()))
-    assert "red runs on the loop: ci.yml" in message
-
-
-def test_the_watcher_reports_a_green_twin_and_fails_a_red_one(
-    rig: tuple[FakeForge, Repository],
-) -> None:
-    fake, repo = rig
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    older, newer = sorted(repo.checks.runs(), key=lambda run: run.id)
-    repo.checks.cancel_run(older.id)
-    fake.settle(OWNER, NAME, A)
-    lines = _e2e.judge_runs(repo, repo.checks.runs(head_sha=A))
-    assert any(
-        f"superseded by run {newer.id} for the same head (success)" in line
-        for line in lines
-    )
-    # A red twin: the cancelled run is red by its successor's verdict.
-    fake.push(OWNER, NAME, "feat/y", sha=B, outcome="failure")
-    fake.push(OWNER, NAME, "feat/y", sha=B, outcome="failure")
-    first, _second = sorted(repo.checks.runs(head_sha=B), key=lambda run: run.id)
-    repo.checks.cancel_run(first.id)
-    fake.settle(OWNER, NAME, B)
-    assert "red runs on the loop" in _refusal(
-        lambda: _e2e.judge_runs(repo, repo.checks.runs(head_sha=B))
-    )
-
-
-def test_the_watcher_fails_when_the_watched_head_moved(
-    rig: tuple[FakeForge, Repository],
-) -> None:
-    fake, repo = rig
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    repo.pr.open("feat/x", "main", "a change")
-    (old,) = repo.checks.runs(head_sha=A)
-    repo.checks.cancel_run(old.id)
-    fake.push(OWNER, NAME, "feat/x", sha=B)
-    fake.settle(OWNER, NAME, B)
-    message = _refusal(
-        lambda: _e2e.judge_runs(repo, repo.checks.runs(head_sha=A), branch="feat/x")
-    )
-    assert "red runs on the loop" in message
-
-
-# --- the verdict and the submit's follow ----------------------------------------
-
-
 def test_the_verdict_names_the_run_that_superseded_a_cancelled_job(
     rig: tuple[FakeForge, Repository], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,32 +148,81 @@ def test_the_verdict_names_the_run_that_superseded_a_cancelled_job(
     assert red == [f"gate: cancelled, superseded by run {newer.id} for the same head"]
 
 
-def test_the_follow_says_when_the_head_moved_and_whose_push_it_was(
+def test_verdict_waits_out_stale_running_jobs_and_fails_on_timeout_or_terminal_red(
     rig: tuple[FakeForge, Repository],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from livery.forge import Job
+
     fake, repo = rig
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    pr = repo.pr.open("feat/x", "main", "a change")
-    monkeypatch.setattr(_submit, "_HOLD_POLL", 0.0)
-    real_status = repo.checks.status
+    fake.push(OWNER, NAME, "feat/stale-jobs", sha=A)
+    fake.settle(OWNER, NAME, A)
+    (run,) = repo.checks.runs(head_sha=A)
+    for name in ("GITHUB_EVENT_PATH", "GITEA_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", str(run.id))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
+    monkeypatch.setenv("GITHUB_SHA", A)
 
-    def _moving(sha: str, new: str = B):
-        # The head moves under the wait: the first poll finds the old
-        # head still pending and pushes the new one behind its back.
-        if sha == A:
-            fake.push(OWNER, NAME, "feat/x", sha=new)
-            fake.settle(OWNER, NAME, new)
-        return real_status(sha)
+    # 1. Transient stale "running" job reads settle to green without failing.
+    now = [0.0]
+    sleeps: list[float] = []
 
-    monkeypatch.setattr(repo.checks, "status", _moving)
-    _submit._wait_for_verdict(repo, pr.number, local_head=B)
-    out = capsys.readouterr().out
-    assert f"PR #{pr.number}: the head moved from {A[:12]} to {B[:12]}" in out
-    assert "this clone's own push" in out and "following run" in out
-    # A head this clone did not push is named as such.
-    fake.push(OWNER, NAME, "feat/x", sha=A)
-    monkeypatch.setattr(repo.checks, "status", lambda sha: _moving(sha, new="c" * 40))
-    _submit._wait_for_verdict(repo, pr.number, local_head=B)
-    assert "pushed from elsewhere, not this clone's HEAD" in capsys.readouterr().out
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    fake.faults.stale_job_reads = 2
+    red = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=1.0,
+        settle_timeout=10.0,
+        clock=lambda: now[0],
+        sleep=_sleep,
+    )
+    assert red == []
+    assert len(sleeps) == 2
+    assert (
+        "waiting for forge to settle completed job status: gate"
+        in capsys.readouterr().out
+    )
+
+    # 2. A job that stays running past settle_timeout still fails red (no false green).
+    now[0] = 0.0
+    sleeps.clear()
+    fake.faults.stale_job_reads = 10
+    timed_out = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=1.0,
+        settle_timeout=2.0,
+        clock=lambda: now[0],
+        sleep=_sleep,
+    )
+    assert timed_out == ["gate: running"]
+    assert len(sleeps) == 2
+
+    # 3. Terminal failure alongside an unsettled job returns red with 0 sleeps.
+    sleeps.clear()
+    mixed_jobs = (
+        Job(1, "check (macos-latest, 3.14, 3of3)", "running", ""),
+        Job(2, "docs", "completed", "failure"),
+    )
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: mixed_jobs)
+    mixed = verdict_flow(
+        repo,
+        needs=("check", "docs"),
+        job="gate",
+        settle_interval=1.0,
+        settle_timeout=10.0,
+        clock=lambda: 0.0,
+        sleep=_sleep,
+    )
+    assert mixed == ["check (macos-latest, 3.14, 3of3): running", "docs: failure"]
+    assert sleeps == []

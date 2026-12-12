@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
@@ -52,8 +52,10 @@ from livery.toolroom.env._record import (
 from livery.toolroom.env._signing import (
     KEYS_FILE,
     SIGNATURE_ALG,
+    SK_SIGNATURE_ALG,
     SignatureError,
     key_id,
+    parse_root_keys,
     verify_pointer,
 )
 
@@ -69,8 +71,11 @@ BUILD_FILE = "build.json"
 DEFAULT_INDEX = "https://tools.livery.sh"
 """Published tool index used by default when ``[toolroom] index`` is absent."""
 
-DEFAULT_INDEX_KEY = "ed25519:xut3YHF0O4eMnra9aquA2Sh9vVLM9fIUGCnzrnDm2fM="
-"""Pinned Ed25519 root public key for `DEFAULT_INDEX`."""
+DEFAULT_INDEX_KEY = "ed25519:RLS4fj7vehx1VOumCsoSftUR7utRUF0SvFXQF0+rftQ="
+"""Pinned primary root public key for `DEFAULT_INDEX`."""
+
+DEFAULT_INDEX_KEYS: tuple[str, ...] = (DEFAULT_INDEX_KEY,)
+"""Pinned root trust anchors (1-of-N, primary + optional backup) for `DEFAULT_INDEX`."""
 
 
 class CatalogueError(ValueError):
@@ -95,6 +100,8 @@ class Listed:
             for, with the digest of each host's deployment.
         yanked: Version string to yank reason for every yanked version.
         published_at: Version string to RFC 3339 UTC publication timestamp.
+        dates: Version string to release calendar date (`YYYY-MM-DD`) when
+            recorded on the version delta.
         provenance: Version string to ingestion verification provenance.
         verify: Tool-level upstream verification rule.
         allowed_origins: Tool-level allowed artifact URL prefixes.
@@ -111,6 +118,7 @@ class Listed:
     runtime: str = ""
     yanked: Mapping[str, str] = field(default_factory=dict)
     published_at: Mapping[str, str] = field(default_factory=dict)
+    dates: Mapping[str, str] = field(default_factory=dict)
     provenance: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     verify: Mapping[str, Any] = field(default_factory=dict)
     allowed_origins: tuple[str, ...] = ()
@@ -201,7 +209,7 @@ class Catalogue:
         home: Home,
         offline: bool = False,
         index: str = "",
-        index_key: str = "",
+        index_key: str | Sequence[str] = "",
         records: str = "",
         read_catalogue: Callable[[str], Catalogue] | None = None,
         read_records: Callable[[Path], Catalogue] | None = None,
@@ -225,7 +233,9 @@ class Catalogue:
             primary = index if "://" in index else str(root / index)
         else:
             primary = index_source(table, root)
-        key = index_key or str(table.get("index-key", ""))
+        key: str | Sequence[str] = (
+            index_key if index_key else str(table.get("index-key", ""))
+        )
         raw_records = records or str(table.get("records", ""))
         declared_overrides = table.get("overrides", ())
         overrides = tuple(
@@ -329,7 +339,7 @@ class Catalogue:
         *,
         home: Home,
         offline: bool = False,
-        index_key: str = "",
+        index_key: str | Sequence[str] = "",
     ) -> Catalogue:
         """The catalogue at *source*, whichever it holds: records, or an index.
 
@@ -358,6 +368,7 @@ class Catalogue:
             hosts: dict[str, dict[str, Digest]] = {}
             yanked: dict[str, str] = {}
             published_at: dict[str, str] = {}
+            dates: dict[str, str] = {}
             provenance: dict[str, dict[str, Any]] = {}
             for delta in record.deltas:
                 hosts[delta.version] = {}
@@ -365,6 +376,8 @@ class Catalogue:
                     yanked[delta.version] = delta.yanked
                 if delta.published_at:
                     published_at[delta.version] = delta.published_at
+                if delta.date:
+                    dates[delta.version] = delta.date
                 if delta.provenance:
                     provenance[delta.version] = dict(delta.provenance)
                 for host in delta.hosts:
@@ -383,6 +396,7 @@ class Catalogue:
                 runtime=record.runtime,
                 yanked=yanked,
                 published_at=published_at,
+                dates=dates,
                 provenance=provenance,
                 verify=dict(record.verify),
                 allowed_origins=record.allowed_origins,
@@ -397,13 +411,13 @@ class Catalogue:
         home: Home,
         offline: bool = False,
         label: str = "",
-        index_key: str = "",
+        index_key: str | Sequence[str] = "",
     ) -> Catalogue:
         """The catalogue of the index at *source*, a directory or an HTTP base URL.
 
-        The pointer is read from the source and its Ed25519 signature is
+        The pointer is read from the source and its signature is
         verified whenever *index_key* is given or *source* is an HTTP(S)
-        URL (using `DEFAULT_INDEX_KEY` when *index_key* is empty). Local
+        URL (using `DEFAULT_INDEX_KEYS` when *index_key* is empty). Local
         filesystem directories stay unsigned unless *index_key* is
         passed explicitly. Each tool's core blob is fetched into *home*'s
         store on first access; its surface tree is fetched only when an
@@ -413,8 +427,8 @@ class Catalogue:
             CatalogueError: when the pointer cannot be read, fails
                 signature verification, or is malformed.
         """
-        verify_key = _effective_index_key(source, index_key)
-        pointer = _read_verified_pointer(source, verify_key)
+        verify_keys = _effective_index_keys(source, index_key)
+        pointer = _read_verified_pointer(source, verify_keys)
         entries = _parse_pointer_entries(source, pointer)
         tier = _source_of(source)
         skips: list[str] = []
@@ -427,7 +441,7 @@ class Catalogue:
                 entries,
                 source,
                 deployments,
-                verify_key=verify_key,
+                verify_key=verify_keys,
                 retry_http=isinstance(tier, HttpSource),
                 skips=skips,
             ),
@@ -473,7 +487,7 @@ class _LazyTools(Mapping[str, Listed]):
         source: str,
         deployments: dict[tuple[str, str, str], Deployment],
         *,
-        verify_key: str = "",
+        verify_key: tuple[str, ...] = (),
         retry_http: bool = False,
         skips: list[str] | None = None,
     ) -> None:
@@ -780,13 +794,20 @@ def build_current(index: Path) -> bool:
     return bool(tree_fingerprint([records["path"]]) == records.get("fingerprint"))
 
 
-def _effective_index_key(source: str, index_key: str) -> str:
-    """The pinned root public key required for *source*, or empty for unsigned local."""
-    if index_key:
-        return index_key
+def _effective_index_keys(
+    source: str, index_key: str | Sequence[str]
+) -> tuple[str, ...]:
+    """Pinned root public keys for *source*, or empty for unsigned local."""
+    if isinstance(index_key, str):
+        if index_key.strip():
+            return tuple(k.strip() for k in index_key.split(",") if k.strip())
+    elif index_key:
+        return tuple(
+            k.strip() for entry in index_key for k in entry.split(",") if k.strip()
+        )
     if urlparse(source).scheme in ("http", "https"):
-        return DEFAULT_INDEX_KEY
-    return ""
+        return DEFAULT_INDEX_KEYS
+    return ()
 
 
 def _read_pointer(source: str) -> dict[str, Any]:
@@ -838,30 +859,30 @@ def _read_keys(source: str) -> dict[str, Any] | None:
     return found
 
 
-def _needs_keys_doc(pointer: Mapping[str, Any], root_key: str) -> bool:
-    """Whether *pointer* carries a signature from a key other than *root_key*."""
+def _needs_keys_doc(pointer: Mapping[str, Any], root_keys: Sequence[str]) -> bool:
+    """Whether *pointer* carries a signature from a key outside *root_keys*."""
     sigs = pointer.get("signatures")
     if not isinstance(sigs, list):
         return False
-    root_kid = key_id(root_key)
+    root_kids = {key_id(k) for k in parse_root_keys(root_keys)}
     for entry in sigs:
         if (
             isinstance(entry, dict)
-            and entry.get("alg") == SIGNATURE_ALG
-            and entry.get("keyid") != root_kid
+            and entry.get("alg") in (SIGNATURE_ALG, SK_SIGNATURE_ALG)
+            and entry.get("keyid") not in root_kids
         ):
             return True
     return False
 
 
-def _read_verified_pointer(source: str, verify_key: str) -> dict[str, Any]:
+def _read_verified_pointer(source: str, verify_keys: tuple[str, ...]) -> dict[str, Any]:
     """Read `pointer.json` from *source* and verify its signature when keyed."""
     pointer = _read_pointer(source)
-    if not verify_key:
+    if not verify_keys:
         return pointer
     try:
-        keys_doc = _read_keys(source) if _needs_keys_doc(pointer, verify_key) else None
-        verify_pointer(pointer, verify_key, keys_doc=keys_doc)
+        keys_doc = _read_keys(source) if _needs_keys_doc(pointer, verify_keys) else None
+        verify_pointer(pointer, verify_keys, keys_doc=keys_doc)
     except SignatureError as error:
         raise CatalogueError(f"{source}: {error}") from error
     return pointer
@@ -890,6 +911,7 @@ def _parse_core(
     hosts: dict[str, dict[str, Digest]] = {}
     yanked: dict[str, str] = {}
     published_at: dict[str, str] = {}
+    dates: dict[str, str] = {}
     provenance: dict[str, dict[str, Any]] = {}
     for entry in raw_versions:
         if not isinstance(entry, dict) or not isinstance(entry.get("version"), str):
@@ -900,6 +922,8 @@ def _parse_core(
             yanked[version] = entry["yanked"]
         if isinstance(entry.get("published-at"), str) and entry["published-at"]:
             published_at[version] = entry["published-at"]
+        if isinstance(entry.get("date"), str) and entry["date"]:
+            dates[version] = entry["date"]
         if isinstance(entry.get("provenance"), dict) and entry["provenance"]:
             provenance[version] = dict(entry["provenance"])
         raw_hosts = entry.get("hosts", {})
@@ -928,6 +952,7 @@ def _parse_core(
         runtime=record.runtime,
         yanked=yanked,
         published_at=published_at,
+        dates=dates,
         provenance=provenance,
         verify=dict(record.verify),
         allowed_origins=record.allowed_origins,

@@ -3,13 +3,13 @@
 # `fm sync`; an edit here is drift.
 name: queue
 
-# Serial merge queue: advances on pushes to main, PR labeling, completed
-# CI runs, or manual dispatch.
+# Serial merge queue: advances on pushes to main, completed CI runs, an
+# hourly polling fallback, or manual dispatch.
 on:
-  pull_request_target:
-    types: [labeled]
   push:
     branches: [main]
+  schedule:
+    - cron: "0 * * * *"
   workflow_run:
     workflows: ["ci"]
     types: [completed]
@@ -30,6 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.FORGE_TOKEN || github.token }}
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.12"
@@ -37,4 +40,4 @@ jobs:
       - name: Queue
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
-        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop --with ./packages/extensions/queue -- python3 -I -m livery.extensions.queue._entry
+        run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop --with ./packages/extensions/queue -- python -I -m livery.extensions.queue._entry

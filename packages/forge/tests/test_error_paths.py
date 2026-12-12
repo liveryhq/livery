@@ -820,3 +820,130 @@ def test_gitlab_jobs_carries_failure_reason() -> None:
         (101, "failure", "runner_system_failure"),
         (102, "success", ""),
     ]
+
+
+def test_github_jobs_refreshes_stale_in_progress_job_after_complete_job_step() -> None:
+    # Run 48591818990 attempt 2 on github.com: /actions/runs/{run}/jobs
+    # served a stale snapshot reporting check (macos-latest, 3.14, 3of3)
+    # as "in_progress" with conclusion=null even though its "Complete job"
+    # step already had completed_at set. Only that self-contradictory job
+    # is re-read via GET /actions/jobs/{id}; genuinely running or queued
+    # jobs make no extra request.
+    list_url = (
+        "https://api.github.com/repos/acme/example/actions/runs/48591818990/jobs"
+        "?page=1&per_page=50"
+    )
+    stale_job_url = (
+        "https://api.github.com/repos/acme/example/actions/jobs/149332402842"
+    )
+    missing_job_url = (
+        "https://api.github.com/repos/acme/example/actions/jobs/149332402843"
+    )
+    listing_payload = {
+        "jobs": [
+            {
+                "id": 149332402842,
+                "name": "check (macos-latest, 3.14, 3of3)",
+                "status": "in_progress",
+                "conclusion": None,
+                "started_at": "2026-12-10T16:57:00Z",
+                "completed_at": None,
+                "steps": [
+                    {
+                        "name": "Check",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": "2026-12-10T16:59:18Z",
+                        "completed_at": "2026-12-10T17:06:07Z",
+                    },
+                    {
+                        "name": "Complete job",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": "2026-12-10T17:06:32Z",
+                        "completed_at": "2026-12-10T17:06:36Z",
+                    },
+                ],
+            },
+            {
+                "id": 149332402843,
+                "name": "check (ubuntu-latest, 3.14, 1of2)",
+                "status": "in_progress",
+                "conclusion": None,
+                "started_at": "2026-12-10T16:57:00Z",
+                "completed_at": None,
+                "steps": [
+                    {
+                        "name": "Complete job",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "started_at": "2026-12-10T17:06:32Z",
+                        "completed_at": "2026-12-10T17:06:36Z",
+                    },
+                ],
+            },
+            {
+                "id": 149346543410,
+                "name": "gate",
+                "status": "in_progress",
+                "conclusion": None,
+                "started_at": "2026-12-10T17:06:38Z",
+                "completed_at": None,
+                "steps": [
+                    {
+                        "name": "Verdict",
+                        "status": "in_progress",
+                        "conclusion": None,
+                        "started_at": "2026-12-10T17:07:25Z",
+                        "completed_at": None,
+                    },
+                ],
+            },
+            {
+                "id": 149332407396,
+                "name": "check (windows-latest, 3.14, 3of3)",
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": "2026-12-10T16:57:00Z",
+                "completed_at": "2026-12-10T17:03:58Z",
+                "steps": [],
+            },
+        ]
+    }
+    fresh_payload = {
+        "id": 149332402842,
+        "name": "check (macos-latest, 3.14, 3of3)",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-10T16:57:00Z",
+        "completed_at": "2026-12-10T17:06:36Z",
+        "steps": listing_payload["jobs"][0]["steps"],
+    }
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", list_url, 200, json.dumps(listing_payload)),
+                _exchange("GET", stale_job_url, 200, json.dumps(fresh_payload)),
+                _exchange("GET", missing_job_url, 404, '{"message":"Not Found"}'),
+            ]
+        )
+    )
+    forge = GithubForge("https://api.github.com", token="t", opener=opener)
+    jobs = forge.repository("acme", "example").checks.jobs(48591818990)
+    opener.verify_exhausted()
+    assert [(j.name, j.status, j.conclusion, j.completed_at) for j in jobs] == [
+        (
+            "check (macos-latest, 3.14, 3of3)",
+            "completed",
+            "success",
+            "2026-12-10T17:06:36Z",
+        ),
+        ("check (ubuntu-latest, 3.14, 1of2)", "running", "", ""),
+        ("gate", "running", "", ""),
+        (
+            "check (windows-latest, 3.14, 3of3)",
+            "completed",
+            "success",
+            "2026-12-10T17:03:58Z",
+        ),
+    ]

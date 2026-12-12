@@ -859,3 +859,935 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
     unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
     with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
         _legs.plan_legs(work, run=unproved_run, store=store)
+
+
+def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Queue mode verifies proved/trees in gate even under default main-check=never."""
+    from livery.footman import Failed
+
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    # Queue enabled with no explicit main-check -> inherits default "never".
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="930",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+
+    # 1. Missing proved/trees record -> gate's fold_run fails loudly.
+    pattern = (
+        rf"queue mode narrowing invariant failed on main.*{sha[:12]}"
+        rf".*{tree_id[:12]}.*no proved/trees record.*main-check = 'never'"
+    )
+    with pytest.raises(Failed, match=pattern):
+        _fold.fold_run(work, main_run)
+
+    # Direct plan_legs under queue + main-check=never also enforces narrowing.
+    with pytest.raises(Failed, match=pattern):
+        _legs.plan_legs(work, run=main_run, store=store)
+
+    # 2. Partial proved legs -> gate's fold_run fails loudly naming the missing leg.
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-partial-never",
+            run_id="929",
+            sha=sha,
+            legs=("check-ubuntu-latest-3.14",),
+            store=store,
+        )
+        == ""
+    )
+    with pytest.raises(
+        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
+    ):
+        _fold.fold_run(work, main_run)
+
+    # 3. workflow_dispatch on main never fails narrowing even under queue.
+    dispatch_out = tmp_path / "dispatch_never.txt"
+    dispatch_run = dataclasses.replace(
+        main_run, run_id="931", event="workflow_dispatch"
+    )
+    _dm, d_planned = _legs.plan_legs(
+        work, run=dispatch_run, output=dispatch_out, store=store
+    )
+    assert d_planned
+    assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
+    # fold_run on workflow_dispatch also skips narrowing (proceeds to shard fold).
+    with pytest.raises(Failed, match="none left an artifact"):
+        _fold.fold_run(work, dispatch_run, folders={})
+
+    # 4. Once all expected legs are proved, gate's fold_run passes and promotes.
+    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch="feat-full-never",
+            run_id="932",
+            sha=sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+    _fold.fold_run(work, main_run)
+    verified, plan_why = _shard.read_verified_plan(work, "930", store=store)
+    assert plan_why == ""
+    assert verified == _shard.VerifiedPlan(
+        tree=tree_id, branch="feat-full-never", run="932"
+    )
+
+
+def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Non-queue repos with explicit main-check=never skip narrowing verification."""
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml").read_text("utf-8") + 'main-check = "never"\n',
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    main_run = RunContext(
+        forge="github",
+        run_id="940",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+
+    # Without queue enabled, unproved tree logs not-promoted and passes cleanly.
+    _fold.fold_run(work, main_run)
+    assert "not promoted" in capsys.readouterr().out
+
+    out = tmp_path / "non_queue_never.txt"
+    _matrix, planned = _legs.plan_legs(work, run=main_run, output=out, store=store)
+    assert planned == {}
+    assert "skip_check=true" in out.read_text("utf-8").splitlines()
+
+
+def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch-member tree without a full direct batch_tree fails narrowing loudly."""
+    from livery.footman import Failed
+
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]'),
+        encoding="utf-8",
+    )
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    main_run = RunContext(
+        forge="github",
+        run_id="950",
+        event="push",
+        ref="refs/heads/main",
+        head_ref="",
+        head_sha=sha,
+        leg="",
+    )
+    missing_tip = "b" * 40
+
+    # 1. batch-member row with empty batch_tree -> loud refusal.
+    empty_ref = _proved.ProvedTree(
+        tree=tree_id,
+        branch="livery-queue-batch-empty",
+        run="948",
+        sha=sha,
+        legs=all_legs,
+        kind="batch-member",
+        batch_tree="",
+    )
+    assert (
+        _proved.TREES.put(
+            store,
+            {_proved.tree_row_name(tree_id): empty_ref.to_dict()},
+            message="seed batch-member without batch_tree",
+        )
+        == ""
+    )
+    with pytest.raises(Failed, match=r"batch-member.*batch_tree"):
+        _fold.fold_run(work, main_run)
+    with pytest.raises(Failed, match=r"batch-member.*batch_tree"):
+        _legs.plan_legs(work, run=main_run, store=store)
+
+    # 2. batch-member pointing to a batch_tree absent from proved/trees -> loud refusal.
+    dangling = _proved.ProvedTree(
+        tree=tree_id,
+        branch="livery-queue-batch-dangling",
+        run="949",
+        sha=sha,
+        legs=all_legs,
+        kind="batch-member",
+        batch_tree=missing_tip,
+    )
+    assert (
+        _proved.TREES.put(
+            store,
+            {_proved.tree_row_name(tree_id): dangling.to_dict()},
+            message="seed dangling batch-member",
+        )
+        == ""
+    )
+    with pytest.raises(Failed, match=rf"{missing_tip[:12]}.*missing"):
+        _fold.fold_run(work, main_run)
+
+    # 3. Direct promote_proved_tree_to_main refuses batch-member trees outright.
+    promoted, promo_why = _proved.promote_proved_tree_to_main(
+        work,
+        dangling,
+        expected_legs=all_legs,
+        store=store,
+    )
+    assert promoted is False
+    assert "batch-member" in promo_why
+
+    # 4. Referenced batch_tree exists, but is batch-member (not direct) -> refusal.
+    chained = _proved.ProvedTree(
+        tree=missing_tip,
+        branch="livery-queue-batch-dangling",
+        run="949",
+        sha=sha,
+        legs=all_legs,
+        kind="batch-member",
+        batch_tree="c" * 40,
+    )
+    assert (
+        _proved.TREES.put(
+            store,
+            {_proved.tree_row_name(missing_tip): chained.to_dict()},
+            message="seed non-direct batch_tree",
+        )
+        == ""
+    )
+    with pytest.raises(Failed, match="expected 'direct'"):
+        _fold.fold_run(work, main_run)
+
+    # 5. Referenced batch_tree is direct, missing a required leg -> loud refusal.
+    partial_tip = _proved.ProvedTree(
+        tree=missing_tip,
+        branch="livery-queue-batch-dangling",
+        run="949",
+        sha=sha,
+        legs=("check-ubuntu-latest-3.14",),
+        kind="direct",
+    )
+    assert (
+        _proved.TREES.put(
+            store,
+            {_proved.tree_row_name(missing_tip): partial_tip.to_dict()},
+            message="seed partial direct batch_tree",
+        )
+        == ""
+    )
+    with pytest.raises(
+        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
+    ):
+        _fold.fold_run(work, main_run)
+
+
+def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes(  # noqa: E501
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Batch-member skips check without promotion; tip promotes on main."""
+    from livery.workshop import BatchProvenance, _points, write_batch_provenance
+
+    work, store = _init_repo_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
+    (work / "workshop.toml").write_text(
+        (work / "workshop.toml")
+        .read_text("utf-8")
+        .replace("extensions = []", 'extensions = ["queue"]')
+        + 'main-check = "if-unproved"\n',
+        encoding="utf-8",
+    )
+    git.run(work, "add", "workshop.toml")
+    git.run(work, "commit", "-m", "enable queue")
+    git.run(work, "push", "origin", "main")
+    t0_tree = _proved.head_tree_id(work)
+    t0_sha = git.head_sha(work)
+
+    # Commit M1 (intermediate batch member tree T1).
+    (work / "packages" / "alpha" / "tests" / "test_one.py").write_text(
+        "def test_ok() -> None:\n    assert 1 == 1\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "feat: member 1")
+    m1_sha = git.head_sha(work)
+    t1_tree = _proved.head_tree_id(work)
+
+    # Commit M2 (batch tip tree T2), pushed so origin/main supersedes M1.
+    (work / "packages" / "alpha" / "tests" / "test_one.py").write_text(
+        "def test_ok() -> None:\n    assert 2 == 2\n", encoding="utf-8"
+    )
+    git.run(work, "add", ".")
+    git.run(work, "commit", "-m", "feat: member 2")
+    m2_sha = git.head_sha(work)
+    t2_tree = _proved.head_tree_id(work)
+    git.run(work, "push", "origin", "main")
+
+    all_legs = ("check-ubuntu-latest-3.14", "check-macos-latest-3.14")
+    batch_branch = "livery-queue/batch-tip01"
+    batch_slug = git.slug(batch_branch)
+
+    # T0 was already directly proved -> stamp_batch_proved_trees must NOT downgrade it!
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=t0_tree,
+            branch="feat-existing",
+            run_id="999",
+            sha=t0_sha,
+            legs=all_legs,
+            store=store,
+        )
+        == ""
+    )
+
+    # Seed proved rows & proved-parts on the batch branch.
+    for leg in all_legs:
+        parts = _proved.PROVED_PARTS.series("coverage", batch_slug, leg)
+        assert (
+            parts.put(
+                store,
+                {
+                    "packages-alpha.json": {
+                        "path": "packages/alpha",
+                        "closure": "batchtip222",
+                    }
+                },
+                blobs={"blobs/facts/batchfact.json": '{"batch":1}'},
+                message="seed batch coverage",
+            )
+            == ""
+        )
+        plat = _proved.Platform(
+            os=leg.split("-")[1] + "-latest", image="", python="3.14.6"
+        )
+        rs = _proved.ItemReadSet(
+            files={"packages/alpha/tests/test_one.py": "batchhash"}
+        )
+        assert (
+            _proved.write_observations(
+                work,
+                [
+                    _proved.Observation(
+                        step="test.pytest",
+                        target="packages/alpha/tests/test_one.py",
+                        verdict=_proved.GREEN,
+                        fingerprint=rs.fingerprint(),
+                        platform=plat,
+                        run="1000",
+                        sha=m2_sha,
+                        branch=batch_branch,
+                        read_set=rs,
+                    )
+                ],
+                base=batch_slug,
+                leg=git.slug(leg),
+                store=store,
+            )
+            == ""
+        )
+
+    # Write BatchProvenance and stamp T2 (direct) + T1 (batch-member).
+    assert (
+        write_batch_provenance(
+            work,
+            BatchProvenance(
+                batch_id="tip01",
+                branch=batch_branch,
+                base_sha=t0_sha,
+                members=(1, 2),
+                member_bases=("feat/m1", "feat/m2"),
+                expected_trees=(t0_tree, t1_tree, t2_tree),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    batch_run = RunContext(
+        forge="github",
+        run_id="1000",
+        event="push",
+        ref=f"refs/heads/{batch_branch}",
+        head_sha=m2_sha,
+    )
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: batch_run)
+    green_jobs = (
+        SimpleNamespace(
+            name="check (ubuntu-latest, 3.14)", status="completed", conclusion="success"
+        ),
+        SimpleNamespace(
+            name="check (macos-latest, 3.14)", status="completed", conclusion="success"
+        ),
+    )
+    _ci_tasks._stamp_green_tree(work, green_jobs)  # type: ignore[arg-type]
+
+    # Verify proved/trees stamps: T2 direct, T1 batch-member -> T2, T0 still direct.
+    st_t2, why_t2 = _proved.read_proved_tree(work, t2_tree, store=store)
+    assert why_t2 == "" and st_t2 is not None
+    assert st_t2.kind == "direct"
+    assert st_t2.batch_tree == ""
+
+    st_t1, why_t1 = _proved.read_proved_tree(work, t1_tree, store=store)
+    assert why_t1 == "" and st_t1 is not None
+    assert st_t1.kind == "batch-member"
+    assert st_t1.batch_tree == t2_tree
+
+    st_t0, why_t0 = _proved.read_proved_tree(work, t0_tree, store=store)
+    assert why_t0 == "" and st_t0 is not None
+    assert st_t0.kind == "direct"
+    assert st_t0.branch == "feat-existing"
+
+    # --- 1. Check out intermediate commit M1 (T1, superseded on origin/main by M2) ---
+    git.run(work, "checkout", "--quiet", m1_sha)
+    assert _proved.is_superseded_on_main(work, m1_sha) is True
+
+    m1_run = RunContext(
+        forge="github",
+        run_id="1001",
+        event="push",
+        ref="refs/heads/main",
+        head_sha=m1_sha,
+    )
+    m1_out = tmp_path / "m1_out.txt"
+    _matrix1, planned1 = _legs.plan_legs(work, run=m1_run, output=m1_out, store=store)
+    assert planned1 == {}
+    m1_lines = m1_out.read_text("utf-8").splitlines()
+    assert "skip_check=true" in m1_lines
+    assert "skip_docs=true" in m1_lines
+
+    verified1, vp_why1 = _shard.read_verified_plan(work, "1001", store=store)
+    assert vp_why1 == ""
+    assert verified1 == _shard.VerifiedPlan(
+        tree=t1_tree,
+        branch=batch_slug,
+        run="1000",
+        kind="batch-member",
+        superseded=True,
+    )
+
+    # NO premature promotion to main!
+    for leg in all_legs:
+        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+        assert not main_proved.failed
+        assert main_proved.rows == ()
+        main_parts = git.read(
+            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+        )
+        assert main_parts.files is None
+
+    # ci.fold early-outs cleanly without promoting.
+    _fold.fold_run(work, m1_run)
+
+    # verdict_flow accepts skipped check AND skipped docs on superseded batch-member.
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: m1_run)
+    forge_run_m1 = SimpleNamespace(id="1001", head_sha=m1_sha)
+    repo_m1: Any = SimpleNamespace(
+        checks=SimpleNamespace(
+            runs=lambda **_kw: [forge_run_m1],
+            jobs=lambda _rid: [
+                SimpleNamespace(name="legs", status="completed", conclusion="success"),
+                SimpleNamespace(name="check", status="completed", conclusion="skipped"),
+                SimpleNamespace(name="docs", status="completed", conclusion="skipped"),
+                SimpleNamespace(name="gate", status="in_progress", conclusion=None),
+            ],
+        )
+    )
+    assert (
+        _ci_tasks.verdict_flow(
+            repo_m1,
+            needs=("check", "docs"),
+            job="gate",
+            root=work,
+        )
+        == []
+    )
+
+    # run_point fast-exits merge/docs and skips merge-only gate tasks.
+    monkeypatch.setattr(_points, "run_context", lambda: m1_run)
+    monkeypatch.setattr(_points, "state_store", lambda _root: store)
+    monkeypatch.setattr(_points, "_CONTRIBUTED_JOBS", dict(_points._CONTRIBUTED_JOBS))
+    _points.contribute_job(
+        "pull-request",
+        _points.Job("docs"),
+        entries=(_points.Entry("pull-request", "docs", "docs.build"),),
+        gates=True,
+        extension="docs",
+    )
+    spawned: list[list[str]] = []
+
+    def _record_docs(argv: list[str], _env: dict[str, str]) -> int:
+        spawned.append(argv)
+        return 0
+
+    _points.run_point(work, "pull-request", "docs", spawn=_record_docs)
+    assert spawned == []
+
+    gate_spawned: list[list[str]] = []
+
+    def _record_gate(argv: list[str], _env: dict[str, str]) -> int:
+        gate_spawned.append(argv)
+        return 0
+
+    _points.run_point(work, "pull-request", "gate", spawn=_record_gate)
+    gate_tasks = [argv[-1] if len(argv) == 2 else argv[1] for argv in gate_spawned]
+    assert "janitor" not in gate_tasks
+    assert any("ci.fold" in " ".join(argv) for argv in gate_spawned)
+    _ = capsys.readouterr()
+
+    # --- 2. Check out batch tip M2 (T2, current tip of origin/main) ---
+    git.run(work, "checkout", "--quiet", "main")
+    assert _proved.is_superseded_on_main(work, m2_sha) is False
+
+    m2_run = RunContext(
+        forge="github",
+        run_id="1002",
+        event="push",
+        ref="refs/heads/main",
+        head_sha=m2_sha,
+    )
+    m2_out = tmp_path / "m2_out.txt"
+    _matrix2, planned2 = _legs.plan_legs(work, run=m2_run, output=m2_out, store=store)
+    assert planned2 == {}
+    m2_lines = m2_out.read_text("utf-8").splitlines()
+    assert "skip_check=true" in m2_lines
+    assert "skip_docs=false" in m2_lines
+
+    # Tip M2 promoted batch proved rows AND coverage proved-parts to main!
+    for leg in all_legs:
+        main_proved = _proved.FAMILY.series(_proved.MAIN, git.slug(leg)).rows(store)
+        assert not main_proved.failed
+        assert any(
+            r.data.get("target") == "packages/alpha/tests/test_one.py"
+            for r in main_proved.rows
+        )
+        promoted_parts = git.read(
+            store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+        )
+        assert promoted_parts.files is not None
+        assert "blobs/facts/batchfact.json" in promoted_parts.files
+
+
+def test_promote_batch_tree_carries_forward_member_extra_bases_rows_and_parts(
+    tmp_path: Path,
+) -> None:
+    """Promoting a queue batch tree carries forward member rows and parts."""
+    work, store = _init_repo_with_remote(tmp_path)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+
+    leg = "check-ubuntu-latest-3.14"
+    leg_slug = git.slug(leg)
+    plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
+
+    member_branch = "feat/pr-a"
+    member_slug = git.slug(member_branch)
+    batch_branch = "livery-queue/batch-abc123"
+    batch_slug = git.slug(batch_branch)
+
+    # Seed member PR branch with item-a (skipped on batch) + older item-both,
+    # plus coverage proved-parts for packages/alpha and packages/shared.
+    rs_a = _proved.ItemReadSet(files={"packages/alpha/tests/test_a.py": "hash-a"})
+    rs_both_old = _proved.ItemReadSet(
+        files={"packages/alpha/tests/test_both.py": "hash-both-old"}
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_a.py::test_item_a",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_a.fingerprint(),
+                    platform=plat,
+                    run="100",
+                    sha=sha,
+                    branch=member_branch,
+                    when="2026-12-09T10:00:00+00:00",
+                    read_set=rs_a,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_both.py::test_item_both",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_both_old.fingerprint(),
+                    platform=plat,
+                    run="100",
+                    sha=sha,
+                    branch=member_branch,
+                    when="2026-12-09T10:00:00+00:00",
+                    read_set=rs_both_old,
+                ),
+            ],
+            base=member_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", member_slug, leg).put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "path": "packages/alpha",
+                    "closure": "closure-pr-a",
+                },
+                "packages-shared.json": {
+                    "path": "packages/shared",
+                    "closure": "closure-shared-old",
+                },
+            },
+            blobs={"blobs/facts/fact-pr-a.json": '{"from":"pr-a"}'},
+            message="seed member PR coverage",
+        )
+        == ""
+    )
+
+    # Seed batch branch with item-b + newer item-both (skipping item-a),
+    # plus coverage proved-parts for packages/beta and newer packages/shared.
+    rs_b = _proved.ItemReadSet(files={"packages/beta/tests/test_b.py": "hash-b"})
+    rs_both_new = _proved.ItemReadSet(
+        files={"packages/alpha/tests/test_both.py": "hash-both-new"}
+    )
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta/tests/test_b.py::test_item_b",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_b.fingerprint(),
+                    platform=plat,
+                    run="200",
+                    sha=sha,
+                    branch=batch_branch,
+                    when="2026-12-09T11:00:00+00:00",
+                    read_set=rs_b,
+                ),
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/alpha/tests/test_both.py::test_item_both",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_both_new.fingerprint(),
+                    platform=plat,
+                    run="200",
+                    sha=sha,
+                    branch=batch_branch,
+                    when="2026-12-09T11:00:00+00:00",
+                    read_set=rs_both_new,
+                ),
+            ],
+            base=batch_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", batch_slug, leg).put(
+            store,
+            {
+                "packages-beta.json": {
+                    "path": "packages/beta",
+                    "closure": "closure-batch-b",
+                },
+                "packages-shared.json": {
+                    "path": "packages/shared",
+                    "closure": "closure-shared-new",
+                },
+            },
+            blobs={"blobs/facts/fact-batch.json": '{"from":"batch"}'},
+            message="seed batch coverage",
+        )
+        == ""
+    )
+
+    # Record BatchProvenance and stamp the batch tip tree (stores slugged branch).
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="abc123",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(1,),
+                member_bases=(member_branch,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.stamp_proved_tree(
+            work,
+            tree_id=tree_id,
+            branch=batch_branch,
+            run_id="200",
+            sha=sha,
+            legs=(leg,),
+            store=store,
+        )
+        == ""
+    )
+    proved_tree, read_why = _proved.read_proved_tree(work, tree_id, store=store)
+    assert read_why == "" and proved_tree is not None
+
+    ok, promo_why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is True, promo_why
+    assert promo_why == ""
+
+    # proved/main/<leg> has item-a (with blob), item-b (with blob), and item-both
+    # led by the batch tip's newer row.
+    main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
+    main_raw = git.read(store, main_ref)
+    assert main_raw.files is not None
+    assert _proved.read_set_blob_name(rs_a.fingerprint()) in main_raw.files
+    assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
+    assert _proved.read_set_blob_name(rs_both_new.fingerprint()) in main_raw.files
+
+    main_rows = _proved.FAMILY.series(_proved.MAIN, leg_slug).rows(
+        store, only=lambda name: not name.startswith(_proved.READS_PREFIX)
+    )
+    assert not main_rows.failed
+    by_target = {
+        str(row.data.get("target")): _proved.UnitRow.from_dict(row.data)
+        for row in main_rows.rows
+    }
+    assert "packages/alpha/tests/test_a.py::test_item_a" in by_target
+    assert "packages/beta/tests/test_b.py::test_item_b" in by_target
+    assert "packages/alpha/tests/test_both.py::test_item_both" in by_target
+
+    both_row = by_target["packages/alpha/tests/test_both.py::test_item_both"]
+    assert both_row.entries[0].run == "200"
+    assert both_row.entries[0].branch == batch_branch
+    assert both_row.entries[0].fingerprint == rs_both_new.fingerprint()
+
+    # proved-parts/coverage/main/<leg> has both member PR parts and batch parts,
+    # with batch tip winning on overlapping packages-shared.json.
+    promoted_parts = git.read(
+        store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    )
+    assert promoted_parts.files is not None
+    assert "blobs/facts/fact-pr-a.json" in promoted_parts.files
+    assert "blobs/facts/fact-batch.json" in promoted_parts.files
+    assert (
+        json.loads(promoted_parts.files["packages-alpha.json"])["closure"]
+        == "closure-pr-a"
+    )
+    assert (
+        json.loads(promoted_parts.files["packages-beta.json"])["closure"]
+        == "closure-batch-b"
+    )
+    assert (
+        json.loads(promoted_parts.files["packages-shared.json"])["closure"]
+        == "closure-shared-new"
+    )
+    assert any(
+        name.endswith(".closure-shared-old.packages-shared.json")
+        for name in promoted_parts.files
+    )
+
+
+def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
+    tmp_path: Path,
+) -> None:
+    """Missing or already-pruned member PR refs do not block batch promotion."""
+    work, store = _init_repo_with_remote(tmp_path)
+    sha = git.head_sha(work)
+    tree_id = _proved.head_tree_id(work)
+
+    leg = "check-ubuntu-latest-3.14"
+    leg_slug = git.slug(leg)
+    plat = _proved.Platform(os="ubuntu-latest", image="", python="3.14.6")
+
+    batch_branch = "livery-queue/batch-missing1"
+    batch_slug = git.slug(batch_branch)
+
+    # Seed ONLY the batch branch; member branches in provenance have no refs at all.
+    rs_b = _proved.ItemReadSet(files={"packages/beta/tests/test_b.py": "hash-only-b"})
+    assert (
+        _proved.write_observations(
+            work,
+            [
+                _proved.Observation(
+                    step="test.pytest",
+                    target="packages/beta/tests/test_b.py::test_only_batch",
+                    verdict=_proved.GREEN,
+                    fingerprint=rs_b.fingerprint(),
+                    platform=plat,
+                    run="300",
+                    sha=sha,
+                    branch=batch_branch,
+                    read_set=rs_b,
+                )
+            ],
+            base=batch_slug,
+            leg=leg_slug,
+            store=store,
+        )
+        == ""
+    )
+    assert (
+        _proved.PROVED_PARTS.series("coverage", batch_slug, leg).put(
+            store,
+            {"packages-beta.json": {"path": "packages/beta", "closure": "closure-b"}},
+            blobs={"blobs/facts/only-batch.json": '{"only":"batch"}'},
+            message="seed batch coverage",
+        )
+        == ""
+    )
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="missing1",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(10, 11),
+                member_bases=("feat/already-pruned", "feat/never-existed"),
+            ),
+            store=store,
+        )
+        == ""
+    )
+
+    # Also exercise unslugged ``livery-queue/*`` branch name directly on ProvedTree.
+    proved_tree = _proved.ProvedTree(
+        tree=tree_id,
+        branch=batch_branch,
+        run="300",
+        sha=sha,
+        legs=(leg,),
+    )
+    ok, promo_why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is True, promo_why
+    assert promo_why == ""
+
+    main_ref = _proved.FAMILY.series(_proved.MAIN, leg_slug).ref
+    main_raw = git.read(store, main_ref)
+    assert main_raw.files is not None
+    assert _proved.read_set_blob_name(rs_b.fingerprint()) in main_raw.files
+
+    main_rows = _proved.FAMILY.series(_proved.MAIN, leg_slug).rows(
+        store, only=lambda name: not name.startswith(_proved.READS_PREFIX)
+    )
+    assert not main_rows.failed
+    assert any(
+        r.data.get("target") == "packages/beta/tests/test_b.py::test_only_batch"
+        for r in main_rows.rows
+    )
+
+    promoted_parts = git.read(
+        store, _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg).ref
+    )
+    assert promoted_parts.files is not None
+    assert "blobs/facts/only-batch.json" in promoted_parts.files
+    assert (
+        json.loads(promoted_parts.files["packages-beta.json"])["closure"] == "closure-b"
+    )
+
+
+def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitLab ``check: [1of2]`` / ``[2of2]`` jobs satisfy verdict & proved/trees."""
+    from livery.forge import Job, Run
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _ci_context, _points, read_proved_tree
+
+    work, store = _init_repo_with_remote(tmp_path)
+    (work / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nnamespace = "demo"\n'
+        'extensions = ["python"]\n'
+        'authors = [{ name = "A", email = "a@example.test" }]\n'
+        '\n[forge]\nkind = "gitlab"\nowner = "acme"\n'
+        '\n[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n',
+        encoding="utf-8",
+    )
+    git.run(work, "add", "workshop.toml")
+    git.run(work, "commit", "-qm", "chore: seed gitlab contract")
+    git.run(work, "push", "-q", "origin", "main")
+    sha = git.run(work, "rev-parse", "HEAD").strip()
+    tree_id = git.run(work, "rev-parse", "HEAD:").strip()
+
+    fake = FakeForge()
+    repo = fake.create_repo("acme", "demo")
+    run_obj = Run(42, "ci.yml", sha, "pull_request", "running", "")
+    gitlab_jobs = (
+        Job(1, "check: [1of2]", "completed", "success"),
+        Job(2, "check: [2of2]", "completed", "success"),
+        Job(3, "gate", "running", ""),
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (run_obj,))
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: gitlab_jobs)
+    ctx = RunContext(
+        forge="gitlab",
+        run_id="42",
+        event="pull_request",
+        ref="refs/heads/feat/gitlab-shards",
+        head_ref="feat/gitlab-shards",
+        head_sha=sha,
+        leg="",
+    )
+    monkeypatch.setattr(_ci_context, "run_context", lambda: ctx)
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITLAB_CI", "true")
+
+    red = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
+    assert red == []
+    _ci_tasks._stamp_green_tree(work, gitlab_jobs)  # pyright: ignore[reportPrivateUsage]
+
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        stamped, why = read_proved_tree(work, tree_id, store=store)
+    assert why == ""
+    assert stamped is not None
+    assert "check-ubuntu-latest-3.14" in stamped.legs
+
+    # A failing GitLab matrix shard must mark the verdict red.
+    red_jobs = (
+        Job(1, "check: [1of2]", "completed", "success"),
+        Job(2, "check: [2of2]", "completed", "failure"),
+        Job(3, "gate", "running", ""),
+    )
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: red_jobs)
+    red_after = _ci_tasks.verdict_flow(repo, needs=("check",), job="gate", root=work)
+    assert any("check: [2of2]" in line for line in red_after)
+
+    # _points._row_matches_point recognizes GitLab matrix keys too.
+    assert _points._row_matches_point(  # pyright: ignore[reportPrivateUsage]
+        {"jobs": {"scheduled: [3.14]": {}}}, "scheduled"
+    )

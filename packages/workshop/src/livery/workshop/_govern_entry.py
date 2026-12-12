@@ -18,8 +18,8 @@ from pathlib import Path
 
 from livery.footman import Failed, fail
 from livery.workshop._contract import load_contract, unjudged
+from livery.workshop._governance import assert_configuration, contract_changed
 from livery.workshop._tokens import admin_token
-from livery.workshop._workflow_tasks import assert_configuration, contract_changed
 
 
 def _in_ci() -> bool:
@@ -54,9 +54,9 @@ def run_govern(
     # Isolated govern installs livery-workshop alone without extension
     # packages beside FORGE_ADMIN_TOKEN, so extension-owned tables in
     # workshop.toml (already validated on the PR) cannot be judged here.
-    with unjudged():
+    with unjudged(live=True):
         if running_in_ci:
-            contract = load_contract(root / "workshop.toml")
+            contract = load_contract(root / "workshop.toml", live=True)
             forge_table = contract.get("forge") or {}
             kind = str(forge_table.get("kind", ""))
             url = str(forge_table.get("url", ""))

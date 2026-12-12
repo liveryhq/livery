@@ -22,7 +22,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from livery.footman import fail
-from livery.forge import Codeowners, CodeownersEntry, Forge, Label, RepoConfig
+from livery.forge import (
+    Codeowners,
+    CodeownersEntry,
+    EnvironmentConfig,
+    Forge,
+    Label,
+    RepoConfig,
+    Repository,
+)
 from livery.workshop._contract import load_contract
 from livery.workshop._shipped_files import PROJECT_FILE
 
@@ -54,6 +62,22 @@ class DeclaredLabel:
 
 
 @dataclass(frozen=True)
+class StrictCondition:
+    """Data-only rule resolving ``[governance.protection] strict`` at sync time.
+
+    Attributes:
+        key: Dotted key path in root ``workshop.toml`` (e.g. ``"queue.mode"``).
+        values: Contract values for which ``strict`` evaluates to ``True``;
+            any other value evaluates to ``False``.
+        default: Value used when *key* is absent from root ``workshop.toml``.
+    """
+
+    key: str
+    values: tuple[str, ...]
+    default: str = ""
+
+
+@dataclass(frozen=True)
 class DeclaredProtection:
     """Static default-branch protection requirements declared by an extension.
 
@@ -65,6 +89,8 @@ class DeclaredProtection:
         require_pipeline_success: Whether green pipelines are required, or None.
         strict: Whether branches must be up to date with base before merge,
             or None.
+        strict_when: Optional data-only condition resolving ``strict`` against
+            root ``workshop.toml`` during ``fm sync``.
     """
 
     required_contexts: tuple[str, ...] = ()
@@ -73,6 +99,7 @@ class DeclaredProtection:
     dismiss_stale_reviews: bool | None = None
     require_pipeline_success: bool | None = None
     strict: bool | None = None
+    strict_when: StrictCondition | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -84,6 +111,7 @@ class DeclaredProtection:
             and self.dismiss_stale_reviews is None
             and self.require_pipeline_success is None
             and self.strict is None
+            and self.strict_when is None
         )
 
 
@@ -436,6 +464,26 @@ def _parse_label(item: Any, *, where: str) -> DeclaredLabel:
     )
 
 
+def _parse_strict_when(raw: Any, *, where: str) -> StrictCondition | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where}: strict-when must be a table")
+    table = cast("Mapping[str, Any]", raw)
+    key = table.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError(f"{where}.strict-when: key must be a non-empty string")
+    default = table.get("default", "")
+    if not isinstance(default, str):
+        raise ValueError(f"{where}.strict-when: default must be a string")
+    values = _opt_strs(table, "values", f"{where}.strict-when")
+    if not values:
+        raise ValueError(
+            f"{where}.strict-when: values must be a non-empty list of strings"
+        )
+    return StrictCondition(key=key.strip(), values=values, default=default.strip())
+
+
 def parse_governance(
     table: Mapping[str, Any] | None, *, where: str = "governance"
 ) -> GovernanceContribution:
@@ -464,6 +512,12 @@ def parse_governance(
             raise ValueError(f"{where}: protection must be a table")
         prot_map = cast("Mapping[str, Any]", raw_prot)
         prot_where = f"{where}.protection"
+        strict_val = _opt_bool(prot_map, "strict", prot_where)
+        strict_when = _parse_strict_when(prot_map.get("strict-when"), where=prot_where)
+        if strict_val is not None and strict_when is not None:
+            raise ValueError(
+                f"{prot_where}: cannot declare both 'strict' and 'strict-when'"
+            )
         protection = DeclaredProtection(
             required_contexts=_opt_strs(prot_map, "required-contexts", prot_where),
             min_approvals=_opt_nonneg_int(prot_map, "min-approvals", prot_where),
@@ -476,7 +530,8 @@ def parse_governance(
             require_pipeline_success=_opt_bool(
                 prot_map, "require-pipeline-success", prot_where
             ),
-            strict=_opt_bool(prot_map, "strict", prot_where),
+            strict=strict_val,
+            strict_when=strict_when,
         )
 
     raw_features = table.get("features")
@@ -667,8 +722,11 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
         gov = doc.get("governance")
         if isinstance(gov, Mapping):
             contributions.append(
-                parse_governance(
-                    cast("Mapping[str, Any]", gov), where=f"{ext}:governance"
+                resolve_governance_rules(
+                    root,
+                    parse_governance(
+                        cast("Mapping[str, Any]", gov), where=f"{ext}:governance"
+                    ),
                 )
             )
         for_table = doc.get("for")
@@ -678,9 +736,12 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
                     sub_gov = cast("Mapping[str, Any]", sub).get("governance")
                     if isinstance(sub_gov, Mapping):
                         contributions.append(
-                            parse_governance(
-                                cast("Mapping[str, Any]", sub_gov),
-                                where=f"{ext}:for.{target}.governance",
+                            resolve_governance_rules(
+                                root,
+                                parse_governance(
+                                    cast("Mapping[str, Any]", sub_gov),
+                                    where=f"{ext}:for.{target}.governance",
+                                ),
                             )
                         )
     return merge_governance_contributions(contributions)
@@ -782,10 +843,42 @@ def _lookup_dotted(data: Mapping[str, Any], dotted: str) -> object:
     return current
 
 
+def resolve_governance_rules(
+    root: Path, contribution: GovernanceContribution
+) -> GovernanceContribution:
+    """Resolve data-only conditional rules (such as ``strict-when``) against *root*.
+
+    Reads root ``workshop.toml`` strictly with ``tomllib`` so no contract
+    judging or extension Python imports run.
+    """
+    cond = contribution.protection.strict_when
+    if cond is None:
+        return contribution
+    contract_path = root / "workshop.toml"
+    raw = (
+        tomllib.loads(contract_path.read_text("utf-8"))
+        if contract_path.is_file()
+        else {}
+    )
+    found = _lookup_dotted(raw, cond.key)
+    effective = (
+        found.strip() if isinstance(found, str) and found.strip() else cond.default
+    )
+    return replace(
+        contribution,
+        protection=replace(
+            contribution.protection,
+            strict=effective in cond.values,
+            strict_when=None,
+        ),
+    )
+
+
 def _resolve_contract_names(
     root: Path, contribution: GovernanceContribution
 ) -> GovernanceContribution:
-    """Resolve ``name_from`` label references against root ``workshop.toml``."""
+    """Resolve ``name_from`` labels and conditional rules against ``workshop.toml``."""
+    contribution = resolve_governance_rules(root, contribution)
     if not any(label.name_from for label in contribution.labels):
         return contribution
     contract_path = root / "workshop.toml"
@@ -823,11 +916,11 @@ def merge_repo_config(
     contribution: GovernanceContribution,
     *,
     forge_kind: str = "",
+    required_context_override: str = "",
 ) -> RepoConfig:
     """Merge static *contribution* into *base* ``RepoConfig``."""
     if contribution.is_empty:
         return base
-    from livery.workshop._workflow_tasks import required_context_string
 
     labels_by_name: dict[str, Label] = {
         label.name: label for label in (base.labels or ())
@@ -852,7 +945,12 @@ def merge_repo_config(
     if prot.required_contexts:
         existing_contexts = list(base.required_contexts or ())
         for ctx in prot.required_contexts:
-            spelled = required_context_string(forge_kind, ctx)
+            effective = (
+                required_context_override
+                if ctx == "gate" and required_context_override
+                else ctx
+            )
+            spelled = required_context_string(forge_kind, effective)
             if spelled not in existing_contexts:
                 existing_contexts.append(spelled)
         merged_contexts = tuple(existing_contexts)
@@ -880,6 +978,10 @@ def merge_repo_config(
         merged_pipeline = (
             bool(base.require_pipeline_success) or prot.require_pipeline_success
         )
+
+    merged_block_on_outdated = base.block_on_outdated
+    if prot.strict is not None:
+        merged_block_on_outdated = bool(base.block_on_outdated) or prot.strict
 
     merged_tags = base.protected_tag_patterns
     if contribution.protected_tag_patterns:
@@ -915,6 +1017,7 @@ def merge_repo_config(
         min_approvals=merged_min_approvals,
         require_codeowner_review=merged_codeowner,
         dismiss_stale_reviews=merged_dismiss,
+        block_on_outdated=merged_block_on_outdated,
         labels=merged_labels,
     )
 
@@ -963,3 +1066,335 @@ def unknown_owners(root: Path, forge: Forge, owner: str) -> tuple[str, ...]:
             elif name not in members:
                 missing.append(f"user {name} (declared on {where})")
     return tuple(dict.fromkeys(missing))
+
+
+def required_context_string(forge_kind: str, context: str) -> str:
+    """The status context string protection must require, per forge.
+
+    The name in the contract is the gate job's; forges report it
+    differently. GitHub reports the job name itself. Gitea reports
+    Actions statuses as ``<workflow name> / <job> (<event>)``, so a
+    bare job name never matches and the required check can never
+    pass; the workflow's emitted name is ``ci``, and the merge-
+    deciding event is the pull request's. GitLab has no required
+    contexts (the capability probe drops the half), so its spelling
+    never reaches a forge.
+    """
+    if forge_kind == "gitea":
+        return f"ci / {context} (pull_request)"
+    return context
+
+
+def contract_config(root: Path) -> RepoConfig:
+    """The repository settings the workspace contract and static extensions state.
+
+    Core supplies only neutral repository settings: deployment environments
+    from ``[ci.environments]``, owner-derived approval counts from
+    `governance_config`, and an explicit ``[ci] required-context`` if set in
+    the contract. Workflow-specific rules (such as squash-only merges,
+    auto-merge, protected receipt tags, the ``ci:every-runner`` label, and
+    default ``gate`` protection) arrive purely as static ``[governance]`` data
+    via `extension_governance` / `.workshop-governance.toml`.
+    """
+    contract = load_contract(root / "workshop.toml")
+    ci = contract.get("ci") or {}
+    explicit_context = str(ci.get("required-context") or "").strip()
+    forge_kind = str((contract.get("forge") or {}).get("kind", ""))
+    approvals = governance_config(root)
+    env_names = tuple(dict.fromkeys(ci_environments(contract).values()))
+    base = RepoConfig(
+        required_contexts=(
+            (required_context_string(forge_kind, explicit_context),)
+            if explicit_context
+            else None
+        ),
+        min_approvals=approvals.min_approvals,
+        require_codeowner_review=approvals.require_codeowner_review,
+        dismiss_stale_reviews=approvals.dismiss_stale_reviews,
+        environments=tuple(
+            EnvironmentConfig(name=name, protected_branches_only=True)
+            for name in env_names
+        ),
+    )
+    return merge_repo_config(
+        base,
+        extension_governance(root),
+        forge_kind=forge_kind,
+        required_context_override=explicit_context,
+    )
+
+
+#: The paths whose change means the repository's settings may have
+#: moved: the contracts, the static governance snapshot, and the owners
+#: file, on every forge's spelling.
+GOVERNED_PATHS = (
+    "workshop.toml",
+    ".workshop-governance.toml",
+    "CODEOWNERS",
+    ".gitea/CODEOWNERS",
+    ".github/CODEOWNERS",
+)
+
+
+def _body_has_skip_ci(message: str) -> bool:
+    """Whether *message*'s commit body (after the subject) carries ``[skip ci]``."""
+    _, sep, body = message.partition("\n")
+    return bool(sep) and "[skip ci]" in body.lower()
+
+
+def contract_changed(root: Path) -> tuple[str, ...]:
+    """The governed paths changed since the commit before any ``[skip ci]`` batch.
+
+    On a single normal squash commit, inspects ``HEAD~1..HEAD`` (matching
+    ``HEAD``'s own commit). When batched landing appended ``[skip ci]`` to the
+    body of immediately preceding intermediate commits ``M_{K-1}..M_1``, walks
+    back to ``M_0`` (the commit preceding ``M_1``) and diffs ``M_0..HEAD`` so
+    governance edits in any batch member reconcile on ``M_K``.
+    """
+    from livery import git
+
+    head = git.sha_of(root, "HEAD")
+    if not head:
+        return ()
+    walked: list[str] = [head]
+    parent = git.sha_of(root, f"{head}~1")
+    base_sha = ""
+    while parent:
+        if _body_has_skip_ci(git.commit_message(root, parent)):
+            walked.append(parent)
+            parent = git.sha_of(root, f"{parent}~1")
+        else:
+            base_sha = parent
+            break
+
+    if base_sha:
+        changed = git.changed_between(root, base_sha, head, ("*",))
+    else:
+        seen: dict[str, None] = {}
+        for sha in walked:
+            for path in git.files_in_commit(root, sha):
+                seen.setdefault(path, None)
+        changed = list(seen)
+
+    return tuple(
+        path
+        for path in changed
+        if path in GOVERNED_PATHS
+        or (path.startswith("packages/") and path.endswith("/workshop.toml"))
+    )
+
+
+#: How the reconcile names the schedules it owns; any other schedule
+#: on the repository is a person's and is never touched.
+SCHEDULE_PREFIX = "workshop: "
+
+
+def reconcile_schedules(repo: Repository, forge: Forge) -> list[str]:
+    """Make the forge's clock match the points that run on it; what was done.
+
+    A forge whose clock is in the workflow file (GitHub, Gitea) has
+    nothing to reconcile and says so. On a forge with pipeline
+    schedules (GitLab) every declared point whose events include
+    ``schedule`` gets one schedule on ``main``, named
+    ``workshop: <point>``, at the point's cron, starting its pipeline
+    with ``FORGE_WORKFLOW`` set to the point's workflow file so the
+    document routes it; a schedule the reconcile named for a point
+    no longer declared is deleted.
+    """
+    from livery.workshop._points import DECLARED
+
+    if not forge.supports("pipeline_schedules"):
+        return ["  schedules: the clock is in the workflow file; nothing to reconcile"]
+    wanted = {
+        f"{SCHEDULE_PREFIX}{point.name}": point
+        for point in DECLARED
+        if "schedule" in point.events
+    }
+    lines: list[str] = []
+    for description, point in wanted.items():
+        schedule = repo.schedule.ensure(
+            description,
+            ref="main",
+            cron=point.cron,
+            variables={"FORGE_WORKFLOW": point.workflow},
+        )
+        lines.append(
+            f"  schedule {description!r}: {schedule.cron} on {schedule.ref},"
+            f" FORGE_WORKFLOW={point.workflow}"
+        )
+    for schedule in repo.schedule.list():
+        if (
+            schedule.description.startswith(SCHEDULE_PREFIX)
+            and schedule.description not in wanted
+        ):
+            repo.schedule.delete(schedule.description)
+            lines.append(f"  schedule {schedule.description!r}: deleted, no such point")
+    return lines
+
+
+def assert_configuration(root: Path) -> None:
+    """Assert repository configuration from *root*'s contract and static governance."""
+    import livery.footman as footman
+    from livery.forge import ForgeError, Unsupported
+    from livery.workshop._forge_lane import admin_forge, admin_repository
+
+    repo, admin_var = admin_repository(root)
+    forge, _ = admin_forge(root)
+    contract = load_contract(root / "workshop.toml")
+    owner = str((contract.get("forge") or {}).get("owner", ""))
+    missing = unknown_owners(root, forge, owner)
+    if missing:
+        listed = "\n".join(f"    {entry}" for entry in missing)
+        fail(
+            "the owner declarations name people or teams this forge does"
+            f" not know:\n{listed}\n  Fix the declarations (or the org"
+            " membership) and re-run."
+        )
+
+    config = contract_config(root)
+    if config.min_approvals is not None and not forge.supports("min_approvals"):
+        print(
+            "  note: this instance cannot enforce approval counts"
+            " (capability: min_approvals); the codeowners file still"
+            " names the reviewers"
+        )
+        config = replace(
+            config,
+            min_approvals=None,
+            require_codeowner_review=None,
+            dismiss_stale_reviews=None,
+        )
+    if config.dismiss_stale_reviews is not None and not forge.supports(
+        "dismiss_stale_reviews"
+    ):
+        print(
+            "  note: this instance cannot dismiss stale approving reviews"
+            " (capability: dismiss_stale_reviews)"
+        )
+        config = replace(config, dismiss_stale_reviews=None)
+    if config.required_contexts is not None and not forge.supports("required_contexts"):
+        print(
+            "  note: this forge cannot name required check contexts"
+            " (capability: required_contexts); the pipeline-success"
+            " block enforces green-before-merge instead, the forge"
+            " UI included"
+        )
+        config = replace(config, required_contexts=None)
+    if (
+        config.environments is not None or config.environment_secrets is not None
+    ) and not forge.supports("scoped_secrets"):
+        print(
+            "  note: this forge cannot scope CI secrets to protected"
+            " branches (capability: scoped_secrets)"
+        )
+        config = replace(config, environments=None, environment_secrets=None)
+    try:
+        repo.configure(config)
+    except Unsupported as error:
+        fail(
+            f"the forge declined part of the configuration:\n{error}\n"
+            f"  `{footman.prog()} doctor` says what this forge grants."
+        )
+    except ForgeError as error:
+        used = admin_var or "the everyday token"
+        fail(
+            f"the forge refused the configuration using {used}:\n{error}\n"
+            "  An administrator's token applies it: set FORGE_ADMIN_TOKEN"
+            " (host-qualified FORGE_ADMIN_TOKEN__<HOST> where one machine"
+            f" serves several forges) and re-run"
+            f" `{footman.prog()} workflow.configure`."
+        )
+    from livery.workshop._points import emitted_points
+
+    pages_active = any(
+        job.name == "pages" and (job.when is None or job.when(root))
+        for point in emitted_points(root)
+        for job in point.jobs
+        if not job.joins
+    )
+    if pages_active and forge.supports("pages_config"):
+        repo.ensure_pages(build_type="workflow")
+        print("  pages hosting asserted (workflow build type)")
+    for line in reconcile_schedules(repo, forge):
+        print(line)
+    print("  repository configuration asserted from the contract")
+
+
+def place_secret(
+    root: Path,
+    name: str,
+    value: str,
+    *,
+    environment: str = "",
+    forge: Forge | None = None,
+    repo: Repository | None = None,
+) -> str:
+    """Write CI secret *name* into its protected scope on the forge.
+
+    On GitHub, ensures the target deployment environment exists with
+    ``protected_branches_only=True`` and stores *value* in that
+    environment (never at repository scope). On GitLab, stores *value*
+    as a ``protected: true`` project CI variable. On forges lacking
+    ``scoped_secrets`` (such as Gitea), refuses plainly with guidance.
+
+    Returns:
+        A human-readable summary of where *name* was placed (never
+        containing *value*).
+    """
+    import livery.footman as footman
+    from livery.forge import ForgeError, Unsupported
+    from livery.workshop._security import SECRET_ROLES
+
+    cleaned = name.strip()
+    if not cleaned:
+        fail("secret name must be non-empty")
+    if not value:
+        fail(f"refusing to write an empty value for {cleaned}")
+
+    contract = load_contract(root / "workshop.toml")
+    kind = str((contract.get("forge") or {}).get("kind", ""))
+    envs = ci_environments(contract)
+    target_env = environment.strip()
+    if not target_env and cleaned in SECRET_ROLES:
+        target_env = envs[SECRET_ROLES[cleaned]]
+
+    if forge is None or repo is None:
+        from livery.workshop._forge_lane import admin_forge, admin_repository
+
+        resolved_repo, _var = admin_repository(root)
+        resolved_forge, _fvar = admin_forge(root)
+        repo = repo or resolved_repo
+        forge = forge or resolved_forge
+
+    if not forge.supports("scoped_secrets"):
+        fail(
+            f"{kind or 'this forge'} lacks branch-scoped CI secrets"
+            " (capability: scoped_secrets). Require fork-only contributions"
+            " or keep FORGE_ADMIN_TOKEN off CI and run"
+            f" `{footman.prog()} workflow.configure` from a maintainer's desk."
+        )
+
+    if kind == "github" and not target_env:
+        known = ", ".join(sorted(dict.fromkeys(envs.values())))
+        fail(
+            f"{cleaned} has no default GitHub environment: pass"
+            f" --environment=<name> (configured environments: {known});"
+            " refusing to place a secret at repository scope"
+        )
+
+    env_key = target_env or "protected"
+    cfg = RepoConfig(
+        environments=(EnvironmentConfig(name=env_key, protected_branches_only=True),),
+        environment_secrets={env_key: {cleaned: value}},
+    )
+    try:
+        repo.configure(cfg)
+    except (Unsupported, ForgeError) as error:
+        fail(f"failed to store scoped secret {cleaned}:\n{error}")
+
+    if kind == "gitlab":
+        return f"{cleaned}: stored as protected CI variable (protected=True)"
+    return (
+        f"{cleaned}: stored in protected environment {target_env!r}"
+        " (protected_branches_only=True)"
+    )

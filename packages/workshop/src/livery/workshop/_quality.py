@@ -298,8 +298,11 @@ def _candidate_units(ctx: PhaseContext) -> list[tuple[_steps.StepRecord, str]]:
             return False
         return _steps.reads_files(record, ctx, (package.path,))
 
+    # Evaluate the leg's whole judge set (not filtered by shard) so every
+    # shard computes the same proved decision and writes one scope for
+    # ci.fold; walk() still narrows execution to on_this_shard().
     units: list[tuple[_steps.StepRecord, str]] = []
-    for name in _steps.on_this_shard(_steps.judges(ctx), ctx):
+    for name in _steps.judges(ctx):
         record = _steps.step_for(name)
         if record.scope == _steps.PACKAGE or record.extensions:
             matched = [
@@ -402,6 +405,21 @@ def _sibling_scope(root: Path, run: RunContext) -> Any:
             branch=str(raw_scope.get("branch", "") or ""),
         )
     return None
+
+
+def _planned_scope(root: Path, run: RunContext) -> Any:
+    """Read the narrowing scope `ci.legs` pinned on ``plan/<run_id>`` for this leg."""
+    from livery.git import remote_snapshot
+    from livery.workshop._shard import read_planned_scope
+
+    if not run.run_id or not run.leg or run.shard.count <= 1 or run.is_fork_pr:
+        return None
+    with remote_snapshot(state_store(root), fetch=(f"plan/{run.run_id}",)):
+        planned, why = read_planned_scope(root, run.run_id, run.leg)
+    if why:
+        print(f"  proved: plan/{run.run_id} scope unreadable ({why}); deciding locally")
+        return None
+    return planned
 
 
 def _align_with_sibling(
@@ -648,8 +666,54 @@ def named_files(root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
 
 def _in_workspace(root: Path, path: str) -> bool:
     """Whether *path* is a file or a directory under *root*."""
+    if not path:
+        return False
     target = Path(path).resolve()
     return target.is_relative_to(root.resolve()) and target.exists()
+
+
+def _named_tests(
+    root: Path,
+    packages: tuple[Package, ...],
+    suite: Package | None,
+    files: tuple[str, ...],
+) -> dict[str, tuple[str, ...]]:
+    """Per-unit narrowed test files derived from explicitly named *files*.
+
+    When every named file for a member package (or for the workspace's
+    ``tests/`` suite) belongs to its test tree and at least one is a
+    test file, map that unit's path to those sorted root-relative test
+    files so test steps run only what was named. When a package
+    directory, a source file, or only test-support files (such as
+    ``conftest.py``) are named for a unit, leave that unit unnarrowed so
+    its whole test suite runs.
+    """
+    from livery.workshop._categories import TEST, TEST_SUPPORT, category_of
+    from livery.workshop._packages import WORKSPACE_TESTS
+    from livery.workshop._provenance import unit_of
+
+    prefix = f"{WORKSPACE_TESTS}/"
+    test_files: dict[str, list[str]] = {}
+    has_non_test: set[str] = set()
+    for name in files:
+        unit, inside = unit_of(root, packages, name)
+        if unit is None:
+            continue
+        if unit == suite:
+            if not name.startswith(prefix):
+                continue
+        elif unit not in packages:
+            continue
+        category = category_of(unit, inside).name
+        if category == TEST:
+            test_files.setdefault(unit.path, []).append(name)
+        elif category != TEST_SUPPORT:
+            has_non_test.add(unit.path)
+    return {
+        key: tuple(sorted(paths))
+        for key, paths in test_files.items()
+        if paths and key not in has_non_test
+    }
 
 
 def _check_files(
@@ -694,6 +758,7 @@ def _check_files(
     if not files:
         print("  nothing to check: no file under the named paths")
         return
+    from livery.workshop import _proved
     from livery.workshop._packages import workspace_suite
     from livery.workshop._provenance import unit_of
 
@@ -706,16 +771,22 @@ def _check_files(
     suite = workspace_suite(root)
     if suite is not None and suite in holders:
         subset.append(suite)
+    tests = _named_tests(root, packages, suite, files)
     ctx = _context(
         subset=tuple(subset),
         fix=fix,
         files=files,
+        tests=tests,
         safe=safe,
         point=point,
         shard=shard,
         arguments=arguments,
     )
-    walk(ctx, judge=judge, only=only, inputs=inputs)
+    if judge:
+        with _proved.without_item_selection():
+            walk(ctx, judge=judge, only=only, inputs=inputs)
+    else:
+        walk(ctx, judge=judge, only=only, inputs=inputs)
 
 
 def run_steps(
@@ -854,8 +925,14 @@ def _run_check(
         print("  dispatched: the whole gate, the proved record set aside")
     if not (scheduled or dispatched) and root_for_ci is not None and run is not None:
         sibling = _sibling_scope(root_for_ci, run) if shard != ONE else None
+        planned = (
+            _planned_scope(root_for_ci, run)
+            if sibling is None and shard != ONE
+            else None
+        )
+        anchor = sibling if sibling is not None else planned
         decided = _proved_decision(root_for_ci, run=run, point=point, shard=shard)
-        if decided is not None or sibling is not None:
+        if decided is not None or anchor is not None:
             proving_branch = ""
             if decided is not None:
                 ctx_all, decision, plat = decided
@@ -890,17 +967,23 @@ def _run_check(
                 running_units = tuple(
                     (rec, tgt, "no row") for rec, tgt in _candidate_units(ctx_all)
                 )
-            if sibling is not None:
-                print(
-                    f"  proved: rerun attempt {run.attempt} aligns test suites"
-                    f" with passing sibling ({sibling.scope})"
-                )
+            if anchor is not None:
+                if sibling is not None:
+                    print(
+                        f"  proved: rerun attempt {run.attempt} aligns test suites"
+                        f" with passing sibling ({sibling.scope})"
+                    )
+                else:
+                    print(
+                        f"  proved: shard {shard} aligns test suites with"
+                        f" plan/{run.run_id} ({anchor.scope})"
+                    )
                 skip_units, skip_gate, marker_scope, marker_pkgs, marker_branch = (
                     _align_with_sibling(
                         ctx_all,
                         proved_units,
                         running_units,
-                        sibling,
+                        anchor,
                         proving_branch=proving_branch,
                     )
                 )
@@ -1140,3 +1223,35 @@ def caches_clear() -> None:
         ".cache",
     ):
         shutil.rmtree(root / name, ignore_errors=True)
+
+
+def check_workspace(
+    *paths: str,
+    full: bool = False,
+    fix: bool = False,
+    safe_fix: bool = False,
+    base: str = "main",
+    trigger: str = "",
+    shard: str = "",
+) -> None:
+    """Run the workspace gate; thin public alias of `check`."""
+    kwargs: dict[str, Any] = {"full": full, "fix": fix, "base": base}
+    if safe_fix:
+        kwargs["safe_fix"] = safe_fix
+    if trigger:
+        kwargs["trigger"] = trigger
+    if shard:
+        kwargs["shard"] = shard
+    check(*paths, **kwargs)
+
+
+def proved_decision(
+    root: Path,
+    *,
+    run: RunContext | None,
+    point: str,
+    shard: Shard,
+    pre_fix: Callable[[], None] | None = None,
+) -> tuple[PhaseContext, Any, Any] | None:
+    """Compute the proved-record gate decision; public alias of `_proved_decision`."""
+    return _proved_decision(root, run=run, point=point, shard=shard, pre_fix=pre_fix)
