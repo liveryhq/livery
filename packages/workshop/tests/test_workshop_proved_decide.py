@@ -60,7 +60,9 @@ def _make_workspace(tmp_path: Path) -> tuple[Path, Path]:
             for dep in deps
         )
         (pkg / "workshop.toml").write_text(
-            f'extensions = ["python"]\nname = "acme-{name}"\n{dep_lines}'
+            f'extensions = ["python"]\nname = "acme-{name}"\n'
+            '[categories]\nsource = ["src/**"]\ntest = ["tests/**"]\n'
+            f"{dep_lines}"
         )
 
     _git(clone, "add", ".")

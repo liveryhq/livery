@@ -346,6 +346,10 @@ def test_the_publish_goes_through_the_seam_the_contract_names(
     extra: str,
     published: list[str],
 ) -> None:
+    if 'provider = "pages"' in extra:
+        from extensions_docs_workspace import skip_unless_installed
+
+        skip_unless_installed("pages")
     root = _workspace(tmp_path, docs_table="")
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'

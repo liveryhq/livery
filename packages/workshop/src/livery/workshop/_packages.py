@@ -395,6 +395,9 @@ def is_platform_neutral(package: Package) -> bool:
 #: project file, and it joins the uv workspace the venv is made from.
 RUNTIME_LANGUAGE = "python"
 
+#: The manifest file carried by a member holding `RUNTIME_LANGUAGE`.
+_RUNTIME_MANIFEST = "pyproject.toml"
+
 
 def holds_runtime_language(package: Package) -> bool:
     """Say whether *package* holds the extension of the workshop's own language.
@@ -410,6 +413,26 @@ def holds_runtime_language(package: Package) -> bool:
     from livery.workshop._composition import extension_set
 
     return RUNTIME_LANGUAGE in extension_set(package)
+
+
+def runtime_manifest_version(package: Package) -> str:
+    """Read ``[project] version`` from *package*'s runtime manifest, or empty.
+
+    Used by Tier-1 isolated release verification where no workspace
+    extensions (including ``python``) are installed in the publish runner.
+    """
+    import tomllib
+
+    manifest = package.directory / _RUNTIME_MANIFEST
+    if not manifest.is_file():
+        return ""
+    data = tomllib.loads(manifest.read_text("utf-8"))
+    project = data.get("project")
+    if isinstance(project, dict):
+        version = project.get("version")
+        if isinstance(version, str):
+            return version.strip()
+    return ""
 
 
 def package_paths(packages: tuple[Package, ...]) -> tuple[str, ...]:
@@ -641,10 +664,10 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         )
         if (
             holds_runtime_language(package)
-            and not (directory / "pyproject.toml").is_file()
+            and not (directory / _RUNTIME_MANIFEST).is_file()
         ):
             problems.append(
-                f"{member}: holds {RUNTIME_LANGUAGE} and has no pyproject.toml"
+                f"{member}: holds {RUNTIME_LANGUAGE} and has no {_RUNTIME_MANIFEST}"
             )
             continue
         packages.append(package)

@@ -589,6 +589,7 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under main-check = 'never', gate promotes records and passes without check."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     # Enabling queue defaults main-check to "never" automatically.
@@ -867,6 +868,7 @@ def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
     """Queue mode verifies proved/trees in gate even under default main-check=never."""
     from livery.footman import Failed
 
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     # Queue enabled with no explicit main-check -> inherits default "never".

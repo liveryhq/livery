@@ -143,6 +143,9 @@ def test_a_birth_writes_canonical_extensions(
 def test_birth_end_to_end_and_the_second_run_resumes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("workflow", "issues", "mkdocstrings")
     _birth()
     root = tmp_path / "acme-tools"
     # Without --extensions, the stock list, as its canonical list.

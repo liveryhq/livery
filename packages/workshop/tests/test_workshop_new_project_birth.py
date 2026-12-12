@@ -190,6 +190,7 @@ def test_the_birth_finishes_with_the_runner_its_environment_holds(
 def test_a_resume_inside_the_project_finishes_it_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    skip_unless_installed("workflow")
     # A local birth, then its forge half from inside the project: this
     # process is the project's own runner, so nothing is handed off.
     _birth(local=True)
@@ -208,6 +209,7 @@ def test_a_resume_inside_the_project_finishes_it_there(
 def test_a_birth_lists_the_stock_list_and_a_brand_s_own_canonically() -> None:
     from livery.workshop._new_project import birth_extensions
 
+    skip_unless_installed("issues", "mkdocstrings")
     # The fallback first: an App with no builtins of its own is stock,
     # and lists the type checker's extension, the changelog's,
     # coverage's, the site's API reference, which requires the site's,

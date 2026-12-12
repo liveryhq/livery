@@ -1054,6 +1054,9 @@ def test_parse_governance_refuses_malformed_and_conflicting_contributions() -> N
 def test_static_extension_governance_manifest_drift_retirement_and_contract_config(
     tmp_path: Path,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("workflow", "queue")
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,
         DeclaredFeatures,

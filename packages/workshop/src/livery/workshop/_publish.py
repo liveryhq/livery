@@ -865,14 +865,15 @@ def isolated_publish_release(
             uploaded_any = uploaded_any or did
         return uploaded_any
 
-    by_path = {p.path: p for p in discover_packages(root)}
-    coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
-    for package in ordered:
-        tag = f"{package.path}/v{manifest[package.name]}"
-        verify_release(root, tag, coreleased=coreleased)
-        movement_check(root, package, resolved_ref)
-        if package.publish:
-            floor_probe(package, by_path, probe_for, coreleased=coreleased)
+    with unjudged(live=True):
+        by_path = {p.path: p for p in discover_packages(root)}
+        coreleased = frozenset(f"{p.path}/v{manifest[p.name]}" for p in ordered)
+        for package in ordered:
+            tag = f"{package.path}/v{manifest[package.name]}"
+            verify_release(root, tag, coreleased=coreleased, isolated=True)
+            movement_check(root, package, resolved_ref)
+            if package.publish:
+                floor_probe(package, by_path, probe_for, coreleased=coreleased)
 
     chosen = {p.path for p in ordered}
     done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
@@ -995,11 +996,20 @@ class ReleasePlan:
 
 
 def verify_release(
-    root: Path, tag: str, *, coreleased: frozenset[str] = frozenset()
+    root: Path,
+    tag: str,
+    *,
+    coreleased: frozenset[str] = frozenset(),
+    isolated: bool = False,
 ) -> ReleasePlan:
     """Check *tag* against the tree; every finding fails verbatim."""
     from livery.workshop._lifecycle import current_version, version_files
-    from livery.workshop._packages import holds_runtime_language, release_tag
+    from livery.workshop._packages import (
+        holds_runtime_language,
+        release_tag,
+        runtime_manifest_version,
+    )
+    from livery.workshop._queries import CURRENT_VERSION, answer
     from livery.workshop._release_notes import release_notes
 
     found = release_tag(tag)
@@ -1011,7 +1021,12 @@ def verify_release(
     if package is None:
         fail(f"tag names {path}, which is not a workspace package")
     problems = []
-    declared = current_version(package)
+    if isolated and holds_runtime_language(package):
+        declared = answer(package, CURRENT_VERSION) or runtime_manifest_version(package)
+        if not declared:
+            declared = current_version(package)
+    else:
+        declared = current_version(package)
     if declared != version:
         problems.append(f"tag says {version}, the package declares {declared}")
     notes = release_notes(root)

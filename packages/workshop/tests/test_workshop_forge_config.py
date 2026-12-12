@@ -258,6 +258,9 @@ def test_nested_gitlab_subgroup_walks_upward_to_parent_workshop_config(
 def test_unlisted_extension_table_in_workshop_config_is_skipped_not_refused(
     tmp_path: Path,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("cloudflare")
     repo = _init_repo(
         tmp_path / "repo",
         origin="http://localhost:50003/livery/demo.git",
