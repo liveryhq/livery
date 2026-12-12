@@ -2984,6 +2984,16 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                 ),
                 Declared(
                     "root",
+                    f"{prefix}.verify-issuer",
+                    ("str",),
+                    (),
+                    (
+                        "expected OIDC issuer URL when verify-scheme = 'sigstore'"
+                        " (for example https://token.actions.githubusercontent.com)"
+                    ),
+                ),
+                Declared(
+                    "root",
                     f"{prefix}.verify-principal",
                     ("str",),
                     (),
@@ -3007,6 +3017,16 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                     (
                         "path to consumer allowed_signers file when"
                         " verify-scheme = 'ssh' (never fetched from the release)"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.verify-workflow",
+                    ("str",),
+                    (),
+                    (
+                        "expected workflow identity '<owner>/<repo>/<workflow-path>'"
+                        " when verify-scheme = 'sigstore'"
                     ),
                 ),
             ]

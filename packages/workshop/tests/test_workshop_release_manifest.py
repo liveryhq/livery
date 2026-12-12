@@ -1312,3 +1312,685 @@ sign = "ssh"
     tiers = secret_tiers(ws_ssh)
     tier1_secrets = [entry.secret for entry in tiers if entry.tier == 1]
     assert any(RELEASE_SIGNING_KEY_ENV in label for label in tier1_secrets)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Keyless Sigstore OIDC signing and offline verification
+# ---------------------------------------------------------------------------
+
+_GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+_RELEASE_WORKFLOW = f"{OWNER}/{REPO}/.github/workflows/release.yml"
+_PINNED_ROOT_ID = "sigstore-production-root-v1"
+
+
+def _install_offline_sigstore_stub(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pinned_root: str = _PINNED_ROOT_ID,
+    ambient_token: str = "",
+) -> dict[str, list[object]]:
+    """Install a self-contained offline ``sigstore`` v3 module stub in ``sys.modules``.
+
+    Models the exact ``sigstore.models.Bundle``, ``sigstore.oidc``,
+    ``sigstore.sign.SigningContext``, and ``sigstore.verify`` (``Verifier``,
+    ``policy``) surface used by `_release_store.py`, enforcing pinned trust root,
+    artifact SHA-256 digest binding, OIDC issuer, SAN identity, repository, and
+    tag ref strictly offline (refusing ``offline=False``).
+    """
+    import hashlib
+    import sys
+    import types
+
+    calls: dict[str, list[object]] = {"offline": [], "verified": []}
+
+    class VerificationError(Exception):
+        pass
+
+    class IdentityToken:
+        def __init__(self, raw: str) -> None:
+            if not raw:
+                raise ValueError("empty OIDC token")
+            self.raw = raw
+            self.claims: dict[str, str] = json.loads(raw)
+
+    def detect_credential() -> str | None:
+        return ambient_token or None
+
+    class Bundle:
+        def __init__(self, payload: dict[str, object]) -> None:
+            self.payload = payload
+
+        @classmethod
+        def from_json(cls, text: str) -> Bundle:
+            data = json.loads(text)
+            if not isinstance(data, dict) or data.get("mediaType") != (
+                "application/vnd.dev.sigstore.bundle.v0.3+json"
+            ):
+                raise ValueError("invalid Sigstore bundle JSON")
+            return cls(data)
+
+        def to_json(self) -> str:
+            return json.dumps(self.payload, sort_keys=True, indent=2) + "\n"
+
+    class _Signer:
+        def __init__(self, token: IdentityToken) -> None:
+            self._token = token
+
+        def sign_artifact(self, data: bytes) -> Bundle:
+            digest = hashlib.sha256(data).hexdigest()
+            claims = self._token.claims
+            payload: dict[str, object] = {
+                "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+                "verificationMaterial": {
+                    "root": claims.get("root", pinned_root),
+                    "certificate": {
+                        "issuer": claims["issuer"],
+                        "san": claims["san"],
+                        "repository": claims.get("repository", ""),
+                        "ref": claims.get("ref", ""),
+                    },
+                },
+                "messageSignature": {
+                    "messageDigest": {
+                        "algorithm": "SHA2_256",
+                        "digest": digest,
+                    },
+                },
+            }
+            return Bundle(payload)
+
+    class _SignerContext:
+        def __init__(self, token: IdentityToken) -> None:
+            self._signer = _Signer(token)
+
+        def __enter__(self) -> _Signer:
+            return self._signer
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    class SigningContext:
+        @classmethod
+        def production(cls) -> SigningContext:
+            return cls()
+
+        def signer(
+            self, identity_token: IdentityToken, *, cache: bool = True
+        ) -> _SignerContext:
+            del cache
+            return _SignerContext(identity_token)
+
+    class _Policy:
+        def verify(self, cert: dict[str, str]) -> None:
+            raise NotImplementedError
+
+    class OIDCIssuer(_Policy):
+        def __init__(self, issuer: str) -> None:
+            self.issuer = issuer
+
+        def verify(self, cert: dict[str, str]) -> None:
+            if cert.get("issuer") != self.issuer:
+                raise VerificationError(
+                    f"OIDC issuer mismatch: expected {self.issuer!r},"
+                    f" got {cert.get('issuer')!r}"
+                )
+
+    class Identity(_Policy):
+        def __init__(self, *, identity: str, issuer: str) -> None:
+            self.identity = identity
+            self.issuer = issuer
+
+        def verify(self, cert: dict[str, str]) -> None:
+            if cert.get("issuer") != self.issuer:
+                raise VerificationError(
+                    f"issuer mismatch: expected {self.issuer!r},"
+                    f" got {cert.get('issuer')!r}"
+                )
+            if cert.get("san") != self.identity:
+                raise VerificationError(
+                    f"workflow identity mismatch: expected {self.identity!r},"
+                    f" got {cert.get('san')!r}"
+                )
+
+    class GitHubWorkflowRepository(_Policy):
+        def __init__(self, repository: str) -> None:
+            self.repository = repository
+
+        def verify(self, cert: dict[str, str]) -> None:
+            if cert.get("repository") != self.repository:
+                raise VerificationError(
+                    f"repository mismatch: expected {self.repository!r},"
+                    f" got {cert.get('repository')!r}"
+                )
+
+    class GitHubWorkflowRef(_Policy):
+        def __init__(self, ref: str) -> None:
+            self.ref = ref
+
+        def verify(self, cert: dict[str, str]) -> None:
+            if cert.get("ref") != self.ref:
+                raise VerificationError(
+                    f"ref mismatch: expected {self.ref!r}, got {cert.get('ref')!r}"
+                )
+
+    class AllOf(_Policy):
+        def __init__(self, children: Sequence[_Policy]) -> None:
+            self.children = list(children)
+
+        def verify(self, cert: dict[str, str]) -> None:
+            for child in self.children:
+                child.verify(cert)
+
+    class Verifier:
+        def __init__(self, *, root_id: str, offline: bool) -> None:
+            self._root_id = root_id
+            self._offline = offline
+
+        @classmethod
+        def production(cls, *, offline: bool = False) -> Verifier:
+            calls["offline"].append(offline)
+            if not offline:
+                raise AssertionError("Sigstore verification must run offline")
+            return cls(root_id=pinned_root, offline=offline)
+
+        def verify_artifact(
+            self,
+            input_: bytes,
+            bundle: Bundle,
+            policy: _Policy,
+        ) -> None:
+            vm = bundle.payload["verificationMaterial"]
+            assert isinstance(vm, dict)
+            if vm.get("root") != self._root_id:
+                raise VerificationError(
+                    f"untrusted Sigstore root {vm.get('root')!r};"
+                    f" expected pinned root {self._root_id!r}"
+                )
+            sig = bundle.payload["messageSignature"]
+            assert isinstance(sig, dict)
+            md = sig["messageDigest"]
+            assert isinstance(md, dict)
+            actual = hashlib.sha256(input_).hexdigest()
+            if md.get("digest") != actual:
+                raise VerificationError(
+                    "artifact digest does not match Sigstore bundle"
+                )
+            cert = vm["certificate"]
+            assert isinstance(cert, dict)
+            policy.verify(cert)
+            calls["verified"].append(cert["san"])
+
+    root_mod = types.ModuleType("sigstore")
+    models_mod = types.ModuleType("sigstore.models")
+    oidc_mod = types.ModuleType("sigstore.oidc")
+    sign_mod = types.ModuleType("sigstore.sign")
+    verify_mod = types.ModuleType("sigstore.verify")
+    policy_mod = types.ModuleType("sigstore.verify.policy")
+    errors_mod = types.ModuleType("sigstore.errors")
+
+    models_mod.Bundle = Bundle  # type: ignore[attr-defined]
+    oidc_mod.IdentityToken = IdentityToken  # type: ignore[attr-defined]
+    oidc_mod.detect_credential = detect_credential  # type: ignore[attr-defined]
+    sign_mod.SigningContext = SigningContext  # type: ignore[attr-defined]
+    policy_mod.AllOf = AllOf  # type: ignore[attr-defined]
+    policy_mod.OIDCIssuer = OIDCIssuer  # type: ignore[attr-defined]
+    policy_mod.Identity = Identity  # type: ignore[attr-defined]
+    policy_mod.GitHubWorkflowRepository = GitHubWorkflowRepository  # type: ignore[attr-defined]
+    policy_mod.GitHubWorkflowRef = GitHubWorkflowRef  # type: ignore[attr-defined]
+    verify_mod.Verifier = Verifier  # type: ignore[attr-defined]
+    verify_mod.policy = policy_mod  # type: ignore[attr-defined]
+    errors_mod.VerificationError = VerificationError  # type: ignore[attr-defined]
+
+    for mod_name, mod in (
+        ("sigstore", root_mod),
+        ("sigstore.models", models_mod),
+        ("sigstore.oidc", oidc_mod),
+        ("sigstore.sign", sign_mod),
+        ("sigstore.verify", verify_mod),
+        ("sigstore.verify.policy", policy_mod),
+        ("sigstore.errors", errors_mod),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+    return calls
+
+
+def _oidc_token_json(
+    *,
+    issuer: str = _GITHUB_ISSUER,
+    workflow: str = _RELEASE_WORKFLOW,
+    repository: str = f"{OWNER}/{REPO}",
+    tag: str = "packages/alpha/v0.2.0",
+    root_id: str = _PINNED_ROOT_ID,
+) -> str:
+    return json.dumps(
+        {
+            "issuer": issuer,
+            "san": f"https://github.com/{workflow}@refs/tags/{tag}",
+            "repository": repository,
+            "ref": f"refs/tags/{tag}",
+            "root": root_id,
+        }
+    )
+
+
+def test_sigstore_bundle_from_wrong_workflow_or_issuer_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrong workflow, wrong OIDC issuer, wrong root, or tampered manifest refuses."""
+    from livery.workshop import (
+        SIGSTORE_BUNDLE_ASSET,
+        _release_store,
+        sign_manifest_sigstore,
+        verify_manifest_sigstore,
+    )
+
+    _install_offline_sigstore_stub(monkeypatch)
+    tag = "packages/alpha/v0.2.0"
+    manifest_bytes = b'{"schema": 1}\n'
+
+    # Bundle signed by the legitimate release workflow.
+    valid_bundle = sign_manifest_sigstore(
+        manifest_bytes,
+        identity_token=_oidc_token_json(tag=tag),
+    )
+
+    # 1. Wrong expected workflow refuses.
+    with pytest.raises(_FAILURES, match=r"workflow|identity|mismatch"):
+        verify_manifest_sigstore(
+            manifest_bytes,
+            valid_bundle,
+            issuer=_GITHUB_ISSUER,
+            workflow=f"{OWNER}/{REPO}/.github/workflows/other.yml",
+            repository=f"{OWNER}/{REPO}",
+            ref=tag,
+        )
+
+    # 2. Wrong expected OIDC issuer refuses.
+    with pytest.raises(_FAILURES, match=r"issuer|mismatch"):
+        verify_manifest_sigstore(
+            manifest_bytes,
+            valid_bundle,
+            issuer="https://gitlab.com",
+            workflow=_RELEASE_WORKFLOW,
+            repository=f"{OWNER}/{REPO}",
+            ref=tag,
+        )
+
+    # 3. Bundle signed under an untrusted root refuses.
+    rogue_bundle = sign_manifest_sigstore(
+        manifest_bytes,
+        identity_token=_oidc_token_json(tag=tag, root_id="rogue-root"),
+    )
+    with pytest.raises(_FAILURES, match=r"root|untrusted|sigstore"):
+        verify_manifest_sigstore(
+            manifest_bytes,
+            rogue_bundle,
+            issuer=_GITHUB_ISSUER,
+            workflow=_RELEASE_WORKFLOW,
+            repository=f"{OWNER}/{REPO}",
+            ref=tag,
+        )
+
+    # 4. Tampered manifest fails Sigstore check BEFORE parse_release_manifest runs.
+    root = _git_repo(
+        tmp_path,
+        extra_workshop=f"""
+[release]
+sign = "sigstore"
+
+[[registries.python]]
+store = "releases"
+verify-scheme = "sigstore"
+verify-issuer = "{_GITHUB_ISSUER}"
+verify-workflow = "{_RELEASE_WORKFLOW}"
+""",
+    )
+    fake, repo = _wire_fake(monkeypatch)
+    pkg = _alpha(root)
+    fake.create_tag(OWNER, REPO, tag)
+    wheel = tmp_path / "demo_alpha-0.2.0-py3-none-any.whl"
+    wheel.write_bytes(b"real-wheel")
+    monkeypatch.setenv("SIGSTORE_ID_TOKEN", _oidc_token_json(tag=tag))
+    upload_release_assets(root, package=pkg, version="0.2.0", files=[wheel])
+    assert any(a.name == SIGSTORE_BUNDLE_ASSET for a in repo.release.assets(tag))
+
+    real_download = repo.release.download_asset
+
+    def _tampered_manifest(release_tag: str, name: str) -> bytes:
+        if release_tag == tag and name == RELEASE_MANIFEST_ASSET:
+            return b'{"tampered": true}\n'
+        return real_download(release_tag, name)
+
+    def _must_not_parse(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("parse_release_manifest ran before Sigstore verification")
+
+    monkeypatch.setattr(repo.release, "download_asset", _tampered_manifest)
+    monkeypatch.setattr(_release_store, "parse_release_manifest", _must_not_parse)
+    with pytest.raises(_FAILURES, match=r"digest|sigstore|verification"):
+        restore_release_assets(
+            root,
+            kind="python",
+            package_name="demo-alpha",
+            version="0.2.0",
+            dest=tmp_path / "out_tampered",
+        )
+
+
+def test_ssh_signature_does_not_satisfy_sigstore_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SSH-only signed release refuses under verify-scheme = 'sigstore'."""
+    from livery.workshop import SSH_SIG_ASSET
+
+    _install_offline_sigstore_stub(monkeypatch)
+    trusted_key, _trusted_pub = _generate_ssh_keypair(tmp_path, "downgrade")
+    root = _git_repo(
+        tmp_path,
+        extra_workshop=f"""
+[release]
+sign = "ssh"
+
+[[registries.python]]
+store = "releases"
+verify-scheme = "sigstore"
+verify-issuer = "{_GITHUB_ISSUER}"
+verify-workflow = "{_RELEASE_WORKFLOW}"
+""",
+    )
+    fake, repo = _wire_fake(monkeypatch)
+    pkg = _alpha(root)
+    tag = "packages/alpha/v0.2.0"
+    fake.create_tag(OWNER, REPO, tag)
+
+    wheel = tmp_path / "demo_alpha-0.2.0-py3-none-any.whl"
+    wheel.write_bytes(b"ssh-only-wheel")
+    upload_release_assets(
+        root,
+        package=pkg,
+        version="0.2.0",
+        files=[wheel],
+        signing_key=trusted_key,
+    )
+    assert any(a.name == SSH_SIG_ASSET for a in repo.release.assets(tag))
+
+    with pytest.raises(_FAILURES, match=r"sigstore.*ssh|downgrade"):
+        restore_release_assets(
+            root,
+            kind="python",
+            package_name="demo-alpha",
+            version="0.2.0",
+            dest=tmp_path / "out_downgrade",
+        )
+
+
+def test_missing_sigstore_extra_refuses_naming_extra(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing sigstore extra refuses naming livery-workshop[sigstore]."""
+    import importlib
+
+    from livery.workshop import (
+        resolve_registries,
+        sign_manifest_sigstore,
+        verify_manifest_sigstore,
+    )
+
+    real_import = importlib.import_module
+
+    def _block_sigstore(name: str, package: str | None = None) -> object:
+        if name == "sigstore" or name.startswith("sigstore."):
+            raise ImportError(f"No module named {name!r}")
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", _block_sigstore)
+
+    with pytest.raises(_FAILURES, match=r"livery-workshop\[sigstore\]"):
+        sign_manifest_sigstore(b'{"schema": 1}\n', identity_token="tok")
+
+    with pytest.raises(_FAILURES, match=r"livery-workshop\[sigstore\]"):
+        verify_manifest_sigstore(
+            b'{"schema": 1}\n',
+            b"{}",
+            issuer=_GITHUB_ISSUER,
+            workflow=_RELEASE_WORKFLOW,
+        )
+
+    # Schema validation: verify-issuer / verify-workflow rules.
+    target = RegistryTarget(
+        kind="python",
+        url="https://github.com/acme/demo",
+        releases=True,
+        verify_scheme="sigstore",
+        verify_issuer=_GITHUB_ISSUER,
+        verify_workflow=_RELEASE_WORKFLOW,
+    )
+    assert RegistryTarget.from_table(target.to_table()) == target
+
+    for label, snippet, expected in (
+        (
+            "sigstore-missing-issuer",
+            f"""
+[[registries.python]]
+store = "releases"
+verify-scheme = "sigstore"
+verify-workflow = "{_RELEASE_WORKFLOW}"
+""",
+            "verify-issuer",
+        ),
+        (
+            "sigstore-missing-workflow",
+            f"""
+[[registries.python]]
+store = "releases"
+verify-scheme = "sigstore"
+verify-issuer = "{_GITHUB_ISSUER}"
+""",
+            "verify-workflow",
+        ),
+        (
+            "issuer-under-ssh",
+            f"""
+[[registries.python]]
+store = "releases"
+verify-scheme = "ssh"
+verify-issuer = "{_GITHUB_ISSUER}"
+""",
+            "verify-scheme = 'sigstore'",
+        ),
+    ):
+        ws = _git_repo(tmp_path / label, extra_workshop=snippet)
+        _wire_fake(monkeypatch)
+        with pytest.raises(_FAILURES, match=expected):
+            resolve_registries(ws, "python")
+
+
+def test_sigstore_bundle_verifies_offline_against_pinned_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keyless Sigstore upload + offline verification against pinned trust root."""
+    from livery.workshop import SIGSTORE_BUNDLE_ASSET, SSH_SIG_ASSET
+
+    calls = _install_offline_sigstore_stub(monkeypatch)
+    trusted_key, _trusted_pub = _generate_ssh_keypair(tmp_path, "both")
+    tag = "packages/alpha/v0.2.0"
+
+    root = _git_repo(
+        tmp_path,
+        extra_workshop=f"""
+[release]
+sign = "both"
+
+[[registries.python]]
+store = "releases"
+verify-scheme = "sigstore"
+verify-issuer = "{_GITHUB_ISSUER}"
+verify-workflow = "{_RELEASE_WORKFLOW}"
+""",
+    )
+    fake, repo = _wire_fake(monkeypatch)
+    pkg = _alpha(root)
+    fake.create_tag(OWNER, REPO, tag)
+
+    wheel = tmp_path / "demo_alpha-0.2.0-py3-none-any.whl"
+    wheel.write_bytes(b"sigstore-verified-wheel")
+
+    upload_order: list[str] = []
+    real_upload = repo.release.upload_asset
+
+    def _recording_upload(
+        release_tag: str,
+        name: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> Asset:
+        upload_order.append(name)
+        return real_upload(release_tag, name, data, content_type=content_type)
+
+    monkeypatch.setattr(repo.release, "upload_asset", _recording_upload)
+    monkeypatch.setenv("SIGSTORE_ID_TOKEN", _oidc_token_json(tag=tag))
+
+    # Both SSH and Sigstore sidecars upload after artifacts and BEFORE manifest.
+    assert upload_release_assets(
+        root,
+        package=pkg,
+        version="0.2.0",
+        files=[wheel],
+        signing_key=trusted_key,
+    )
+    assert upload_order == [
+        wheel.name,
+        SSH_SIG_ASSET,
+        SIGSTORE_BUNDLE_ASSET,
+        RELEASE_MANIFEST_ASSET,
+    ]
+
+    # Consumer verifies offline against the pinned root.
+    capsys.readouterr()
+    restored = restore_release_assets(
+        root,
+        kind="python",
+        package_name="demo-alpha",
+        version="0.2.0",
+        dest=tmp_path / "out_sigstore",
+    )
+    assert [p.name for p in restored] == [wheel.name]
+    assert restored[0].read_bytes() == b"sigstore-verified-wheel"
+    assert calls["offline"] == [True]
+    assert calls["verified"] == [
+        f"https://github.com/{_RELEASE_WORKFLOW}@refs/tags/{tag}"
+    ]
+    out = capsys.readouterr().out
+    assert "sigstore:" in out
+
+
+def test_ci_emit_adds_id_token_write_only_when_sigstore_sign_enabled(
+    tmp_path: Path,
+) -> None:
+    """CI emits id-token: write / id_tokens & [sigstore] only when sigstore is on."""
+    from livery.workshop._ci_generate import generate as render_workflows
+
+    # 1. Releases-only GitHub workspace: sign = none -> no id-token, no [sigstore].
+    ws_none = _git_repo(
+        tmp_path / "gh_none",
+        extra_workshop="""
+[[registries.python]]
+store = "releases"
+""",
+    )
+    rel_none = render_workflows(ws_none)[".github/workflows/release.yml"]
+    assert "id-token: write" not in rel_none
+    assert "[sigstore]" not in rel_none
+
+    # 2. Releases-only GitHub workspace: sign = ssh -> signing key, no id-token.
+    ws_ssh = _git_repo(
+        tmp_path / "gh_ssh",
+        extra_workshop="""
+[release]
+sign = "ssh"
+
+[[registries.python]]
+store = "releases"
+""",
+    )
+    rel_ssh = render_workflows(ws_ssh)[".github/workflows/release.yml"]
+    assert "id-token: write" not in rel_ssh
+    assert "[sigstore]" not in rel_ssh
+    assert "RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}" in rel_ssh
+
+    # 3. Releases-only GitHub workspace: sign = sigstore -> id-token & [sigstore].
+    ws_sigstore = _git_repo(
+        tmp_path / "gh_sigstore",
+        extra_workshop="""
+[release]
+sign = "sigstore"
+
+[[registries.python]]
+store = "releases"
+""",
+    )
+    rel_sigstore = render_workflows(ws_sigstore)[".github/workflows/release.yml"]
+    assert "id-token: write" in rel_sigstore
+    assert "[sigstore]" in rel_sigstore
+    assert "RELEASE_SIGNING_KEY" not in rel_sigstore
+
+    # 4. GitLab CI workspace: emits SIGSTORE_ID_TOKEN only when sigstore is enabled.
+    ws_gl_none = _git_repo(
+        tmp_path / "gl_none",
+        extra_workshop="""
+[[registries.python]]
+store = "releases"
+""",
+    )
+    ws_gl_none_toml = (
+        (ws_gl_none / "workshop.toml")
+        .read_text("utf-8")
+        .replace('kind = "github"', 'kind = "gitlab"')
+    )
+    (ws_gl_none / "workshop.toml").write_text(ws_gl_none_toml, encoding="utf-8")
+    gl_none = render_workflows(ws_gl_none)[".gitlab-ci.yml"]
+    assert "SIGSTORE_ID_TOKEN" not in gl_none
+    assert "[sigstore]" not in gl_none
+
+    ws_gl_sig = _git_repo(
+        tmp_path / "gl_sig",
+        extra_workshop="""
+[release]
+sign = "sigstore"
+
+[[registries.python]]
+store = "releases"
+""",
+    )
+    ws_gl_sig_toml = (
+        (ws_gl_sig / "workshop.toml")
+        .read_text("utf-8")
+        .replace('kind = "github"', 'kind = "gitlab"')
+    )
+    (ws_gl_sig / "workshop.toml").write_text(ws_gl_sig_toml, encoding="utf-8")
+    gl_sig = render_workflows(ws_gl_sig)[".gitlab-ci.yml"]
+    assert "SIGSTORE_ID_TOKEN:" in gl_sig
+    assert "aud: sigstore" in gl_sig
+    assert "[sigstore]" in gl_sig
+
+    # 5. Gitea Actions workspace: sign = sigstore refuses because Gitea lacks OIDC.
+    ws_gitea = _git_repo(
+        tmp_path / "gitea_sig",
+        extra_workshop="""
+[release]
+sign = "sigstore"
+
+[[registries.python]]
+store = "releases"
+""",
+    )
+    ws_gitea_toml = (
+        (ws_gitea / "workshop.toml")
+        .read_text("utf-8")
+        .replace('kind = "github"', 'kind = "gitea"')
+    )
+    (ws_gitea / "workshop.toml").write_text(ws_gitea_toml, encoding="utf-8")
+    with pytest.raises(_FAILURES, match=r"oidc|OIDC|gitea"):
+        render_workflows(ws_gitea)

@@ -477,7 +477,8 @@ def test_custom_extension_registry_and_forge_source_policy_fail_closed(
             "not a registry target: the table holds publish-url; a registry"
             " target holds kind, url, publish_url, local, token, releases,"
             " read_only, repository, token_env, oidc, audience,"
-            " verify_scheme, verify_signers, verify_principal",
+            " verify_scheme, verify_signers, verify_principal,"
+            " verify_issuer, verify_workflow",
         ),
     ],
     ids=["no-kind", "no-url", "url-not-str", "local-not-bool", "unknown-key"],
