@@ -1690,11 +1690,13 @@ def scoped_suite(ctx: PhaseContext, name: str) -> Package | None:
     ``tests`` directory. None as well when the step does not judge the
     unit, and then a line says why.
     """
+    from livery.workshop._ci_context import run_context
     from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+    from livery.workshop._runners import suite_runs_on_leg
 
     record = step_for(name)
     unit = workspace_suite(ctx.root)
-    if unit is None:
+    if unit is None or not suite_runs_on_leg(ctx.root, run=run_context()):
         return None
     if ctx.files:
         prefix = f"{WORKSPACE_TESTS}/"

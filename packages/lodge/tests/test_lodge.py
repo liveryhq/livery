@@ -354,6 +354,7 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     assert enforced["ci"]["pull-request-shards"] == {}
     assert enforced["ci"]["runners"] == ["smoke-macos-arm-01", "smoke-macos-arm-02"]
     assert enforced["ci"]["pull-request-runners"] == ["smoke-macos-arm-01"]
+    assert enforced["ci"]["platform-runners"] == {"macos": "smoke-macos-arm-01"}
     assert enforced["toolroom"]["hosts"] == ["macos-arm"]
     assert enforced["registries"] == {
         "source": "forge",
@@ -370,11 +371,29 @@ def test_render_workshop_config_enforces_lodge_isolation() -> None:
     )
     gl_parsed = tomllib.loads(gitlab_toml)
     assert gl_parsed["enforced"]["ci"]["host"] == "gitlab-ci"
+    assert gl_parsed["enforced"]["ci"]["platform-runners"] == {
+        "macos": "gl-macos-arm-01"
+    }
     assert gl_parsed["enforced"]["registries"]["oidc"] is False
     assert (
         "/api/v4/groups/livery/-/packages/pypi"
         in (gl_parsed["enforced"]["registries"]["python"][0]["publish"])
     )
+
+    multi_toml = render_workshop_config(
+        "mix",
+        forge_kind="gitea",
+        url="http://localhost:59999",
+        owner="livery",
+        runners=("mix-linux-arm64-01", "mix-macos-arm-01"),
+        hosts=("linux-arm64", "macos-arm", "windows-x86_64"),
+    )
+    multi_parsed = tomllib.loads(multi_toml)
+    assert multi_parsed["enforced"]["ci"]["platform-runners"] == {
+        "linux": "mix-linux-arm64-01",
+        "macos": "mix-macos-arm-01",
+        "windows": "mix-linux-arm64-01",
+    }
 
 
 # --- Host-mode lifecycle, create, restart, credential helper, sweeper --------

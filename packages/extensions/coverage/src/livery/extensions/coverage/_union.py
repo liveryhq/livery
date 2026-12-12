@@ -19,6 +19,7 @@ from livery import git
 from livery.extensions.coverage._leg import (
     MEASURED,
     expand_units,
+    leg_units_of,
     suites_that_ran,
     units_of,
 )
@@ -62,27 +63,43 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
     the first runner's alone while that key is absent, unless it
     carries [livery.workshop.EVERY_RUNNER_LABEL][]; when ``plan/<run_id>``
     narrowed the pull request to platform-neutral packages, only the
-    planned single-runner legs are due. On pull requests, runners
-    bypassed via degraded mode (``LIVERY_SKIP_RUNNERS`` or recorded on
-    ``plan/<run_id>``) are excluded from *due* while remaining in *every*
-    so coverage carries their suites from the records. Every other event
-    runs them all. Both empty without a root contract, as a test
-    workspace may be.
+    planned single-runner legs are due. Optional runner legs targeted by
+    at least one package belong to *every* (so absent optional legs carry
+    from the records) and join *due* whenever ``plan/<run_id>`` planned
+    them. On pull requests, runners bypassed via degraded mode
+    (``LIVERY_SKIP_RUNNERS`` or recorded on ``plan/<run_id>``) are
+    excluded from *due* while remaining in *every* so coverage carries
+    their suites from the records. Every other event runs them all. Both
+    empty without a root contract, as a test workspace may be.
     """
     from livery.workshop import (
         EVERY_RUNNER_LABEL,
         active_degraded_runners,
         check_legs,
+        discover_packages,
         head_tree_id,
+        optional_check_legs,
         pull_request_legs,
         read_degraded_runners,
+        read_shard_plan,
+        runner_of_leg,
+        targeted_optional_runners,
     )
 
     if not (root / "workshop.toml").is_file():
         return [], []
-    every = check_legs(root)
+    base_every = check_legs(root)
+    opt_legs = optional_check_legs(root)
+    if opt_legs:
+        targeted = set(targeted_optional_runners(root, discover_packages(root)))
+        opt_legs = [leg for leg in opt_legs if runner_of_leg(leg) in targeted]
+    every = [*base_every, *opt_legs]
     narrowed = run.event == "pull_request" and EVERY_RUNNER_LABEL not in run.labels
-    due = list(pull_request_legs(root) if narrowed else every)
+    due = list(pull_request_legs(root) if narrowed else base_every)
+    if opt_legs and run.run_id:
+        planned_map, plan_why = read_shard_plan(root, run.run_id)
+        if not plan_why and planned_map:
+            due.extend(leg for leg in opt_legs if leg in planned_map and leg not in due)
     if narrowed:
         planned = _platform_neutral_planned_legs(root, run)
         if planned is not None:
@@ -256,6 +273,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         )
     every, due = expected_legs(root, run)
     present = {leg.label for leg in legs}
+    from livery.workshop import optional_check_legs
+
+    opt_set = (
+        set(optional_check_legs(root)) if (root / "workshop.toml").is_file() else set()
+    )
     degraded_names: set[str] = set()
     if run.event == "pull_request":
         from livery.workshop import active_degraded_runners, read_degraded_runners
@@ -275,7 +297,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         cause = (
             "degraded mode / LIVERY_SKIP_RUNNERS"
             if is_degraded
-            else "[ci] pull-request-runners"
+            else (
+                "[ci] optional-runners"
+                if label in opt_set
+                else "[ci] pull-request-runners"
+            )
         )
         print(
             f"  coverage: leg {label} did not run on this pull request"
@@ -285,7 +311,6 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
     units = expand_units(root, units_of(root, packages))
     pkg_units = [cu.owner for cu in units if not cu.item]
     keys = unit_keys(root, packages, pkg_units) if pkg_units else {}
-    valid_paths = {cu.path for cu in units}
     bases, target = _record_bases(root, run)
     ordered_legs = sorted(legs, key=lambda item: item.key)
     preloaded = _preload_records(root, ordered_legs, bases, target)
@@ -300,6 +325,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             dict[str, tuple[str, Unit]],
             Record,
             dict[str, Unit],
+            set[str],
         ]
     ] = []
     for leg in ordered_legs:
@@ -319,7 +345,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         elif leg.scope == ABSENT:
             pass
         elif leg.scope in ("full", "affected", MEASURED):
-            ran_scope = LegScope(leg.scope, leg.packages)
+            ran_scope = LegScope(leg.scope, leg.packages, leg=leg.label)
             expected = expand_units(root, suites_that_ran(ran_scope, root, packages))
             missing = [
                 unit.path
@@ -344,7 +370,9 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 f" ({leg.scope!r}); the check legs leave full, affected, nothing,"
                 " verified, or measured"
             )
-        pending = [unit for unit in units if unit.path not in leg.units]
+        leg_unit_paths = {u.path for u in leg_units_of(root, packages, leg=leg.label)}
+        leg_units = [unit for unit in units if unit.owner.path in leg_unit_paths]
+        pending = [unit for unit in leg_units if unit.path not in leg.units]
         held: dict[str, Record] = {
             base: rec for (base, lbl), rec in preloaded.items() if lbl == leg.label
         }
@@ -442,7 +470,8 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         if target:
             own = _read_record(root, held, target, leg.label)
             like = _numbered_like(root, held, bases, target, leg.label)
-            writes.append((leg.label, dict(leg.units), carried, own, like))
+            leg_valid = {cu.path for cu in leg_units}
+            writes.append((leg.label, dict(leg.units), carried, own, like, leg_valid))
     unput = [label for label in due if label not in present]
     if unput:
         which = f"leg {unput[0]}" if len(unput) == 1 else f"legs {', '.join(unput)}"
@@ -486,6 +515,7 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             carried,
             own,
             like,
+            leg_valid,
             {
                 **fresh,
                 **{
@@ -493,13 +523,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
                 },
             },
         )
-        for label, fresh, carried, own, like in writes
+        for label, fresh, carried, own, like, leg_valid in writes
     ]
     # Every leg's row of a unit numbers its tests alike: each write
     # appends every test the run's rows of the unit name on any leg.
     named = run_contexts([rows for *_, rows in puts])
-    for label, fresh, carried, own, like, rows in puts:
-        stale = own.stale(valid_paths)
+    for label, fresh, carried, own, like, leg_valid, rows in puts:
+        stale = own.stale(leg_valid)
         # A stale row a new row replaces by name (a row of an older
         # shape, say) is replaced, not removed: only the rest go.
         removed = [name for name in stale if name not in {row_name(p) for p in rows}]

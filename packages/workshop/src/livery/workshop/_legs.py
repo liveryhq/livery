@@ -79,6 +79,14 @@ from livery.workshop._proved import (
 )
 from livery.workshop._pythons import gate_pythons
 from livery.workshop._queries import LEG_EXTRA_ITEMS, TEST_ITEMS, answer
+from livery.workshop._runners import (
+    allowed_runners,
+    effective_package_runners,
+    has_remapped_runners,
+    optional_runners,
+    platform_runners,
+    root_runners,
+)
 from livery.workshop._shard import (
     ONE,
     checkout_time,
@@ -96,29 +104,62 @@ def _configured_runners_and_shards(
     root: Path, run: RunContext | None
 ) -> tuple[list[str], dict[str, int]]:
     """Active runners and configured max shard counts for *run*'s event."""
+    runners, _opt, counts, _labels, _remapped, _ci = _configured_runner_plan(root, run)
+    return runners, counts
+
+
+def _configured_runner_plan(
+    root: Path, run: RunContext | None
+) -> tuple[
+    list[str],
+    list[str],
+    dict[str, int],
+    dict[str, tuple[str, ...]],
+    bool,
+    dict[str, Any],
+]:
+    """Active default runners, optional runners, shard counts, and label mapping."""
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
-    all_runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-    all_shards = shard_counts(
-        ci, key="shards", runners=all_runners, listed="[ci] runners"
+    all_runners = list(root_runners(ci))
+    opt_runners = list(optional_runners(ci))
+    allowed = list(allowed_runners(ci))
+    labels = platform_runners(contract)
+    include_runs_on = has_remapped_runners(allowed, labels)
+    all_listed = (
+        "[ci] runners or [ci] optional-runners" if opt_runners else "[ci] runners"
     )
+    all_shards = shard_counts(ci, key="shards", runners=allowed, listed=all_listed)
     pr_narrowed = (
         run is not None
         and run.event == "pull_request"
         and EVERY_RUNNER_LABEL not in run.labels
     )
     if not pr_narrowed:
-        return all_runners, all_shards
+        return all_runners, opt_runners, all_shards, labels, include_runs_on, ci
     runners = pull_request_runners(ci)
+    pr_allowed = [*runners, *opt_runners]
     if ci.get("pull-request-shards") is None:
-        return runners, {runner: all_shards[runner] for runner in runners}
+        return (
+            runners,
+            opt_runners,
+            {runner: all_shards[runner] for runner in pr_allowed},
+            labels,
+            include_runs_on,
+            ci,
+        )
+    pr_listed = (
+        f"{pull_request_listed(ci)} or [ci] optional-runners"
+        if opt_runners
+        else pull_request_listed(ci)
+    )
     counts = shard_counts(
         ci,
         key="pull-request-shards",
-        runners=runners,
-        listed=pull_request_listed(ci),
+        runners=pr_allowed,
+        listed=pr_listed,
     )
-    return runners, counts
+    return runners, opt_runners, counts, labels, include_runs_on, ci
 
 
 def _prefetch_prefixes(
@@ -898,6 +939,104 @@ def _try_verified_main_early_out(
     return placeholder_matrix, {}
 
 
+def _pr_affected_package_paths(
+    root: Path,
+    packages: tuple[Package, ...],
+    run: RunContext | None,
+) -> frozenset[str] | None:
+    """Package paths affected by a PR diff against ``base_ref``, or ``None`` if full."""
+    from livery.workshop._graph import affected_from_paths
+
+    if (
+        run is None
+        or run.event != "pull_request"
+        or run.is_fork_pr
+        or EVERY_RUNNER_LABEL in run.labels
+        or not run.base_ref
+    ):
+        return None
+    base = run.base_ref
+    try:
+        paths = tuple(git.changed_paths(root, base))
+    except git.GitError:
+        try:
+            git.fetch(root)
+            paths = tuple(git.changed_paths(root, base))
+        except git.GitError:
+            return None
+    scope = affected_from_paths(
+        root,
+        packages,
+        paths,
+        before=lambda: git.merge_base(root, base),
+    )
+    if scope is None:
+        return None
+    return frozenset({pkg.path for pkg in scope.packages} | set(scope.examples))
+
+
+def _optional_runner_needed(
+    root: Path,
+    *,
+    runner: str,
+    version: str,
+    all_packages: tuple[Package, ...],
+    leg_packages: tuple[Package, ...],
+    pr_affected_paths: frozenset[str] | None,
+    run: RunContext | None,
+    point: str,
+    store: StateStore | None = None,
+    extra_bases: Sequence[str] = (),
+) -> tuple[bool, str]:
+    """Decide whether optional runner leg ``check-<runner>-<version>`` needs to run."""
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._quality import _candidate_units
+
+    if not leg_packages:
+        return False, f"no package targets {runner}"
+    if run is not None and run.event == "workflow_dispatch":
+        return True, "workflow_dispatch runs full gate"
+    leg_pkg_paths = {pkg.path for pkg in leg_packages}
+    if pr_affected_paths is not None and not (leg_pkg_paths & pr_affected_paths):
+        return False, f"no package targeting {runner} affected by PR"
+    leg = f"check-{runner}-{version}"
+    leg_run = dataclasses.replace(run, leg=leg) if run is not None else None
+    target_platform = Platform(os=runner, image="", python=version)
+    ctx = PhaseContext(
+        root=root,
+        packages=all_packages,
+        subset=leg_packages,
+        trigger=point,
+        shard=ONE,
+    )
+    candidates = [
+        (rec, tgt) for rec, tgt in _candidate_units(ctx) if tgt in leg_pkg_paths
+    ]
+    if candidates:
+        primary, branch_rows, _why = lookup_proved_rows_for_decision(
+            root,
+            run=leg_run,
+            platform=target_platform,
+            store=store,
+            extra_bases=extra_bases,
+        )
+        if primary or branch_rows:
+            decision = decide_units(
+                ctx,
+                candidate_units=candidates,
+                primary_rows=primary,
+                branch_rows=branch_rows,
+                platform=target_platform,
+                exact_image=False,
+            )
+            if not decision.running:
+                return (
+                    False,
+                    f"all {len(leg_packages)} targeting package(s) proved green",
+                )
+    return True, f"{len(leg_packages)} targeting package(s) unproved"
+
+
 def plan_legs(
     root: Path,
     *,
@@ -927,14 +1066,23 @@ def plan_legs(
     from livery.workshop._ci_generate import matrix_for_leg_counts
 
     active_run = run_context() if run is None else run
-    runners, configured = _configured_runners_and_shards(root, active_run)
+    runners, opt_runners, configured, runner_labels, include_runs_on, ci = (
+        _configured_runner_plan(root, active_run)
+    )
     versions = gate_pythons(root)
     expected_legs = tuple(
         f"check-{runner}-{version}" for runner in runners for version in versions
     )
-    has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+    has_split = any(
+        configured.get(runner, 1) > 1 for runner in (*runners, *opt_runners)
+    )
     placeholder_matrix = matrix_for_leg_counts(
-        runners[:1], versions[:1], {}, sharded=has_split
+        runners[:1],
+        versions[:1],
+        {},
+        sharded=has_split,
+        runner_labels=runner_labels,
+        include_runs_on=include_runs_on,
     )
     early_out = _try_verified_main_early_out(
         root,
@@ -952,13 +1100,21 @@ def plan_legs(
     if active_run is not None and active_run.event == "pull_request":
         degraded = active_degraded_runners(root)
         if degraded:
-            runners, degraded_skipped = apply_degraded_runners(runners, degraded)
+            runners, default_skipped = apply_degraded_runners(runners, degraded)
+            degraded_names = {entry.runner for entry in degraded}
+            opt_skipped = tuple(
+                entry for entry in degraded if entry.runner in set(opt_runners)
+            )
+            opt_runners = [r for r in opt_runners if r not in degraded_names]
+            degraded_skipped = (*default_skipped, *opt_skipped)
             for entry in degraded_skipped:
                 print(
                     f"WARNING: degraded mode — skipping {entry.runner}"
                     f" until {entry.format_expiry()} ({SKIP_RUNNERS_VAR})"
                 )
-            has_split = any(configured.get(runner, 1) > 1 for runner in runners)
+            has_split = any(
+                configured.get(runner, 1) > 1 for runner in (*runners, *opt_runners)
+            )
     elif active_run is not None and active_run.event in (
         "schedule",
         "workflow_dispatch",
@@ -972,6 +1128,9 @@ def plan_legs(
             )
 
     packages = discover_packages(root)
+    for pkg in packages:
+        if pkg.runners:
+            effective_package_runners(pkg, ci)
     narrowing = _pr_narrowing(root, packages, active_run)
     narrowed_tier = ""
     narrowed_tree = ""
@@ -1038,15 +1197,10 @@ def plan_legs(
                     all_items_set.update(found_items)
             if by_suite:
                 items_by_step[step_name] = by_suite
-    all_items = tuple(sorted(all_items_set))
 
+    needs_snapshot = bool(opt_runners) or (has_split and bool(items_by_step))
     batch_extra_bases: tuple[str, ...] = ()
-    if (
-        has_split
-        and items_by_step
-        and active_run is not None
-        and not active_run.is_fork_pr
-    ):
+    if needs_snapshot and active_run is not None and not active_run.is_fork_pr:
         run_branch = active_run.head_ref or active_run.ref.removeprefix("refs/heads/")
         if is_queue_branch(run_branch):
             target_store = state_store(root) if store is None else store
@@ -1060,25 +1214,58 @@ def plan_legs(
     extra_item_providers = (
         answer(root, LEG_EXTRA_ITEMS) if has_split and items_by_step else {}
     )
+    prefetch_runners = [*runners, *opt_runners]
     snapshot_ctx = (
         git.remote_snapshot(
             state_store(root) if store is None else store,
             fetch=_prefetch_prefixes(
-                runners,
+                prefetch_runners,
                 versions,
                 active_run,
                 extra_bases=batch_extra_bases,
                 extra_part_namespaces=tuple(sorted(extra_item_providers)),
             ),
         )
-        if has_split and items_by_step
+        if needs_snapshot
         else nullcontext()
+    )
+
+    pr_affected_paths = (
+        _pr_affected_package_paths(root, packages, active_run) if opt_runners else None
     )
 
     planned: dict[str, int] = {}
     planned_scopes: dict[str, dict[str, Any]] = {}
     leg_counts: dict[tuple[str, str], int] = {}
+    active_runners: list[str] = list(runners)
     with snapshot_ctx:
+        for opt_runner in opt_runners:
+            leg_pkgs = tuple(
+                pkg
+                for pkg in packages
+                if opt_runner in effective_package_runners(pkg, ci)
+            )
+            needed_any = False
+            for version in versions:
+                needed, reason = _optional_runner_needed(
+                    root,
+                    runner=opt_runner,
+                    version=version,
+                    all_packages=packages,
+                    leg_packages=leg_pkgs,
+                    pr_affected_paths=pr_affected_paths,
+                    run=active_run,
+                    point=point,
+                    store=store,
+                    extra_bases=batch_extra_bases,
+                )
+                if needed:
+                    needed_any = True
+                else:
+                    print(f"  legs: check-{opt_runner}-{version}: {reason}; omitted")
+            if needed_any:
+                active_runners.append(opt_runner)
+
         escaped: frozenset[str] = frozenset()
         if has_split and items_by_step:
             escaped, _escaped_why = active_escaped_packages(root, store=store)
@@ -1092,7 +1279,7 @@ def plan_legs(
 
         split_specs: list[tuple[str, str, int, str]] = []
         is_fork = active_run is not None and active_run.is_fork_pr
-        for runner in runners:
+        for runner in active_runners:
             max_shards = configured.get(runner, 1)
             for version in versions:
                 leg = f"check-{runner}-{version}"
@@ -1104,17 +1291,46 @@ def plan_legs(
 
         def _evaluate(
             spec: tuple[str, str, int, str],
-        ) -> tuple[str, str, int, str, int, str, int, int, str, tuple[str, ...]]:
+        ) -> tuple[str, str, int, str, int, str, int, int, int, str, tuple[str, ...]]:
             runner, version, max_shards, leg = spec
+            leg_suites = tuple(
+                suite
+                for suite in suites
+                if runner in effective_package_runners(suite, ci)
+            )
+            leg_suite_paths = {suite.path for suite in leg_suites}
+            leg_items_by_step = {
+                step_name: {
+                    suite_path: suite_items
+                    for suite_path, suite_items in by_suite.items()
+                    if suite_path in leg_suite_paths
+                }
+                for step_name, by_suite in items_by_step.items()
+            }
+            leg_items_by_step = {
+                step_name: by_suite
+                for step_name, by_suite in leg_items_by_step.items()
+                if by_suite
+            }
+            leg_all_items = tuple(
+                sorted(
+                    {
+                        item
+                        for by_suite in leg_items_by_step.values()
+                        for suite_items in by_suite.values()
+                        for item in suite_items
+                    }
+                )
+            )
             selected, note, scope_name, scope_pkgs, skipped_fps = (
                 _selected_items_for_leg(
                     root,
                     leg=leg,
                     os_label=runner,
                     version=version,
-                    suites=suites,
-                    items_by_step=items_by_step,
-                    all_items=all_items,
+                    suites=leg_suites,
+                    items_by_step=leg_items_by_step,
+                    all_items=leg_all_items,
                     escaped=escaped,
                     run=active_run,
                     point=point,
@@ -1130,7 +1346,7 @@ def plan_legs(
                     found_extra = provider(
                         root,
                         leg=leg,
-                        suites=suites,
+                        suites=leg_suites,
                         selected=selected_set,
                         skipped_fingerprints=skipped_fps,
                         scope=scope_name,
@@ -1156,7 +1372,7 @@ def plan_legs(
             reading = measured.get((runner, version))
             count = shards_for_selection(
                 sizing_items,
-                all_items,
+                leg_all_items,
                 durations,
                 max_shards=max_shards,
                 fixed=reading.fixed if reading is not None and reading.enough else 0.0,
@@ -1171,6 +1387,7 @@ def plan_legs(
                 count,
                 note,
                 len(selected),
+                len(leg_all_items),
                 len(extra_items),
                 scope_name,
                 scope_pkgs,
@@ -1194,6 +1411,7 @@ def plan_legs(
             count,
             note,
             sel_count,
+            total_leg_items,
             extra_count,
             scope_name,
             scope_pkgs,
@@ -1208,11 +1426,18 @@ def plan_legs(
             extra_note = f" (+{extra_count} extra)" if extra_count else ""
             suffix = f" ({note})" if note else ""
             print(
-                f"  legs: {leg}: {sel_count} of {len(all_items)} item(s)"
+                f"  legs: {leg}: {sel_count} of {total_leg_items} item(s)"
                 f" selected{extra_note} -> {count} of {max_shards} shard(s){suffix}"
             )
 
-    matrix = matrix_for_leg_counts(runners, versions, leg_counts, sharded=has_split)
+    matrix = matrix_for_leg_counts(
+        active_runners,
+        versions,
+        leg_counts,
+        sharded=has_split,
+        runner_labels=runner_labels,
+        include_runs_on=include_runs_on,
+    )
     if active_run is not None and active_run.is_fork_pr:
         print("  fork PR: read-only mode, skipping state-store writes")
     elif record and active_run is not None and active_run.run_id:
@@ -1233,9 +1458,13 @@ def plan_legs(
             if narrowed_tier == "platform-neutral" and len(all_runners) > len(runners):
                 # Without plan/<run_id>, coverage.union cannot know the
                 # non-first runners were intentionally skipped; fail open.
+                fallback_runners = [
+                    *all_runners,
+                    *[r for r in active_runners if r not in all_runners],
+                ]
                 fallback_counts: dict[tuple[str, str], int] = {}
                 fallback_planned: dict[str, int] = {}
-                for runner in all_runners:
+                for runner in fallback_runners:
                     max_shards = configured.get(runner, 1)
                     for version in versions:
                         leg = f"check-{runner}-{version}"
@@ -1243,7 +1472,12 @@ def plan_legs(
                         fallback_counts[(runner, version)] = count
                         fallback_planned[leg] = count
                 matrix = matrix_for_leg_counts(
-                    all_runners, versions, fallback_counts, sharded=has_split
+                    fallback_runners,
+                    versions,
+                    fallback_counts,
+                    sharded=has_split,
+                    runner_labels=runner_labels,
+                    include_runs_on=include_runs_on,
                 )
                 planned = fallback_planned
     _write_legs_output(output, matrix, skip_check=False, skip_docs=False)

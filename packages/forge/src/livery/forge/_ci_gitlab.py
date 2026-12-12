@@ -10,6 +10,7 @@ Standard library only at import time.
 
 from __future__ import annotations
 
+import json
 import textwrap
 
 from livery.forge._ci_types import (
@@ -27,6 +28,15 @@ def _comment(text: str, indent: str = "") -> str:
         return ""
     width = max(40, 72 - len(indent))
     return "".join(f"{indent}# {line}\n" for line in textwrap.wrap(text, width=width))
+
+
+def _yaml_scalar(value: str) -> str:
+    """Render *value* as a plain YAML scalar when safe, else JSON-quoted."""
+    if not value or any(
+        ch in value for ch in (":", "#", ",", "[", "]", "{", "}", '"', "'", " ", "\t")
+    ):
+        return json.dumps(value)
+    return value
 
 
 def _gitlab_image(spec: CIWorkspaceSpec, python: str) -> str:
@@ -255,6 +265,15 @@ class GitlabCIHost:
             f"  stage: {job.gitlab_stage}\n",
             f"  image: {image}\n",
         ]
+        job_runner = (
+            job.runners[0]
+            if job.matrix in ("declared", "runners") and job.runners
+            else first
+        )
+        tags = spec.runner_labels.get(job_runner)
+        if tags:
+            spelled_tags = ", ".join(_yaml_scalar(tag) for tag in dict.fromkeys(tags))
+            lines.append(f"  tags: [{spelled_tags}]\n")
         if spec.timeout_minutes is not None:
             lines.append(f"  timeout: {spec.timeout_minutes}m\n")
         concurrency = job.concurrency or trigger.concurrency

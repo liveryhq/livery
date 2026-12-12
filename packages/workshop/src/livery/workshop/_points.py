@@ -2751,6 +2751,25 @@ def check_legs(root: Path) -> list[str]:
     return [f"check-{runner}-{python}" for runner in runners for python in pythons]
 
 
+def optional_check_legs(root: Path) -> list[str]:
+    """Name the optional check legs declared under ``[ci] optional-runners``."""
+    from livery.workshop._pythons import gate_pythons
+    from livery.workshop._runners import optional_runners
+
+    contract = load_contract(root / "workshop.toml")
+    ci = contract.get("ci") or {}
+    opt = optional_runners(ci)
+    if not opt:
+        return []
+    pythons = gate_pythons(root)
+    return [f"check-{runner}-{python}" for runner in opt for python in pythons]
+
+
+def all_check_legs(root: Path) -> list[str]:
+    """Every check leg declared by *root* (default runners plus optional runners)."""
+    return [*check_legs(root), *optional_check_legs(root)]
+
+
 #: The most shards a runner may take while ``[ci] shards-max`` is absent.
 SHARDS_MAX = 4
 
@@ -2846,11 +2865,15 @@ def check_shards(root: Path) -> list[str]:
     below 1 or above the cap, or gives one that is not a whole number.
     """
     from livery.workshop._pythons import gate_pythons
+    from livery.workshop._runners import allowed_runners, optional_runners
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
     runners = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-    counts = shard_counts(ci, key="shards", runners=runners, listed="[ci] runners")
+    opt = optional_runners(ci)
+    allowed = allowed_runners(ci)
+    listed = "[ci] runners or [ci] optional-runners" if opt else "[ci] runners"
+    counts = shard_counts(ci, key="shards", runners=allowed, listed=listed)
     return _shard_legs(runners, gate_pythons(root), counts)
 
 
@@ -2864,19 +2887,28 @@ def pull_request_shards(root: Path) -> list[str]:
     fails as `check_shards` fails, and as `pull_request_legs` fails.
     """
     from livery.workshop._pythons import gate_pythons
+    from livery.workshop._runners import allowed_runners, optional_runners
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
     runners = pull_request_runners(ci)
+    opt = optional_runners(ci)
     if ci.get("pull-request-shards") is None:
-        every = [str(runner) for runner in ci.get("runners") or ["ubuntu-latest"]]
-        counts = shard_counts(ci, key="shards", runners=every, listed="[ci] runners")
+        allowed = allowed_runners(ci)
+        listed = "[ci] runners or [ci] optional-runners" if opt else "[ci] runners"
+        counts = shard_counts(ci, key="shards", runners=allowed, listed=listed)
     else:
+        pr_allowed = (*runners, *opt)
+        pr_listed = (
+            f"{pull_request_listed(ci)} or [ci] optional-runners"
+            if opt
+            else pull_request_listed(ci)
+        )
         counts = shard_counts(
             ci,
             key="pull-request-shards",
-            runners=runners,
-            listed=pull_request_listed(ci),
+            runners=pr_allowed,
+            listed=pr_listed,
         )
     return _shard_legs(runners, gate_pythons(root), counts)
 
@@ -3047,14 +3079,18 @@ def run_point(
             remote_snapshot(state_store(root), publish=True)
         )
         env = {**os.environ, LEG_VARIABLE: label, TRIGGER_VARIABLE: resolved}
+        from livery.workshop._runners import RUNNER_VARIABLE
+
+        runner_key = os_label
+        if not runner_key:
+            from livery.workshop._degrade import configured_runners
+
+            declared = configured_runners(root)
+            runner_key = declared[0] if declared else ""
+        if runner_key:
+            env[RUNNER_VARIABLE] = runner_key
         runner_envs = ci_runner_env(root)
         if runner_envs:
-            runner_key = os_label
-            if not runner_key:
-                from livery.workshop._degrade import configured_runners
-
-                declared = configured_runners(root)
-                runner_key = declared[0] if declared else ""
             for key, value in runner_envs.get(runner_key, {}).items():
                 env.setdefault(key, value)
         if (
