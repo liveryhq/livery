@@ -499,12 +499,35 @@ if TYPE_CHECKING:
     from livery.workshop._queries import send_change as send_change
     from livery.workshop._registries import RegistryTarget as RegistryTarget
     from livery.workshop._registries import registry as registry
+    from livery.workshop._registries import resolve_registries as resolve_registries
     from livery.workshop._registries import resolve_registry as resolve_registry
     from livery.workshop._release_notes import (
         NO_RELEASE_NOTES_PROVIDER as NO_RELEASE_NOTES_PROVIDER,
     )
     from livery.workshop._release_notes import ReleaseNotes as ReleaseNotes
     from livery.workshop._release_notes import release_notes as release_notes
+    from livery.workshop._release_store import (
+        RELEASE_MANIFEST_ASSET as RELEASE_MANIFEST_ASSET,
+    )
+    from livery.workshop._release_store import CompositeRegistry as CompositeRegistry
+    from livery.workshop._release_store import ReleaseBinding as ReleaseBinding
+    from livery.workshop._release_store import ReleaseManifest as ReleaseManifest
+    from livery.workshop._release_store import ReleaseRegistry as ReleaseRegistry
+    from livery.workshop._release_store import (
+        build_release_manifest as build_release_manifest,
+    )
+    from livery.workshop._release_store import (
+        parse_release_manifest as parse_release_manifest,
+    )
+    from livery.workshop._release_store import (
+        restore_release_assets as restore_release_assets,
+    )
+    from livery.workshop._release_store import (
+        upload_release_assets as upload_release_assets,
+    )
+    from livery.workshop._release_store import (
+        verify_asset_digest as verify_asset_digest,
+    )
     from livery.workshop._runs import successor as successor
     from livery.workshop._scope import LegScope as LegScope
     from livery.workshop._scope import VerifiedBranch as VerifiedBranch
@@ -653,6 +676,7 @@ __all__ = [
     "QUEUE_BRANCH_PREFIX",
     "RECENT_RUNS",
     "RELEASE_MANIFEST",
+    "RELEASE_MANIFEST_ASSET",
     "RENDERED_MANIFEST",
     "REQUIREMENTS",
     "RUNS",
@@ -681,6 +705,7 @@ __all__ = [
     "ChangeResult",
     "ChangeSender",
     "Changes",
+    "CompositeRegistry",
     "DeclaredFeatures",
     "DeclaredLabel",
     "DeclaredProtection",
@@ -714,8 +739,11 @@ __all__ = [
     "ReadSetEntry",
     "ReferencedName",
     "RegistryTarget",
+    "ReleaseBinding",
+    "ReleaseManifest",
     "ReleaseNotes",
     "ReleasePlan",
+    "ReleaseRegistry",
     "RequirementWriter",
     "ResolvedDestination",
     "RunContext",
@@ -744,6 +772,7 @@ __all__ = [
     "birth_extensions",
     "build_release",
     "build_release_dists",
+    "build_release_manifest",
     "cancel_superseded_runs",
     "canonical",
     "canonical_extensions",
@@ -837,6 +866,7 @@ __all__ = [
     "package_registry",
     "parse_degraded_runners",
     "parse_duration",
+    "parse_release_manifest",
     "partition",
     "place_secret",
     "placed",
@@ -888,8 +918,10 @@ __all__ = [
     "render_member",
     "required_context_string",
     "resolve_destinations",
+    "resolve_registries",
     "resolve_registry",
     "restack",
+    "restore_release_assets",
     "root_set",
     "rows_for_run",
     "run_batched",
@@ -934,8 +966,10 @@ __all__ = [
     "undeployed",
     "unrecorded_fallback_fingerprint",
     "unrecorded_fallback_mode",
+    "upload_release_assets",
     "venv_python",
     "verified_branch",
+    "verify_asset_digest",
     "verify_package",
     "verify_release",
     "verify_workspace",
@@ -966,6 +1000,7 @@ _EXPORTS: dict[str, str] = {
     "ChangeResult": "livery.workshop._queries",
     "ChangeSender": "livery.workshop._queries",
     "Changes": "livery.workshop._influence",
+    "CompositeRegistry": "livery.workshop._release_store",
     "DIAGNOSTICS_SERIES": "livery.workshop._diagnostics",
     "DISTRIBUTIONS": "livery.workshop._queries",
     "DRIVER_DIST": "livery.workshop._ci_generate",
@@ -1033,6 +1068,7 @@ _EXPORTS: dict[str, str] = {
     "Query": "livery.workshop._queries",
     "RECENT_RUNS": "livery.workshop._ci_tasks",
     "RELEASE_MANIFEST": "livery.workshop._publish",
+    "RELEASE_MANIFEST_ASSET": "livery.workshop._release_store",
     "RENDERED_MANIFEST": "livery.workshop._fragment_engine",
     "REQUIREMENTS": "livery.workshop._queries",
     "RUNS": "livery.workshop._metrics",
@@ -1041,8 +1077,11 @@ _EXPORTS: dict[str, str] = {
     "ReadSetEntry": "livery.workshop._proved",
     "ReferencedName": "livery.workshop._packages",
     "RegistryTarget": "livery.workshop._registries",
+    "ReleaseBinding": "livery.workshop._release_store",
+    "ReleaseManifest": "livery.workshop._release_store",
     "ReleaseNotes": "livery.workshop._release_notes",
     "ReleasePlan": "livery.workshop._publish",
+    "ReleaseRegistry": "livery.workshop._release_store",
     "RequirementWriter": "livery.workshop._queries",
     "ResolvedDestination": "livery.workshop._destinations",
     "RunContext": "livery.workshop._ci_context",
@@ -1085,6 +1124,7 @@ _EXPORTS: dict[str, str] = {
     "birth_extensions": "livery.workshop._new_project",
     "build_release": "livery.workshop._lifecycle",
     "build_release_dists": "livery.workshop._publish",
+    "build_release_manifest": "livery.workshop._release_store",
     "cancel_superseded_runs": "livery.workshop._ci_tasks",
     "canonical": "livery.workshop._composition",
     "canonical_extensions": "livery.workshop._new_project",
@@ -1178,6 +1218,7 @@ _EXPORTS: dict[str, str] = {
     "package_registry": "livery.workshop._lifecycle",
     "parse_degraded_runners": "livery.workshop._degrade",
     "parse_duration": "livery.workshop._degrade",
+    "parse_release_manifest": "livery.workshop._release_store",
     "partition": "livery.workshop._shard",
     "place_secret": "livery.workshop._governance",
     "placed": "livery.workshop._variables",
@@ -1229,8 +1270,10 @@ _EXPORTS: dict[str, str] = {
     "render_member": "livery.workshop._templates",
     "required_context_string": "livery.workshop._governance",
     "resolve_destinations": "livery.workshop._destinations",
+    "resolve_registries": "livery.workshop._registries",
     "resolve_registry": "livery.workshop._registries",
     "restack": "livery.workshop._sync",
+    "restore_release_assets": "livery.workshop._release_store",
     "root_set": "livery.workshop._extensions",
     "rows_for_run": "livery.workshop._proved",
     "run_batched": "livery.workshop._invoke",
@@ -1274,8 +1317,10 @@ _EXPORTS: dict[str, str] = {
     "undeployed": "livery.workshop._tools",
     "unrecorded_fallback_fingerprint": "livery.workshop._proved",
     "unrecorded_fallback_mode": "livery.workshop._proved",
+    "upload_release_assets": "livery.workshop._release_store",
     "venv_python": "livery.workshop._pythons",
     "verified_branch": "livery.workshop._scope",
+    "verify_asset_digest": "livery.workshop._release_store",
     "verify_package": "livery.workshop._lifecycle",
     "verify_release": "livery.workshop._publish",
     "verify_workspace": "livery.workshop._packages",

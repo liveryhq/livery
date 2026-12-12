@@ -186,17 +186,63 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
         )
         is True
     )
+    from livery.extensions.python import _answers as py_answers
+    from livery.workshop import (
+        RELEASE_MANIFEST_ASSET,
+        CompositeRegistry,
+        ReleaseRegistry,
+    )
+
     release = repo.release.get("packages/demo/v0.1.0")
     assert release is not None
-    assert [a.name for a in repo.release.assets("packages/demo/v0.1.0")] == [whl.name]
+    assert [a.name for a in repo.release.assets("packages/demo/v0.1.0")] == [
+        whl.name,
+        RELEASE_MANIFEST_ASSET,
+    ]
 
-    # Re-running walks past the already-attached asset.
+    # Re-running walks past the already-attached asset and manifest.
     assert (
         _backend.publish_artifact(
             pkg, tmp_path, version="0.1.0", target=releases_target
         )
         is False
     )
+
+    # Consumer restore_from_releases verifies the manifest and downloads wheels.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\ndescription = "demo"\nextensions = ["python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[registries.python]]\nstore = "releases"\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "demo"\n', encoding="utf-8"
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_forge", lambda _r, **_kw: fake
+    )
+    monkeypatch.setattr("livery.workshop._forge_lane.this_repository", lambda _r: repo)
+    restored = _backend.restore_from_releases(
+        tmp_path, "demo", "0.1.0", dest=tmp_path / "find-links"
+    )
+    assert [p.name for p in restored] == [whl.name]
+    assert restored[0].read_bytes() == b"wheel-bytes"
+
+    # python._answers.registry returns ReleaseRegistry for releases-only and
+    # CompositeRegistry for multi-target python declarations.
+    assert isinstance(py_answers.registry(pkg), ReleaseRegistry)
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "ws"\ndescription = "demo"\nextensions = ["python"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[registries.python]]\nurl = "https://idx.example/simple"\n'
+        'publish = "https://idx.example/upload"\n'
+        '[[registries.python]]\nstore = "releases"\n',
+        encoding="utf-8",
+    )
+    assert isinstance(py_answers.registry(pkg), CompositeRegistry)
 
     # Empty dist/ refuses clearly.
     whl.unlink()

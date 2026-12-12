@@ -1844,6 +1844,7 @@ dependencies = [
     { name = "livery-footman" },
     { name = "livery-forge" },
     { name = "livery-git" },
+    { name = "livery-strongroom" },
     { name = "livery-toolroom" },
     { name = "livery-toolroom-env" },
     { name = "minijinja" },
@@ -1854,23 +1855,20 @@ dev = [
     { name = "pyyaml" },
     { name = "types-pyyaml" },
 ]
-test = [
-    { name = "livery-strongroom" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "livery-footman", editable = "packages/footman" },
     { name = "livery-forge", editable = "packages/forge" },
     { name = "livery-git", editable = "packages/git" },
-    { name = "livery-strongroom", marker = "extra == 'test'", editable = "packages/strongroom" },
+    { name = "livery-strongroom", editable = "packages/strongroom" },
     { name = "livery-toolroom", editable = "packages/toolroom" },
     { name = "livery-toolroom-env", editable = "packages/toolroom-env" },
     { name = "minijinja", specifier = ">=2.24" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.3" },
     { name = "types-pyyaml", marker = "extra == 'dev'" },
 ]
-provides-extras = ["dev", "test"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "livery-workshop-e2e"
