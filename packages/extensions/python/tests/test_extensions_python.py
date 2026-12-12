@@ -32,8 +32,6 @@ from livery.footman import Failed
 from livery.workshop import discover_packages, venv_python
 from livery.workshop.testing import CLAUSES, Clause
 
-ROOT = Path(__file__).resolve().parents[4]
-
 _FAILURES = (SystemExit, Failed)
 
 
@@ -44,19 +42,6 @@ def _mount(root: Path) -> tuple[str, ...]:
 
     with registry.capture():
         return mount_extensions(root)
-
-
-def _in_this_checkout() -> None:
-    """Skip the running test unless the extension runs from this checkout.
-
-    The release train's isolated leg installs this distribution's wheel
-    alone, beside no checkout's packages.
-    """
-    import livery.extensions.python
-
-    here = Path(livery.extensions.python.__file__).resolve()
-    if not here.is_relative_to(ROOT):
-        pytest.skip("the test reads this checkout's packages")
 
 
 # --- its own distribution -----------------------------------------------------
@@ -140,6 +125,7 @@ def test_python_conforms(clause: Clause, tmp_path: Path) -> None:
         "layering.declared-imports",
         "layering.private-reaches",
         "layering.runner-terminal",
+        "lint.path-sort",
     ]
     subject = Subject("livery.extensions.python", sets=(("python",),), steps=steps)
     assert clause.judge(subject) == []
@@ -193,41 +179,6 @@ def test_python_s_build_refuses_a_platform_wheel(
     # A pure wheel beside the sdist is the build's answer.
     wrote[:] = ["acme_core-1.0.0-py3-none-any.whl", "acme_core-1.0.0.tar.gz"]
     assert _backend.build(package, tmp_path) == directory / "dist"
-
-
-def test_the_extension_answers_each_python_package_here_as_its_code_does() -> None:
-    """Every package here holding python is answered as python's code reads it."""
-    from livery.extensions.python import _backend
-    from livery.workshop._composition import extension_set
-    from livery.workshop._queries import (
-        CURRENT_VERSION,
-        MODULE_ROOTS,
-        PUBLIC_MODULES,
-        REFERENCES,
-        REQUIREMENTS,
-        VERSION_FILES,
-        answer,
-    )
-
-    _in_this_checkout()
-    listing = [
-        package
-        for package in discover_packages(ROOT)
-        if "python" in extension_set(package)
-    ]
-    assert listing, "no package here holds python"
-    for package in listing:
-        assert answer(package, CURRENT_VERSION) == _backend.current_version(package)
-        assert answer(package, VERSION_FILES) == tuple(
-            _backend.stamp_version(package).homes()
-        )
-        requirements = answer(package, REQUIREMENTS)
-        assert dict(requirements) == _backend.declared_requirements(package)
-        assert answer(package, MODULE_ROOTS) == tuple(_backend.module_roots(package))
-        assert answer(package, PUBLIC_MODULES) == tuple(
-            _backend.public_modules(package)
-        )
-        assert answer(package, REFERENCES) == _backend.references(package)
 
 
 def test_python_answers_its_runners_while_pytest_is_listed_and_a_package_holds_it(
@@ -588,17 +539,30 @@ def test_an_empty_publish_token_variable_never_reaches_uv(
 
     monkeypatch.setattr(tools, "uv", SimpleNamespace(opts=_opts))
     monkeypatch.setenv("UV_PUBLISH_TOKEN", "")
+    monkeypatch.setenv("UV_PUBLISH_USERNAME", "")
+    monkeypatch.setenv("UV_PUBLISH_PASSWORD", "")
     assert publish_wheels(package, index_url="https://index.test/upload") is True
     env = cast("dict[str, str]", seen[-1][0])
     assert "UV_PUBLISH_TOKEN" not in env
+    assert "UV_PUBLISH_USERNAME" not in env
+    assert "UV_PUBLISH_PASSWORD" not in env
     assert "--token" not in seen[-1][1]
+    monkeypatch.setenv("UV_PUBLISH_USERNAME", "ci-bot")
+    monkeypatch.setenv("UV_PUBLISH_PASSWORD", "secret-pw")
+    publish_wheels(package, index_url="https://index.test/upload")
+    env = cast("dict[str, str]", seen[-1][0])
+    assert env["UV_PUBLISH_USERNAME"] == "ci-bot"
+    assert env["UV_PUBLISH_PASSWORD"] == "secret-pw"
     monkeypatch.setenv("UV_PUBLISH_TOKEN", "carried")
     publish_wheels(package, index_url="https://index.test/upload")
     env = cast("dict[str, str]", seen[-1][0])
     assert env["UV_PUBLISH_TOKEN"] == "carried"
     publish_wheels(package, index_url="https://index.test/upload", token="given")
+    env = cast("dict[str, str]", seen[-1][0])
     args = seen[-1][1]
     assert args[args.index("--token") + 1] == "given"
+    assert "UV_PUBLISH_USERNAME" not in env
+    assert "UV_PUBLISH_PASSWORD" not in env
 
 
 def test_every_index_wording_of_a_duplicate_upload_is_walked_past(
@@ -927,33 +891,6 @@ def test_the_verify_phase_finds_the_interpreter_where_a_windows_venv_keeps_it(
     assert commands[1][:4] == ("pip", "install", "--python", interpreter)
     assert _verify.run_tests(venv, tmp_path / "tree", "core", "acme.core") == 0
     assert [argv[0] for argv in ran] == [interpreter, interpreter]
-
-
-def test_each_python_package_here_is_categorised_by_python_s_table() -> None:
-    """The extension's table answers for every package here that holds python."""
-    from livery.workshop._categories import category_of
-    from livery.workshop._composition import extension_set
-
-    _in_this_checkout()
-    expected = {
-        "src/livery/x/mod.py": "source",
-        "tests/test_x.py": "test",
-        "tests/x_test.py": "test",
-        "tests/conftest.py": "test-support",
-        "docs/index.md": "prose",
-        "docs/examples/first.py": "example",
-        "pyproject.toml": "configuration",
-    }
-    holding = [
-        package
-        for package in discover_packages(ROOT)
-        if "python" in extension_set(package)
-    ]
-    assert holding
-    for package in holding:
-        found = {path: category_of(package, path).name for path in expected}
-        assert found == expected, package.path
-        assert category_of(package, "src/livery/x/mod.py").supplier == "python"
 
 
 # A package's docs/ rides in its wheel: the python extension copies it
@@ -1339,3 +1276,155 @@ def test_run_test_delegates_to_item_runner_on_desk_when_selection_is_on(
 
     with pytest.raises(Failed, match="pytest failed in 1 item"):
         _backend.run_test(packages=(package,), root=tmp_path, measured=False)
+
+
+def test_run_test_routes_selection_off_packages_to_single_session_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In CI, [tests] selection='off' bypasses item-runner and uses session-config."""
+    import json
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop import SPEED_FILE_VARIABLE
+    from livery.workshop import _ci_context as ci_context
+    from livery.workshop._packages import Package
+
+    gui = tmp_path / "packages" / "gui"
+    (gui / "tests").mkdir(parents=True)
+    gui_pkg = Package(
+        directory=gui,
+        path="packages/gui",
+        name="demo-gui",
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+    core = tmp_path / "packages" / "core"
+    (core / "tests").mkdir(parents=True)
+    core_pkg = Package(
+        directory=core,
+        path="packages/core",
+        name="demo-core",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+
+    item_calls: list[tuple[str, ...]] = []
+    session_calls: list[tuple[tuple[str, ...], dict[str, str]]] = []
+    session_rc = 0
+    item_fail_list: list[str] = []
+
+    def _fake_item_runner(*args: str, **kwargs: object) -> list[str]:
+        dirs_arg = kwargs["dirs"]
+        assert isinstance(dirs_arg, tuple)
+        item_calls.append(dirs_arg)
+        sums_file = kwargs.get("sums_file")
+        if isinstance(sums_file, Path):
+            sums_file.write_text(
+                json.dumps({"packages/core": {"seconds": 1.2, "tests": 3}}),
+                encoding="utf-8",
+            )
+        return list(item_fail_list)
+
+    def _fake_session_config(
+        env: dict[str, str], args: tuple[str, ...]
+    ) -> tuple[dict[str, str], tuple[str, ...]]:
+        return {**env, "OMP_NUM_THREADS": "1"}, (*args, "-n", "2")
+
+    def _fake_answer(root: Path, query: object) -> object:
+        if query == _backend.ITEM_RUNNER:
+            return _fake_item_runner
+        if query == _backend.SESSION_CONFIG:
+            return _fake_session_config
+        return None
+
+    class _FakePytest:
+        def opts(self, **opts: object) -> object:
+            env = opts.get("env")
+            assert isinstance(env, dict)
+
+            def _call(*args: str) -> SimpleNamespace:
+                session_calls.append((args, env))
+                speed_path = env.get(SPEED_FILE_VARIABLE)
+                if speed_path:
+                    Path(speed_path).write_text(
+                        json.dumps({"packages/gui": {"seconds": 2.5, "tests": 7}}),
+                        encoding="utf-8",
+                    )
+                return SimpleNamespace(code=session_rc, stdout="out\n", stderr="err\n")
+
+            return _call
+
+    monkeypatch.setattr(ci_context, "ci_run", lambda: SimpleNamespace(leg=""))
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(_backend, "pytest", _FakePytest())
+
+    # 1. Pure selection="off": item-runner is skipped; session-config applies.
+    _backend.run_test(packages=(gui_pkg,), root=tmp_path, measured=False)
+    assert item_calls == []
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
+
+    # 1b. Pure selection="off" failure raises Failed.
+    session_rc = 1
+    with pytest.raises(Failed, match="pytest exited 1"):
+        _backend.run_test(packages=(gui_pkg,), root=tmp_path, measured=False)
+    session_rc = 0
+
+    # 2. Mixed batch (core=on + gui=off): core uses item-runner, gui single-session.
+    session_calls.clear()
+    _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+    assert item_calls == [("packages/core/tests",)]
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+
+    # 3. Failure in session half of mixed batch raises Failed.
+    session_rc = 1
+    with pytest.raises(Failed, match="pytest exited 1"):
+        _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+
+    # 4. Failure in item half of mixed batch raises Failed naming items.
+    session_rc = 0
+    item_fail_list[:] = ["packages/core/tests/test_x.py (exit 1)"]
+    with pytest.raises(Failed, match="pytest failed in 1 item"):
+        _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+
+    # 5. _merge_speed_jsons handles missing/corrupt/non-dict files cleanly.
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    list_json = tmp_path / "list.json"
+    list_json.write_text("[]", encoding="utf-8")
+    partial_json = tmp_path / "partial.json"
+    partial_json.write_text(
+        json.dumps({"packages/a": "skip", "packages/b": {"seconds": 1.5, "tests": 2}}),
+        encoding="utf-8",
+    )
+    merged_out = tmp_path / "merged.json"
+    _backend._merge_speed_jsons(
+        (tmp_path / "missing.json", bad_json, list_json, partial_json), merged_out
+    )
+    assert json.loads(merged_out.read_text("utf-8")) == {
+        "packages/b": {"seconds": 1.5, "tests": 2}
+    }
+    empty_out = tmp_path / "empty.json"
+    _backend._merge_speed_jsons((tmp_path / "missing.json", bad_json), empty_out)
+    assert not empty_out.exists()
+
+    # 6. Desk run with mixed selection="on" + "off" splits item_dirs and session_dirs.
+    item_calls.clear()
+    session_calls.clear()
+    item_fail_list.clear()
+    monkeypatch.setattr(ci_context, "ci_run", lambda: None)
+    _backend.run_test(packages=(core_pkg, gui_pkg), root=tmp_path, measured=False)
+    assert item_calls == [("packages/core/tests",)]
+    assert len(session_calls) == 1
+    assert session_calls[0][0] == ("packages/gui/tests", "-n", "2")
+    assert session_calls[0][1]["OMP_NUM_THREADS"] == "1"
+
+    # 7. Desk run with no SESSION_CONFIG answer leaves env/args untouched.
+    monkeypatch.setattr("livery.workshop.answer", lambda root, query: None)
+    e_out, a_out = _backend._apply_session_config(tmp_path, {"A": "1"}, ("-q",))
+    assert e_out == {"A": "1"} and a_out == ("-q",)

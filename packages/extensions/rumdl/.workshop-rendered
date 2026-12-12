@@ -1,0 +1,14 @@
+{
+  "$once": [
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md",
+    "docs/index.md",
+    "docs/nav.toml",
+    "pyproject.toml",
+    "src/livery/extensions/rumdl/__init__.py",
+    "src/livery/extensions/rumdl/py.typed",
+    "tests/test_rumdl_package.py"
+  ],
+  "cliff.toml": "cf5e71295db0ef330d14168713d461bbc36ede78355507cc48576f16e169261f"
+}

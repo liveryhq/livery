@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from livery.git._ops import clean as clean
     from livery.git._ops import commit_all as commit_all
     from livery.git._ops import commit_message as commit_message
+    from livery.git._ops import commit_tree as commit_tree
     from livery.git._ops import commits_since as commits_since
     from livery.git._ops import config_get as config_get
     from livery.git._ops import config_regexp as config_regexp
@@ -115,6 +116,7 @@ if TYPE_CHECKING:
     from livery.git._ops import tracking_branches as tracking_branches
     from livery.git._ops import tracks as tracks
     from livery.git._ops import tree_diff as tree_diff
+    from livery.git._ops import tree_entries as tree_entries
     from livery.git._ops import unmerged_paths as unmerged_paths
     from livery.git._ops import unpushed as unpushed
     from livery.git._ops import unstage as unstage
@@ -192,6 +194,7 @@ __all__ = [
     "clean",
     "commit_all",
     "commit_message",
+    "commit_tree",
     "commits_since",
     "config_environment",
     "config_get",
@@ -277,6 +280,7 @@ __all__ = [
     "tracking_branches",
     "tracks",
     "tree_diff",
+    "tree_entries",
     "unmerged_paths",
     "unpushed",
     "unsigned",
@@ -319,6 +323,7 @@ _EXPORTS: dict[str, str] = {
     "clean": "livery.git._ops",
     "commit_all": "livery.git._ops",
     "commit_message": "livery.git._ops",
+    "commit_tree": "livery.git._ops",
     "commits_since": "livery.git._ops",
     "config_environment": "livery.git._environment",
     "config_get": "livery.git._ops",
@@ -404,6 +409,7 @@ _EXPORTS: dict[str, str] = {
     "tracking_branches": "livery.git._ops",
     "tracks": "livery.git._ops",
     "tree_diff": "livery.git._ops",
+    "tree_entries": "livery.git._ops",
     "unmerged_paths": "livery.git._ops",
     "unpushed": "livery.git._ops",
     "unsigned": "livery.git._marks",

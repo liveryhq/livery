@@ -34,9 +34,10 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 from livery import git
+from livery.workshop._shipped_files import PROJECT_FILE
 
 if TYPE_CHECKING:
     from livery.workshop._ci_context import RunContext
@@ -151,6 +152,27 @@ def current_platform(
 #: Blob directory holding deduplicated per-item read-sets on a proved ref.
 READS_PREFIX = "reads/"
 
+#: Valid values for root ``[tests] unrecorded-fallback``.
+UNRECORDED_FALLBACK_MODES: tuple[str, ...] = ("closure", "tree", "never")
+
+#: Workspace-root lock and contract files pinned into unrecorded fallback digests.
+_FALLBACK_ROOT_PINS: tuple[str, ...] = (
+    PROJECT_FILE,
+    "uv.lock",
+    "workshop.toml",
+)
+
+#: Top-level root config suffixes pinned into unrecorded closure fallbacks.
+_FALLBACK_ROOT_CONFIG_SUFFIXES: tuple[str, ...] = (
+    ".toml",
+    ".lock",
+    ".cfg",
+    ".ini",
+)
+
+#: Top-level directories excluded from transitive dependency packages in closure mode.
+_FALLBACK_DEP_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
+
 
 @dataclass(frozen=True)
 class ItemReadSet:
@@ -169,6 +191,10 @@ class ItemReadSet:
             while the item ran.
         unrecorded: ``True`` when a child process lost the observer hook, so
             the recorded reads cannot prove the item on their own.
+        fallback_fingerprint: Coarse SHA-256 fallback digest recorded when
+            ``unrecorded`` is True (package closure or full tree plus root
+            lock/config and installed distributions). Empty on recorded items
+            and legacy unrecorded records.
     """
 
     files: Mapping[str, str]
@@ -177,10 +203,11 @@ class ItemReadSet:
     dists: Mapping[str, str] = field(default_factory=dict)
     native_tools: tuple[str, ...] = ()
     unrecorded: bool = False
+    fallback_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a canonical JSON-compatible dictionary."""
-        return {
+        out: dict[str, Any] = {
             "absent": sorted(self.absent),
             "dirs": dict(sorted(self.dirs.items())),
             "dists": dict(sorted(self.dists.items())),
@@ -188,6 +215,9 @@ class ItemReadSet:
             "native-tools": sorted(self.native_tools),
             "unrecorded": self.unrecorded,
         }
+        if self.fallback_fingerprint:
+            out["fallback-fingerprint"] = self.fallback_fingerprint
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ItemReadSet:
@@ -214,6 +244,7 @@ class ItemReadSet:
             if isinstance(raw_tools, list)
             else (),
             unrecorded=bool(data.get("unrecorded", False)),
+            fallback_fingerprint=str(data.get("fallback-fingerprint", "")),
         )
 
     def fingerprint(self) -> str:
@@ -291,18 +322,200 @@ def dir_listing_digest(root: Path, relative: str) -> str:
     return hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
 
 
+def unrecorded_fallback_mode(root: Path) -> str:
+    """Read ``[tests] unrecorded-fallback`` from root ``workshop.toml``."""
+    import tomllib
+
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return "closure"
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return "closure"
+    tests = data.get("tests")
+    if not isinstance(tests, Mapping):
+        return "closure"
+    raw = tests.get("unrecorded-fallback")
+    if isinstance(raw, str) and raw in UNRECORDED_FALLBACK_MODES:
+        return raw
+    return "closure"
+
+
+def _workspace_nonignored_files(root: Path) -> tuple[str, ...]:
+    """Sorted repo-relative regular files in *root*, respecting ``.gitignore``."""
+    if (root / ".git").exists():
+        res = git.call(
+            root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+        )
+        if res.code == 0:
+            found: list[str] = []
+            for raw in res.stdout.split("\0"):
+                if not raw:
+                    continue
+                rel = raw.replace("\\", "/").lstrip("./")
+                if any(_is_ignored_dir_entry(part) for part in rel.split("/")):
+                    continue
+                if (root / rel).is_file():
+                    found.append(rel)
+            return tuple(sorted(set(found)))
+
+    extra_ignored = _gitignore_dir_names(root)
+    files: list[str] = []
+    for current, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not _is_ignored_dir_entry(d) and d not in extra_ignored
+        )
+        cur_path = Path(current)
+        for name in sorted(filenames):
+            if _is_ignored_dir_entry(name):
+                continue
+            target = cur_path / name
+            if target.is_file():
+                files.append(target.relative_to(root).as_posix())
+    return tuple(sorted(files))
+
+
+def _owning_package(item: str, packages: Sequence[Package]) -> Package | None:
+    """The workspace package owning *item* by longest path prefix, or None."""
+    norm = item.replace("\\", "/").lstrip("./")
+    best: Package | None = None
+    for pkg in packages:
+        if norm.startswith(pkg.path + "/") and (
+            best is None or len(pkg.path) > len(best.path)
+        ):
+            best = pkg
+    return best
+
+
+def _transitive_depends(
+    packages: Sequence[Package], package: Package
+) -> tuple[Package, ...]:
+    """Strict transitive ``[[depends]]`` packages of *package*, sorted by path."""
+    by_path = {pkg.path: pkg for pkg in packages}
+    seen: dict[str, Package] = {}
+    pending = [by_path[edge.path] for edge in package.depends if edge.path in by_path]
+    while pending:
+        current = pending.pop()
+        if current.path == package.path or current.path in seen:
+            continue
+        seen[current.path] = current
+        pending.extend(
+            by_path[edge.path] for edge in current.depends if edge.path in by_path
+        )
+    return tuple(seen[path] for path in sorted(seen))
+
+
+def unrecorded_fallback_fingerprint(
+    root: Path,
+    item: str,
+    *,
+    mode: str = "closure",
+    packages: Sequence[Package] | None = None,
+    installed_dists: Mapping[str, str] | None = None,
+    file_cache: dict[str, str] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
+) -> str:
+    """Compute the coarse fallback SHA-256 digest for an unrecorded test *item*.
+
+    Under ``"closure"``, an item belonging to package ``P`` hashes ``P``'s
+    full directory tree, each transitive ``[[depends]]`` package's directory
+    tree excluding ``tests/`` and ``docs/``, workspace root lock/config files,
+    and installed distributions. Items outside any package (such as root
+    ``tests/``) or under ``"tree"`` hash the full non-ignored workspace tree
+    plus root pins and installed distributions. Under ``"never"``, returns
+    ``""`` so unrecorded items always re-run.
+    """
+    if mode == "never":
+        return ""
+    if mode not in UNRECORDED_FALLBACK_MODES:
+        return ""
+    pkgs: tuple[Package, ...]
+    if packages is not None:
+        pkgs = tuple(packages)
+    elif (root / "packages").is_dir():
+        from livery.workshop._packages import discover_packages
+
+        try:
+            pkgs = discover_packages(root)
+        except (ValueError, OSError):
+            pkgs = ()
+    else:
+        pkgs = ()
+    owner = _owning_package(item, pkgs) if mode == "closure" else None
+    effective_mode = "closure" if (mode == "closure" and owner is not None) else "tree"
+    cache_key = f"{effective_mode}:{owner.path if owner is not None else '.'}"
+    if fallback_cache is not None and cache_key in fallback_cache:
+        return fallback_cache[cache_key]
+
+    all_files = (
+        _workspace_nonignored_files(root)
+        if workspace_files is None
+        else tuple(workspace_files)
+    )
+    f_cache = {} if file_cache is None else file_cache
+    versions = (
+        _installed_distributions() if installed_dists is None else installed_dists
+    )
+
+    selected_paths: set[str] = set(_FALLBACK_ROOT_PINS)
+    if effective_mode == "closure" and owner is not None:
+        own_prefix = owner.path + "/"
+        dep_prefixes = tuple(dep.path + "/" for dep in _transitive_depends(pkgs, owner))
+        for rel in all_files:
+            if "/" not in rel and (
+                rel.endswith(_FALLBACK_ROOT_CONFIG_SUFFIXES) or rel.startswith(".")
+            ):
+                selected_paths.add(rel)
+                continue
+            if rel.startswith(own_prefix):
+                selected_paths.add(rel)
+                continue
+            for dp in dep_prefixes:
+                if rel.startswith(dp):
+                    rest = rel[len(dp) :]
+                    top = rest.split("/", 1)[0]
+                    if top not in _FALLBACK_DEP_IGNORED:
+                        selected_paths.add(rel)
+                    break
+    else:
+        selected_paths.update(all_files)
+
+    parts: list[str] = [f"mode={effective_mode}"]
+    for rel in sorted(selected_paths):
+        digest = f_cache.get(rel)
+        if digest is None:
+            digest = _file_digest(root, rel)
+            f_cache[rel] = digest
+        parts.append(f"file:{rel}={digest}")
+    for dist, ver in sorted(versions.items()):
+        parts.append(f"dist:{dist}={ver}")
+    result = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    if fallback_cache is not None:
+        fallback_cache[cache_key] = result
+    return result
+
+
 def item_read_set_matches(
     read_set: ItemReadSet,
     root: Path,
     *,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
     installed_dists: Mapping[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Whether *read_set* still matches *root* on disk, and the first mismatch.
 
-    Refuses an ``unrecorded`` read-set first, then checks opened files,
-    absent paths (a created file invalidates the item), listed
-    directories (an added or removed entry invalidates the item), and
-    imported third-party distributions.
+    For an ``unrecorded`` read-set, checks the recorded coarse fallback
+    fingerprint when *item* is given, ``fallback_fingerprint`` is non-empty,
+    and ``unrecorded_fallback != "never"``; fails closed otherwise. For
+    recorded read-sets, checks opened files, absent paths (a created file
+    invalidates the item), listed directories, and imported third-party
+    distributions.
     """
     return _item_read_set_matches_cached(
         read_set,
@@ -310,6 +523,9 @@ def item_read_set_matches(
         file_cache={},
         dir_cache={},
         installed_dists=installed_dists,
+        item=item,
+        unrecorded_fallback=unrecorded_fallback,
+        packages=packages,
     )
 
 
@@ -321,9 +537,33 @@ def _item_read_set_matches_cached(
     dir_cache: dict[str, str],
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     """Cached implementation of `item_read_set_matches` shared across items."""
     if read_set.unrecorded:
+        mode = (
+            unrecorded_fallback_mode(root)
+            if unrecorded_fallback is None
+            else unrecorded_fallback
+        )
+        if mode != "never" and read_set.fallback_fingerprint and item:
+            current = unrecorded_fallback_fingerprint(
+                root,
+                item,
+                mode=mode,
+                packages=packages,
+                installed_dists=installed_dists,
+                file_cache=file_cache,
+                workspace_files=workspace_files,
+                fallback_cache=fallback_cache,
+            )
+            if current and current == read_set.fallback_fingerprint:
+                return True, ""
+            return False, f"unrecorded ({mode} changed)"
         return False, "unrecorded (child lost observer hook)"
     for path, expected in sorted(read_set.files.items()):
         actual = file_cache.get(path)
@@ -836,6 +1076,20 @@ TREES: git.Series = git.Series(
     schema=SCHEMA,
 )
 
+#: Prefix of synthetic merge-queue branches that carry batch provenance.
+QUEUE_BRANCH_PREFIX = "livery-queue/"
+
+#: Batch provenance series: one row per synthetic merge-queue batch
+#: (``refs/workshop/queue/batches/<batch_id>.json``), written by the queue
+#: engine and read by CI jobs for cross-branch proof reuse and batch-member
+#: ``proved/trees`` stamping.
+QUEUE_BATCHES: git.Series = git.Series(
+    "queue/batches",
+    window=200,
+    ci_only=False,
+    schema=SCHEMA,
+)
+
 #: Local escape audit series for desk / loop runs, never pushed.
 LOCAL_ESCAPES: git.Series = git.Series(
     "proved-escapes-local",
@@ -860,6 +1114,281 @@ def leg_base(run: RunContext) -> str:
     if branch == MAIN or not branch:
         return MAIN
     return git.slug(branch)
+
+
+def is_queue_branch(branch_or_ref: str) -> bool:
+    """Whether *branch_or_ref* names a synthetic ``livery-queue/*`` branch."""
+    clean = branch_or_ref.strip().removeprefix("refs/heads/")
+    return clean.startswith(QUEUE_BRANCH_PREFIX)
+
+
+def _is_queue_branch_or_slug(branch_or_ref: str) -> bool:
+    """Whether *branch_or_ref* names a ``livery-queue/*`` branch or its slug."""
+    if is_queue_branch(branch_or_ref):
+        return True
+    clean = branch_or_ref.strip().removeprefix("refs/heads/")
+    return clean.startswith(git.slug(QUEUE_BRANCH_PREFIX))
+
+
+@dataclass(frozen=True)
+class BatchProvenance:
+    """Provenance manifest for a synthetic ``livery-queue/*`` merge batch.
+
+    Written before pushing the synthetic batch branch and read by CI jobs
+    (``plan_legs``, ``check``, ``coverage.union``, ``gate``) so disjoint PRs
+    reuse proved units/items from their member branches and parent/speculative
+    batches, and so ``ci.verdict`` stamps intermediate squash trees as
+    ``batch-member`` on ``proved/trees``.
+
+    Attributes:
+        batch_id: Deterministic identifier of this batch (also the row stem).
+        branch: Short branch name (e.g. ``livery-queue/batch-<id>``).
+        base_sha: Commit SHA of the base branch (``main``) the batch built on.
+        members: Ordered pull request numbers included in this batch.
+        member_bases: Ordered branch names or slugs of the member pull requests.
+        parent_batch: Branch name or slug of a parent batch (from bisect) whose
+            proved rows remain reusable; empty when none.
+        extra_bases: Additional reusable base branches or slugs (for example an
+            earlier speculative train branch).
+        expected_trees: Ordered git tree SHAs ``[T_1, ..., T_K]`` synthesized
+            for each batch member commit, with ``T_K`` being the batch tip tree.
+        when: ISO 8601 UTC timestamp of creation.
+    """
+
+    batch_id: str
+    branch: str
+    base_sha: str
+    members: tuple[int, ...] = ()
+    member_bases: tuple[str, ...] = ()
+    parent_batch: str = ""
+    extra_bases: tuple[str, ...] = ()
+    expected_trees: tuple[str, ...] = ()
+    when: str = ""
+
+    @property
+    def parent_base(self) -> str:
+        """Normalized proved-store base slug for `parent_batch`, or ``""``."""
+        if not self.parent_batch:
+            return ""
+        clean = self.parent_batch.strip().removeprefix("refs/heads/")
+        if not clean:
+            return ""
+        return MAIN if clean == MAIN else git.slug(clean)
+
+    def lookup_bases(self) -> tuple[str, ...]:
+        """Ordered deduplicated extra proved-store base slugs for this batch."""
+        raw: list[str] = [
+            *self.member_bases,
+            *([self.parent_batch] if self.parent_batch else ()),
+            *self.extra_bases,
+        ]
+        return _normalize_extra_bases(raw)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "base_sha": self.base_sha,
+            "batch_id": self.batch_id,
+            "branch": self.branch,
+            "expected_trees": list(self.expected_trees),
+            "extra_bases": list(self.extra_bases),
+            "member_bases": list(self.member_bases),
+            "members": list(self.members),
+            "parent_batch": self.parent_batch,
+            "when": self.when,
+        }
+
+    @classmethod
+    def from_dict(
+        cls, data: Mapping[str, Any], *, when: str = ""
+    ) -> BatchProvenance | None:
+        """Deserialize from a `QUEUE_BATCHES` row; returns ``None`` if malformed."""
+        batch_id = str(data.get("batch_id", "") or "").strip()
+        branch = str(data.get("branch", "") or "").strip()
+        if not batch_id or not branch:
+            return None
+        base_sha = str(data.get("base_sha", "") or "").strip()
+        raw_members = data.get("members")
+        members: list[int] = []
+        if isinstance(raw_members, list):
+            for item in raw_members:
+                if isinstance(item, int) and not isinstance(item, bool):
+                    members.append(item)
+                elif isinstance(item, str) and item.strip().isdigit():
+                    members.append(int(item.strip()))
+        raw_member_bases = data.get("member_bases")
+        member_bases = (
+            tuple(str(b).strip() for b in raw_member_bases if str(b).strip())
+            if isinstance(raw_member_bases, list)
+            else ()
+        )
+        raw_extra = data.get("extra_bases")
+        extra_bases = (
+            tuple(str(b).strip() for b in raw_extra if str(b).strip())
+            if isinstance(raw_extra, list)
+            else ()
+        )
+        raw_trees = data.get("expected_trees")
+        expected_trees = (
+            tuple(str(t).strip() for t in raw_trees if str(t).strip())
+            if isinstance(raw_trees, list)
+            else ()
+        )
+        parent_batch = str(
+            data.get("parent_batch") or data.get("parent_base") or ""
+        ).strip()
+        return cls(
+            batch_id=batch_id,
+            branch=branch,
+            base_sha=base_sha,
+            members=tuple(members),
+            member_bases=member_bases,
+            parent_batch=parent_batch,
+            extra_bases=extra_bases,
+            expected_trees=expected_trees,
+            when=str(data.get("when", "") or "") or when,
+        )
+
+
+def batch_row_name(batch_id: str) -> str:
+    """Stable row filename on `QUEUE_BATCHES` for *batch_id*."""
+    return f"{git.slug(batch_id)}.json"
+
+
+def write_batch_provenance(
+    root: Path,
+    provenance: BatchProvenance,
+    *,
+    store: git.StateStore | None = None,
+) -> str:
+    """Record *provenance* on `QUEUE_BATCHES`; returns ``""`` or failure reason."""
+    if not provenance.batch_id.strip():
+        return "refusing: batch_id is required"
+    if not provenance.branch.strip():
+        return "refusing: branch is required"
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    record = (
+        provenance
+        if provenance.when
+        else replace(provenance, when=datetime.now(UTC).isoformat(timespec="seconds"))
+    )
+    return QUEUE_BATCHES.put(
+        target_store,
+        {batch_row_name(record.batch_id): record.to_dict()},
+        message=(
+            f"queue: batch provenance {record.batch_id} ({len(record.members)} PR(s))"
+        ),
+    )
+
+
+def _branch_matches_provenance(provenance: BatchProvenance, clean_branch: str) -> bool:
+    """Whether *provenance* describes *clean_branch* (short name or slug)."""
+    prov_clean = provenance.branch.strip().removeprefix("refs/heads/")
+    return prov_clean == clean_branch or git.slug(prov_clean) == git.slug(clean_branch)
+
+
+def read_batch_provenance(
+    root: Path,
+    branch: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[BatchProvenance | None, str]:
+    """Look up `BatchProvenance` for *branch*; ``(None, "")`` when absent.
+
+    Accepts full ref names (``refs/heads/livery-queue/batch-<id>``), short
+    branch names (``livery-queue/batch-<id>``), or proved-store slugs.
+    """
+    clean = branch.strip().removeprefix("refs/heads/")
+    if not clean:
+        return None, ""
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    # Fast path when the branch follows ``livery-queue/batch-<id>`` (or its slug).
+    slug_prefix = git.slug(QUEUE_BRANCH_PREFIX)
+    if clean.startswith(QUEUE_BRANCH_PREFIX):
+        tail = clean[len(QUEUE_BRANCH_PREFIX) :]
+    elif clean.startswith(slug_prefix):
+        tail = clean[len(slug_prefix) :]
+    else:
+        tail = ""
+    if tail:
+        candidate_id = (
+            tail.removeprefix("batch-") if tail.startswith("batch-") else tail
+        )
+        if candidate_id:
+            found, why = QUEUE_BATCHES.row(target_store, batch_row_name(candidate_id))
+            if why:
+                return None, why
+            if found is not None:
+                parsed = BatchProvenance.from_dict(found.data, when=found.when)
+                if parsed is not None and _branch_matches_provenance(parsed, clean):
+                    return parsed, ""
+    # Fallback scan across the bounded window (at most 200 small rows).
+    listed = QUEUE_BATCHES.rows(target_store)
+    if listed.failed:
+        return None, listed.reason
+    for raw in listed.rows:
+        parsed = BatchProvenance.from_dict(raw.data, when=raw.when)
+        if parsed is not None and _branch_matches_provenance(parsed, clean):
+            return parsed, ""
+    return None, ""
+
+
+def _normalize_extra_bases(
+    bases: Sequence[str], *, exclude: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """Normalize and deduplicate proved-store base slugs, excluding *exclude*."""
+    excluded = {
+        (
+            MAIN
+            if item.strip().removeprefix("refs/heads/") == MAIN
+            else git.slug(item.strip().removeprefix("refs/heads/"))
+        )
+        for item in exclude
+        if item.strip()
+    }
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in bases:
+        clean = item.strip().removeprefix("refs/heads/")
+        if not clean:
+            continue
+        slugged = MAIN if clean == MAIN else git.slug(clean)
+        if slugged == MAIN or slugged in excluded or slugged in seen:
+            continue
+        seen.add(slugged)
+        out.append(slugged)
+    return tuple(out)
+
+
+def _resolve_extra_bases(
+    root: Path,
+    run: RunContext | None,
+    *,
+    extra_bases: Sequence[str] = (),
+    store: git.StateStore | None = None,
+) -> tuple[str, ...]:
+    """Combine explicit *extra_bases* with `BatchProvenance` bases on queue runs."""
+    collected: list[str] = list(extra_bases)
+    exclude: list[str] = []
+    if run is not None:
+        own_base = leg_base(run)
+        if own_base != MAIN:
+            exclude.append(own_base)
+        if not run.is_fork_pr:
+            branch = run.head_ref or run.ref.removeprefix("refs/heads/")
+            if is_queue_branch(branch):
+                from livery.workshop._ci_context import state_store
+
+                target_store = state_store(root) if store is None else store
+                with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
+                    prov, why = read_batch_provenance(root, branch, store=target_store)
+                if not why and prov is not None:
+                    collected.extend(prov.lookup_bases())
+    return _normalize_extra_bases(collected, exclude=exclude)
 
 
 def leg_key(run: RunContext) -> str:
@@ -1267,6 +1796,350 @@ def read_unit_rows(
     return tuple(UnitRow.from_dict(row.data) for row in found.rows), ""
 
 
+@dataclass(frozen=True)
+class FlakyRecord:
+    """One flaky ``(leg, unit, fingerprint)`` entry aggregated across proved refs.
+
+    Attributes:
+        unit: Canonical unit identifier (``<step>@<target>``).
+        step: Step name.
+        target: Target path (item path, package path, or ``"."``).
+        leg: Platform leg label (or ``"local"``).
+        fingerprint: Shared SHA-256 fingerprint across the green and red verdicts.
+        green: Aggregated green count across loaded proved refs.
+        red: Aggregated red count across loaded proved refs.
+        last_seen: Newest ISO 8601 UTC timestamp observed for this fingerprint.
+        active: Whether the recorded fingerprint/read-set still matches *root*.
+        status: ``"active"`` when *active* is true, else ``"resolved"``.
+        reason: Empty when active, else why the entry no longer matches *root*.
+        bases: Sorted base names (``main``, branch slugs, ``local``) holding rows.
+        sha: Commit SHA of the newest observation.
+        run: Forge run id of the newest observation.
+    """
+
+    unit: str
+    step: str
+    target: str
+    leg: str
+    fingerprint: str
+    green: int
+    red: int
+    last_seen: str
+    active: bool
+    status: str
+    reason: str = ""
+    bases: tuple[str, ...] = ()
+    sha: str = ""
+    run: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize as a JSON-compatible dictionary."""
+        return {
+            "active": self.active,
+            "bases": list(self.bases),
+            "fingerprint": self.fingerprint,
+            "green": self.green,
+            "last_seen": self.last_seen,
+            "leg": self.leg,
+            "reason": self.reason,
+            "red": self.red,
+            "run": self.run,
+            "sha": self.sha,
+            "status": self.status,
+            "step": self.step,
+            "target": self.target,
+            "unit": self.unit,
+        }
+
+
+@dataclass
+class _FlakyBucket:
+    """Mutable accumulator for cross-ref aggregation of one flaky fingerprint."""
+
+    unit: str
+    step: str
+    target: str
+    leg: str
+    fingerprint: str
+    green: int = 0
+    red: int = 0
+    last_seen: str = ""
+    sha: str = ""
+    run: str = ""
+    read_set: str = ""
+    bases: set[str] = field(default_factory=set)
+    blob_series: list[git.Series] = field(default_factory=list)
+    seen_runs: dict[tuple[str, str, str], tuple[int, int]] = field(default_factory=dict)
+
+    def add(self, base: str, entry: ReadSetEntry, series: git.Series) -> None:
+        self.bases.add(base)
+        g = entry.counts.get(GREEN, 0)
+        r = entry.counts.get(RED, 0)
+        if entry.run:
+            obs_key = (entry.run, entry.attempt, entry.when)
+            prev = self.seen_runs.get(obs_key)
+            if prev is None:
+                self.seen_runs[obs_key] = (g, r)
+                self.green += g
+                self.red += r
+            else:
+                new_g = max(prev[0], g)
+                new_r = max(prev[1], r)
+                self.green += new_g - prev[0]
+                self.red += new_r - prev[1]
+                self.seen_runs[obs_key] = (new_g, new_r)
+        else:
+            self.green += g
+            self.red += r
+        if entry.when >= self.last_seen:
+            self.last_seen = entry.when
+            self.sha = entry.sha or self.sha
+            self.run = entry.run or self.run
+        if entry.read_set:
+            if not self.read_set:
+                self.read_set = entry.read_set
+            if series not in self.blob_series:
+                self.blob_series.append(series)
+
+
+def collect_flaky_records(
+    root: Path,
+    *,
+    leg: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[tuple[FlakyRecord, ...], str]:
+    """Aggregate flaky entries across proved refs and classify active vs resolved.
+
+    Combines ``green`` and ``red`` counts per ``(leg, unit, fingerprint)`` across
+    every loaded ``proved/<base>/<leg>`` ref (or local ``proved-local`` when
+    ``leg="local"``), so an entry green on ``main`` and red on a branch at the
+    same fingerprint surfaces as flaky. When item-level flaky rows exist for a
+    ``(leg, step)`` under a package target, the enclosing package-level row is
+    suppressed in favor of item-level precision.
+
+    Each flaky record is checked against *root* on disk: item-level entries via
+    their recorded `ItemReadSet` blob, unit-level entries via `step_fingerprint`.
+    Falls back cleanly to the offline mirror (``proved/main/*``) when origin is
+    unreachable.
+    """
+    from livery.footman import Failed
+    from livery.workshop import _steps
+    from livery.workshop._ci_context import state_store
+    from livery.workshop._packages import discover_packages
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._shard import ONE
+
+    target_store = state_store(root) if store is None else store
+    leg_filter = leg.strip()
+    leg_slug = git.slug(leg_filter) if leg_filter else ""
+
+    def _leg_matches(candidate: str) -> bool:
+        return (
+            not leg_filter or candidate == leg_filter or git.slug(candidate) == leg_slug
+        )
+
+    buckets: dict[tuple[str, str, str], _FlakyBucket] = {}
+
+    def _scan_series(base: str, leg_name: str, series: git.Series) -> str:
+        found = series.rows(
+            target_store,
+            only=lambda name: not name.startswith(READS_PREFIX),
+        )
+        if found.failed:
+            return found.reason
+        for raw in found.rows:
+            row = UnitRow.from_dict(raw.data)
+            for entry in row.entries:
+                if not entry.fingerprint:
+                    continue
+                key = (leg_name, row.unit, entry.fingerprint)
+                bucket = buckets.get(key)
+                if bucket is None:
+                    bucket = _FlakyBucket(
+                        unit=row.unit,
+                        step=row.step,
+                        target=row.target,
+                        leg=leg_name,
+                        fingerprint=entry.fingerprint,
+                    )
+                    buckets[key] = bucket
+                bucket.add(base, entry, series)
+        return ""
+
+    blob_cache: dict[tuple[str, str], ItemReadSet | None] = {}
+
+    def _load_blobs(flaky_buckets: Sequence[_FlakyBucket]) -> None:
+        for bucket in flaky_buckets:
+            if not bucket.read_set:
+                continue
+            blob_name = read_set_blob_name(bucket.read_set)
+            for series in bucket.blob_series:
+                cache_key = (series.ref, bucket.read_set)
+                if cache_key in blob_cache:
+                    if blob_cache[cache_key] is not None:
+                        break
+                    continue
+                text, why = series.file(target_store, blob_name)
+                decoded: ItemReadSet | None = None
+                if not why and text is not None:
+                    try:
+                        blob_data = json.loads(text)
+                    except ValueError:
+                        blob_data = None
+                    if isinstance(blob_data, Mapping):
+                        decoded = ItemReadSet.from_dict(blob_data)
+                blob_cache[cache_key] = decoded
+                if decoded is not None:
+                    break
+
+    def _finish_scan(keys: Sequence[tuple[str, ...]]) -> tuple[list[_FlakyBucket], str]:
+        for base_key, leg_name in dict.fromkeys(keys):
+            if not _leg_matches(leg_name):
+                continue
+            why = _scan_series(base_key, leg_name, FAMILY.at(base_key, leg_name))
+            if why:
+                return [], why
+        if leg_filter == "local":
+            _scan_series("local", "local", LOCAL)
+        flaky_list = [b for b in buckets.values() if b.green > 0 and b.red > 0]
+        _load_blobs(flaky_list)
+        return flaky_list, ""
+
+    flaky_buckets: list[_FlakyBucket] = []
+    scan_error = ""
+    if leg_filter == "local":
+        local_why = _scan_series("local", "local", LOCAL)
+        if local_why:
+            return (), local_why
+        flaky_buckets = [b for b in buckets.values() if b.green > 0 and b.red > 0]
+        _load_blobs(flaky_buckets)
+    else:
+        with git.remote_snapshot(target_store, fetch=(f"{FAMILY.name}/",)):
+            listed = FAMILY.listed(target_store)
+            if listed is not None:
+                flaky_buckets, scan_error = _finish_scan(listed)
+        if listed is None:
+            with git.fetched_snapshot(target_store):
+                mirrored_keys = FAMILY.listed(target_store, MAIN)
+                if mirrored_keys is None:
+                    return (), "proved: keys could not be listed"
+                flaky_buckets, scan_error = _finish_scan(mirrored_keys)
+    if scan_error:
+        return (), scan_error
+    if not flaky_buckets:
+        return (), ""
+
+    # Prefer item-level precision when item-level flaky rows exist under a
+    # package target for the same (leg, step).
+    effective = [
+        bucket
+        for bucket in flaky_buckets
+        if not any(
+            other.leg == bucket.leg
+            and other.step == bucket.step
+            and other.target.startswith(f"{bucket.target}/")
+            for other in flaky_buckets
+        )
+    ]
+
+    file_cache: dict[str, str] = {}
+    dir_cache: dict[str, str] = {}
+    installed_dists: dict[str, str] | None = None
+    fp_cache: FingerprintContext | None = None
+    phase_ctx: PhaseContext | None = None
+    computed_fps: dict[tuple[str, str], str] = {}
+    head_sha_cached: str | None = None
+
+    def _current_unit_fp(step_name: str, target: str) -> str:
+        nonlocal fp_cache, phase_ctx
+        key = (step_name, target)
+        if key not in computed_fps:
+            if fp_cache is None or phase_ctx is None:
+                try:
+                    packages = discover_packages(root)
+                except ValueError:
+                    packages = ()
+                fp_cache = FingerprintContext.for_root(root, packages)
+                phase_ctx = PhaseContext(
+                    root=root, packages=packages, trigger="pull-request", shard=ONE
+                )
+            try:
+                record = _steps.step_for(step_name)
+            except (KeyError, Failed):
+                computed_fps[key] = ""
+            else:
+                computed_fps[key] = step_fingerprint(
+                    record, phase_ctx, target, cache=fp_cache
+                )
+        return computed_fps[key]
+
+    def _head_sha() -> str:
+        nonlocal head_sha_cached
+        if head_sha_cached is None:
+            try:
+                head_sha_cached = git.head_sha(root)
+            except git.GitError:
+                head_sha_cached = ""
+        return head_sha_cached
+
+    records: list[FlakyRecord] = []
+    for bucket in effective:
+        if bucket.read_set:
+            read_set: ItemReadSet | None = None
+            for series in bucket.blob_series:
+                read_set = blob_cache.get((series.ref, bucket.read_set))
+                if read_set is not None:
+                    break
+            if read_set is None:
+                active = False
+                reason = "read-set missing"
+            else:
+                if installed_dists is None:
+                    installed_dists = _installed_distributions()
+                active, mismatch = _item_read_set_matches_cached(
+                    read_set,
+                    root,
+                    file_cache=file_cache,
+                    dir_cache=dir_cache,
+                    installed_dists=installed_dists,
+                    check_missing_dists=False,
+                    item=bucket.target,
+                )
+                reason = "" if active else mismatch
+        else:
+            expected_fp = _current_unit_fp(bucket.step, bucket.target)
+            if expected_fp:
+                active = bucket.fingerprint == expected_fp
+                reason = "" if active else "fingerprint moved"
+            else:
+                head = _head_sha()
+                active = bool(head) and bool(bucket.sha) and bucket.sha == head
+                reason = "" if active else "fingerprint moved"
+        records.append(
+            FlakyRecord(
+                unit=bucket.unit,
+                step=bucket.step,
+                target=bucket.target,
+                leg=bucket.leg,
+                fingerprint=bucket.fingerprint,
+                green=bucket.green,
+                red=bucket.red,
+                last_seen=bucket.last_seen,
+                active=active,
+                status="active" if active else "resolved",
+                reason=reason,
+                bases=tuple(sorted(bucket.bases)),
+                sha=bucket.sha,
+                run=bucket.run,
+            )
+        )
+
+    records.sort(key=lambda r: (r.unit, r.leg))
+    records.sort(key=lambda r: r.last_seen, reverse=True)
+    records.sort(key=lambda r: not r.active)
+    return tuple(records), ""
+
+
 def flaky_units(
     root: Path,
     *,
@@ -1306,12 +2179,15 @@ def flaky_failing_units(
     head_sha: str,
     *,
     branch: str = "",
+    extra_bases: Sequence[str] = (),
     store: git.StateStore | None = None,
 ) -> tuple[str, ...]:
     """Return failing unit ids for *head_sha* iff every one is flagged flaky.
 
-    Inspects proved rows for *branch* (when given) and ``main`` under *root*'s
-    state store. A unit is failing on *head_sha* when a proved entry records
+    Inspects proved rows for *branch* (when given), any *extra_bases* (plus
+    member/parent bases from `BatchProvenance` when *branch* names a
+    ``livery-queue/*`` branch), and ``main`` under *root*'s state store. A
+    unit is failing on *head_sha* when a proved entry records
     ``entry.sha == head_sha`` and ``entry.verdict == "red"``; when item-level
     red rows exist under a package target for the same ``(leg, step)``, the
     enclosing package-level row is judged by those failing items. A failing
@@ -1327,10 +2203,33 @@ def flaky_failing_units(
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
+    extra_collected: list[str] = list(extra_bases)
+    if branch and is_queue_branch(branch):
+        try:
+            with git.remote_snapshot(target_store, fetch=(QUEUE_BATCHES.name,)):
+                prov, why = read_batch_provenance(root, branch, store=target_store)
+            if not why and prov is not None:
+                extra_collected.extend(prov.lookup_bases())
+        except (git.GitError, OSError):
+            pass
+
     bases: tuple[str, ...]
     if branch:
-        branch_slug = MAIN if branch == MAIN else git.slug(branch)
-        bases = (branch_slug, MAIN) if branch_slug != MAIN else (MAIN,)
+        clean_branch = branch.strip().removeprefix("refs/heads/")
+        branch_slug = MAIN if clean_branch == MAIN else git.slug(clean_branch)
+        extra_slugs = _normalize_extra_bases(
+            extra_collected, exclude=(branch_slug,) if branch_slug != MAIN else ()
+        )
+        ordered_bases: list[str] = []
+        if branch_slug != MAIN:
+            ordered_bases.append(branch_slug)
+        ordered_bases.extend(extra_slugs)
+        ordered_bases.append(MAIN)
+        bases = tuple(dict.fromkeys(ordered_bases))
+        prefixes = tuple(f"{FAMILY.name}/{base}/" for base in bases)
+    elif extra_collected:
+        extra_slugs = _normalize_extra_bases(extra_collected)
+        bases = (*extra_slugs, MAIN)
         prefixes = tuple(f"{FAMILY.name}/{base}/" for base in bases)
     else:
         bases = ()
@@ -1579,12 +2478,15 @@ def lookup_proved_rows(
     run: RunContext | None,
     platform: Platform,
     store: git.StateStore | None = None,
+    extra_bases: Sequence[str] = (),
 ) -> tuple[dict[str, list[UnitRow]], str]:
     """Load candidate proved unit rows for *run* (CI) or offline mirror (desk).
 
-    In CI, fetches only the branch's leg ref (when not on main) and main's
-    leg ref in one snapshot. On a desk, reads local ``proved-local`` rows
-    and every mirrored ``proved/main/*`` ref without touching origin.
+    In CI, fetches the branch's leg ref (when not on main), any *extra_bases*
+    (including member and parent bases from `BatchProvenance` on synthetic
+    ``livery-queue/*`` branches), and main's leg ref in one snapshot. On a
+    desk, reads local ``proved-local`` rows and every mirrored ``proved/main/*``
+    ref without touching origin.
     """
     from livery.workshop._ci_context import state_store
 
@@ -1598,9 +2500,15 @@ def lookup_proved_rows(
     if run is not None:
         base = leg_base(run)
         leg = leg_key(run)
+        resolved_extra = _resolve_extra_bases(
+            root, run, extra_bases=extra_bases, store=target_store
+        )
         targets: list[tuple[str, str]] = []
         if base != MAIN:
             targets.append((base, leg))
+        for eb in resolved_extra:
+            if (eb, leg) not in targets:
+                targets.append((eb, leg))
         targets.append((MAIN, leg))
         prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
         with git.remote_snapshot(target_store, fetch=prefixes):
@@ -1638,6 +2546,7 @@ def lookup_proved_rows_for_decision(
     run: RunContext | None,
     platform: Platform,
     store: git.StateStore | None = None,
+    extra_bases: Sequence[str] = (),
 ) -> tuple[
     dict[str, list[UnitRow]],
     dict[str, list[tuple[str, UnitRow]]],
@@ -1646,16 +2555,22 @@ def lookup_proved_rows_for_decision(
     """Load primary proved rows plus lingering branch rows for a ``main`` CI run.
 
     Returns ``(primary_rows_by_unit, branch_rows_by_unit, reason)``.
-    On desks and PR branches, ``branch_rows_by_unit`` is empty. On a
-    ``main`` CI run, lingering ``proved/<branch>/<leg>`` refs for the
-    same platform leg are also loaded so main's run can reuse and copy a
-    branch's proved rows without re-executing unchanged units.
+    On desks, PR branches, and synthetic queue branches, ``branch_rows_by_unit``
+    is empty (and queue branches load member/parent proofs via *extra_bases* /
+    `BatchProvenance`). On a ``main`` CI run, lingering
+    ``proved/<branch>/<leg>`` refs for the same platform leg are also loaded so
+    main's run can reuse and copy a branch's proved rows without re-executing
+    unchanged units.
     """
     from livery.workshop._ci_context import state_store
 
     if run is None or run.is_fork_pr or leg_base(run) != MAIN:
         found_rows, why = lookup_proved_rows(
-            root, run=run, platform=platform, store=store
+            root,
+            run=run,
+            platform=platform,
+            store=store,
+            extra_bases=extra_bases,
         )
         return found_rows, {}, why
 
@@ -2108,12 +3023,15 @@ def lookup_proved_item_rows(
     platform: Platform,
     store: git.StateStore | None = None,
     bases: Sequence[str] | None = None,
+    extra_bases: Sequence[str] = (),
 ) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
     """Load candidate proved rows and decoded read-set blobs for *target_units*.
 
-    Fetches only the branch and main leg refs in CI (or reads local plus
-    mirrored ``proved/main/*`` offline on a desk), decoding only blobs
-    referenced by entries belonging to *target_units*.
+    Fetches the branch, any *extra_bases* (including member and parent bases
+    from `BatchProvenance` on synthetic ``livery-queue/*`` branches), and main
+    leg refs in CI (or reads local plus mirrored ``proved/main/*`` offline on
+    a desk), decoding only blobs referenced by entries belonging to
+    *target_units*.
     """
     from livery.workshop._ci_context import state_store
 
@@ -2163,13 +3081,25 @@ def lookup_proved_item_rows(
         targets: list[tuple[str, str]] = []
         if bases is not None:
             for base_name in bases:
-                slug_base = MAIN if base_name == MAIN else git.slug(base_name)
+                clean_name = base_name.strip().removeprefix("refs/heads/")
+                if not clean_name:
+                    continue
+                slug_base = MAIN if clean_name == MAIN else git.slug(clean_name)
                 if (slug_base, leg) not in targets:
                     targets.append((slug_base, leg))
+            for eb in _normalize_extra_bases(extra_bases):
+                if (eb, leg) not in targets:
+                    targets.append((eb, leg))
         else:
             base = leg_base(run)
+            resolved_extra = _resolve_extra_bases(
+                root, run, extra_bases=extra_bases, store=target_store
+            )
             if base != MAIN:
                 targets.append((base, leg))
+            for eb in resolved_extra:
+                if (eb, leg) not in targets:
+                    targets.append((eb, leg))
             targets.append((MAIN, leg))
         prefixes = tuple(f"{FAMILY.name}/{b}/{lg}" for b, lg in targets)
         with git.remote_snapshot(target_store, fetch=prefixes):
@@ -2200,6 +3130,11 @@ def _check_item_proved(
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
+    workspace_files: Sequence[str] | None = None,
+    fallback_cache: dict[str, str] | None = None,
 ) -> tuple[bool, str, str]:
     """Check *candidates* for a test item; returns ``(proved, reason, fingerprint)``."""
     if not candidates:
@@ -2246,6 +3181,11 @@ def _check_item_proved(
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
                     check_missing_dists=check_missing_dists,
+                    item=item,
+                    unrecorded_fallback=unrecorded_fallback,
+                    packages=packages,
+                    workspace_files=workspace_files,
+                    fallback_cache=fallback_cache,
                 )[0]
             ):
                 matched_red = True
@@ -2260,6 +3200,11 @@ def _check_item_proved(
                     dir_cache=d_cache,
                     installed_dists=installed_dists,
                     check_missing_dists=check_missing_dists,
+                    item=item,
+                    unrecorded_fallback=unrecorded_fallback,
+                    packages=packages,
+                    workspace_files=workspace_files,
+                    fallback_cache=fallback_cache,
                 )[0]
             ):
                 matched_red = True
@@ -2276,6 +3221,11 @@ def _check_item_proved(
             dir_cache=d_cache,
             installed_dists=installed_dists,
             check_missing_dists=check_missing_dists,
+            item=item,
+            unrecorded_fallback=unrecorded_fallback,
+            packages=packages,
+            workspace_files=workspace_files,
+            fallback_cache=fallback_cache,
         )
         if ok:
             if not matched_green_fp:
@@ -2303,13 +3253,17 @@ def is_item_proved(
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
     check_missing_dists: bool = True,
+    item: str = "",
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
 ) -> tuple[bool, str]:
     """Whether *candidates* prove a test item on *root* and *platform*.
 
     Refuses absence, platform mismatch, flaky fingerprints (both green and
-    red observed across refs), missing or unrecorded read-sets, non-green
-    verdicts, and any changed file, created absent path, modified listed
-    directory, or moved third-party distribution.
+    red observed across refs), missing read-sets, unrecorded read-sets whose
+    coarse fallback does not match (or under ``"never"`` / legacy records),
+    non-green verdicts, and any changed file, created absent path, modified
+    listed directory, or moved third-party distribution.
     """
     proved, reason, _fp = _check_item_proved(
         candidates,
@@ -2320,6 +3274,9 @@ def is_item_proved(
         dir_cache=dir_cache,
         installed_dists=installed_dists,
         check_missing_dists=check_missing_dists,
+        item=item,
+        unrecorded_fallback=unrecorded_fallback,
+        packages=packages,
     )
     return proved, reason
 
@@ -2345,9 +3302,12 @@ def shadow_select_items(
     platform: Platform | None = None,
     check_missing_dists: bool = True,
     bases: Sequence[str] | None = None,
+    extra_bases: Sequence[str] = (),
     file_cache: dict[str, str] | None = None,
     dir_cache: dict[str, str] | None = None,
     installed_dists: Mapping[str, str] | None = None,
+    unrecorded_fallback: str | None = None,
+    packages: Sequence[Package] | None = None,
 ) -> tuple[ItemSelection, str]:
     """Compute which *items* existing proved rows would select or skip.
 
@@ -2380,6 +3340,7 @@ def shadow_select_items(
         platform=plat,
         store=store,
         bases=bases,
+        extra_bases=extra_bases,
     )
     if why:
         return (
@@ -2395,6 +3356,33 @@ def shadow_select_items(
     dists_memo = (
         _installed_distributions() if installed_dists is None else installed_dists
     )
+    fallback_mode = (
+        unrecorded_fallback_mode(root)
+        if unrecorded_fallback is None
+        else unrecorded_fallback
+    )
+    has_unrecorded = any(
+        rs.unrecorded and bool(rs.fallback_fingerprint)
+        for cands in rows_by_unit.values()
+        for _row, rs_map in cands
+        for rs in rs_map.values()
+    )
+    pkgs_memo: tuple[Package, ...] | None = None
+    ws_files_memo: tuple[str, ...] | None = None
+    fallback_memo: dict[str, str] = {}
+    if has_unrecorded and fallback_mode != "never":
+        if packages is not None:
+            pkgs_memo = tuple(packages)
+        elif (root / "packages").is_dir():
+            from livery.workshop._packages import discover_packages
+
+            try:
+                pkgs_memo = discover_packages(root)
+            except (ValueError, OSError):
+                pkgs_memo = ()
+        else:
+            pkgs_memo = ()
+        ws_files_memo = _workspace_nonignored_files(root)
     selected: list[str] = []
     skipped: list[str] = []
     reasons: dict[str, str] = {}
@@ -2409,6 +3397,11 @@ def shadow_select_items(
             dir_cache=dirs_memo,
             installed_dists=dists_memo,
             check_missing_dists=check_missing_dists,
+            item=item,
+            unrecorded_fallback=fallback_mode,
+            packages=pkgs_memo,
+            workspace_files=ws_files_memo,
+            fallback_cache=fallback_memo,
         )
         reasons[item] = reason
         if proved:
@@ -3094,8 +4087,11 @@ def step_fingerprint(
     feed("extension", record.extension)
 
     # Pinned tool versions.
+    from livery.toolroom.env import Requirement
+
     for tool in sorted(record.tools):
-        feed(f"tool:{tool}", fp_cache.tool_version(tool))
+        tool_name = Requirement.parse(tool, site=f"step {record.name}").name
+        feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
     # Provider's own code or uv.lock for installed tools.
     provider = extension_provider(record.extension, ctx.packages)
@@ -3306,10 +4302,35 @@ def proved_unit_keys(
     return result
 
 
+def _tree_proved_for_legs(
+    root: Path,
+    sha: str,
+    legs: Sequence[str],
+    *,
+    store: git.StateStore,
+    fetch_on_miss: bool,
+) -> bool:
+    """Whether `TREES` records *sha*'s git tree as proved across every leg in *legs*."""
+    try:
+        tree_id = git.run(root, "rev-parse", f"{sha}:").strip()
+    except git.GitError:
+        return False
+    if not tree_id:
+        return False
+    stamped, _ = read_proved_tree(root, tree_id, store=store)
+    if stamped is None and fetch_on_miss:
+        with (
+            contextlib.suppress(git.GitError),
+            git.remote_snapshot(store, fetch=(TREES.name,)),
+        ):
+            stamped, _ = read_proved_tree(root, tree_id, store=store)
+    return stamped is not None and set(legs).issubset(set(stamped.legs))
+
+
 def base_proved(
     root: Path, base: str, *, store: git.StateStore | None = None
 ) -> tuple[bool, str]:
-    """Whether ``proved/main/*`` already has green rows for ``origin/<base>``'s tip."""
+    """Whether ``proved/main/*`` or ``proved/trees`` vouches for ``origin/<base>``."""
     from livery.workshop._ci_context import state_store
     from livery.workshop._points import check_legs
 
@@ -3323,6 +4344,10 @@ def base_proved(
     legs = check_legs(root)
     if not legs:
         return False, ""
+    if _tree_proved_for_legs(
+        root, sha, legs, store=target_store, fetch_on_miss=store is None
+    ):
+        return True, ""
     for leg in legs:
         found = FAMILY.series(MAIN, git.slug(leg)).rows(target_store)
         if found.failed:
@@ -3336,6 +4361,12 @@ def base_proved(
     return True, ""
 
 
+#: Provenance kind on a `ProvedTree` stamp in ``proved/trees``.
+ProvedTreeKind: TypeAlias = Literal["direct", "batch-member"]
+PROVED_TREE_DIRECT: ProvedTreeKind = "direct"
+PROVED_TREE_BATCH_MEMBER: ProvedTreeKind = "batch-member"
+
+
 @dataclass(frozen=True)
 class ProvedTree:
     """Record that a git tree hash was proved green across a set of check legs.
@@ -3347,6 +4378,11 @@ class ProvedTree:
         sha: Commit SHA checked out by that run.
         legs: Sorted platform leg labels proved green for this tree.
         when: ISO 8601 UTC timestamp stamped on the row.
+        kind: ``"direct"`` when this tree itself ran and passed CI, or
+            ``"batch-member"`` for an intermediate squash tree covered by a
+            directly proved batch tip tree.
+        batch_tree: When *kind* is ``"batch-member"``, the git tree SHA of the
+            batch tip stamped ``"direct"`` in ``proved/trees``; empty otherwise.
     """
 
     tree: str
@@ -3355,16 +4391,25 @@ class ProvedTree:
     sha: str
     legs: tuple[str, ...]
     when: str = ""
+    degraded: tuple[str, ...] = ()
+    kind: ProvedTreeKind = "direct"
+    batch_tree: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize as a JSON-compatible dictionary."""
-        return {
+        out: dict[str, Any] = {
             "branch": self.branch,
+            "kind": self.kind,
             "legs": list(self.legs),
             "run": self.run,
             "sha": self.sha,
             "tree": self.tree,
         }
+        if self.degraded:
+            out["degraded"] = list(self.degraded)
+        if self.batch_tree:
+            out["batch_tree"] = self.batch_tree
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], *, when: str = "") -> ProvedTree | None:
@@ -3379,6 +4424,21 @@ class ProvedTree:
         legs = tuple(sorted({str(leg) for leg in raw_legs if str(leg)}))
         if not legs:
             return None
+        raw_degraded = data.get("degraded")
+        degraded = (
+            tuple(sorted({str(r) for r in raw_degraded if str(r)}))
+            if isinstance(raw_degraded, list)
+            else ()
+        )
+        raw_kind = str(data.get("kind", "") or PROVED_TREE_DIRECT)
+        if raw_kind not in (PROVED_TREE_DIRECT, PROVED_TREE_BATCH_MEMBER):
+            return None
+        kind: ProvedTreeKind = (
+            PROVED_TREE_BATCH_MEMBER
+            if raw_kind == PROVED_TREE_BATCH_MEMBER
+            else PROVED_TREE_DIRECT
+        )
+        batch_tree = str(data.get("batch_tree", "") or "")
         return cls(
             tree=tree,
             branch=branch,
@@ -3386,6 +4446,9 @@ class ProvedTree:
             sha=sha,
             legs=legs,
             when=when or str(data.get("when", "") or ""),
+            degraded=degraded,
+            kind=kind,
+            batch_tree=batch_tree,
         )
 
 
@@ -3433,6 +4496,7 @@ def stamp_proved_tree(
     run_id: str,
     sha: str,
     legs: Sequence[str],
+    degraded: Sequence[str] = (),
     store: git.StateStore | None = None,
 ) -> str:
     """Record *tree_id* as proved green across *legs* on `TREES`; ``""`` or reason."""
@@ -3441,6 +4505,7 @@ def stamp_proved_tree(
     normalized_legs = tuple(sorted({leg for leg in legs if leg}))
     if not normalized_legs:
         return "no check legs to stamp"
+    normalized_degraded = tuple(sorted({r for r in degraded if r}))
     from livery.workshop._ci_context import state_store
 
     target_store = state_store(root) if store is None else store
@@ -3450,12 +4515,159 @@ def stamp_proved_tree(
         run=run_id,
         sha=sha,
         legs=normalized_legs,
+        degraded=normalized_degraded,
     )
     return TREES.put(
         target_store,
         {tree_row_name(tree_id): record.to_dict()},
         message=f"proved: tree {tree_id[:12]} ({len(normalized_legs)} leg(s))",
     )
+
+
+def stamp_batch_proved_trees(
+    root: Path,
+    *,
+    tip_tree: str,
+    member_trees: Sequence[str],
+    branch: str,
+    run_id: str,
+    sha: str,
+    legs: Sequence[str],
+    degraded: Sequence[str] = (),
+    store: git.StateStore | None = None,
+) -> str:
+    """Stamp *tip_tree* as ``direct`` and unproved *member_trees* as ``batch-member``.
+
+    Every intermediate tree in *member_trees* (other than *tip_tree*) that is
+    not already stamped ``kind == "direct"`` on `TREES` receives a
+    ``kind = "batch-member"`` row pointing at ``batch_tree = tip_tree``.
+    Writes all rows in one atomic `TREES.put`.
+    """
+    if not tip_tree:
+        return "no git tree id for batch tip"
+    normalized_legs = tuple(sorted({leg for leg in legs if leg}))
+    if not normalized_legs:
+        return "no check legs to stamp"
+    normalized_degraded = tuple(sorted({r for r in degraded if r}))
+    from livery.workshop._ci_context import state_store
+
+    target_store = state_store(root) if store is None else store
+    branch_key = MAIN if branch == MAIN else git.slug(branch)
+    tip_record = ProvedTree(
+        tree=tip_tree,
+        branch=branch_key,
+        run=run_id,
+        sha=sha,
+        legs=normalized_legs,
+        degraded=normalized_degraded,
+        kind=PROVED_TREE_DIRECT,
+    )
+    rows: dict[str, dict[str, Any]] = {tree_row_name(tip_tree): tip_record.to_dict()}
+    unique_members = tuple(
+        dict.fromkeys(
+            t.strip() for t in member_trees if t.strip() and t.strip() != tip_tree
+        )
+    )
+    with git.remote_snapshot(target_store, fetch=(TREES.name,)):
+        for member_tree in unique_members:
+            existing, why = read_proved_tree(root, member_tree, store=target_store)
+            if not why and existing is not None and existing.kind == PROVED_TREE_DIRECT:
+                continue
+            member_record = ProvedTree(
+                tree=member_tree,
+                branch=branch_key,
+                run=run_id,
+                sha=sha,
+                legs=normalized_legs,
+                degraded=normalized_degraded,
+                kind=PROVED_TREE_BATCH_MEMBER,
+                batch_tree=tip_tree,
+            )
+            rows[tree_row_name(member_tree)] = member_record.to_dict()
+        return TREES.put(
+            target_store,
+            rows,
+            message=(
+                f"proved: batch tree {tip_tree[:12]}"
+                f" (+{len(rows) - 1} member(s), {len(normalized_legs)} leg(s))"
+            ),
+        )
+
+
+def is_superseded_on_main(
+    root: Path,
+    head_sha: str = "",
+    *,
+    default_branch: str = MAIN,
+) -> bool:
+    """Whether *head_sha* (or ``HEAD``) is superseded on ``origin/<default_branch>``.
+
+    Used on ``push`` to ``main`` for a ``batch-member`` commit so already-
+    superseded intermediate commits fast-exit without running redundant
+    ``docs`` / ``pages`` / ``coverage`` / ``release`` / ``janitor`` work.
+    Fails closed (returns ``False``) on shallow clones or unreachable remotes.
+    """
+    try:
+        sha = head_sha or git.head_sha(root)
+    except git.GitError:
+        return False
+    if not sha:
+        return False
+    try:
+        origin_sha = git.remote_head(root, default_branch)
+    except git.GitError:
+        origin_sha = ""
+    if not origin_sha or origin_sha == sha:
+        try:
+            res = git.call(
+                root,
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "origin",
+                f"refs/heads/{default_branch}:refs/remotes/origin/{default_branch}",
+            )
+            if res.code == 0:
+                origin_sha = git.remote_head(root, default_branch)
+        except git.GitError:
+            return False
+    if not origin_sha or origin_sha == sha:
+        return False
+    try:
+        return git.is_ancestor(root, sha, f"origin/{default_branch}")
+    except git.GitError:
+        return False
+
+
+def is_superseded_batch_member(
+    root: Path,
+    *,
+    run: RunContext | None = None,
+    store: git.StateStore | None = None,
+) -> tuple[ProvedTree | None, bool]:
+    """Return ``(proved_tree, superseded)`` when *run* is a ``batch-member`` main push.
+
+    Returns ``(None, False)`` outside a ``push`` to ``main``, when ``HEAD`` has
+    no ``proved/trees`` row, or when ``HEAD`` is stamped ``kind == "direct"``.
+    """
+    from livery.workshop._ci_context import is_main_push, run_context, state_store
+
+    active_run = run_context() if run is None else run
+    if not is_main_push(active_run):
+        return None, False
+    tree_id = head_tree_id(root)
+    if not tree_id:
+        return None, False
+    target_store = state_store(root) if store is None else store
+    try:
+        with git.remote_snapshot(target_store, fetch=(TREES.name,)):
+            proved_tree, why = read_proved_tree(root, tree_id, store=target_store)
+    except (git.GitError, OSError):
+        return None, False
+    if why or proved_tree is None or proved_tree.kind != PROVED_TREE_BATCH_MEMBER:
+        return None, False
+    sha = active_run.head_sha if active_run is not None else ""
+    return proved_tree, is_superseded_on_main(root, sha)
 
 
 #: How long a kept ``proved-parts`` row stays before promotion/janitor drops it.
@@ -3490,12 +4702,12 @@ def _merge_parts_entries_for_promotion(
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
     Current rows (top-level files with a single dot) in *incoming* replace
-    *existing*'s current rows, demoting any replaced or removed ``main`` current
-    row that carries a ``closure`` key into a kept row under
-    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. All blobs,
-    live kept rows, and unchanged current rows carry across by OID without ever
-    decompressing or re-hashing their bytes; kept rows older than
-    `PARTS_KEPT_FOR` are dropped.
+    *existing*'s current rows, demoting any replaced ``main`` current row that
+    carries a ``closure`` key into a kept row under
+    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. Current rows
+    absent from *incoming*, all blobs, live kept rows, and unchanged current
+    rows carry across by OID without ever decompressing or re-hashing their
+    bytes; kept rows older than `PARTS_KEPT_FOR` are dropped.
     """
     moment = now or datetime.now(UTC)
     incoming_current = {
@@ -3507,10 +4719,10 @@ def _merge_parts_entries_for_promotion(
             if not _is_expired_kept_part(name, moment):
                 kept[name] = oid
             continue
-        if name in incoming_current and incoming[name] == oid:
+        if name not in incoming_current or incoming[name] == oid:
             kept[name] = oid
             continue
-        # Replaced or removed current row: keep under <stamp>.<closure>.<name>
+        # Replaced current row: keep under <stamp>.<closure>.<name>
         # when it carries a closure so concurrent runs still find it.
         try:
             old_data = json.loads(read_text(oid))
@@ -3523,8 +4735,6 @@ def _merge_parts_entries_for_promotion(
         )
         if closure:
             kept[f"{stamp}.{closure}.{name}"] = oid
-        elif name not in incoming_current:
-            kept[name] = oid
     for name, oid in incoming.items():
         if not _is_expired_kept_part(name, moment):
             kept[name] = oid
@@ -3664,40 +4874,44 @@ def promote_proved_tree_to_main(
 
     Merges ``proved/<branch>/<leg>`` into ``proved/main/<leg>`` and every
     extension's ``proved-parts/<ext>/<branch>/<leg>`` into
-    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs* in one
-    OID-preserving batch push. Returns ``(True, "")`` when already on ``main``
-    or when every ref promotes cleanly; returns ``(False, reason)`` on any
-    store read/write failure so callers fail open and run checks normally.
+    ``proved-parts/<ext>/main/<leg>`` for each leg in *expected_legs* in
+    OID-preserving batch pushes. When *proved_tree* names a ``livery-queue/*``
+    batch branch, also carries forward the proved rows and ``proved-parts``
+    from its `BatchProvenance.lookup_bases` first so rows reused (and skipped)
+    on the batch branch land on ``main`` while the batch tip's fresher rows
+    still win on overlap. Returns ``(True, "")`` when already on ``main`` or
+    when every ref promotes cleanly; returns ``(False, reason)`` on any store
+    read/write failure so callers fail open and run checks normally.
     """
+    if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+        return (
+            False,
+            "refusing to promote batch-member tree to main; wait for batch tip",
+        )
     if proved_tree.branch == MAIN:
         return True, ""
     from livery.workshop._ci_context import state_store
     from livery.workshop._shard import platform_leg
 
     target_store = state_store(root) if store is None else store
-    branch_slug = git.slug(proved_tree.branch)
-    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in expected_legs if leg})
+    branch_slug = git.slug(proved_tree.branch.strip().removeprefix("refs/heads/"))
+    effective_legs = (
+        [
+            leg
+            for leg in expected_legs
+            if not any(
+                platform_leg(leg).startswith(f"check-{runner}-")
+                for runner in proved_tree.degraded
+            )
+        ]
+        if proved_tree.degraded
+        else list(expected_legs)
+    )
+    leg_slugs = sorted({git.slug(platform_leg(leg)) for leg in effective_legs if leg})
     if not leg_slugs:
         return True, ""
 
-    # Discover which extensions hold proved-parts for this branch and legs.
-    parts_keys = PROVED_PARTS.listed(target_store)
-    if parts_keys is None:
-        return False, "proved-parts refs could not be listed"
-    matching_parts = sorted(
-        (ext, leg_slug)
-        for ext, base, leg_slug in parts_keys
-        if base == branch_slug and leg_slug in leg_slugs
-    )
-
-    prefixes: list[str] = []
-    for leg_slug in leg_slugs:
-        prefixes.append(f"{FAMILY.name}/{branch_slug}/{leg_slug}")
-        prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
-    for ext, leg_slug in matching_parts:
-        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{branch_slug}/{leg_slug}")
-        prefixes.append(f"{PROVED_PARTS.name}/{ext}/{MAIN}/{leg_slug}")
-
+    is_batch = _is_queue_branch_or_slug(proved_tree.branch)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 
     def _merge_units(
@@ -3718,35 +4932,76 @@ def promote_proved_tree_to_main(
             existing, incoming, read_text, stamp=stamp
         )
 
-    ops: list[git.RefMerge] = [
-        git.RefMerge(
-            source=FAMILY.at(branch_slug, leg_slug).ref,
-            target=FAMILY.at(MAIN, leg_slug).ref,
-            message=(
-                f"proved: promote {branch_slug} ({proved_tree.tree[:12]})"
-                f" to main on {leg_slug}"
-            ),
-            merge=_merge_units,
-        )
-        for leg_slug in leg_slugs
-    ]
-    ops.extend(
-        git.RefMerge(
-            source=PROVED_PARTS.at(ext, branch_slug, leg_slug).ref,
-            target=PROVED_PARTS.at(ext, MAIN, leg_slug).ref,
-            message=(
-                f"proved-parts({ext}): promote {branch_slug}"
-                f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
-            ),
-            merge=_merge_parts,
-        )
-        for ext, leg_slug in matching_parts
-    )
+    outer_fetch = (QUEUE_BATCHES.name,) if is_batch else ()
+    with git.remote_snapshot(target_store, fetch=outer_fetch):
+        extra_slugs: tuple[str, ...] = ()
+        if is_batch:
+            try:
+                prov, prov_why = read_batch_provenance(
+                    root, proved_tree.branch, store=target_store
+                )
+            except (git.GitError, OSError):
+                prov, prov_why = None, "error"
+            if not prov_why and prov is not None:
+                extra_slugs = tuple(
+                    dict.fromkeys(
+                        s
+                        for s in prov.lookup_bases()
+                        if s and s != MAIN and s != branch_slug
+                    )
+                )
+        source_slugs = (*extra_slugs, branch_slug)
+        source_set = set(source_slugs)
 
-    with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
-        why = git.merge_refs(target_store, ops, ci_only=True)
-        if why:
-            return False, why
+        # Discover which extensions hold proved-parts for any source branch and legs.
+        parts_keys = PROVED_PARTS.listed(target_store)
+        if parts_keys is None:
+            return False, "proved-parts refs could not be listed"
+        matching_parts_by_base: dict[str, list[tuple[str, str]]] = {}
+        for ext, base, leg_slug in sorted(parts_keys):
+            if base in source_set and leg_slug in leg_slugs:
+                matching_parts_by_base.setdefault(base, []).append((ext, leg_slug))
+
+        prefixes: list[str] = []
+        for leg_slug in leg_slugs:
+            for src_slug in source_slugs:
+                prefixes.append(f"{FAMILY.name}/{src_slug}/{leg_slug}")
+            prefixes.append(f"{FAMILY.name}/{MAIN}/{leg_slug}")
+        for src_slug in source_slugs:
+            for ext, leg_slug in matching_parts_by_base.get(src_slug, ()):
+                prefixes.append(f"{PROVED_PARTS.name}/{ext}/{src_slug}/{leg_slug}")
+                prefixes.append(f"{PROVED_PARTS.name}/{ext}/{MAIN}/{leg_slug}")
+
+        with git.remote_snapshot(target_store, fetch=tuple(dict.fromkeys(prefixes))):
+            for src_slug in source_slugs:
+                ops: list[git.RefMerge] = [
+                    git.RefMerge(
+                        source=FAMILY.at(src_slug, leg_slug).ref,
+                        target=FAMILY.at(MAIN, leg_slug).ref,
+                        message=(
+                            f"proved: promote {src_slug} ({proved_tree.tree[:12]})"
+                            f" to main on {leg_slug}"
+                        ),
+                        merge=_merge_units,
+                    )
+                    for leg_slug in leg_slugs
+                ]
+                ops.extend(
+                    git.RefMerge(
+                        source=PROVED_PARTS.at(ext, src_slug, leg_slug).ref,
+                        target=PROVED_PARTS.at(ext, MAIN, leg_slug).ref,
+                        message=(
+                            f"proved-parts({ext}): promote {src_slug}"
+                            f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
+                        ),
+                        merge=_merge_parts,
+                    )
+                    for ext, leg_slug in matching_parts_by_base.get(src_slug, ())
+                )
+                if ops:
+                    why = git.merge_refs(target_store, ops, ci_only=True)
+                    if why:
+                        return False, why
 
     return True, ""
 

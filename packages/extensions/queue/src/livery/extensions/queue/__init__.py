@@ -18,6 +18,32 @@ from __future__ import annotations
 # this module loads none of the extension's modules.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
+    from livery.extensions.queue._batch import (
+        DEFAULT_BATCH_WINDOW_SECONDS as DEFAULT_BATCH_WINDOW_SECONDS,
+    )
+    from livery.extensions.queue._batch import (
+        DEFAULT_MAX_BATCH_SIZE as DEFAULT_MAX_BATCH_SIZE,
+    )
+    from livery.extensions.queue._batch import (
+        DEFAULT_MAX_SPECULATIVE as DEFAULT_MAX_SPECULATIVE,
+    )
+    from livery.extensions.queue._batch import (
+        MAX_BATCH_WINDOW_SECONDS as MAX_BATCH_WINDOW_SECONDS,
+    )
+    from livery.extensions.queue._batch import QUEUE_STATE as QUEUE_STATE
+    from livery.extensions.queue._batch import BatchBuilder as BatchBuilder
+    from livery.extensions.queue._batch import BatchMember as BatchMember
+    from livery.extensions.queue._batch import BatchQueueState as BatchQueueState
+    from livery.extensions.queue._batch import BatchState as BatchState
+    from livery.extensions.queue._batch import BatchStateStore as BatchStateStore
+    from livery.extensions.queue._batch import ConflictResult as ConflictResult
+    from livery.extensions.queue._batch import FakeBatchBuilder as FakeBatchBuilder
+    from livery.extensions.queue._batch import GitBatchBuilder as GitBatchBuilder
+    from livery.extensions.queue._batch import GitBatchStateStore as GitBatchStateStore
+    from livery.extensions.queue._batch import (
+        MemoryBatchStateStore as MemoryBatchStateStore,
+    )
+    from livery.extensions.queue._batch import SynthesizedBatch as SynthesizedBatch
     from livery.extensions.queue._engine import DEFAULT_LABEL as DEFAULT_LABEL
     from livery.extensions.queue._engine import DEFAULT_MODE as DEFAULT_MODE
     from livery.extensions.queue._engine import (
@@ -42,17 +68,33 @@ if TYPE_CHECKING:
 __version__ = "0.0.1"
 
 __all__ = [
+    "DEFAULT_BATCH_WINDOW_SECONDS",
     "DEFAULT_LABEL",
+    "DEFAULT_MAX_BATCH_SIZE",
+    "DEFAULT_MAX_SPECULATIVE",
     "DEFAULT_MODE",
     "DEFAULT_POLL_SECONDS",
     "DEFAULT_REQUIRED_CONTEXT",
     "DEFAULT_URGENT_LABEL",
+    "MAX_BATCH_WINDOW_SECONDS",
+    "QUEUE_STATE",
+    "BatchBuilder",
+    "BatchMember",
+    "BatchQueueState",
+    "BatchState",
+    "BatchStateStore",
+    "ConflictResult",
+    "FakeBatchBuilder",
+    "GitBatchBuilder",
+    "GitBatchStateStore",
+    "MemoryBatchStateStore",
     "QueueAction",
     "QueueConfig",
     "QueueEntry",
     "QueueState",
     "QueueStatusEntry",
     "QueueTickResult",
+    "SynthesizedBatch",
     "__version__",
     "queue_status",
     "queue_tick",
@@ -61,17 +103,33 @@ __all__ = [
 
 # The module each lazily served name lives in.
 _EXPORTS: dict[str, str] = {
+    "BatchBuilder": "livery.extensions.queue._batch",
+    "BatchMember": "livery.extensions.queue._batch",
+    "BatchQueueState": "livery.extensions.queue._batch",
+    "BatchState": "livery.extensions.queue._batch",
+    "BatchStateStore": "livery.extensions.queue._batch",
+    "ConflictResult": "livery.extensions.queue._batch",
+    "DEFAULT_BATCH_WINDOW_SECONDS": "livery.extensions.queue._batch",
     "DEFAULT_LABEL": "livery.extensions.queue._engine",
+    "DEFAULT_MAX_BATCH_SIZE": "livery.extensions.queue._batch",
+    "DEFAULT_MAX_SPECULATIVE": "livery.extensions.queue._batch",
     "DEFAULT_MODE": "livery.extensions.queue._engine",
     "DEFAULT_POLL_SECONDS": "livery.extensions.queue._engine",
     "DEFAULT_REQUIRED_CONTEXT": "livery.extensions.queue._engine",
     "DEFAULT_URGENT_LABEL": "livery.extensions.queue._engine",
+    "FakeBatchBuilder": "livery.extensions.queue._batch",
+    "GitBatchBuilder": "livery.extensions.queue._batch",
+    "GitBatchStateStore": "livery.extensions.queue._batch",
+    "MAX_BATCH_WINDOW_SECONDS": "livery.extensions.queue._batch",
+    "MemoryBatchStateStore": "livery.extensions.queue._batch",
+    "QUEUE_STATE": "livery.extensions.queue._batch",
     "QueueAction": "livery.extensions.queue._engine",
     "QueueConfig": "livery.extensions.queue._engine",
     "QueueEntry": "livery.extensions.queue._engine",
     "QueueState": "livery.extensions.queue._engine",
     "QueueStatusEntry": "livery.extensions.queue._engine",
     "QueueTickResult": "livery.extensions.queue._engine",
+    "SynthesizedBatch": "livery.extensions.queue._batch",
     "queue_status": "livery.extensions.queue._engine",
     "queue_tick": "livery.extensions.queue._engine",
     "read_queue_config": "livery.extensions.queue._engine",

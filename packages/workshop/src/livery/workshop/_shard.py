@@ -33,7 +33,7 @@ import json
 import re
 import statistics
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -553,6 +553,25 @@ class VerifiedPlan:
     tree: str
     branch: str
     run: str
+    kind: str = "direct"
+    superseded: bool = False
+
+
+@dataclass(frozen=True)
+class NarrowedPlan:
+    """PR narrowing metadata recorded on ``plan/<run_id>`` by ``fm ci.legs``.
+
+    Attributes:
+        tier: Narrowing tier (``notes-only``, ``docs-only``, or ``platform-neutral``).
+        tree: Git tree object id (``HEAD:``) the narrowing decision was made on.
+        skip_check: Whether the ``check`` matrix was skipped on this run.
+        skip_docs: Whether the ``docs`` job was skipped on this run.
+    """
+
+    tier: str
+    tree: str
+    skip_check: bool = False
+    skip_docs: bool = False
 
 
 def write_shard_plan(
@@ -564,8 +583,17 @@ def write_shard_plan(
     verified_tree: str = "",
     verified_branch: str = "",
     verified_run: str = "",
+    verified_kind: str = "",
+    verified_superseded: bool = False,
+    scopes: Mapping[str, Mapping[str, Any]] | None = None,
+    narrowed_tier: str = "",
+    narrowed_tree: str = "",
+    skip_check: bool = False,
+    skip_docs: bool = False,
+    degraded_runners: Sequence[str] | None = None,
+    degraded_tree: str = "",
 ) -> str:
-    """Write planned shard counts per platform leg onto ``plan/<run_id>``."""
+    """Write planned shard counts (plus scopes/degraded data) to ``plan/<run_id>``."""
     target_store = state_store(root) if store is None else store
     payload: dict[str, Any] = {
         "schema": SCHEMA,
@@ -575,11 +603,88 @@ def write_shard_plan(
         payload["verified_tree"] = verified_tree
         payload["verified_branch"] = verified_branch
         payload["verified_run"] = verified_run
+        if verified_kind and verified_kind != "direct":
+            payload["verified_kind"] = verified_kind
+        if verified_superseded:
+            payload["verified_superseded"] = True
+    if scopes:
+        payload["scopes"] = {leg: dict(entry) for leg, entry in sorted(scopes.items())}
+    if narrowed_tier:
+        payload["narrowed_tier"] = narrowed_tier
+        payload["narrowed_tree"] = narrowed_tree
+        payload["skip_check"] = skip_check
+        payload["skip_docs"] = skip_docs
+    if degraded_runners:
+        cleaned = sorted({runner for runner in degraded_runners if runner})
+        if cleaned:
+            payload["degraded_runners"] = cleaned
+            if degraded_tree:
+                payload["degraded_tree"] = degraded_tree
     return PLANS.series(run_id).put(
         target_store,
         {PLAN_FILE: payload},
         message=f"plan: run {run_id}, {len(counts)} leg(s)",
     )
+
+
+def read_narrowed_plan(
+    root: Path,
+    run_id: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[NarrowedPlan | None, str]:
+    """Read PR narrowing metadata from ``plan/<run_id>``; ``(None, "")`` if absent."""
+    if not run_id:
+        return None, ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    tier = str(found.data.get("narrowed_tier", "") or "")
+    tree = str(found.data.get("narrowed_tree", "") or "")
+    if not tier or not tree:
+        return None, ""
+    return (
+        NarrowedPlan(
+            tier=tier,
+            tree=tree,
+            skip_check=bool(found.data.get("skip_check", False)),
+            skip_docs=bool(found.data.get("skip_docs", False)),
+        ),
+        "",
+    )
+
+
+def read_degraded_runners(
+    root: Path,
+    run_id: str,
+    *,
+    expected_tree: str = "",
+    store: git.StateStore | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Read degraded runner labels recorded on ``plan/<run_id>``.
+
+    When *expected_tree* is given and the plan carries a ``degraded_tree``,
+    returns ``((), "")`` if the trees do not match so degraded metadata stays
+    bound to the exact tree planned.
+    """
+    if not run_id:
+        return (), ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return (), why
+    if found is None:
+        return (), ""
+    recorded_tree = str(found.data.get("degraded_tree", "") or "")
+    if expected_tree and recorded_tree and recorded_tree != expected_tree:
+        return (), ""
+    raw = found.data.get("degraded_runners")
+    if not isinstance(raw, list):
+        return (), ""
+    return tuple(sorted({str(r) for r in raw if str(r)})), ""
 
 
 def read_verified_plan(
@@ -605,6 +710,8 @@ def read_verified_plan(
             tree=tree,
             branch=str(found.data.get("verified_branch", "") or ""),
             run=str(found.data.get("verified_run", "") or ""),
+            kind=str(found.data.get("verified_kind", "") or "direct"),
+            superseded=bool(found.data.get("verified_superseded", False)),
         ),
         "",
     )
@@ -632,3 +739,36 @@ def read_shard_plan(
             return None, f"plan/{run_id}: invalid shard count {value!r} for {leg}"
         counts[str(leg)] = value
     return counts, ""
+
+
+def read_planned_scope(
+    root: Path,
+    run_id: str,
+    leg: str,
+    *,
+    store: git.StateStore | None = None,
+) -> tuple[Any, str]:
+    """Read the pinned `LegScope` for *leg* from ``plan/<run_id>``, if present."""
+    from livery.workshop import _scope
+
+    if not run_id or not leg:
+        return None, ""
+    target_store = state_store(root) if store is None else store
+    found, why = PLANS.series(run_id).row(target_store, PLAN_FILE)
+    if why:
+        return None, why
+    if found is None:
+        return None, ""
+    raw_scopes = found.data.get("scopes")
+    if not isinstance(raw_scopes, Mapping):
+        return None, ""
+    base_leg = platform_leg(leg)
+    entry = raw_scopes.get(base_leg)
+    if not isinstance(entry, Mapping):
+        return None, ""
+    kind = str(entry.get("scope", "") or "")
+    if kind not in _scope.KNOWN:
+        return None, f"plan/{run_id}: invalid planned scope {kind!r} for {base_leg}"
+    raw_pkgs = entry.get("packages") or ()
+    packages = tuple(str(p) for p in raw_pkgs) if isinstance(raw_pkgs, list) else ()
+    return _scope.LegScope(kind, packages, leg=base_leg), ""

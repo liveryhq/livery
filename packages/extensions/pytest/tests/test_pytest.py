@@ -1468,3 +1468,175 @@ def test_listed_a_change_to_a_plugin_module_reaches_every_python_member(
         "packages/top",
     ]
     assert "packages/host/src/acme/host/_plugin.py: pytest" in capsys.readouterr().out
+
+
+# Path targeting on `fm test.pytest <paths>`: single test files, test
+# folders, package directories, workspace tests, mixtures, and refusals.
+
+
+def _targeting_workspace(root: Path) -> Path:
+    """Two python members (``one``, ``two``) plus workspace ``tests/``."""
+    root.mkdir(parents=True, exist_ok=True)
+    _workspace(root, '["pytest", "python"]')
+    for name in ("one", "two"):
+        directory = root / "packages" / name
+        (directory / "src" / "acme" / name).mkdir(parents=True)
+        (directory / "tests" / "sub").mkdir(parents=True)
+        (directory / "workshop.toml").write_text(
+            f'extensions = ["python"]\nname = "acme-{name}"\n'
+        )
+        (directory / "pyproject.toml").write_text(
+            f'[project]\nname = "acme-{name}"\ndependencies = []\n'
+        )
+        (directory / "src" / "acme" / name / "__init__.py").write_text("x = 1\n")
+        (directory / "tests" / "test_a.py").write_text("def test_a() -> None: pass\n")
+        (directory / "tests" / "test_b.py").write_text("def test_b() -> None: pass\n")
+        (directory / "tests" / "sub" / "conftest.py").write_text("# fixture\n")
+        (directory / "tests" / "sub" / "test_sub.py").write_text(
+            "def test_sub() -> None: pass\n"
+        )
+    (root / "tests" / "sub").mkdir(parents=True)
+    (root / "tests" / "test_root_a.py").write_text("def test_ra() -> None: pass\n")
+    (root / "tests" / "test_root_b.py").write_text("def test_rb() -> None: pass\n")
+    (root / "tests" / "sub" / "test_root_sub.py").write_text(
+        "def test_rsub() -> None: pass\n"
+    )
+    return root
+
+
+def test_pytest_path_targeting_narrows_files_folders_packages_and_mixtures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registered: None,
+) -> None:
+    from livery.workshop import _quality
+
+    root = _targeting_workspace(tmp_path / "ws")
+    monkeypatch.setattr(_quality, "workspace_root", lambda: root)
+    monkeypatch.chdir(root)
+    calls = _watch(monkeypatch)
+
+    # Single package test file: narrows ctx.tests[pkg] to that exact file
+    # and does not pull in sibling packages or workspace tests.
+    _quality.run_steps(("test.pytest",), ("packages/one/tests/test_a.py",))
+    assert len(calls) == 1
+    assert _paths(calls[-1]) == ("packages/one",)
+    assert calls[-1][1]["selection"] == {
+        "packages/one": ("packages/one/tests/test_a.py",)
+    }
+
+    # Test subfolder (even when it contains conftest.py): narrows to tests
+    # under that subfolder alone.
+    calls.clear()
+    _quality.run_steps(("test.pytest",), ("packages/one/tests/sub",))
+    assert _paths(calls[-1]) == ("packages/one",)
+    assert calls[-1][1]["selection"] == {
+        "packages/one": ("packages/one/tests/sub/test_sub.py",)
+    }
+
+    # Package tests/ folder: narrows to the test files under that folder.
+    calls.clear()
+    _quality.run_steps(("test.pytest",), ("packages/one/tests",))
+    assert _paths(calls[-1]) == ("packages/one",)
+    assert calls[-1][1]["selection"] == {
+        "packages/one": (
+            "packages/one/tests/sub/test_sub.py",
+            "packages/one/tests/test_a.py",
+            "packages/one/tests/test_b.py",
+        )
+    }
+
+    # Package directory: runs that package's full suite (no workspace tests).
+    calls.clear()
+    _quality.run_steps(("test.pytest",), ("packages/one",))
+    assert _paths(calls[-1]) == ("packages/one",)
+    assert calls[-1][1]["selection"] == {}
+
+    # Single workspace test file: runs only that workspace test file.
+    calls.clear()
+    _quality.run_steps(("test.pytest",), ("tests/test_root_a.py",))
+    assert _paths(calls[-1]) == ("tests",)
+    assert calls[-1][1]["selection"] == {"tests": ("tests/test_root_a.py",)}
+
+    # Workspace tests folder: runs only workspace tests, no member packages.
+    calls.clear()
+    _quality.run_steps(("test.pytest",), ("tests",))
+    assert _paths(calls[-1]) == ("tests",)
+    assert calls[-1][1]["selection"] == {
+        "tests": (
+            "tests/sub/test_root_sub.py",
+            "tests/test_root_a.py",
+            "tests/test_root_b.py",
+        )
+    }
+
+    # Mixture of package test file + other package test folder: narrows each
+    # and omits workspace tests.
+    calls.clear()
+    _quality.run_steps(
+        ("test.pytest",),
+        ("packages/one/tests/test_a.py", "packages/two/tests/sub"),
+    )
+    assert _paths(calls[-1]) == ("packages/one", "packages/two")
+    assert calls[-1][1]["selection"] == {
+        "packages/one": ("packages/one/tests/test_a.py",),
+        "packages/two": ("packages/two/tests/sub/test_sub.py",),
+    }
+
+    # Mixture including a workspace test file alongside a package test file.
+    calls.clear()
+    _quality.run_steps(
+        ("test.pytest",),
+        ("packages/one/tests/test_a.py", "tests/test_root_a.py"),
+    )
+    assert _paths(calls[-1]) == ("packages/one", "tests")
+    assert calls[-1][1]["selection"] == {
+        "packages/one": ("packages/one/tests/test_a.py",),
+        "tests": ("tests/test_root_a.py",),
+    }
+
+    # Raw `-- <pytest args>` without paths still targets every suite as before.
+    calls.clear()
+    _quality.run_steps(("test.pytest",), arguments=("-k", "name"))
+    assert calls[-1][0] == ("--as-livery", "-k", "name")
+    assert _paths(calls[-1]) == ("packages/one", "packages/two", "tests")
+    assert calls[-1][1]["selection"] == {}
+
+    # Raw `-- <pytest args>` combined with a narrowed test file passes both.
+    calls.clear()
+    _quality.run_steps(
+        ("test.pytest",),
+        ("packages/one/tests/test_a.py",),
+        arguments=("-k", "test_a"),
+    )
+    assert calls[-1][0] == ("--as-livery", "-k", "test_a")
+    assert _paths(calls[-1]) == ("packages/one",)
+    assert calls[-1][1]["selection"] == {
+        "packages/one": ("packages/one/tests/test_a.py",)
+    }
+
+
+def test_pytest_path_targeting_refuses_outside_repo_and_nonexistent_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registered: None,
+) -> None:
+    from livery.footman import Failed
+    from livery.workshop import _quality
+
+    root = _targeting_workspace(tmp_path / "ws")
+    outside = tmp_path / "outside_test.py"
+    outside.write_text("def test_x() -> None: pass\n")
+    monkeypatch.setattr(_quality, "workspace_root", lambda: root)
+    monkeypatch.chdir(root)
+    calls = _watch(monkeypatch)
+
+    import re
+
+    with pytest.raises(Failed, match=re.escape(str(outside))):
+        _quality.run_steps(("test.pytest",), (str(outside),))
+    assert calls == []
+
+    with pytest.raises(Failed, match=r"packages/one/tests/test_missing\.py"):
+        _quality.run_steps(("test.pytest",), ("packages/one/tests/test_missing.py",))
+    assert calls == []

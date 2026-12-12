@@ -40,17 +40,27 @@ def kebab(key: str) -> str:
     return key.replace("_", "-")
 
 
+#: Contract tables whose child keys are external names (runner labels and
+#: environment variable names) rather than workshop keywords, so underscores
+#: inside them are valid.
+_RAW_KEY_TABLES: frozenset[str] = frozenset({"ci.runner-env"})
+
+
 def underscore_keys(table: dict[str, Any], *, prefix: str = "") -> list[str]:
     """The dotted paths of every key under *table* spelled with an underscore.
 
     Walks nested tables and arrays of tables, so ``[[depends]]``
-    entries and inline tables are judged like the top level.
+    entries and inline tables are judged like the top level. Tables
+    listed in ``_RAW_KEY_TABLES`` hold external identifiers (such as
+    runner labels and environment variable names) and are not walked.
     """
     found: list[str] = []
     for key, value in table.items():
         path = f"{prefix}{key}"
         if "_" in key:
             found.append(path)
+        if path in _RAW_KEY_TABLES:
+            continue
         if isinstance(value, dict):
             found += underscore_keys(value, prefix=f"{path}.")
         elif isinstance(value, list):
@@ -113,19 +123,24 @@ def _stamp(path: Path) -> tuple[int, int] | None:
     return (found.st_mtime_ns, found.st_size)
 
 
-def _contract_key(path: Path, workspace: Path | None) -> tuple[Any, ...]:
+def _contract_key(
+    path: Path, workspace: Path | None, *, live: bool = False
+) -> tuple[Any, ...]:
     """What a judgement of *path* depends on: its stamp and its workspace's.
 
     A package's contract is judged against the root's list, so the
     root's stamp is part of the key; a root's against every package's
-    set, so theirs are.
+    set and any active ``workshop-config`` stamp, so theirs are.
     """
     if workspace is not None:
         return (str(path), _stamp(path), _stamp(workspace / CONTRACT))
+    from livery.workshop._forge_config import forge_config_stamp
+
     return (
         str(path),
         _stamp(path),
         tuple((str(member), _stamp(member)) for member in contract_paths(path.parent)),
+        forge_config_stamp(path.parent, live=live),
     )
 
 
@@ -135,12 +150,12 @@ def forget_contracts() -> None:
 
 
 #: How many `unjudged` blocks are open in this process; while one is,
-#: a load parses and judges no key.
-_UNJUDGED: list[int] = [0]
+#: a load parses and judges no key. Second element tracks live-mode blocks.
+_UNJUDGED: list[int] = [0, 0]
 
 
 @contextmanager
-def unjudged() -> Generator[None]:
+def unjudged(*, live: bool = False) -> Generator[None]:
     """Load contracts inside the block without judging their keys.
 
     The sync opens it while it installs the extensions the lists name
@@ -148,22 +163,54 @@ def unjudged() -> Generator[None]:
     extension has no declaration to be judged by until the install, and
     the judgement would refuse the very sync that installs it. A load
     inside the block still refuses a file that is not TOML and a key
-    spelled with an underscore, and keeps nothing for a later load,
-    which judges as usual.
+    spelled with an underscore, merges any active ``workshop-config``
+    (at live HEAD when *live* is True), and keeps nothing for a later
+    load, which judges as usual.
     """
     _UNJUDGED[0] += 1
+    if live:
+        _UNJUDGED[1] += 1
     try:
         yield
     finally:
         _UNJUDGED[0] -= 1
+        if live:
+            _UNJUDGED[1] -= 1
 
 
-def load_contract(path: Path) -> dict[str, Any]:
+def load_contract_unjudged(path: Path, *, live: bool = False) -> dict[str, Any]:
+    """Parse *path* and merge active ``workshop-config`` without extension judging.
+
+    Intended for Tier 1 isolated entry points (``govern``, ``publish``,
+    ``queue``) that run without workspace extensions installed beside
+    ``livery-workshop``.
+    """
+    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    if _package_workspace(path) is None:
+        from livery.workshop._forge_config import (
+            merge_forge_config,
+            resolve_forge_config,
+        )
+
+        found = resolve_forge_config(path.parent, live=live)
+        if found is not None:
+            data, _ = merge_forge_config(data, found, listed=None, judge_keys=False)
+    return data
+
+
+def load_contract(
+    path: Path, *, live: bool = False, raw: bool = False
+) -> dict[str, Any]:
     """Parse the contract at *path* and judge its keys; a refusal names the file.
 
     A contract is parsed and judged once per process; a later load
     answers from the first until the file, or one the judgement read,
     changes. The caller gets its own copy.
+
+    For a root contract (when *raw* is False), merges any cached
+    ``workshop-config`` repository (``[defaults]`` beneath the repo
+    contract, ``[enforced]`` above it). Pass *live* to ignore any pinned
+    SHA in ``.workshop-rendered`` and read HEAD of the cache.
 
     A contract under ``packages/<name>/`` or ``packages/<group>/<name>/``
     is a package's, judged against the root's set, the extensions its
@@ -175,7 +222,8 @@ def load_contract(path: Path) -> dict[str, Any]:
     ([livery.workshop._extensions.installed_set][]): the root's set and
     every package's. Every problem is listed in one refusal
     ([livery.workshop._contract_keys.judge][]). Inside an `unjudged`
-    block a load parses alone and keeps nothing.
+    block a load parses (and merges ``workshop-config`` when not *raw*)
+    and keeps nothing.
     """
     import copy
 
@@ -188,9 +236,11 @@ def load_contract(path: Path) -> dict[str, Any]:
     )
 
     workspace = _package_workspace(path)
-    if _UNJUDGED[0]:
+    if raw:
         return parse_contract(path.read_text("utf-8"), where=str(path))
-    key = _contract_key(path, workspace)
+    if _UNJUDGED[0]:
+        return load_contract_unjudged(path, live=live or bool(_UNJUDGED[1]))
+    key = _contract_key(path, workspace, live=live)
     held = _CONTRACTS.get(key)
     if held is not None:
         return copy.deepcopy(held)
@@ -210,6 +260,17 @@ def load_contract(path: Path) -> dict[str, Any]:
     else:
         listed = listed_extensions(data) | set(installed_set(path.parent))
         problems = judge(data, contract="root", where=str(path), listed=listed)
+        if problems:
+            fail(f"{path}:\n" + "\n".join(f"  {line}" for line in problems))
+        from livery.workshop._forge_config import (
+            merge_forge_config,
+            resolve_forge_config,
+        )
+
+        found = resolve_forge_config(path.parent, live=live)
+        if found is not None:
+            data, _ = merge_forge_config(data, found, listed=listed, judge_keys=True)
+            problems = judge(data, contract="root", where=str(path), listed=listed)
     if problems:
         fail(f"{path}:\n" + "\n".join(f"  {line}" for line in problems))
     _CONTRACTS[key] = copy.deepcopy(data)

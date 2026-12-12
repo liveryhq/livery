@@ -15,7 +15,6 @@ import argparse
 import os
 import re
 import sys
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -37,7 +36,13 @@ from livery.forge import (
     GitlabForge,
     Repository,
 )
-from livery.workshop import FollowTimedOut, Pending, follow, forge_token
+from livery.workshop import (
+    FollowTimedOut,
+    Pending,
+    follow,
+    forge_token,
+    load_contract_unjudged,
+)
 
 #: Seconds between polls while the forge computes mergeability.
 _COMPUTING_POLL_INTERVAL = 3.0
@@ -51,15 +56,14 @@ _REMOTE_RE = re.compile(
 
 
 def _read_raw_contract(root: Path) -> dict[str, object]:
-    """Read *root*'s ``workshop.toml`` strictly as TOML data without judging."""
+    """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        data = tomllib.loads(path.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        return load_contract_unjudged(path)
+    except (Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
-    return data
 
 
 def _split_slug(slug: str) -> tuple[str, str]:
@@ -204,6 +208,11 @@ def run_queue_tick(
             base_branch=base,
             forge_kind=cfg.forge_kind,
             root=root,
+            mode=cfg.mode,
+            max_batch_size=cfg.max_batch_size,
+            max_speculative=cfg.max_speculative,
+            batch_window_seconds=cfg.batch_window_seconds,
+            sleep=sleep,
         )
         last_result = tick
         if tick.actions and is_computing_wait(tick.actions[-1]):

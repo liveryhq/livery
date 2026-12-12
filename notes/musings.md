@@ -656,3 +656,116 @@ of a lodge, or on the workstation co-opted at work to host the
 permanent runners, where the archive is local, and may not on a hosted
 runner where the wheels download faster than the archive restores. Raw
 material: the measurement comes first, the chooser after.
+
+## 2026-12-08: a deduplicating artifact registry and supply-chain gate on strongroom
+
+Willem, parking the `toolenv` offline cache and supply-chain gate
+interface until he designs his own artifactory-like product: a PyPI
+registry/mirror where every wheel is unpacked into the same strongroom
+store, deduplicating members across versions while serving
+byte-identical `.whl` files on the fly from a per-wheel recipe (with a
+hot cache for common wheels), and later extending the same core to
+other ecosystems (npm, cargo, NuGet, Maven).
+
+### Why byte-identical wheel reconstruction wants raw DEFLATE blobs
+
+ZIP framing (local headers, timestamps, extra fields, data descriptors,
+central directory, EOCD) is small and deterministic to record verbatim.
+The catch is DEFLATE: different builders (`flit`, `hatchling`,
+`setuptools`, `maturin`/Rust `flate2`/`miniz_oxide`, `libdeflate`,
+`zlib-ng`, and even minor `zlib` releases) emit different compressed
+bitstreams for the exact same uncompressed bytes. Storing only
+uncompressed files and re-compressing on the fly breaks the upstream
+SHA-256 pinned in `uv.lock`, `pylock.toml`, and `pip --require-hashes`.
+`pristine-tar`-style recompression plus residuals is fragile to host
+zlib upgrades and burns CPU on every cache miss.
+
+Because ZIP compresses each member independently (unlike `.tar.gz`),
+storing each member's **raw compressed stream** in strongroom solves
+all of it at once:
+
+- **100% bit-for-bit SHA-256 fidelity** for every wheel ever published
+  to PyPI, with zero recompression CPU on serve.
+- **Cross-version deduplication** for unchanged files produced by the
+  same toolchain across releases (e.g. `botocore` JSON models, native
+  libs, vendored assets), at 2x-5x less storage than uncompressed blobs.
+- **Native HTTP `Range` requests** without reconstructing the wheel:
+  `uv` reads ZIP central directories and `*.dist-info/METADATA` via
+  `Range` requests; exact segment offsets in the recipe answer them
+  from the one or two blobs that overlap the range (and serve PEP 658
+  `.metadata` directly).
+
+### Two-part wheel recipe, and fit with strongroom's binary backend
+
+One CBOR/JSON recipe per wheel carries two views:
+
+1. **Reconstruction tape** (for byte-exact `.whl` and `Range` serving):
+   ordered `literal` segments (ZIP framing, central directory, EOCD) and
+   `(digest, compressed_length)` references into strongroom, plus
+   `wheel_sha256` and `total_size`. Modeling framing verbatim handles
+   ZIP64, data descriptors, and trailing comments automatically, while
+   ingest can still reject adversarial ZIP anomalies (duplicate member
+   names, overlapping local headers, zip bombs).
+2. **Semantic manifest** (for supply-chain scanning, diffing, and
+   unpacked serving): per member `path`, `uncompressed_sha256`,
+   `uncompressed_size`, `compression_method`, and `mode`. Ingest
+   inflates each unseen compressed blob once to compute
+   `uncompressed_sha256` and run checks keyed by it, so unchanged files
+   are never rescanned across versions or toolchains, and version diffs
+   are tree diffs over digests.
+
+This pairs directly with the 2026-10-03 strongroom binary backend
+musing:
+
+- **Small-file slabs + trained zstd dictionary** absorb tiny
+  `__init__.py`, `RECORD`, `WHEEL`, and `METADATA` blobs without the
+  recipe layer needing special-case inlining.
+- **Incompressible-blob bypass**: skip re-compressing already
+  high-entropy blobs (raw DEFLATE segments, `.tgz`, `.crate`) when a
+  trial compress saves less than ~5-10% (`codec = none`), while
+  compressing recipes, manifests, and uncompressed trees hard.
+- **Atomic ingest** via strongroom ref groups (`_groups.py`), and
+  registry indexes on the prolly-tree versioned sorted map.
+
+### Ecosystem boundary: ZIP vs. solid `.tar.gz`
+
+- **ZIP-based formats** (`.whl`, Maven `.jar`/`.aar`/`.war`, NuGet
+  `.nupkg`, `.conda` v2, `.vsix`, ZIP release archives) all get
+  byte-identical per-member reconstruction from the same tape model.
+- **Solid-stream `.tar.gz` formats** (`npm` `.tgz`, `cargo` `.crate`,
+  PyPI `sdist`) cannot be sliced into independent compressed members
+  while keeping the upstream hash: changing one byte near the start
+  scrambles every later DEFLATE token. The clean play is whole-blob
+  storage in strongroom (they are tiny next to wheels/JARs/NuGet) plus
+  unpacked `uncompressed_sha256` indexing on ingest so the supply-chain
+  scanner and diff engine work uniformly across every ecosystem — with
+  strongroom trees served directly to strongroom-native clients
+  (`toolroom-env`) that never need legacy tarballs reconstructed.
+
+### `toolroom-env` and `strongroom` gaps to close when wiring the gate
+
+Noted from inspecting `toolroom-env` and `strongroom` before parking:
+
+1. **True offline at the index boundary:** `Catalogue.of_index` still
+   fetches `pointer.json` and `keys.json` over HTTP even with
+   `offline=True`; offline use needs cached verified pointer/keys
+   snapshots in `Home` and a lock-driven cache populate command
+   (`toolroom.lock` + `Catalogue`, single host or `--all-hosts`) rather
+   than `Store.fetch(records)` alone.
+2. **Fail-closed policy denial vs. cache miss:** `Store._land`
+   currently turns every non-200 `HttpSource` response into
+   `MissingObject` and falls back to the upstream origin unless
+   `offline=True`. An in-between supply-chain gate needs distinct hard
+   refusal semantics (`403`/`451` + structured reason aborting
+   immediately, never falling back to upstream) plus an optional
+   `no-origin` / strict-mirror mode.
+3. **Pull-through context, auth, and machine-level config:** pure
+   strongroom `GET /objects/sha256/<aa>/<rest>` works for pre-populated
+   mirrors, but a pull-through gate needs context on miss (`sha256`,
+   `origin` URL, `tool`, `version`, `host`) and auth headers on
+   `strongroom.HttpSource` — configured in machine/user/org config or
+   env vars rather than committed to a public repo's `workshop.toml`.
+4. **Delegated kinds (`pypi`, `npm`, `dotnet`):** download kinds route
+   through strongroom directly; delegated installers currently talk to
+   upstream registries and will later forward registry/index URLs and
+   credentials to the same artifactory/gate product.

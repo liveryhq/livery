@@ -54,9 +54,9 @@ def run_govern(
     # Isolated govern installs livery-workshop alone without extension
     # packages beside FORGE_ADMIN_TOKEN, so extension-owned tables in
     # workshop.toml (already validated on the PR) cannot be judged here.
-    with unjudged():
+    with unjudged(live=True):
         if running_in_ci:
-            contract = load_contract(root / "workshop.toml")
+            contract = load_contract(root / "workshop.toml", live=True)
             forge_table = contract.get("forge") or {}
             kind = str(forge_table.get("kind", ""))
             url = str(forge_table.get("url", ""))

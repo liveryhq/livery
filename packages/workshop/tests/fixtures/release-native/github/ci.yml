@@ -107,12 +107,13 @@ jobs:
       - name: Verdict
         env:
           FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}
         run: fm ci.run --trigger=pull-request --job=gate
   # The repository settings reconciled when the merge changed a contract
   # or the owners file. The commit's own file list decides whether
   # anything is governed; a depth of one would read a squash as a root.
   govern:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: govern
     runs-on: ubuntu-latest
     steps:
@@ -125,4 +126,4 @@ jobs:
       - name: Govern
         env:
           FORGE_ADMIN_TOKEN: ${{ secrets.FORGE_ADMIN_TOKEN }}
-        run: uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._govern_entry --if-changed
+        run: uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._govern_entry --if-changed

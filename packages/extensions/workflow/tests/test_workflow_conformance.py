@@ -4,7 +4,7 @@ Proves Core Vocabulary Plan 7b composability:
 
 1. A workspace with NO ``"workflow"`` (and NO ``"issues"``) listed in
    ``[workspace] extensions`` mounts none of the trunk+PR workflow verbs
-   (``start``, ``submit``, ``integrate``, ``abandon``, ``finish``, ``status``,
+   (``start``, ``submit``, ``abandon``, ``finish``, ``status``,
    ``commit``, ``workflow.*``, ``release.*``, ``issue.*``), leaves repository
    governance neutral (no forced squash-only, auto-merge, PR context, or
    ``ci:every-runner`` label), and passes the core workshop gate cleanly.

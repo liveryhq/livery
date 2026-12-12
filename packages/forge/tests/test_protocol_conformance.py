@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from livery.forge import Forge, Registry, Repository
+from livery.forge import Admin, Forge, Registry, Repository
 from livery.forge.testing import SCENARIOS, FakeDriver, FakeForge, ForgeDriver, Scenario
 
 
@@ -53,7 +53,9 @@ def test_the_fake_satisfies_the_protocols() -> None:
     # FakeForge structurally satisfies the protocols, so a signature
     # drift in the fake fails the gate, not a consumer.
     forge: Forge = FakeForge()
+    admin: Admin = forge.admin
     repo: Repository = forge.repository("acme", "example")
+    assert admin is not None
     assert repo.owner == "acme"
     assert repo.name == "example"
 

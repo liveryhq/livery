@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import re
 import shutil
@@ -18,8 +17,7 @@ from livery.forge import Conclusion, Repository, Run
 from livery.forge.testing import FakeForge
 from livery.workshop._ci_context import state_store
 from livery.workshop._declaration import Declaration
-from livery.workshop_e2e import _devenv, _e2e, _e2e_rows
-from workshop_e2e_rig import Machine, machine_fixture, modes_bind, rig_fixture  # noqa: F401
+from livery.workshop_e2e import _e2e, _e2e_rows
 from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
@@ -137,33 +135,21 @@ def test_a_refused_mint_names_the_status(monkeypatch: pytest.MonkeyPatch) -> Non
         _e2e._mint_push_token("http://gitlab.example", "t", api)
 
 
-def test_the_purge_addresses_the_lane(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[str, ...]] = []
-
-    def gitea(base: str, owner: str, **kw: object) -> list[str]:
-        seen.append(("gitea", base, owner))
-        return ["a==1"]
-
-    def gitlab(base: str, project: str, **kw: object) -> list[str]:
-        seen.append(("gitlab", base, project))
-        return ["b==2"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", gitea)
-    monkeypatch.setattr("livery.forge._registry.purge_gitlab_packages", gitlab)
-    assert _e2e._purge("gitea", "http://h", "t") == ["a==1"]
-    assert _e2e._purge("gitlab", "http://h", "t", names=["b"]) == ["b==2"]
-    assert seen == [
-        ("gitea", "http://h", "livery"),
-        ("gitlab", "http://h", "livery/ci-e2e-loop"),
-    ]
+def test_the_purge_addresses_the_lane() -> None:
+    fake = FakeForge()
+    fake.add_package(_e2e.E2E_OWNER, "python", "a", "1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "b_pkg", "2", repo=_e2e.E2E_REPO)
+    assert _e2e._purge(fake, names=["b-pkg"]) == ["b_pkg==2"]
+    assert _e2e._purge(fake) == ["a==1"]
+    assert _e2e._purge(fake) == []
 
 
-def test_missing_credentials_teach_the_dev_up_verb(
+def test_missing_credentials_teach_the_lodge_up_verb(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("GITEA_URL", raising=False)
     monkeypatch.delenv("GITEA_TOKEN", raising=False)
-    with pytest.raises(_FAILURES, match=r"devenv\.up"):
+    with pytest.raises(_FAILURES, match=r"lodge\.up"):
         _e2e.provision("gitea")
 
 
@@ -229,41 +215,6 @@ def test_a_hostless_alias_teaches_the_one_liner(
 
     monkeypatch.setattr(urllib.request, "urlopen", answer_401)
     _e2e._require_host_alias("gitlab")
-
-
-def test_the_runner_probe_refuses_a_missing_runner_and_a_missing_socket(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The refusals first: a runner that is not up, then one without
-    # the socket, each teaching the up verb with its flag; a mounted
-    # socket passes quietly.
-    from types import SimpleNamespace
-
-    import livery.toolroom.tools as tools
-
-    answer = {"code": 1, "stdout": ""}
-    seen: list[tuple[str, ...]] = []
-
-    def _opts(**kwargs: object) -> object:
-        def _run(*args: str) -> object:
-            seen.append(args)
-            return SimpleNamespace(code=answer["code"], stdout=answer["stdout"])
-
-        return _run
-
-    monkeypatch.setattr(tools, "docker", SimpleNamespace(opts=_opts))
-    with pytest.raises(_FAILURES, match=r"gitlab-runner-1\) is not up"):
-        _e2e._require_runner_docker("gitlab")
-    assert seen[-1][-1] == "livery-forge-dev-gitlab-runner-1"
-    answer.update(code=0, stdout='[{"Destination": "/etc/gitlab-runner"}]')
-    with pytest.raises(_FAILURES, match="--profile=gitlab --with-docker"):
-        _e2e._require_runner_docker("gitlab")
-    answer.update(stdout="not json")
-    with pytest.raises(_FAILURES, match="has no docker socket"):
-        _e2e._require_runner_docker("gitea")
-    assert seen[-1][-1] == "livery-forge-dev-act_runner-1"
-    answer.update(stdout='[{"Destination": "/var/run/docker.sock", "Type": "bind"}]')
-    _e2e._require_runner_docker("gitea")
 
 
 def test_a_deletable_receipt_on_gitlab_is_the_contracts_failure(
@@ -909,7 +860,12 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     monkeypatch.setattr(
         "livery.workshop._extensions.workspace_root", lambda start=None: tmp_path
     )
-    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (None, "t"))
+    fake = FakeForge()
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-forge", "0.3.0.dev4")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-workshop", "0.12.0.dev1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-toolroom", "0.12.1.dev1")
+    fake.add_package(_e2e.E2E_OWNER, "python", "livery-footman", "0.62.0.dev1")
+    monkeypatch.setattr(_e2e, "_dev_forge", lambda kind: (fake, "t"))
     monkeypatch.setattr(git, "head_sha", lambda root: HEAD)
     monkeypatch.setattr(git, "is_clean", lambda root: clean)
     # The loop runs from a feature branch, where the release verb is
@@ -922,13 +878,6 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     )
     ran: list[list[str]] = []
     monkeypatch.setattr("livery.footman.run", lambda argv, **kwargs: ran.append(argv))
-    purged: list[tuple[str, object]] = []
-
-    def _purge(base: str, owner: str, **kwargs: object) -> list[str]:
-        purged.append((owner, kwargs.get("names")))
-        return ["livery-forge==0.3.0.dev4"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", _purge)
     monkeypatch.setattr(
         _e2e,
         "_dev_pins",
@@ -941,10 +890,14 @@ def test_the_dev_act_pins_a_released_member_and_drops_its_stale_wheels(
     assert ran == [
         ["fm", "--yes", "workflow.release", "workshop", "toolroom", "footman"]
     ]
-    # A dirty tree's dev version never changes, so its earlier wheels
-    # go before the act, and the rebuilt members are the ones dropped.
-    dirty = [("livery", {"livery-workshop", "livery-toolroom", "livery-footman"})]
-    assert purged == [("livery", {"livery-forge": "0.3.0"}), *([] if clean else dirty)]
+    remaining = {
+        pkg.name for pkg in fake.admin.list_packages(_e2e.E2E_OWNER, kind="python")
+    }
+    assert "livery-forge" not in remaining
+    if clean:
+        assert remaining == {"livery-workshop", "livery-toolroom", "livery-footman"}
+    else:
+        assert remaining == set()
     assert pins == {
         "livery-workshop": "dev",
         "livery-toolroom": "dev",
@@ -1270,14 +1223,10 @@ class _SlowDeleteForge(FakeForge):
 
 
 def test_a_delete_that_outruns_the_client_is_waited_for_or_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     from livery.forge import ForgeError
 
-    monkeypatch.setattr(
-        "livery.forge._registry.purge_packages",
-        lambda base, owner, *, token, kind="pypi", api=None: [],
-    )
     root = tmp_path / "never-born"
     # The server never finishes: the reset refuses, naming the wait.
     stuck = _SlowDeleteForge()
@@ -1298,11 +1247,12 @@ def test_a_delete_that_outruns_the_client_is_waited_for_or_refused(
 
 
 def test_starting_over_refuses_unpushed_commits_then_deletes_everything(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     import subprocess
 
     fake, repo = _proof_rig()
+    fake.add_package(_e2e.E2E_OWNER, "python", "loop-echo", "0.1.0")
     root = tmp_path / _e2e.E2E_REPO
     origin = tmp_path / "origin.git"
     subprocess.run(
@@ -1313,25 +1263,17 @@ def test_starting_over_refuses_unpushed_commits_then_deletes_everything(
     (root / "a.txt").write_text("a\n")
     subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True)
     subprocess.run(["git", "-C", str(root), "commit", "-qm", "feat: a"], check=True)
-    purged: list[tuple[str, str]] = []
-
-    def _purge(
-        base: str, owner: str, *, token: str, kind: str = "pypi", api: object = None
-    ) -> list[str]:
-        purged.append((base + "/" + owner, token))
-        return ["loop-echo==0.1.0"]
-
-    monkeypatch.setattr("livery.forge._registry.purge_packages", _purge)
     # Refusal first: a commit origin has not seen would be lost.
     with pytest.raises(_FAILURES, match="holds commits its origin has not seen"):
         _e2e.start_over(fake, "t", root, url="http://gitea")
-    assert repo.pr is not None and purged == []
+    assert repo.pr is not None
+    assert len(fake.admin.list_packages(_e2e.E2E_OWNER, kind="python")) == 1
     subprocess.run(
         ["git", "-C", str(root), "push", "-q", "-u", "origin", "main"], check=True
     )
     lines = _e2e.start_over(fake, "t", root, url="http://gitea")
     assert fake.get_repo(_e2e.E2E_OWNER, _e2e.E2E_REPO) is None
-    assert purged == [("http://gitea/" + _e2e.E2E_OWNER, "t")]
+    assert fake.admin.list_packages(_e2e.E2E_OWNER, kind="python") == ()
     assert not root.exists()
     assert lines == [
         f"  deleted {_e2e.E2E_OWNER}/{_e2e.E2E_REPO} on the dev forge",
@@ -1515,8 +1457,17 @@ def test_a_choice_resolves_its_needs_once_in_the_registry_s_order() -> None:
         "release",
         "scheduled",
     ]
-    # `all` is the plain registry (queue runs in its own mode), and no need runs twice.
-    everything = [s.name for s in _e2e.SCENARIOS if s.name != _e2e.QUEUE_EXTENSION]
+    # `all` is the plain registry (queue scenarios run separately); no need twice.
+    everything = [
+        s.name
+        for s in _e2e.SCENARIOS
+        if s.name
+        not in (
+            _e2e.QUEUE_EXTENSION,
+            _e2e.QUEUE_BATCHED_SCENARIO,
+            _e2e.QUEUE_SPECULATIVE_SCENARIO,
+        )
+    ]
     assert [s.name for s in _e2e.scenarios_for("all")] == everything
     assert [s.name for s in _e2e.scenarios_for("points, release")] == [
         name for name in everything if name not in ("prose-leg", "tests-leg")
@@ -1608,47 +1559,6 @@ def test_a_host_environment_is_the_lane_s_alias_the_forge_and_the_workspace_s_ho
     assert home == tmp_path / "workshop-e2e" / "gitea"
 
 
-def test_a_host_pass_hands_its_children_the_environments_own_token(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The cascade read the shared file when the pass started, before the
-    # bring-up seeded a new token; a child copying the pass's environment
-    # would reach the forge with the stale one and get a 401.
-    import os
-
-    monkeypatch.setattr(_e2e, "CURRENT", _e2e.Current())
-    monkeypatch.setenv("GITEA_URL", "http://localhost:1")
-    monkeypatch.setenv("GITEA_TOKEN", "stale")
-    # A hosted job carries the real forge's tokens in the generic names
-    # the workshop reads first; inside the pass the forge is the local one.
-    monkeypatch.setenv("FORGE_TOKEN", "github-job-token")
-    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "github-admin-token")
-    values = {
-        "GITEA_URL": "http://localhost:43210",
-        "GITEA_TOKEN": "token-abc",
-        "LABELS": "scratch-macos-arm-01,macos",
-    }
-    _e2e._enter_host(values, "scratch")  # pyright: ignore[reportPrivateUsage]
-    assert (os.environ["GITEA_URL"], os.environ["GITEA_TOKEN"]) == (
-        "http://localhost:43210",
-        "token-abc",
-    )
-    assert (os.environ["FORGE_TOKEN"], os.environ["FORGE_ADMIN_TOKEN"]) == (
-        "token-abc",
-        "token-abc",
-    )
-    assert (
-        _e2e.Current(
-            "scratch",
-            "host",
-            "http://localhost:43210",
-            "token-abc",
-            "scratch-macos-arm-01",
-        )
-        == _e2e.CURRENT
-    )
-
-
 def test_the_forge_credentials_come_from_the_environment_in_host_mode(
     host_environment: _e2e.Current, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1664,191 +1574,6 @@ def test_the_forge_credentials_come_from_the_environment_in_host_mode(
     _forge, token = _e2e._dev_forge("gitea")  # pyright: ignore[reportPrivateUsage]
     assert token == "token-abc"
     assert connected == [("gitea", "http://localhost:43210", "token-abc")]
-
-
-# --- a pass after another: every client names this pass's forge ---------------
-
-
-def _registry(port: int) -> str:
-    """The forge's own conan registry, for a forge on *port*."""
-    return f"http://localhost:{port}/api/packages/{_e2e.E2E_OWNER}/conan"
-
-
-def _point_the_remote(url: str, cwd: Path) -> None:
-    """Point conan's ``workshop`` remote at *url*, as a release does first.
-
-    The release's publish and its serving probe both run this command
-    before they upload or list. It runs the store's conan, and goes to
-    the conan home the process environment names.
-    """
-    from livery.toolroom.tools import conan
-
-    added = conan.opts(cwd=cwd, env=dict(os.environ), nofail=True, recorded=False)(
-        "remote", "add", "workshop", url, "--force"
-    )
-    assert added.code == 0, added.stderr
-
-
-def _remotes(home: Path, cwd: Path) -> dict[str, str]:
-    """The remotes conan lists in *home*, name to URL, read from its JSON."""
-    import json
-
-    from livery.toolroom.tools import conan
-
-    listed = conan.opts(
-        cwd=cwd,
-        env={**os.environ, "CONAN_HOME": str(home)},
-        nofail=True,
-        recorded=False,
-    )("remote", "list", "--format=json")
-    assert listed.code == 0, listed.stderr
-    entries = json.loads(listed.stdout)
-    return {str(entry["name"]): str(entry["url"]) for entry in entries}
-
-
-@pytest.fixture
-def pass_environment(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """What entering an environment writes, put back after the test; the task's env.
-
-    Each variable is set first, so the test's end restores it whether
-    or not the process had it.
-    """
-    from types import SimpleNamespace
-
-    names = (
-        "GITEA_URL",
-        "GITEA_TOKEN",
-        "FORGE_TOKEN",
-        "FORGE_ADMIN_TOKEN",
-        "CONAN_HOME",
-    )
-    for name in names:
-        monkeypatch.setenv(name, "from-the-job")
-    monkeypatch.setattr(_e2e, "CURRENT", _e2e.Current())
-    task_env: dict[str, str] = {}
-    monkeypatch.setattr("livery.footman.current", lambda: SimpleNamespace(env=task_env))
-    return task_env
-
-
-@modes_bind
-def test_a_fresh_pass_stops_at_a_home_it_may_not_empty_and_changes_nothing(
-    rig: Path,
-    machine: Machine,
-    pass_environment: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The first pass's release built its native wheel in a container that
-    # runs as root and mounts the pass's conan home: fmt's sources stayed
-    # there owned by root, and the fresh pass after it could not remove
-    # them, so it built on a half-removed home.
-    ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
-    first = _e2e.enter_environment("e2e", ())
-    held = (
-        first.directory / "conan" / "p" / "fmt80a1ffe0392cb" / "s" / "src" / "support"
-    )
-    held.mkdir(parents=True)
-    (held / "build.gradle").write_text("written by root\n")
-    held.chmod(0o555)
-    try:
-        with pytest.raises(Failed) as refused:
-            _e2e.enter_environment("e2e", (), fresh=True)
-        said = str(refused.value)
-        assert f"e2e: {held} belongs to {getpass.getuser()}" in said
-        assert "nothing was stopped or removed" in said
-        assert f"sudo chown -R {getpass.getuser()} {first.directory}" in said
-        # The environment is as it was: its forge runs on its own port.
-        assert machine.stopped == []
-        assert _devenv.environment("e2e").url == "http://localhost:47615"
-    finally:
-        held.chmod(0o755)
-    # Handed back, the fresh pass takes the whole environment and a new forge.
-    second = _e2e.enter_environment("e2e", (), fresh=True)
-    assert second.url == "http://localhost:57713"
-    assert not held.exists()
-
-
-def test_a_fresh_pass_finishes_a_removal_an_earlier_one_could_not(
-    rig: Path,
-    machine: Machine,
-    pass_environment: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A delete refused after the check, a file held open or written while
-    # the removal ran: the pass stops, and what stayed holds no environment.
-    ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
-    first = _e2e.enter_environment("e2e", ())
-    held = first.directory / "conan" / "p" / "fmt80a1ffe0392cb" / "s" / "build.gradle"
-    held.parent.mkdir(parents=True)
-    held.write_text("held\n")
-
-    def refusing(path: str) -> None:
-        if Path(path) == held:
-            raise PermissionError(1, "Operation not permitted", path)
-        os.unlink(path)
-
-    monkeypatch.setattr(_devenv, "UNLINK", refusing)
-    with pytest.raises(Failed, match=r"is not removed whole"):
-        _e2e.enter_environment("e2e", (), fresh=True)
-    assert held.is_file() and not first.env_file.exists()
-    # A pass that is not fresh refuses to bring an environment up there.
-    with pytest.raises(Failed, match=r"holds what a refused removal left"):
-        _e2e.enter_environment("e2e", ())
-    # A fresh pass removes what stayed, though no environment is named there.
-    monkeypatch.setattr(_devenv, "UNLINK", os.unlink)
-    second = _e2e.enter_environment("e2e", (), fresh=True)
-    assert second.url == "http://localhost:57713"
-    assert not held.exists()
-
-
-def test_a_pass_after_another_never_reaches_the_earlier_forge_through_conan(
-    rig: Path,
-    machine: Machine,
-    pass_environment: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    skip_unless_installed("python", "conan")
-    # Two passes in one hosted job, the second fresh: the first's forge
-    # listened on 47615 and its release pointed conan's remote there; the
-    # second's forge listens on 57713, and its members' build asked
-    # conan's remotes for a binary and could not reach 47615.
-    ports = iter((47615, 57713))
-    monkeypatch.setattr(_devenv, "free_port", lambda: next(ports))
-    # The home a hosted job's entry places under the runner's temp: every
-    # pass of the job inherits it.
-    job_home = tmp_path / "job-conan"
-    monkeypatch.setenv("CONAN_HOME", str(job_home))
-    first = _e2e.enter_environment("e2e", ("conan",))
-    assert first.url == "http://localhost:47615"
-    # The release points the remote at the pass's forge from the host, in
-    # the home the pass runs conan with. A runner's job points it in its
-    # own home, under the job's temp, which goes with the job: the
-    # runner's configuration hands its jobs no home.
-    _point_the_remote(_registry(47615), tmp_path)
-    assert "CONAN_HOME" not in (first.runner_dir(1) / "config.yaml").read_text()
-    first_home = Path(os.environ["CONAN_HOME"])
-    assert _remotes(first_home, tmp_path)["workshop"] == _registry(47615)
-    second = _e2e.enter_environment("e2e", ("conan",), fresh=True)
-    assert second.url == "http://localhost:57713"
-    # Before the second pass's release runs, the home the pass builds
-    # with names no earlier forge.
-    pass_home = Path(os.environ["CONAN_HOME"])
-    assert not [url for url in _remotes(pass_home, tmp_path).values() if "47615" in url]
-    _point_the_remote(_registry(57713), tmp_path)
-    assert _remotes(pass_home, tmp_path)["workshop"] == _registry(57713)
-    # Both homes are the environment's own, placed there by conan's
-    # declaration, and the job's home never held the loop's remote.
-    assert first_home == pass_home == second.directory / "conan"
-    assert Path(pass_environment["CONAN_HOME"]) == second.directory / "conan"
-    assert "CONAN_HOME" not in (second.runner_dir(1) / "config.yaml").read_text()
-    assert "workshop" not in _remotes(job_home, tmp_path)
-    # A pass that is not fresh keeps the environment, its forge, and the
-    # remote that names it.
-    third = _e2e.enter_environment("e2e", ("conan",))
-    assert third.url == "http://localhost:57713"
-    assert _remotes(third.directory / "conan", tmp_path)["workshop"] == _registry(57713)
 
 
 def test_a_workspace_s_origin_names_this_pass_s_forge_before_the_start_over_asks_it(
@@ -1894,25 +1619,6 @@ def test_a_workspace_s_origin_names_this_pass_s_forge_before_the_start_over_asks
     with pytest.raises(_Stop):
         _e2e._born(fresh)  # pyright: ignore[reportPrivateUsage]
     assert seen == ["http://oauth2:token-new@localhost:57713/livery/ci-e2e-loop.git"]
-
-
-def test_a_docker_pass_runs_conan_with_the_docker_environment_s_own_home(
-    rig: Path, pass_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    skip_unless_installed("conan")
-    # The compose rig is long-lived and keeps its address, so nothing is
-    # brought up or removed, fresh or not; conan's home is still the
-    # environment's, never the person's own.
-    monkeypatch.setenv("CONAN_HOME", str(rig / "person-conan"))
-    docker = _devenv.environment("dev")
-    docker.update({"MODE": "docker", "GITEA_URL": "http://localhost:3000"})
-    entered = _e2e.enter_environment("dev", ("conan",), fresh=True)
-    assert entered.directory == docker.directory and docker.env_file.is_file()
-    assert (_e2e.CURRENT.name, _e2e.CURRENT.mode) == ("dev", "docker")
-    # The declared value joins its placeholder with a slash, which Windows
-    # takes as a separator too, so the homes compare as paths.
-    assert Path(os.environ["CONAN_HOME"]) == docker.directory / "conan"
-    assert Path(pass_environment["CONAN_HOME"]) == docker.directory / "conan"
 
 
 def test_the_loop_refuses_a_branch_whose_release_verb_is_the_train(
@@ -2059,6 +1765,133 @@ def test_the_birth_runs_from_the_driver_with_an_absolute_folder(
     argv, cwd = seen[-1]
     assert cwd == home
     assert argv[argv.index("new.project") + 1] == "ci-e2e-loop"
+    assert not any(arg.startswith("--toolroom-index") for arg in argv)
+
+    # With local toolroom index overrides: both flags ride into new.project.
+    _e2e._birth(
+        "gitea",
+        "http://localhost:1",
+        driver=driver,
+        toolroom_index="http://127.0.0.1:4242/",
+        toolroom_index_key="ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    argv, _ = seen[-1]
+    assert "--toolroom-index=http://127.0.0.1:4242/" in argv
+    assert (
+        "--toolroom-index-key=ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        in argv
+    )
+
+
+def test_serve_local_toolroom_index_builds_signs_and_verifies_offline(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from livery.toolroom.env import Catalogue, CatalogueError, Home, generate_keypair
+
+    # Missing records directory refuses cleanly.
+    with (
+        pytest.raises(_FAILURES, match="records directory not found"),
+        _e2e.serve_local_toolroom_index(tmp_path / "missing"),
+    ):
+        pass
+
+    # Build a minimal valid tool record directory and serve it locally over HTTP.
+    records_dir = tmp_path / "packages" / "toolroom-registry" / "records"
+    records_dir.mkdir(parents=True)
+    record_lines = [
+        json.dumps(
+            {
+                "name": "demo-tool",
+                "description": "Demo tool",
+                "kind": "system-check",
+                "min_version": "",
+                "hosts": [],
+            }
+        ),
+        json.dumps(
+            {
+                "version": "1.0.0",
+                "date": "2026-01-01",
+                "artifacts": {},
+                "read": {
+                    "platforms": ["Linux", "macOS"],
+                    "extractor": 3,
+                    "help": "Demo tool",
+                },
+            }
+        ),
+    ]
+    (records_dir / "demo-tool.jsonl").write_text(
+        "\n".join(record_lines) + "\n", encoding="utf-8"
+    )
+
+    with _e2e.serve_local_toolroom_index(tmp_path, mode="host") as served:
+        assert served.url.startswith("http://127.0.0.1:")
+        assert served.index_key.startswith("ed25519:")
+        home = Home(tmp_path / "store-home")
+        catalogue = Catalogue.of_index(
+            served.url, home=home, index_key=served.index_key
+        )
+        assert "demo-tool" in catalogue.tools
+        assert list(catalogue.tools["demo-tool"].versions) == ["1.0.0"]
+
+        # A different root key is rejected by signature verification.
+        _, wrong_key = generate_keypair()
+        with pytest.raises(CatalogueError):
+            Catalogue.of_index(served.url, home=home, index_key=wrong_key)
+
+
+def test_e2e_local_toolroom_index_wires_pass_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    from collections.abc import Iterator
+
+    seen_pass: list[_e2e.Pass] = []
+    lifecycle: list[str] = []
+
+    @contextlib.contextmanager
+    def _fake_serve(
+        driver: Path, *, mode: str = "host"
+    ) -> Iterator[_e2e.LocalToolroomIndex]:
+        lifecycle.append(f"enter:{driver.name}:{mode}")
+        try:
+            yield _e2e.LocalToolroomIndex(
+                url="http://127.0.0.1:54321/",
+                index_key="ed25519:TESTKEY==",
+                directory=tmp_path,
+            )
+        finally:
+            lifecycle.append("exit")
+
+    monkeypatch.setattr("livery.workshop.workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(_e2e, "require_dev_branch", lambda root: None)
+    monkeypatch.setattr(_e2e, "enter_environment", lambda *a, **kw: None)
+    monkeypatch.setattr(_e2e, "_require_host_alias", lambda kind: None)
+    monkeypatch.setattr(_e2e, "record_pass", lambda *a, **kw: "  recorded")
+    monkeypatch.setattr(_e2e, "serve_local_toolroom_index", _fake_serve)
+    monkeypatch.setattr(
+        _e2e,
+        "scenarios_for",
+        lambda spec, **kw: (_e2e.Scenario("birth", (), seen_pass.append),),
+    )
+
+    _e2e.e2e(scenario="birth", local_toolroom_index=True)
+    assert len(seen_pass) == 1
+    assert seen_pass[0].toolroom_index == "http://127.0.0.1:54321/"
+    assert seen_pass[0].toolroom_index_key == "ed25519:TESTKEY=="
+    assert lifecycle == [f"enter:{tmp_path.name}:{_e2e.CURRENT.mode}", "exit"]
+
+    # Default (local_toolroom_index=False) leaves Pass toolroom fields empty.
+    seen_pass.clear()
+    lifecycle.clear()
+    _e2e.e2e(scenario="birth")
+    assert len(seen_pass) == 1
+    assert seen_pass[0].toolroom_index == ""
+    assert seen_pass[0].toolroom_index_key == ""
+    assert lifecycle == []
 
 
 def test_the_pass_removes_ci_markers_from_its_children_environment() -> None:
@@ -2264,6 +2097,27 @@ def test_the_wiring_writes_the_tool_lock_after_its_allowance_and_before_its_push
         ("commit",),
         ("push", _SETUP_BRANCH),
     ]
+    contract = (tmp_path / "workshop.toml").read_text("utf-8")
+    assert "[[registries.python]]" in contract
+    assert "\n[registries.python]\n" not in contract
+
+
+def test_the_wiring_upgrades_legacy_python_registry_table_to_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Adopted loop `[registries.python]` upgrades to `[[registries.python]]`."""
+    _wiring_rig(monkeypatch, tmp_path)
+    contract_file = tmp_path / "workshop.toml"
+    contract_file.write_text(
+        contract_file.read_text("utf-8")
+        + '\n[registries.python]\nurl = "http://forge.invalid:3000/api/packages/livery/pypi/simple"\n',
+        "utf-8",
+    )
+    _e2e._eat_dev_wheels(tmp_path, {})  # pyright: ignore[reportPrivateUsage]
+    updated = contract_file.read_text("utf-8")
+    assert "[[registries.python]]" in updated
+    assert "\n[registries.python]\n" not in updated
+    assert 'publish = "http://forge.invalid:3000/api/packages/livery/pypi"' in updated
 
 
 def test_the_plain_pass_lists_the_stock_but_the_site_and_what_members_need() -> None:

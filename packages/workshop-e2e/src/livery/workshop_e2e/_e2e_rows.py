@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: The coverage extension's record family and marks series, by ref alone.
-COVERAGE_RECORD = git.Keyed("coverage", ("base", "leg"))
+COVERAGE_RECORD = git.Keyed("proved-parts/coverage", ("base", "leg"))
 COVERAGE_MARKS = git.Series("coverage/marks", window=400, ci_only=False)
 
 

@@ -1,0 +1,51 @@
+# The package's own: edit it directly, nothing rewrites it.
+[build-system]
+requires = ["uv_build>=0.11,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "livery-extensions-scikit-build-core"
+version = "0.1.0"
+description = "Native Python extension modules built with scikit-build-core and CMake (without requiring Conan or nanobind): deferred toolroom installs, dependency-aware stale-binary rebuilds and test narrowing, host or cibuildwheel releases, and optional pure-Python fallbacks."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Willem Kokke", email = "mail@willem.net" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+dependencies = [
+    "livery-extensions-cpp>=0.0.1",
+    "livery-extensions-python>=0.1.0",
+    "livery-footman>=0.62.0",
+    "livery-git>=0.4.0",
+    "livery-toolroom>=0.12.1",
+    "livery-workshop>=0.12.0",
+]
+
+[project.optional-dependencies]
+test = [
+    "livery-extensions-pytest>=0.1.0",
+    "livery-extensions-workflow>=0.0.1",
+    "livery-forge>=0.9.0",
+    "livery-toolroom-env>=0.5.1",
+]
+
+[project.urls]
+Repository = "https://github.com/liveryhq/livery"
+
+[project.entry-points."footman.tasks"]
+"livery.extensions.scikit.build.core" = "livery.extensions.scikit.build.core._tasks"
+
+[project.entry-points."workshop.extensions"]
+scikit-build-core = "livery.extensions.scikit.build.core"
+
+[tool.uv.build-backend]
+# PEP 420 namespace: the importable package is livery.extensions.scikit.build.core,
+# and there is no livery/__init__.py anywhere in this repository.
+module-name = "livery.extensions.scikit.build.core"
+namespace = true

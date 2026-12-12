@@ -326,6 +326,17 @@ def ci_automerge() -> bool:
     return bool((contract.get("ci") or {}).get("automerge", False))
 
 
+def default_submit_timeout(root: Path | None = None) -> int:
+    """Default watch timeout: 3600s when the merge queue is active, 1800s otherwise."""
+    resolved = root if root is not None else workspace_root()
+    if resolved is None:
+        return 1800
+    try:
+        return 3600 if _queue_active(resolved) else 1800
+    except Exception:
+        return 1800
+
+
 def arming_reason(*, armed: bool, flag_given: bool) -> str:
     """One sentence naming the ladder level that decided *armed*."""
     if flag_given:
@@ -912,6 +923,7 @@ def push_and_pr(
     urgent: bool = False,
     force: bool = False,
     every_runner: bool = False,
+    sync_pr: bool = False,
     head_repo: str = "",
 ) -> int:
     """Disarm, push, find-or-open the pull request, label and arm as asked."""
@@ -943,10 +955,10 @@ def push_and_pr(
     else:
         _push(root, plan.branch, force=force, repo=repo)
         print(f"  reusing PR #{pr.number}")
-        if plan.title_given and pr.title != plan.title:
+        if (plan.title_given or sync_pr) and pr.title != plan.title:
             repo.pr.update_title(pr.number, plan.title)
             print(f"  title updated: {plan.title}")
-        if plan.body_given and pr.body != body:
+        if (plan.body_given or sync_pr) and pr.body != body:
             repo.pr.update_body(pr.number, body)
             print("  body updated")
     if every_runner:
@@ -1032,9 +1044,10 @@ def submit_flow(
     fix: bool = False,
     force: bool = False,
     every_runner: bool = False,
+    sync_pr: bool = False,
     follow_to_verdict: bool = True,
     interval: float = 15,
-    timeout: float = 1800,
+    timeout: float | None = None,
 ) -> int:
     """The whole submitting act; returns the pull request number.
 
@@ -1150,10 +1163,14 @@ def submit_flow(
         urgent=urgent,
         force=force,
         every_runner=every_runner,
+        sync_pr=sync_pr,
         head_repo=fork.fork_owner,
     )
     if not follow_to_verdict:
         return number
+    watch_timeout = (
+        float(default_submit_timeout(root)) if timeout is None else float(timeout)
+    )
     heals = 0
 
     def trace_the_run() -> None:
@@ -1169,7 +1186,7 @@ def submit_flow(
     while True:
         try:
             follow_pull_request(
-                repo, plan.branch, root, interval=interval, timeout=timeout
+                repo, plan.branch, root, interval=interval, timeout=watch_timeout
             )
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
@@ -1217,6 +1234,7 @@ def submit_flow(
                     urgent=urgent,
                     force=force,
                     every_runner=every_runner,
+                    sync_pr=sync_pr,
                     head_repo=fork.fork_owner,
                 )
                 continue
@@ -1325,9 +1343,17 @@ def submit_default(
             " legs run on fewer"
         ),
     ] = False,
+    sync_pr: Annotated[
+        bool,
+        doc("update an existing open PR's title and body from HEAD"),
+    ] = False,
     follow: Annotated[bool, doc("watch until it lands or says what stopped it")] = True,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
+    timeout: Annotated[
+        int,
+        footman.default(default_submit_timeout),
+        doc("watch deadline seconds (3600 with queue, 1800 otherwise)"),
+    ] = 1800,
 ) -> None:
     """Gate, push, open-or-reuse the PR, arm, and watch it land.
 
@@ -1376,6 +1402,7 @@ def submit_default(
             force=force,
             fix=fix,
             every_runner=every_runner,
+            sync_pr=sync_pr,
             follow_to_verdict=follow,
             interval=interval,
             timeout=timeout,
@@ -1515,6 +1542,24 @@ def _swept(root: Path) -> None:
     os.chdir(home)
 
 
+def _fast_forward_clean_main(main_root: Path) -> None:
+    """Fast-forward *main_root* to ``origin/main`` when clean and on ``main``."""
+    try:
+        if git.current_branch(main_root) != "main" or not git.is_clean(main_root):
+            return
+        if not git.has_remote(main_root, "origin"):
+            return
+        git.fetch(main_root)
+        before = git.head_sha(main_root)
+        res = git.call(main_root, "merge", "--ff-only", "origin/main")
+        if res.code == 0:
+            after = git.head_sha(main_root)
+            if after != before:
+                print(f"  fast-forwarded main to {after[:8]}")
+    except git.GitError:
+        pass
+
+
 def _tidy_tree(
     repo: Repository, root: Path, branch: str, base: str, number: int
 ) -> None:
@@ -1529,6 +1574,7 @@ def _tidy_tree(
         return  # no checkout to speak of, so no linked worktree to remove
     if git_dir == common_dir:
         return
+    main_root = git.main_checkout(root)
     pr = repo.pr.get(number)
     merged_head = pr.head_sha if pr is not None and pr.merged else ""
     why = only_local_work(root, branch, merged_head=merged_head)
@@ -1539,6 +1585,7 @@ def _tidy_tree(
         )
         return
     teardown_branch(repo, root, branch, base)
+    _fast_forward_clean_main(main_root)
 
 
 def teardown_branch(
@@ -1836,11 +1883,11 @@ def merge_flow(
             fail(
                 f"PR #{pr.number} cannot merge directly: this workspace uses"
                 " the merge queue.\n"
-                f"  Queue it with `{prog} queue.add {pr.number}` or"
+                f"  Queue it with `{prog} queue.add --pr={pr.number}` or"
                 f" `{prog} submit --armed` (add `--urgent` for urgent"
                 " priority).\n"
                 "  Only use `--bypass-queue` to recover a broken default"
-                f" branch: `{prog} submit.merge {pr.number} --bypass-queue`"
+                f" branch: `{prog} submit.merge --pr={pr.number} --bypass-queue`"
             )
         print(
             f"  warning: bypassing the merge queue for PR #{pr.number}"
@@ -1863,7 +1910,7 @@ def merge_flow(
         where = "" if own else f" on {pr.head_branch},"
         fail(
             f"PR #{pr.number} is behind {pr.base_branch}:{where}"
-            f" `{footman.prog()} integrate`, then `{footman.prog()} submit`,"
+            f" `{footman.prog()} rebase --merge`, then `{footman.prog()} submit`,"
             " and merge again"
         )
     subject = title or pr.title

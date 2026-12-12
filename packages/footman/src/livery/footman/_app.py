@@ -2275,6 +2275,21 @@ def _run(
             os.chdir(saved_cwd)
 
 
+def _strip_leading_globals(argv: list[str], strip: tuple[str, ...]) -> list[str]:
+    """Remove leading global tokens whose flag name is in *strip*."""
+    if not strip:
+        return list(argv)
+    drop = set(strip)
+    out: list[str] = []
+    i = 0
+    while i < len(argv) and argv[i].startswith("-") and argv[i] != "--":
+        if argv[i].split("=", 1)[0] not in drop:
+            out.append(argv[i])
+        i += 1
+    out.extend(argv[i:])
+    return out
+
+
 def _execute(
     argv: list[str],
     g: dict[str, object],
@@ -2412,6 +2427,14 @@ def _execute(
             json_mode,
             f"failed to import the task cascade: {type(exc).__name__}: {exc}",
         )
+    if inv._redirect is not None:
+        target_dir, strip_flags = inv._redirect
+        next_argv = [f"-C={target_dir}", *_strip_leading_globals(argv, strip_flags)]
+        if handoff:
+            # Clear the uv handoff belt so `_run` can hand off into the
+            # target directory's own environment (e.g. a worktree's `.venv`).
+            os.environ.pop(_paths.env_var("UV_REEXEC"), None)
+        return _run(next_argv, _brand, collect, handoff=handoff)
     if (
         clash := registry.validate_global_options(reg.contributions["globals"])
     ) is not None:

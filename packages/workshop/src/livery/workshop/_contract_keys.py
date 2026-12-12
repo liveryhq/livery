@@ -116,6 +116,8 @@ _UNMIRRORED = (
     "presets",
     "env",
     "credentials",
+    "registries",
+    "destinations",
 )
 
 
@@ -196,20 +198,30 @@ class _Owned:
 
 
 @functools.cache
-def declarations() -> dict[tuple[ContractKind, str], _Owned]:
+def declarations(
+    within: frozenset[str] | None = None,
+) -> dict[tuple[ContractKind, str], _Owned]:
     """Every installed owner's declarations, by contract and path.
 
     The base's come from this module and the readers it names, the
-    tool store's from its fragment; every
-    extension's from the ``[contract]`` tables of its declaration file,
-    installed or not listed alike, so a key of an unlisted extension is
-    named as that extension's. Two owners declaring one path refuse,
-    naming both.
+    tool store's from its fragment; when *within* is given, only
+    installed extensions whose names appear in *within* are read.
+    When ``None`` (the default), every installed extension's
+    ``[contract]`` tables are read, listed or not, so a key of an
+    unlisted extension is named as that extension's. Two owners
+    declaring one path refuse, naming both.
     """
     from livery.footman import installed_entry_points
-    from livery.workshop._declaration import contract_keys
+    from livery.workshop._declaration import (
+        contract_keys,
+        destination_contract_keys,
+        destination_contract_keys_for_specs,
+        registry_contract_keys,
+    )
+    from livery.workshop._destinations import runtime_destination_kinds
 
     found: dict[tuple[ContractKind, str], _Owned] = {}
+    kind_owners: dict[tuple[ContractKind, str], tuple[Declared, str]] = {}
 
     def take(owner: str, items: tuple[Declared, ...]) -> None:
         for item in items:
@@ -221,10 +233,33 @@ def declarations() -> dict[tuple[ContractKind, str], _Owned]:
                 )
             found[key] = _Owned(item, owner)
 
+    def take_shared(source_ext: str, items: tuple[Declared, ...]) -> None:
+        for item in items:
+            key = (item.contract, item.path)
+            prev = kind_owners.get(key)
+            if prev is not None and prev[1] != source_ext:
+                prev_decl, prev_ext = prev
+                if (prev_decl.types, prev_decl.values) != (item.types, item.values):
+                    fail(
+                        f"the {item.contract} contract key {item.path} has"
+                        f" conflicting declarations in {prev_ext} and {source_ext}"
+                    )
+            kind_owners[key] = (item, source_ext)
+            found[key] = _Owned(item, BASE)
+
     take(BASE, base_keys())
     take(TOOLROOM, toolroom_keys())
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         take(entry.name, contract_keys(entry.value))
+        take(BASE, registry_contract_keys(entry.value))
+        take_shared(entry.name, destination_contract_keys(entry.value))
+    for spec in runtime_destination_kinds():
+        take_shared(
+            spec.extension or "runtime",
+            destination_contract_keys_for_specs((spec,)),
+        )
     return found
 
 
@@ -270,6 +305,10 @@ def judge(
     del where
     if listed is not None and _not_installed(listed):
         listed = None
+    if contract != "extension" and listed is not None:
+        found = problems(composed(contract, listed, within=listed), data)
+        if not any(" has no key " in line for line in found):
+            return found
     return problems(composed(contract, listed), data)
 
 

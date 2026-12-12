@@ -231,7 +231,7 @@ def isolated_command(
                 seen_with=seen_with,
                 seen_registries=seen_registries,
             )
-    cmd.extend(["--", "python3", "-I", "-m", module, *args])
+    cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
 
 
@@ -286,7 +286,7 @@ def static_isolated_command(
         elif pkg_name not in seen_with:
             seen_with.add(pkg_name)
             cmd.extend(["--with", pkg_name])
-    cmd.extend(["--", "python3", "-I", "-m", module, *args])
+    cmd.extend(["--", "python", "-I", "-m", module, *args])
     return cmd
 
 
@@ -318,7 +318,7 @@ def isolated_override_shell_command(
     version_var: str,
 ) -> str:
     """Render the single-line version-override command for ``--workshop`` runs."""
-    tail = shlex.join(["--", "python3", "-I", "-m", module, *args])
+    tail = shlex.join(["--", "python", "-I", "-m", module, *args])
     return (
         f'uv run --isolated --no-project --with "{package}==${{{version_var}}}" {tail}'
     )

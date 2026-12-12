@@ -1,25 +1,22 @@
-"""The local forge containers' credentials, for the suites that drive them."""
+"""The local lodges' credentials, for the suites that drive them."""
 
 from __future__ import annotations
 
-from livery.forge.testing import rig_record_path
+from livery.forge.testing import lodge_credentials
 
 
-def rig_credentials() -> dict[str, str]:
-    """The containers' URLs and tokens, read from their own record.
+def rig_credentials(kind: str = "") -> dict[str, str]:
+    """Read URLs and tokens for local forge suites from lodge records.
 
-    Only the containers' seed writes the record. The cascade's
-    environment and the shared env file name the current forge, which a
-    local loop environment rewrites with its own Gitea's keys, so a
-    suite that read them would drive the loop's Gitea, whose runners do
-    not run the conformance workflow. Empty without the record, so a
-    live suite skips.
+    When *kind* is ``"gitea"`` or ``"gitlab"``, looks up that backend's
+    lodge record (respecting ``FORGE_CONFORMANCE_LODGE``). When empty,
+    merges available Gitea and GitLab lodge credentials. Returns an
+    empty dict when no matching lodge record exists, so live suites
+    skip cleanly.
     """
-    record = rig_record_path()
-    pairs: dict[str, str] = {}
-    if record.is_file():
-        for line in record.read_text().splitlines():
-            if "=" in line and not line.startswith("#"):
-                key, _, value = line.partition("=")
-                pairs[key.strip()] = value.strip()
-    return pairs
+    if kind:
+        return lodge_credentials(kind)
+    merged: dict[str, str] = {}
+    for forge_kind in ("gitea", "gitlab"):
+        merged.update(lodge_credentials(forge_kind))
+    return merged

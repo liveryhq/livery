@@ -32,6 +32,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
       - name: Verify ref is on default branch
+        shell: bash
         env:
           TARGET_REF: ${{ inputs.ref }}
         run: >-
@@ -76,6 +77,7 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
       - name: Verify ref is on default branch
+        shell: bash
         env:
           TARGET_REF: ${{ inputs.ref }}
         run: >-
@@ -127,6 +129,7 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.FORGE_TOKEN || github.token }}
       - name: Verify ref is on default branch
+        shell: bash
         env:
           TARGET_REF: ${{ inputs.ref }}
         run: >-
@@ -152,4 +155,5 @@ jobs:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
           TARGET_REF: ${{ inputs.ref }}
           WORKSHOP_DRIVER: ${{ inputs.workshop }}
-        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python3 -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python3 -I -m livery.workshop._publish_entry; fi
+        shell: bash
+        run: if [ -n "${WORKSHOP_DRIVER:-}" ]; then uv run --isolated --no-project --with "livery-workshop==${WORKSHOP_DRIVER}" -- python -I -m livery.workshop._publish_entry; else uv run --isolated --no-project --with livery-workshop -- python -I -m livery.workshop._publish_entry; fi

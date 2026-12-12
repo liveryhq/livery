@@ -39,9 +39,11 @@ COLOUR: dict[str, _Row] = {
     "python": ("python", "none", "n/a", (), (), False),
     "ruff": ("ruff", "env", "env", (), (), False),
     "ruff_format": ("ruff", "env", "env", (), (), False),
+    "rumdl": ("rumdl", "env", "env", (), (), False),
     "tea": ("tea", "env", "none", (), (), False),
     "twine": ("twine", "env", "none", (), (), False),
     "ty": ("ty", "env", "env", (), (), False),
+    "typos": ("typos", "env", "env", (), (), False),
     "uv": ("uv", "env", "env", (), (), False),
     "zensical": ("zensical", "none", "n/a", (), (), False),
 }

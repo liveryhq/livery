@@ -3047,6 +3047,9 @@ def tools_convert(
     dry_run: Annotated[
         bool, doc("validate and report without writing record files")
     ] = False,
+    overwrite: Annotated[
+        bool, doc("replace existing record files under out instead of skipping them")
+    ] = False,
 ) -> dict[str, object]:
     """Convert download-only tool definitions from mise and aqua into records.
 
@@ -3054,9 +3057,11 @@ def tools_convert(
     `packslip`), producing pure-data download-only records with no
     `--help` surface extraction. Refuses plugin (`asdf`, `vfox`),
     script, and language-installer backends, naming each refused
-    backend. Preserves upstream attribution, `allowed-origins`, and
-    verification rules (marking tools lacking vendor verification
-    explicitly as `pin-on-first-sight`).
+    backend. Existing record files under *out* are skipped by default
+    unless *overwrite* is set, protecting curated records. Preserves
+    upstream attribution, `allowed-origins`, and verification rules
+    (marking tools lacking vendor verification explicitly as
+    `pin-on-first-sight`).
     """
     from livery.toolroom.registry import _convert
 
@@ -3073,6 +3078,7 @@ def tools_convert(
                 version=version,
                 out_dir=out_path,
                 dry_run=dry_run,
+                overwrite=overwrite,
                 store=_bench_store(),
             )
         except _convert.ConversionError as error:
@@ -3084,6 +3090,8 @@ def tools_convert(
             f" ({item.source}, verify={item.verify_method},"
             f" {len(item.hosts)} host(s))"
         )
+    for name, reason in sorted(report.skipped.items()):
+        print(f"skipped {name}: {reason}")
     for name, reason in sorted(report.refused.items()):
         print(f"refused {name}: {reason}")
     for name, reason in sorted(report.failed.items()):
@@ -3100,6 +3108,7 @@ def tools_convert(
         "converted": [item.name for item in report.converted],
         "refused": dict(report.refused),
         "failed": dict(report.failed),
+        "skipped": dict(report.skipped),
     }
 
 
@@ -3335,6 +3344,62 @@ def _resolve_expiry(raw: str) -> str:
     return cleaned
 
 
+def _onepassword_agent_sockets() -> tuple[Path, ...]:
+    """Candidate 1Password SSH agent socket paths for the current platform."""
+    home = Path.home()
+    return (
+        home
+        / "Library"
+        / "Group Containers"
+        / "2BUA8C4S2C.com.1password"
+        / "t"
+        / "agent.sock",
+        home / ".1password" / "agent.sock",
+    )
+
+
+def _ssh_sign_environments(
+    ssh_agent: str,
+    *,
+    uses_agent: bool,
+    base_env: dict[str, str],
+) -> list[tuple[dict[str, str], str]]:
+    """Return ordered ``(env, note)`` attempts for ``ssh-keygen -Y sign``."""
+    import sys
+
+    explicit = ssh_agent.strip()
+    if explicit:
+        sock_path = Path(explicit).expanduser()
+        if sys.platform != "win32" and not sock_path.exists():
+            fail(f"{sock_path}: SSH agent socket not found")
+        env = dict(base_env)
+        env["SSH_AUTH_SOCK"] = str(sock_path)
+        return [(env, f"explicit SSH agent ({sock_path})")]
+
+    current_sock = base_env.get("SSH_AUTH_SOCK", "").strip()
+    discovered = [
+        sock
+        for sock in _onepassword_agent_sockets()
+        if sock.exists() and str(sock) != current_sock
+    ]
+    attempts: list[tuple[dict[str, str], str]] = []
+    if uses_agent and not current_sock and discovered:
+        for sock in discovered:
+            env = dict(base_env)
+            env["SSH_AUTH_SOCK"] = str(sock)
+            attempts.append((env, f"1Password SSH agent ({sock})"))
+        attempts.append((dict(base_env), ""))
+        return attempts
+
+    attempts.append((dict(base_env), ""))
+    if uses_agent:
+        for sock in discovered:
+            env = dict(base_env)
+            env["SSH_AUTH_SOCK"] = str(sock)
+            attempts.append((env, f"1Password SSH agent ({sock})"))
+    return attempts
+
+
 @index_tasks.task(name="delegate")
 def index_delegate(
     public_key: Annotated[
@@ -3366,6 +3431,14 @@ def index_delegate(
             " e.g. /Applications/1Password.app/Contents/MacOS/op-ssh-sign)"
         ),
     ] = "ssh-keygen",
+    ssh_agent: Annotated[
+        str,
+        doc(
+            "SSH agent socket path (sets SSH_AUTH_SOCK; when omitted and"
+            " signing via a public key, auto-discovers 1Password's SSH agent"
+            " socket if the active agent does not hold the key)"
+        ),
+    ] = "",
     root_pub: Annotated[
         str,
         doc(
@@ -3527,6 +3600,14 @@ def index_delegate(
             resolved_root = _resolve_root_pub(pub_source)
             payload = canonical(unsigned_doc)
             program = ssh_program.strip() or "ssh-keygen"
+            uses_agent = inline_pub or (
+                key_path is not None and key_path.suffix == ".pub"
+            )
+            attempts = _ssh_sign_environments(
+                ssh_agent,
+                uses_agent=uses_agent,
+                base_env=dict(os.environ),
+            )
             with tempfile.TemporaryDirectory(prefix="livery-delegate-") as tmpdir:
                 sign_key_path = key_path
                 if sign_key_path is None:
@@ -3534,23 +3615,31 @@ def index_delegate(
                     sign_key_path.write_text(cleaned_key + "\n", encoding="utf-8")
                 payload_path = Path(tmpdir) / "keys-unsigned.json"
                 payload_path.write_bytes(payload)
-                proc = subprocess.run(
-                    [
-                        program,
-                        "-Y",
-                        "sign",
-                        "-f",
-                        str(sign_key_path),
-                        "-n",
-                        SSHSIG_KEYS_NAMESPACE,
-                        str(payload_path),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    cwd=tmpdir,
-                    env=dict(os.environ),
-                )
+                cmd = [
+                    program,
+                    "-Y",
+                    "sign",
+                    "-f",
+                    str(sign_key_path),
+                    "-n",
+                    SSHSIG_KEYS_NAMESPACE,
+                    str(payload_path),
+                ]
+                proc: subprocess.CompletedProcess[str] | None = None
+                for env, note in attempts:
+                    if note:
+                        print(f"  signing via {note}")
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        cwd=tmpdir,
+                        env=env,
+                    )
+                    if proc.returncode == 0:
+                        break
+                assert proc is not None
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout).strip()
                     fail(f"{program} -Y sign failed ({proc.returncode}): {detail}")

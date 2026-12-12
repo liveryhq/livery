@@ -537,9 +537,10 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
         encoding="utf-8",
     )
+    not_main_push = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
     gh_doc = yaml.safe_load(generate(gh_dyn)[".github/workflows/ci.yml"])
-    assert gh_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
-    assert "github.event_name != 'push'" in gh_doc["jobs"]["check"]["if"]
+    assert gh_doc["jobs"]["legs"]["if"] == not_main_push
+    assert not_main_push in gh_doc["jobs"]["check"]["if"]
     assert gh_doc["jobs"]["gate"]["if"] == "always()"
     gate_checkout = next(
         s for s in gh_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
@@ -566,25 +567,44 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
     gh_static_doc = yaml.safe_load(generate(gh_static)[".github/workflows/ci.yml"])
-    assert gh_static_doc["jobs"]["legs"]["if"] == "github.event_name != 'push'"
-    assert gh_static_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert gh_static_doc["jobs"]["legs"]["if"] == not_main_push
+    assert gh_static_doc["jobs"]["check"]["if"] == not_main_push
 
     # 3. Gitea Actions without legs job (single runner) still guards check job.
     gt_root = _workspace(tmp_path / "gitea", 'main-check = "never"\n', kind="gitea")
     gt_doc = yaml.safe_load(generate(gt_root)[".gitea/workflows/ci.yml"])
     assert "legs" not in gt_doc["jobs"]
-    assert gt_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert gt_doc["jobs"]["check"]["if"] == not_main_push
     assert gt_doc["jobs"]["gate"]["if"] == "always()"
 
     # 4. GitLab CI excludes push-to-main from check and marks gate's need optional.
     gl_root = _workspace(tmp_path / "gitlab", 'main-check = "never"\n', kind="gitlab")
     gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
-    check_rules = str(gl_doc["check"]["rules"])
-    assert (
-        '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
-        not in check_rules
+    check_rules = gl_doc["check"]["rules"]
+    main_push_cond = '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+    never_idx = next(
+        (
+            i
+            for i, rule in enumerate(check_rules)
+            if rule.get("if") == main_push_cond and rule.get("when") == "never"
+        ),
+        None,
     )
-    assert "merge_request_event" in check_rules
+    workflow_idx = next(
+        (
+            i
+            for i, rule in enumerate(check_rules)
+            if rule.get("if") == '$FORGE_WORKFLOW == "ci.yml"'
+        ),
+        None,
+    )
+    assert never_idx is not None
+    assert workflow_idx is not None and never_idx < workflow_idx
+    assert not any(
+        rule.get("if") == main_push_cond and rule.get("when") != "never"
+        for rule in check_rules
+    )
+    assert any("merge_request_event" in str(rule.get("if", "")) for rule in check_rules)
     assert gl_doc["gate"]["needs"] == [{"job": "check", "optional": True}]
 
     # 5. Enabling queue automatically defaults main-check to "never" in rendered CI.
@@ -600,7 +620,7 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
     )
     q_doc = yaml.safe_load(generate(q_root)[".github/workflows/ci.yml"])
-    assert q_doc["jobs"]["check"]["if"] == "github.event_name != 'push'"
+    assert q_doc["jobs"]["check"]["if"] == not_main_push
     assert q_doc["jobs"]["gate"]["if"] == "always()"
     q_gate_checkout = next(
         s for s in q_doc["jobs"]["gate"]["steps"] if "checkout" in s.get("uses", "")
@@ -610,3 +630,382 @@ def test_main_check_never_skips_legs_and_check_across_all_ci_hosts(
         "ci.run --trigger=pull-request --job=gate" in s.get("run", "")
         for s in q_doc["jobs"]["gate"]["steps"]
     )
+
+
+def test_pull_request_labeled_type_depends_on_runner_narrowing(tmp_path: Path) -> None:
+    full_pr = tmp_path / "full-pr"
+    full_pr.mkdir()
+    (full_pr / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n'
+        'python-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (full_pr / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    full_doc = yaml.safe_load(generate(full_pr)[".github/workflows/ci.yml"])
+    full_on = full_doc.get("on", full_doc.get(True))
+    assert full_on["pull_request"] == {"types": ["opened", "synchronize", "reopened"]}
+
+    narrow_pr = tmp_path / "narrow-pr"
+    narrow_pr.mkdir()
+    (narrow_pr / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest", "macos-latest"]\n'
+        'pull-request-runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (narrow_pr / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    narrow_doc = yaml.safe_load(generate(narrow_pr)[".github/workflows/ci.yml"])
+    narrow_on = narrow_doc.get("on", narrow_doc.get(True))
+    assert narrow_on["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "labeled"]
+    }
+
+
+def test_queue_branch_push_never_promotes_to_merge_trigger_or_govern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push to livery-queue/** stays on pull-request and never fires merge jobs."""
+    from livery.workshop._ci_context import is_main_push, run_context
+    from livery.workshop._contract import unjudged
+
+    # 1. Runtime promotion refusals FIRST: queue branch pushes on GitHub, Gitea,
+    # and GitLab must NEVER promote pull-request -> merge or read as main push.
+    for env in (
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/livery-queue/batch-abc123",
+        },
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITEA_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/livery-queue/batch-abc123",
+        },
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_SOURCE": "push",
+            "CI_COMMIT_REF_NAME": "livery-queue/batch-abc123",
+        },
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "",
+        },
+    ):
+        for key in (
+            "GITHUB_ACTIONS",
+            "GITEA_ACTIONS",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_REF",
+            "GITLAB_CI",
+            "CI_PIPELINE_SOURCE",
+            "CI_COMMIT_REF_NAME",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        ctx = run_context()
+        assert is_main_push(ctx) is False
+        assert _points.effective_point("pull-request") == "pull-request"
+
+    # Real main pushes DO promote pull-request -> merge on GitHub and GitLab.
+    for env in (
+        {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/main",
+        },
+        {
+            "GITLAB_CI": "true",
+            "CI_PIPELINE_SOURCE": "push",
+            "CI_COMMIT_REF_NAME": "main",
+        },
+    ):
+        for key in (
+            "GITHUB_ACTIONS",
+            "GITEA_ACTIONS",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_REF",
+            "GITLAB_CI",
+            "CI_PIPELINE_SOURCE",
+            "CI_COMMIT_REF_NAME",
+        ):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        ctx = run_context()
+        assert is_main_push(ctx) is True
+        assert _points.effective_point("pull-request") == "merge"
+
+    # 2. Rendered workflows in batched mode admit livery-queue/** ONLY on ci.yml
+    # (never queue.yml), tighten govern/pages/check/legs/docs conditions to
+    # refs/heads/main, and bump govern fetch-depth to max(max_batch_size + 2, 20).
+    for kind, wf_dir in (
+        ("github", ".github/workflows"),
+        ("gitea", ".gitea/workflows"),
+    ):
+        root = tmp_path / f"batched-{kind}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(
+            '[workspace]\nextensions = ["queue"]\n\n'
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+            '[queue]\nmode = "batched"\nmax-batch-size = 25\n',
+            encoding="utf-8",
+        )
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+        )
+        with unjudged():
+            files = generate(root)
+        ci_doc = yaml.safe_load(files[f"{wf_dir}/ci.yml"])
+        ci_on = ci_doc.get("on", ci_doc.get(True))
+        assert ci_on["push"]["branches"] == ["main", "livery-queue/**"]
+
+        # Check job runs on livery-queue/** (skips only on push to refs/heads/main).
+        assert (
+            ci_doc["jobs"]["check"]["if"]
+            == "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+        )
+        # Govern job fires ONLY on push to refs/heads/main and has bumped fetch-depth.
+        assert (
+            ci_doc["jobs"]["govern"]["if"]
+            == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        )
+        gov_checkout = next(
+            s
+            for s in ci_doc["jobs"]["govern"]["steps"]
+            if "checkout" in s.get("uses", "")
+        )
+        assert gov_checkout["with"]["fetch-depth"] == 27
+
+        # queue.yml NEVER triggers on push to livery-queue/**!
+        if f"{wf_dir}/queue.yml" in files:
+            q_doc = yaml.safe_load(files[f"{wf_dir}/queue.yml"])
+            q_on = q_doc.get("on", q_doc.get(True))
+            assert q_on["push"]["branches"] == ["main"]
+
+    # 3. GitLab CI batched rendering admits livery-queue/ on workflow rules and
+    # pull-request jobs (check, gate) while keeping govern strictly on main.
+    gl_root = tmp_path / "batched-gitlab"
+    gl_root.mkdir()
+    (gl_root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n\n'
+        '[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    (gl_root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    with unjudged():
+        gl_text = generate(gl_root)[".gitlab-ci.yml"]
+    gl_doc = yaml.safe_load(gl_text)
+    wf_rules = gl_doc["workflow"]["rules"]
+    assert any(
+        r.get("if") == "$CI_COMMIT_BRANCH =~ /^livery-queue\\//"
+        and r.get("variables") == {"FORGE_WORKFLOW": "ci.yml"}
+        for r in wf_rules
+    )
+    assert "livery-queue" in str(gl_doc["check"]["rules"])
+    assert "livery-queue" in str(gl_doc["gate"]["rules"])
+    assert "livery-queue" not in str(gl_doc["govern"]["rules"])
+    assert '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"' in str(
+        gl_doc["govern"]["rules"]
+    )
+    assert gl_doc["govern"]["variables"]["GIT_DEPTH"] == "20"
+
+
+def test_ci_timeout_minutes_validates_and_renders_across_all_ci_hosts(
+    tmp_path: Path,
+) -> None:
+    """[ci] timeout-minutes refuses invalid values and renders on every CI host."""
+    from livery.footman import Failed
+    from livery.workshop._points import ci_timeout_minutes
+
+    # Refusals FIRST: non-positive or non-integer values refuse loudly.
+    for idx, raw in enumerate(("0", "-10", "true", '"45"')):
+        bad = tmp_path / f"bad-{idx}"
+        bad.mkdir()
+        (bad / "workshop.toml").write_text(
+            f"[workspace]\nextensions = []\n[ci]\ntimeout-minutes = {raw}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(Failed, match="timeout-minutes"):
+            ci_timeout_minutes(bad)
+
+    # Absent contract returns None.
+    assert ci_timeout_minutes(tmp_path / "missing") is None
+
+    # Absent key omits timeout-minutes / timeout everywhere.
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n',
+        encoding="utf-8",
+    )
+    (plain / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    plain_ci = yaml.safe_load(generate(plain)[".github/workflows/ci.yml"])
+    assert "timeout-minutes" not in plain_ci["jobs"]["check"]
+
+    # Positive integer renders on GitHub Actions (including legs + due jobs),
+    # Gitea Actions, and GitLab CI (timeout: 45m).
+    for kind, wf_path in (
+        ("github", ".github/workflows/ci.yml"),
+        ("gitea", ".gitea/workflows/ci.yml"),
+    ):
+        root = tmp_path / f"timeout-{kind}"
+        root.mkdir()
+        (root / "workshop.toml").write_text(
+            "[workspace]\nextensions = []\n\n"
+            f'[forge]\nkind = "{kind}"\nowner = "acme"\n\n'
+            "[ci]\n"
+            'runners = ["ubuntu-latest", "windows-latest"]\n'
+            'pull-request-runners = ["ubuntu-latest"]\n'
+            'python-versions = ["3.13"]\n'
+            "timeout-minutes = 45\n",
+            encoding="utf-8",
+        )
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+        )
+        if kind == "github":
+            # Exercise dynamic legs job too when selection is enabled.
+            pkg = root / "packages" / "alpha"
+            pkg.mkdir(parents=True)
+            (pkg / "workshop.toml").write_text(
+                'name = "demo-alpha"\nextensions = []\n[tests]\nselection = "on"\n',
+                encoding="utf-8",
+            )
+        files = generate(root)
+        ci_doc = yaml.safe_load(files[wf_path])
+        assert ci_doc["jobs"]["legs"]["timeout-minutes"] == 45
+        assert ci_doc["jobs"]["check"]["timeout-minutes"] == 45
+        assert ci_doc["jobs"]["gate"]["timeout-minutes"] == 45
+        sched_path = wf_path.replace("ci.yml", "scheduled.yml")
+        sched_doc = yaml.safe_load(files[sched_path])
+        assert sched_doc["jobs"]["due"]["timeout-minutes"] == 45
+        assert sched_doc["jobs"]["suite"]["timeout-minutes"] == 45
+
+    gl_root = tmp_path / "timeout-gitlab"
+    gl_root.mkdir()
+    (gl_root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitlab"\nowner = "acme"\n\n'
+        "[ci]\n"
+        'runners = ["ubuntu-latest"]\n'
+        'python-versions = ["3.13"]\n'
+        "timeout-minutes = 45\n",
+        encoding="utf-8",
+    )
+    (gl_root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n', encoding="utf-8"
+    )
+    gl_doc = yaml.safe_load(generate(gl_root)[".gitlab-ci.yml"])
+    assert gl_doc["check"]["timeout"] == "45m"
+    assert gl_doc["gate"]["timeout"] == "45m"
+
+
+def test_ci_runner_env_validates_and_injects_per_runner_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[ci.runner-env.<runner>] validates values and injects env into ci.run entries."""
+    from livery.workshop._points import ci_runner_env, run_point
+
+    # Missing contract returns empty.
+    assert ci_runner_env(tmp_path / "missing") == {}
+
+    # Non-string value refuses via contract judge.
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[ci.runner-env."macos-mini"]\n'
+        "LIVERY_TEST_WORKERS = 2\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Failed, match="runner-env"):
+        ci_runner_env(bad)
+
+    # Valid per-runner env injects into ci.run entries and lets existing env win.
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n"
+        '[forge]\nkind = "gitea"\nowner = "acme"\n\n'
+        "[ci]\n"
+        'runners = ["macos-mini", "windows-host"]\n'
+        'python-versions = ["3.14"]\n'
+        "timing = false\n\n"
+        '[ci.runner-env."macos-mini"]\n'
+        'LIVERY_TEST_WORKERS = "2"\n'
+        'CUSTOM_TAG = "m1"\n\n'
+        '[ci.runner-env."windows-host"]\n'
+        'LIVERY_TEST_WORKERS = "7"\n',
+        encoding="utf-8",
+    )
+    assert ci_runner_env(root) == {
+        "macos-mini": {"LIVERY_TEST_WORKERS": "2", "CUSTOM_TAG": "m1"},
+        "windows-host": {"LIVERY_TEST_WORKERS": "7"},
+    }
+
+    seen_envs: list[dict[str, str]] = []
+
+    def _spawn(_argv: list[str], env: dict[str, str]) -> int:
+        seen_envs.append(dict(env))
+        return 0
+
+    monkeypatch.delenv("LIVERY_TEST_WORKERS", raising=False)
+    monkeypatch.delenv("CUSTOM_TAG", raising=False)
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="macos-mini",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
+    assert seen_envs[-1]["CUSTOM_TAG"] == "m1"
+
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="windows-host",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "7"
+    assert "CUSTOM_TAG" not in seen_envs[-1]
+
+    # Single-runner job (empty os_label) falls back to first configured runner.
+    run_point(root, "pull-request", "check", os_label="", python="3.14", spawn=_spawn)
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "2"
+
+    # Explicit host/CLI env variable overrides [ci.runner-env].
+    monkeypatch.setenv("LIVERY_TEST_WORKERS", "9")
+    run_point(
+        root,
+        "pull-request",
+        "check",
+        os_label="macos-mini",
+        python="3.14",
+        spawn=_spawn,
+    )
+    assert seen_envs[-1]["LIVERY_TEST_WORKERS"] == "9"

@@ -74,30 +74,45 @@ def test_a_key_named_like_a_declarations_own_is_a_key_when_it_is_a_table(
 
 
 def test_the_values_the_file_writes_are_the_ones_the_code_reads() -> None:
+    from livery.workshop._contract_keys import declarations
     from livery.workshop._points import CADENCES
     from livery.workshop._registries import (
-        _ECOSYSTEM,  # pyright: ignore[reportPrivateUsage]
-        _ENV_VARS,  # pyright: ignore[reportPrivateUsage]
+        RESERVED_REGISTRY_KEYS,
+        all_registry_specs,
     )
 
     keys = {(item.contract, item.path): item for item in base_keys()}
     assert keys[("root", "ci.tasks[].every")].values == tuple(CADENCES)
     assert keys[("package", "ci.trigger[].every")].values == tuple(CADENCES)
-    registries = {
+    base_registry_keys = {
         path.split(".")[1]
         for contract, path in keys
         if contract == "root"
         and path.startswith("registries.")
         and path.count(".") == 1
-        and not path.endswith("[]")
     }
-    assert registries == set(_ENV_VARS)
+    assert base_registry_keys == set(RESERVED_REGISTRY_KEYS)
+    all_keys = declarations()
+    specs = all_registry_specs()
+    declared_registries = {
+        path.split(".")[1]
+        for contract, path in all_keys
+        if contract == "root"
+        and path.startswith("registries.")
+        and path.count(".") == 1
+        and not path.endswith("[]")
+        and path.split(".")[1] not in RESERVED_REGISTRY_KEYS
+    }
+    assert declared_registries == set(specs)
     prerelease = {
         path.split(".")[1].removesuffix("[]")
-        for contract, path in keys
-        if path.startswith("registries.") and path.endswith(".prerelease")
+        for contract, path in all_keys
+        if contract == "root"
+        and path.startswith("registries.")
+        and path.endswith(".prerelease")
     }
-    assert prerelease <= set(_ECOSYSTEM) and "python" in prerelease
+    assert prerelease == {kind for kind, spec in specs.items() if spec.prerelease}
+    assert "python" in prerelease
     # A phase's declaration: its levels and the types its keys take, the
     # types a context value has.
     from livery.workshop._phases import LEVELS, TYPES
@@ -122,7 +137,17 @@ def test_for_a_target_takes_every_table_again() -> None:
         if not path.startswith("for.")
         and path.split(".")[0]
         in tables
-        - {"extension", "for", "contract", "templates", "presets", "env", "credentials"}
+        - {
+            "extension",
+            "for",
+            "contract",
+            "templates",
+            "presets",
+            "env",
+            "credentials",
+            "registries",
+            "destinations",
+        }
     ]
     assert mirrored
     for path in mirrored:
@@ -139,6 +164,8 @@ def test_for_a_target_takes_every_table_again() -> None:
         "presets",
         "env",
         "credentials",
+        "registries",
+        "destinations",
     ):
         assert f"for.*.{table}" not in keys, table
     assert not any(path.startswith("for.*.for") for path in keys)
@@ -157,6 +184,9 @@ def test_every_base_key_carries_a_doc() -> None:
         ("extension", "presets.*.options.*"),
         ("extension", "env.*"),
         ("extension", "credentials.*"),
+        ("extension", "registries.*"),
+        ("extension", "destinations.kinds.*"),
+        ("extension", "destinations.providers.*"),
     }
     missing = [
         (item.contract, item.path)

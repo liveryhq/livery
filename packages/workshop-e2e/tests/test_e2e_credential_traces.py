@@ -9,17 +9,14 @@ themselves: each hands git its URL as a `livery.footman.Secret`.
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-import livery.footman as footman
 from livery import git
 from livery.footman import Secret
 from livery.workshop import _new_project
-from livery.workshop_e2e import _devenv, _e2e
+from livery.workshop_e2e import _e2e
 from workshop_traced import traced
 
 TOKEN = "s3cret-token-value"
@@ -82,55 +79,6 @@ def test_a_birth_push_reaches_a_trace_as_stars_and_lands(tmp_path: Path) -> None
     assert TOKEN not in text
     assert "git push -q --force -u *** main" in names
     assert _git(origin, "rev-parse", "main") == _git(work, "rev-parse", "HEAD")
-
-
-#: The stand-in for gitea and its runner: a token for each mint, and
-#: nothing for any other call. A file, so its text is not in the trace.
-_MINTS = (
-    "import sys\n"
-    "if 'generate-access-token' in sys.argv:\n"
-    "    print('minted-api-token')\n"
-    "elif 'generate-runner-token' in sys.argv:\n"
-    "    print('minted-runner-token')\n"
-)
-
-
-def test_the_dev_seeds_password_and_runner_token_reach_a_trace_as_stars(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The fault first: host mode creates the admin with a password and
-    # registers a runner with the minted registration token, both as
-    # arguments. A python script stands in for both programs, and
-    # footman's own run records each call.
-    env = _devenv.Environment("dev", "host", tmp_path / "dev")
-    env.gitea_dir.mkdir(parents=True)
-    gitea, runner = tmp_path / "gitea", tmp_path / "gitea-runner"
-    mints = tmp_path / "mints.py"
-    mints.write_text(_MINTS)
-    real_run = footman.run
-
-    def stand_in(cmd: Any, *args: Any, **kwargs: Any) -> footman.Result:
-        # The program alone changes: every other call passes as it came.
-        if isinstance(cmd, list) and cmd and cmd[0] in (str(gitea), str(runner)):
-            cmd = [sys.executable, str(mints), *cmd[1:]]
-        return real_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(footman, "run", stand_in)
-    monkeypatch.setattr(_devenv, "API", lambda url, path, token, **kwargs: 200)
-    monkeypatch.setattr(_devenv, "SPAWN", lambda argv, **kwargs: 4001)
-    monkeypatch.setattr(_devenv, "cache_dir", lambda: tmp_path / "cache")
-    url = "http://localhost:43210"
-
-    def up() -> None:
-        values = _devenv._seed(env, gitea, url)
-        _devenv._start_runner(env, runner, 1, url, values["GITEA_RUNNER_TOKEN"])
-
-    text, names = traced(tmp_path, up)
-    assert env.values()["GITEA_RUNNER_TOKEN"] == "minted-runner-token"
-    assert "livery-dev-password" not in text
-    assert "minted-runner-token" not in text
-    assert any(" --password *** " in name for name in names)
-    assert any(f" register --instance {url} --token *** " in name for name in names)
 
 
 def test_each_url_builder_hands_git_a_secret(

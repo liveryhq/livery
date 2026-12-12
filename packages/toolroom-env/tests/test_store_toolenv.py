@@ -131,8 +131,10 @@ def test_toolenv_create_refresh_emit_check_and_remove_preserves_store(
     assert (env.receipts_dir / "tea.json").stat().st_mtime_ns == mtime_before
 
     # Shell emission (POSIX and Windows) names .toolenv/bin and env vars.
+    from livery.toolroom.env._toolenv import _posix_path_entry
+
     posix = env.emit("posix")
-    assert str(env.bin_dir) in posix and "export TEA_HOME=" in posix
+    assert _posix_path_entry(str(env.bin_dir)) in posix and "export TEA_HOME=" in posix
     win = env.emit("windows")
     assert str(env.bin_dir) in win and "$env:TEA_HOME =" in win
 
@@ -480,3 +482,20 @@ def test_toolenv_runtimes_receipt_branches_check_gaps_and_nonempty_remove(
         '{"schema": 1, "tools": {}}\n', encoding="utf-8"
     )
     assert Catalogue.at(str(index), home=home).tools == {}
+
+
+def test_toolenv_emit_posix_converts_windows_drive_paths(tmp_path: Path) -> None:
+    env = Toolenv.for_project(tmp_path)
+    env.receipts_dir.mkdir(parents=True)
+    ToolReceipt(
+        "ruff",
+        "0.17.6",
+        HERE,
+        "download",
+        "path",
+        paths=(r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6", "E:"),
+    ).save(env.receipts_dir / "ruff.json")
+    posix = env.emit("posix")
+    assert "/c/Users/dev/.local/share/footman/toolroom/tools/ruff@0.17.6:/e" in posix
+    win = env.emit("windows")
+    assert r"C:\Users\dev\.local\share\footman\toolroom\tools\ruff@0.17.6;E:" in win

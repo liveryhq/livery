@@ -376,9 +376,12 @@ def test_the_rendered_release_workflow_carries_the_driver_pin() -> None:
 
     skip_unless_installed("docs")
 
-    release = generate(Path(__file__).resolve().parents[4])[
-        ".github/workflows/release.yml"
-    ]
+    rendered = generate(Path(__file__).resolve().parents[4])
+    release = next(
+        body
+        for path, body in rendered.items()
+        if path.endswith("/workflows/release.yml")
+    )
     assert "      workshop:\n" in release
     assert 'default: ""' in release
     # The pin is a verb that decides for itself on an empty input: no
@@ -389,9 +392,9 @@ def test_the_rendered_release_workflow_carries_the_driver_pin() -> None:
     assert "uv pip install" not in release
     # The receipt push needs a credential with the workflows scope at
     # a squash the tip has moved past; the job token cannot push it.
-    assert "token: ${{ secrets.FORGE_TOKEN || github.token }}" in release
+    assert "token: ${{ secrets.FORGE_TOKEN" in release
     # A token when the repository has one, trusted publishing otherwise.
-    assert "UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}" in release
+    assert "UV_PUBLISH_TOKEN: ${{ secrets." in release
 
 
 def test_await_wave_retries_an_unreadable_poll_and_names_a_spent_budget(

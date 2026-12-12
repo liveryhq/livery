@@ -84,6 +84,22 @@ class DeclaredEnvironment:
 
 
 @dataclass(frozen=True)
+class StrictCondition:
+    """Data-only rule resolving ``[governance.protection] strict`` at sync time.
+
+    Attributes:
+        key: Dotted key path in root ``workshop.toml`` (e.g. ``"queue.mode"``).
+        values: Contract values for which ``strict`` evaluates to ``True``;
+            any other value evaluates to ``False``.
+        default: Value used when *key* is absent from root ``workshop.toml``.
+    """
+
+    key: str
+    values: tuple[str, ...]
+    default: str = ""
+
+
+@dataclass(frozen=True)
 class DeclaredProtection:
     """Static default-branch protection requirements declared by an extension.
 
@@ -95,6 +111,8 @@ class DeclaredProtection:
         require_pipeline_success: Whether green pipelines are required, or None.
         strict: Whether branches must be up to date with base before merge,
             or None.
+        strict_when: Optional data-only condition resolving ``strict`` against
+            root ``workshop.toml`` during ``fm sync``.
     """
 
     required_contexts: tuple[str, ...] = ()
@@ -103,6 +121,7 @@ class DeclaredProtection:
     dismiss_stale_reviews: bool | None = None
     require_pipeline_success: bool | None = None
     strict: bool | None = None
+    strict_when: StrictCondition | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -114,6 +133,7 @@ class DeclaredProtection:
             and self.dismiss_stale_reviews is None
             and self.require_pipeline_success is None
             and self.strict is None
+            and self.strict_when is None
         )
 
 
@@ -503,6 +523,26 @@ def _parse_environment(item: Any, *, where: str) -> DeclaredEnvironment:
     )
 
 
+def _parse_strict_when(raw: Any, *, where: str) -> StrictCondition | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{where}: strict-when must be a table")
+    table = cast("Mapping[str, Any]", raw)
+    key = table.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError(f"{where}.strict-when: key must be a non-empty string")
+    default = table.get("default", "")
+    if not isinstance(default, str):
+        raise ValueError(f"{where}.strict-when: default must be a string")
+    values = _opt_strs(table, "values", f"{where}.strict-when")
+    if not values:
+        raise ValueError(
+            f"{where}.strict-when: values must be a non-empty list of strings"
+        )
+    return StrictCondition(key=key.strip(), values=values, default=default.strip())
+
+
 def parse_governance(
     table: Mapping[str, Any] | None, *, where: str = "governance"
 ) -> GovernanceContribution:
@@ -539,6 +579,12 @@ def parse_governance(
             raise ValueError(f"{where}: protection must be a table")
         prot_map = cast("Mapping[str, Any]", raw_prot)
         prot_where = f"{where}.protection"
+        strict_val = _opt_bool(prot_map, "strict", prot_where)
+        strict_when = _parse_strict_when(prot_map.get("strict-when"), where=prot_where)
+        if strict_val is not None and strict_when is not None:
+            raise ValueError(
+                f"{prot_where}: cannot declare both 'strict' and 'strict-when'"
+            )
         protection = DeclaredProtection(
             required_contexts=_opt_strs(prot_map, "required-contexts", prot_where),
             min_approvals=_opt_nonneg_int(prot_map, "min-approvals", prot_where),
@@ -551,7 +597,8 @@ def parse_governance(
             require_pipeline_success=_opt_bool(
                 prot_map, "require-pipeline-success", prot_where
             ),
-            strict=_opt_bool(prot_map, "strict", prot_where),
+            strict=strict_val,
+            strict_when=strict_when,
         )
 
     raw_features = table.get("features")
@@ -756,8 +803,11 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
         gov = doc.get("governance")
         if isinstance(gov, Mapping):
             contributions.append(
-                parse_governance(
-                    cast("Mapping[str, Any]", gov), where=f"{ext}:governance"
+                resolve_governance_rules(
+                    root,
+                    parse_governance(
+                        cast("Mapping[str, Any]", gov), where=f"{ext}:governance"
+                    ),
                 )
             )
         for_table = doc.get("for")
@@ -767,9 +817,12 @@ def collect_extension_governance(root: Path) -> GovernanceContribution:
                     sub_gov = cast("Mapping[str, Any]", sub).get("governance")
                     if isinstance(sub_gov, Mapping):
                         contributions.append(
-                            parse_governance(
-                                cast("Mapping[str, Any]", sub_gov),
-                                where=f"{ext}:for.{target}.governance",
+                            resolve_governance_rules(
+                                root,
+                                parse_governance(
+                                    cast("Mapping[str, Any]", sub_gov),
+                                    where=f"{ext}:for.{target}.governance",
+                                ),
                             )
                         )
     return merge_governance_contributions(contributions)
@@ -882,10 +935,42 @@ def _lookup_dotted(data: Mapping[str, Any], dotted: str) -> object:
     return current
 
 
+def resolve_governance_rules(
+    root: Path, contribution: GovernanceContribution
+) -> GovernanceContribution:
+    """Resolve data-only conditional rules (such as ``strict-when``) against *root*.
+
+    Reads root ``workshop.toml`` strictly with ``tomllib`` so no contract
+    judging or extension Python imports run.
+    """
+    cond = contribution.protection.strict_when
+    if cond is None:
+        return contribution
+    contract_path = root / "workshop.toml"
+    raw = (
+        tomllib.loads(contract_path.read_text("utf-8"))
+        if contract_path.is_file()
+        else {}
+    )
+    found = _lookup_dotted(raw, cond.key)
+    effective = (
+        found.strip() if isinstance(found, str) and found.strip() else cond.default
+    )
+    return replace(
+        contribution,
+        protection=replace(
+            contribution.protection,
+            strict=effective in cond.values,
+            strict_when=None,
+        ),
+    )
+
+
 def _resolve_contract_names(
     root: Path, contribution: GovernanceContribution
 ) -> GovernanceContribution:
-    """Resolve ``name_from`` label/env references against root ``workshop.toml``."""
+    """Resolve ``name_from`` names and conditional rules against ``workshop.toml``."""
+    contribution = resolve_governance_rules(root, contribution)
     has_label_ref = any(label.name_from for label in contribution.labels)
     has_env_ref = any(env.name_from for env in contribution.environments)
     if not has_label_ref and not has_env_ref:
@@ -1183,17 +1268,46 @@ GOVERNED_PATHS = (
 )
 
 
-def contract_changed(root: Path) -> tuple[str, ...]:
-    """The governed paths HEAD's own commit changed; empty is none.
+def _body_has_skip_ci(message: str) -> bool:
+    """Whether *message*'s commit body (after the subject) carries ``[skip ci]``."""
+    _, sep, body = message.partition("\n")
+    return bool(sep) and "[skip ci]" in body.lower()
 
-    The merge point's commit is one squash on main, so its file list
-    is the merge's whole diff. A shallow checkout of depth one reads
-    a squash as a root commit and lists every file, so the shell
-    fetches two.
+
+def contract_changed(root: Path) -> tuple[str, ...]:
+    """The governed paths changed since the commit before any ``[skip ci]`` batch.
+
+    On a single normal squash commit, inspects ``HEAD~1..HEAD`` (matching
+    ``HEAD``'s own commit). When batched landing appended ``[skip ci]`` to the
+    body of immediately preceding intermediate commits ``M_{K-1}..M_1``, walks
+    back to ``M_0`` (the commit preceding ``M_1``) and diffs ``M_0..HEAD`` so
+    governance edits in any batch member reconcile on ``M_K``.
     """
     from livery import git
 
-    changed = git.files_in_commit(root, "HEAD")
+    head = git.sha_of(root, "HEAD")
+    if not head:
+        return ()
+    walked: list[str] = [head]
+    parent = git.sha_of(root, f"{head}~1")
+    base_sha = ""
+    while parent:
+        if _body_has_skip_ci(git.commit_message(root, parent)):
+            walked.append(parent)
+            parent = git.sha_of(root, f"{parent}~1")
+        else:
+            base_sha = parent
+            break
+
+    if base_sha:
+        changed = git.changed_between(root, base_sha, head, ("*",))
+    else:
+        seen: dict[str, None] = {}
+        for sha in walked:
+            for path in git.files_in_commit(root, sha):
+                seen.setdefault(path, None)
+        changed = list(seen)
+
     return tuple(
         path
         for path in changed

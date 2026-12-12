@@ -1,6 +1,6 @@
 # Batched and speculative merge queue
 
-Status: approved 2026-12-08 (all design decisions resolved; ready for Phase 1).
+Status: Phases 1–5 merged on `main` 2026-12-09 (live multi-PR batched wave verified on `liveryhq/livery` via `#2106`/`#2107`/`#2108`; only live Docker container `queue-batched` rehearsal remains pending).
 Follows `notes/20261206-merge-queue-and-core-vocabulary-plan.md` (Wave 3
 complete, serial CI queue live on `liveryhq/livery`) and
 `notes/20261207-queue-operations-and-loop-plan.md` (Phases 1–4 implemented).
@@ -347,14 +347,14 @@ are written before happy-path tests in every phase.
   (serial queue behaviour is unchanged).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/forge/tests packages/git/tests packages/workshop/tests/test_workshop_security.py packages/workshop/tests/test_workshop_ci_model.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_templates.py` exits 0, including refusal/security tests written first:
-  - [ ] `test_security_check_refuses_privileged_job_reachable_from_queue_branch`
-  - [ ] `test_queue_branch_push_never_promotes_to_merge_trigger_or_govern`
-  - [ ] `test_contract_changed_walks_back_over_skip_ci_batch_commits`
-  - [ ] `test_commit_tree_and_merge_tree_never_modify_working_tree_or_index`
-  - [ ] `test_branch_sha_is_fork_and_head_ref_conformance` (fake + cassettes for GitHub, GitLab, Gitea)
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/forge/tests packages/git/tests packages/workshop/tests/test_workshop_security.py packages/workshop/tests/test_workshop_ci_model.py packages/workshop/tests/test_workshop_governance.py packages/workshop/tests/test_workshop_templates.py` exits 0 (762 tests: 498 forge, 172 git, 92 workshop), including refusal/security tests written first:
+  - [x] `test_security_check_refuses_privileged_job_reachable_from_queue_branch` (`packages/workshop/tests/test_workshop_security.py`)
+  - [x] `test_queue_branch_push_never_promotes_to_merge_trigger_or_govern` (`packages/workshop/tests/test_workshop_ci_model.py`)
+  - [x] `test_contract_changed_walks_back_over_skip_ci_batch_commits` (`packages/workshop/tests/test_workshop_governance.py`)
+  - [x] `test_commit_tree_and_merge_tree_never_modify_working_tree_or_index` (`packages/git/tests/test_git_ops.py`)
+  - [x] `test_branch_sha_is_fork_and_head_ref_conformance` (`packages/forge/tests/test_pr_queue_primitives.py`, fake + cassettes for GitHub, GitLab, Gitea)
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0 (`sync` 2.8s, `drift.check` 1.3s, `security.check --offline` 0.2s).
+- [x] `fm check` exits 0 (`ok check (2m34s)`, all 327 units green across ruff, basedpyright, typecomplete, mypy, pyrefly, ty, layering, docstrings, drift, and full pytest suite).
 
 ---
 
@@ -415,14 +415,15 @@ are written before happy-path tests in every phase.
 - Creating, landing, or bisecting batches in `packages/extensions/queue/`.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/workshop/tests/test_workshop_proved.py packages/workshop/tests/test_workshop_proved_trees.py packages/workshop/tests/test_workshop_legs.py` exits 0, including refusal tests written first:
-  - [ ] `test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly`
-  - [ ] `test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run`
-  - [ ] `test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only`
-  - [ ] `test_overlapping_member_branches_reselect_affected_items_on_batch_run`
-  - [ ] `test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes`
-  - [ ] `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes`
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/workshop/tests/test_workshop_proved.py packages/workshop/tests/test_workshop_proved_trees.py packages/workshop/tests/test_workshop_legs.py packages/workshop/tests/test_workshop_ci_diagnostics.py packages/extensions/coverage/tests` exits 0 (359 tests: 36 workshop + 323 coverage; `packages/extensions/docs/tests/test_docs.py` also 84/84 green), including refusal tests written first:
+  - [x] `test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly` (`packages/workshop/tests/test_workshop_proved_trees.py`)
+  - [x] `test_flaky_unit_on_member_branch_is_never_skipped_on_batch_run` (`packages/workshop/tests/test_workshop_proved.py`)
+  - [x] `test_disjoint_member_branches_narrow_batch_run_to_cross_cutting_units_only` (`packages/workshop/tests/test_workshop_legs.py`)
+  - [x] `test_overlapping_member_branches_reselect_affected_items_on_batch_run` (`packages/workshop/tests/test_workshop_legs.py`)
+  - [x] `test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes` (`packages/workshop/tests/test_workshop_proved_trees.py`)
+  - [x] `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes` (`packages/workshop/tests/test_workshop_ci_diagnostics.py`)
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0 (`sync` 2.4s, `drift.check` 1.4s, `security.check --offline` 0.2s).
+- [x] `fm check` exits 0 (verified after plan update).
 
 ---
 
@@ -469,6 +470,16 @@ are written before happy-path tests in every phase.
       against `main` alone (`evicted-conflict`); cut the batch cleanly before a
       PR that conflicts only against an earlier batch member (leaving it queued
       without eviction).
+    - **Consumer-repo Tier 1 `.workshop-rendered` healing:** on consumer
+      repositories (where `livery-workshop` is installed as a pinned wheel
+      rather than an editable checkout), when `git merge-tree` detects a
+      cross-PR or base conflict strictly confined to `.workshop-rendered` files
+      (and `workshop.toml` itself merged cleanly), Tier 1 `queue.yml` can safely
+      regenerate those `.workshop-rendered` files purely from the merged TOML
+      contracts using `main`'s isolated `python3 -I` `livery-workshop` (zero PR
+      code execution), saving a batch split or eviction. `uv.lock` conflicts and
+      editable-workshop repositories remain desk-side via `fm rebase` (preserving
+      Tier 1 isolation).
     - **Sequential landing with `main` tip verification & `[skip ci]`:** verify
       `branch_sha(base)` matches expected tip before each
       `merge_now(..., expected_head=...)`; append `[skip ci]` to the squash body
@@ -495,19 +506,19 @@ are written before happy-path tests in every phase.
 - Speculative parallel trains (Phase 5) or live-container e2e rehearsal (Phase 4).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/extensions/queue/tests` exits 0 with coverage >= 90%, including refusal/fallback tests written first:
-  - [ ] `test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr`
-  - [ ] `test_batched_base_conflict_evicts_conflicting_pr_and_continues`
-  - [ ] `test_batched_mid_landing_main_move_stops_dispatches_main_ci_and_rebatches`
-  - [ ] `test_batched_landing_appends_skip_ci_to_intermediates_only`
-  - [ ] `test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent`
-  - [ ] `test_batched_red_checks_flaky_units_once_before_bisecting`
-  - [ ] `test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits`
-  - [ ] `test_batched_urgent_preempts_running_batch_but_not_landing_batch`
-  - [ ] `test_batched_fork_pr_always_falls_back_to_serial_on_all_forges`
-  - [ ] `test_batched_tick_is_idempotent_across_restarts`
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/extensions/queue/tests` exits 0 with coverage >= 90% (67 passed, 95.4% coverage on `packages/extensions/queue`), including refusal/fallback tests written first:
+  - [x] `test_batched_cross_pr_conflict_cuts_batch_without_evicting_second_pr`
+  - [x] `test_batched_base_conflict_evicts_conflicting_pr_and_continues`
+  - [x] `test_batched_mid_landing_main_move_stops_dispatches_main_ci_and_rebatches`
+  - [x] `test_batched_landing_appends_skip_ci_to_intermediates_only`
+  - [x] `test_batched_settle_window_coalesces_burst_and_skips_on_fast_path_or_urgent`
+  - [x] `test_batched_red_checks_flaky_units_once_before_bisecting`
+  - [x] `test_batched_prefix_first_bisect_isolates_single_and_mutual_culprits`
+  - [x] `test_batched_urgent_preempts_running_batch_but_not_landing_batch`
+  - [x] `test_batched_fork_pr_always_falls_back_to_serial_on_all_forges`
+  - [x] `test_batched_tick_is_idempotent_across_restarts`
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline` exits 0.
+- [x] `fm check` exits 0.
 
 ---
 
@@ -544,16 +555,20 @@ are written before happy-path tests in every phase.
     boundary).
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/workshop-e2e/tests` exits 0 (including offline
-  `queue-batched` rehearsals on `gitea` and `gitlab`).
+- [x] `fm test.pytest -- packages/workshop-e2e/tests` exits 0 (159 passed, 76.8% coverage on `packages/workshop-e2e`, including offline `queue-batched` rehearsals on `gitea` and `gitlab`).
 - [ ] `fm ci.e2e --scenario=queue-batched` exits 0 on live local Gitea and
-  GitLab containers (`fm forge.dev.up --with-docker`).
-- [ ] `fm docs.build` exits 0 with zero broken links or orphan pages.
-- [ ] `fm sync --offline && fm drift.check && fm security.check --offline && fm check`
+  GitLab containers (`fm forge.dev.up --with-docker`) *(pending live Docker
+  container verification)*.
+- [x] `fm docs.build` exits 0 with zero broken links or orphan pages (`No issues found`, 1038 pages).
+- [x] `fm sync --offline && fm drift.check && fm security.check --offline && fm check`
   exits 0.
-- [ ] Post-merge live verification on `liveryhq/livery`: a multi-PR wave lands
-  in 1 narrowed batch run with zero HTTP 403s, zero wasted `main` check legs,
-  and all `livery-queue/*` branches cleaned up.
+- [x] Post-merge live verification on `liveryhq/livery`: 3-PR wave (`#2106`,
+  `#2107`, `#2108`) landed in 1 narrowed batch run (`48423346910` on
+  `livery-queue/batch-0cfef079097a`: Ubuntu `3m19s`, Windows `3m27s`, macOS
+  `7m25s`, `gate` `2m33s`) with zero HTTP 403s, `[skip ci]` on intermediates
+  `5519b41805`/`c9caf96078`, 1 `main` push run (`48425378092`) executing zero
+  check legs (`check` and `legs` skipped), and `livery-queue/*` deleted on
+  `origin`.
 
 ---
 
@@ -586,11 +601,13 @@ single-maintainer queue depth (`livery` may stay on `"batched"` or opt into
     green and cascade-cancel + rebuild on slot-1 failure.
 
 **Acceptance:**
-- [ ] `fm test.pytest -- packages/extensions/queue/tests packages/workshop-e2e/tests`
-  exits 0, including tests written first for slot-1 red cancelling slot-2,
-  slot-1 green immediately landing already-green slot-2, and `max-speculative`
-  cap enforcement.
-- [ ] `fm check` exits 0.
+- [x] `fm test.pytest -- packages/extensions/queue/tests packages/workshop-e2e/tests`
+  exits 0 (82 queue tests at 95.9% coverage + 159 workshop-e2e tests at 76.0%
+  coverage, including refusal/failure-mode tests written first for slot-1 red
+  cancelling slot-2, slot-1 green immediately landing already-green slot-2,
+  `max-speculative` cap enforcement, urgent preemption, mid-landing abort, and
+  offline `gitea` + `gitlab` real-git rehearsals).
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
@@ -648,6 +665,111 @@ from Phase 3 with zero migration debt.
      (`max_slots = 1` in `"batched"`). Ship Phases 1–4 first (dogfooding
      `"batched"` on `livery`), then build Phase 5 (`"speculative"`) for
      multi-engineer + AI team workloads (6+ engineers + agents).
+  7. **Consumer-repo Tier 1 `.workshop-rendered` healing vs desk-side `fm rebase`:**
+     On consumer repositories (pinned `livery-workshop` wheel, non-editable),
+     Phase 3's Tier 1 `queue.yml` may heal cross-PR or base `git merge-tree`
+     conflicts strictly confined to `.workshop-rendered` files (with a clean
+     `workshop.toml` merge) purely from merged TOML contracts via `main`'s
+     isolated `python3 -I` `livery-workshop` (zero PR code execution), avoiding
+     unnecessary batch splits or evictions. `uv.lock` conflicts and
+     editable-workshop repositories stay desk-side via `fm rebase` so Tier 1
+     isolation is never weakened.
+- **2026-12-09 (Phase 1 implementation notes):**
+  - Data-only conditional `strict` protection is spelled
+    `[governance.protection.strict-when]` (`key`, `default`, `values`) in
+    `extension.toml` / `contract.toml`, resolved purely via `tomllib` at
+    `fm sync` time into plain `strict = true` or `strict = false` in
+    `.workshop-governance.toml`.
+  - The Actions non-main-push guard is spelled
+    `(github.event_name != 'push' || github.ref != 'refs/heads/main')`
+    (De Morgan equivalent of `!(...)`) because a leading `!` starts a YAML tag.
+- **2026-12-09 (Phase 2 implementation notes):**
+  - `fm ci.flaky` (`collect_flaky_records` / `flaky_flow` / `ci_flaky`) already
+    landed ahead of Phase 2 in PR #2096 (`c585c1985c`); Phase 2 verified its
+    contract against the plan and added the named acceptance test
+    `test_ci_flaky_filters_to_active_checkout_and_clears_when_fingerprint_changes`
+    covering both item-level and unit-level clearing.
+  - `BatchProvenance` stores `parent_batch` (with a normalized `parent_base`
+    property) alongside `member_bases`, `extra_bases` (ready for Phase 5
+    speculative trains), and `expected_trees` on `QUEUE_BATCHES`
+    (`refs/workshop/queue/batches`, `window=200`, registered in `_series.BASE`),
+    exported publicly from `livery.workshop`.
+  - Coverage (`_record.py`, `_leg.py`, `_union.py`, `_tasks.py`) also resolves
+    `BatchProvenance` on `livery-queue/**` pushes so disjoint batch runs carry
+    member coverage parts without re-measuring or writing to `main`, and
+    fast-exits on `batch-member` main pushes.
+  - Superseded `batch-member` commits on `main` (`is_superseded_on_main`,
+    failing closed on shallow clones) emit `skip_check=true` and
+    `skip_docs=true`, skip promotion in both `promote_main_from_proved_tree`
+    and defensively inside `promote_proved_tree_to_main`, and fast-exit
+    `docs.build`, `docs.publish`, `coverage.union`, and merge-only `gate`
+    entries (`docs.publish`, `workflow.release.dispatch`, `janitor`) via
+    `run_point`.
+- **2026-12-09 (Phase 3 implementation notes):**
+  - Named the persistent multi-slot state dataclass `BatchQueueState(slots: tuple[BatchState, ...])`
+    in `_batch.py` (serialized as `{"slots": [...]}` on `QUEUE_STATE` /
+    `refs/workshop/queue/state`, registered via `store.series` query) to avoid
+    colliding with the existing public `QueueState: TypeAlias` in `_engine.py`.
+  - Consumer-repo Tier 1 `.workshop-rendered` conflict healing operates purely
+    on `.git/objects` JSON blobs via key-level 3-way JSON merge + scratch
+    `GIT_INDEX_FILE` (`git hash-object -w` + `read-tree` / `update-index` /
+    `write-tree`), never executing PR code or touching the working tree, and
+    refuses on editable-workshop repos, non-`.workshop-rendered` paths, or
+    same-key conflicts.
+  - Added `Verdict.watch_sha: str = ""` in `livery.workshop._verdict` and wired
+    `follow_pull_request` (`packages/extensions/workflow/_verdict.py`) to stream
+    live CI jobs from `verdict.watch_sha or pr.head_sha`.
+- **2026-12-09 (Phase 4 implementation notes):**
+  - Updated prefix-first binary bisect midpoint in `_batched.py` from
+    `len(members) // 2` to `(len(members) + 1) // 2` (`ceil(n/2)`): keeps
+    `n=2 -> 1` and `n=4 -> 2` identical and preserves strict `O(log n)`
+    reduction while allowing odd-sized batches such as `[ok1, ok2, culprit]`
+    (`n=3`) to bisect to `[ok1, ok2]` and land both innocent PRs together in
+    one 2-PR green batch (`direct` + `batch-member` stamps in `proved/trees`,
+    `[skip ci]` on `M_1`) before isolating and evicting `[culprit]`.
+  - Implemented `--scenario=queue-batched` in `packages/workshop-e2e/_e2e.py`
+    wiring `[queue] mode = "batched"` and `batch-window-seconds = 0` for the
+    loop contract, using a cross-PR file-existence assertion in PR 3 so it
+    passes alone and merges cleanly in git while failing semantically when
+    combined with PR 1, and excluding `queue-batched` from `SETS["all"]` and
+    combined serial+batched passes.
+  - Dogfooded `[queue] mode = "batched"` in `workshop.toml`, regenerating
+    `.github/workflows/ci.yml` (`branches: [main, 'livery-queue/**']`, `govern`
+    `fetch-depth: 20`) and `.workshop-governance.toml` (`strict = false`). Live
+    local-forge container (`fm ci.e2e --scenario=queue-batched`) and post-merge
+    `liveryhq/livery` acceptance items remain open until Docker container and
+    post-merge runs complete.
+- **2026-12-09 (Phase 5 implementation notes):**
+  - Extended `BatchState` with optional `extra_bases: tuple[str, ...] = ()`
+    (persisted in `refs/workshop/queue/state` and propagated into
+    `BatchProvenance.extra_bases`), populating each speculative slot with all
+    upstream slot branches and their `member_bases` so parallel speculative
+    trains immediately reuse both upstream PR proofs and upstream train proofs.
+  - Extended `BatchBuilder.synthesize` with optional `main_sha`, `main_branch`,
+    and `upstream_members` so speculative trains distinguish true `main` base
+    conflicts (evict) from cross-PR conflicts against upstream slots (cut
+    speculative tail without evicting or skipping FIFO order).
+  - Preserved downstream speculative slots across the single bounded flaky
+    rerun on slot 1 (cancelling them immediately if the rerun fails red and
+    triggers bisect or eviction), and preserved single-slot `batched` role
+    formatting (`batch #1 [...]`) while formatting multi-slot or
+    `mode = "speculative"` slots as `train #1 [N PRs, running]` /
+    `train #2 [M PRs, speculative]` with `QueueStatusEntry.slot`.
+- **2026-12-09 (Live `liveryhq/livery` hardening & 3-PR wave verification):**
+  - First live `mode = "batched"` ticks (`48392838395`, `48397761602`) caught
+    three production issues fixed in PR `#2105` (`086e5fb34f`): `[ci.jobs.queue.queue]`
+    declares `pushes = true` (so `actions/checkout` uses `FORGE_TOKEN` and
+    GitHub Actions triggers `ci.yml` on `livery-queue/**` pushes) and
+    `fetch = "full"` (`fetch-depth: 0` for exact `git merge-base` on behind-base
+    PRs), `GitBatchBuilder.is_up_to_date` fetches missing PR heads on
+    single-branch checkouts, and `_collect_ready_prefix` evaluates
+    `_check_verdict` before `_review_hold` so GitHub's `mergeable_state = "blocked"`
+    does not block pending/cancelled/red handling.
+  - Verified live multi-PR wave (`#2106`, `#2107`, `#2108`) end-to-end on
+    `liveryhq/livery` (`queue.yml` `48423216761` → `ci.yml` `48423346910` on
+    `livery-queue/batch-0cfef079097a` → landing `48425276836` → `main`
+    `48425378092` with zero check legs and zero leftover `livery-queue/*`
+    branches).
 
 ## Follow-ups (after this plan)
 

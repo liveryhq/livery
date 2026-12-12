@@ -1,0 +1,45 @@
+# The rumdl extension: the Markdown formatter, then the linter, over the
+# Markdown files the workspace claims. Both steps are rumdl's words: the
+# workshop selects the paths a run reaches and puts them where {paths}
+# stands, puts the words after -- on the step's verb where {arguments}
+# stands, and rumdl's exit code is the verdict.
+
+[extension]
+description = "The Rust Markdown formatter and linter rumdl, over the workspace's Markdown files, configured by the root .rumdl.toml; under --fix they rewrite the files."
+api-version = 1
+
+[phases.format.rumdl]
+main = ["rumdl", "fmt", "--check", "--cache-dir={cache}", "{arguments}", "{paths}"]
+fix = ["rumdl", "fmt", "--cache-dir={cache}", "{arguments}", "{paths}"]
+tools = ["rumdl@!windows-arm"]
+
+[phases.format.rumdl.inputs]
+reads = [
+    { category = "site", suffixes = [".md"] },
+    { category = "readme", suffixes = [".md"] },
+    { category = "prose", suffixes = [".md"] },
+    { category = "configuration", suffixes = [".md"] },
+]
+
+# The editor formats Markdown with rumdl, as the gate does.
+[phases.format.rumdl.fragments]
+".vscode/settings.json" = '''
+{"[markdown]": {"editor.defaultFormatter": "rvben.rumdl"}}
+'''
+
+# The editor extension the rendered recommendations list names.
+[queries.editor-extensions]
+value = ["rvben.rumdl"]
+
+[phases.lint.rumdl]
+main = ["rumdl", "check", "--cache-dir={cache}", "{arguments}", "{paths}"]
+fix = ["rumdl", "check", "--fix", "--cache-dir={cache}", "{arguments}", "{paths}"]
+tools = ["rumdl@!windows-arm"]
+
+[phases.lint.rumdl.inputs]
+reads = [
+    { category = "site", suffixes = [".md"] },
+    { category = "readme", suffixes = [".md"] },
+    { category = "prose", suffixes = [".md"] },
+    { category = "configuration", suffixes = [".md"] },
+]

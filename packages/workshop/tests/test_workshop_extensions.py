@@ -348,3 +348,69 @@ def registry_state():
     state = _steps.snapshot()
     yield
     _steps.restore(state)
+
+
+def test_scoped_metadata_scans_do_not_open_unrelated_extension_declarations(
+    tmp_path: Path,
+) -> None:
+    """Scoped workspace scans never open unrelated extensions' extension.toml files."""
+    import os
+    import sys
+
+    from livery.footman import _registry as registry
+    from livery.workshop import _contract_keys, _declaration, _phases, _queries
+    from livery.workshop._contract import read_contract
+    from livery.workshop._extensions import (
+        _named_by_steps,
+        composes_per_package,
+        installed_set,
+    )
+    from livery.workshop._queries import SUBMIT_ARM, answer, workspace_answers
+    from livery.workshop._seeds import available_templates
+
+    skip_unless_installed("queue", "conan")
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["queue"]\n', encoding="utf-8"
+    )
+
+    _phases.declared_phases.cache_clear()
+    _queries.declared_queries.cache_clear()
+    _contract_keys.declarations.cache_clear()
+    _declaration._CACHE.clear()
+
+    opened: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if text.endswith("/extension.toml"):
+                opened.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        scope = installed_set(root)
+        assert scope == ("queue",)
+        read_contract(root)
+        scoped_set = frozenset(scope)
+        _phases.declared_phases(scoped_set)
+        _queries.declared_queries(scoped_set)
+        assert composes_per_package("queue", within=scope) is False
+        _named_by_steps(within=scope)
+        available_templates(within=scope)
+        answer(root, SUBMIT_ARM)
+        workspace_answers(root)
+        with registry.capture():
+            mount_extensions(root)
+    finally:
+        active = False
+
+    unrelated = [path for path in sorted(opened) if "/queue/extension.toml" not in path]
+    assert unrelated == [], f"opened unrelated extension.toml files: {unrelated}"
+    assert composes_per_package("queue") is False

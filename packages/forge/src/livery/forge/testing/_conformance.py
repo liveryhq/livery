@@ -163,6 +163,18 @@ class ForgeDriver(Protocol):
         """
         ...
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """Return once pull request *number*'s head SHA differs from *previous_sha*.
+
+        Server-side branch updates are asynchronous on GitLab (``PUT /rebase``
+        answers 202 and Sidekiq rebases in the background) and GitHub
+        (``PUT /update-branch`` answers 202); the fake is immediate, a real
+        driver polls.
+        """
+        ...
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:
@@ -625,6 +637,7 @@ def _pr_update_branch(driver: ForgeDriver) -> None:
     # Move base forward so the pull request falls behind.
     driver.push(repo.owner, repo.name, base)
     repo.pr.update_branch(pr.number)
+    driver.await_head_change(repo.owner, repo.name, pr.number, before)
     after = repo.pr.get(pr.number)
     assert after is not None
     assert after.head_sha != before
@@ -1282,6 +1295,105 @@ def _issue_comment(driver: ForgeDriver) -> None:
         raise AssertionError("reading a missing issue's thread must raise")
 
 
+def _variables(driver: ForgeDriver) -> None:
+    """Plaintext CI variables support get, create, update, and idempotent delete."""
+    repo = driver.fresh_repo()
+    assert repo.variables.get("CONF_VAR") is None
+    repo.variables.set("CONF_VAR", "first")
+    assert repo.variables.get("CONF_VAR") == "first"
+    repo.variables.set("CONF_VAR", "second")
+    assert repo.variables.get("CONF_VAR") == "second"
+    repo.variables.delete("CONF_VAR")
+    assert repo.variables.get("CONF_VAR") is None
+    repo.variables.delete("CONF_VAR")  # idempotent
+
+
+def _admin_orgs_declined(driver: ForgeDriver) -> None:
+    try:
+        driver.forge.admin.ensure_org("livery-declined-org")
+    except Unsupported:
+        return
+    raise AssertionError("ensure_org succeeded despite admin_orgs being unsupported")
+
+
+def _admin_users_declined(driver: ForgeDriver) -> None:
+    try:
+        driver.forge.admin.ensure_user("declined-user", "d@example.invalid", "pw")
+    except Unsupported:
+        pass
+    else:
+        raise AssertionError(
+            "ensure_user succeeded despite admin_users being unsupported"
+        )
+    try:
+        driver.forge.admin.create_token("declined-user", "tok")
+    except Unsupported:
+        return
+    raise AssertionError("create_token succeeded despite admin_users being unsupported")
+
+
+def _runner_tokens_declined(driver: ForgeDriver) -> None:
+    try:
+        driver.forge.admin.runner_registration_token()
+    except Unsupported:
+        return
+    raise AssertionError(
+        "runner_registration_token succeeded despite runner_tokens being unsupported"
+    )
+
+
+def _repo_import_declined(driver: ForgeDriver) -> None:
+    owner, name = driver.unused_repo_name()
+    try:
+        driver.forge.admin.import_repo(owner, name, "https://example.invalid/repo.git")
+    except Unsupported:
+        return
+    raise AssertionError("import_repo succeeded despite repo_import being unsupported")
+
+
+def _package_delete_declined(driver: ForgeDriver) -> None:
+    owner, name = driver.unused_repo_name()
+    try:
+        driver.forge.admin.list_packages(owner, kind="python", repo=name)
+    except Unsupported:
+        pass
+    else:
+        raise AssertionError(
+            "list_packages succeeded despite package_delete being unsupported"
+        )
+    try:
+        driver.forge.admin.delete_package_version(
+            owner, "python", "pkg", "0.0.1", repo=name
+        )
+    except Unsupported:
+        return
+    raise AssertionError(
+        "delete_package_version succeeded despite package_delete being unsupported"
+    )
+
+
+def _admin_packages_empty_and_absent(driver: ForgeDriver) -> None:
+    repo = driver.fresh_repo()
+    assert (
+        driver.forge.admin.list_packages(repo.owner, kind="python", repo=repo.name)
+        == ()
+    )
+    assert (
+        driver.forge.admin.delete_package_version(
+            repo.owner, "python", "no-such-package", "0.0.0", repo=repo.name
+        )
+        is False
+    )
+
+
+def _admin_runner_token(driver: ForgeDriver) -> None:
+    repo = driver.fresh_repo()
+    token = driver.forge.admin.runner_registration_token(
+        owner=repo.owner, repo=repo.name
+    )
+    assert isinstance(token, str) and token
+
+
 def _default_branch(driver: ForgeDriver, repo: Repository) -> str:
     """The repository's default branch, read through the protocol."""
     info = driver.forge.get_repo(repo.owner, repo.name)
@@ -1308,6 +1420,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         forbids=("required_contexts",),
     ),
     Scenario("configure-secrets", _configure_secrets, requires=("ci_secrets",)),
+    Scenario("variables", _variables),
     Scenario(
         "configure-secrets-declined",
         _configure_secrets_declined,
@@ -1380,6 +1493,41 @@ SCENARIOS: tuple[Scenario, ...] = (
         "scoped-secrets-declined",
         _scoped_secrets_declined,
         forbids=("scoped_secrets",),
+    ),
+    Scenario(
+        "admin-orgs-declined",
+        _admin_orgs_declined,
+        forbids=("admin_orgs",),
+    ),
+    Scenario(
+        "admin-users-declined",
+        _admin_users_declined,
+        forbids=("admin_users",),
+    ),
+    Scenario(
+        "runner-tokens-declined",
+        _runner_tokens_declined,
+        forbids=("runner_tokens",),
+    ),
+    Scenario(
+        "repo-import-declined",
+        _repo_import_declined,
+        forbids=("repo_import",),
+    ),
+    Scenario(
+        "package-delete-declined",
+        _package_delete_declined,
+        forbids=("package_delete",),
+    ),
+    Scenario(
+        "admin-runner-token",
+        _admin_runner_token,
+        requires=("runner_tokens",),
+    ),
+    Scenario(
+        "admin-packages",
+        _admin_packages_empty_and_absent,
+        requires=("package_delete",),
     ),
 )
 """Every conformance scenario, in the order the groups are documented."""

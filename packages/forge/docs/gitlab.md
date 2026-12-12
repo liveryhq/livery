@@ -47,6 +47,11 @@ connect time. Pass `token=""` to read anonymously on purpose.
 | `min_approvals` | per instance | GitLab licence-gates approval rules; `supports` probes a visible project's rules endpoint once per connection (404 on an unlicensed server, the observed CE answer) and caches the answer. An unlicensed instance's `configure` declines by name before anything applies |
 | `schedule_events` | yes | reconstructed: the system notes carry the schedule and the resource state events carry merged, closed, and reopened, merged oldest first by timestamp. The note wording is a parsing contract with the server |
 | `job_annotations` | no | GitLab CI has no check-run annotations API; declined by name; runner-level reasons travel on `Job.failure_reason` |
+| `admin_orgs` | yes | `GET`/`POST`/`PUT /groups` (nested subgroup paths resolve `parent_id`) |
+| `admin_users` | yes | `GET`/`POST /users` and `POST /users/:id/personal_access_tokens` |
+| `runner_tokens` | yes | `POST /user/runners` (`instance_type`, `group_type`, or `project_type`) |
+| `repo_import` | yes | `POST /projects` with `import_url`, polled until `import_status` completes or fails |
+| `package_delete` | yes | project-scoped (`repo` required) `GET`/`DELETE /projects/:path/packages` for `python` (`pypi`) and `conan` |
 
 Approval rules are implemented and licence-probed: on a licensed
 instance `configure` writes the count and the codeowner requirement

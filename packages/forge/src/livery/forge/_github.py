@@ -37,12 +37,14 @@ from urllib.parse import quote
 from livery.forge._errors import ForgeError, Unsupported, refuse_unknown_labels
 from livery.forge._http import JsonClient, Opener, latest_timestamp
 from livery.forge._protocol import (
+    Admin,
     Checks,
     Issues,
     PullRequests,
     Releases,
     Repository,
     Schedules,
+    Variables,
 )
 from livery.forge._schedules import DeclinedSchedules
 from livery.forge._types import (
@@ -62,6 +64,7 @@ from livery.forge._types import (
     ItemState,
     Job,
     Label,
+    PackageVersion,
     Protection,
     PullRequest,
     RateBudget,
@@ -148,6 +151,38 @@ def _steps(raw: list[dict[str, Any]]) -> tuple[Step, ...]:
             )
         )
     return tuple(steps)
+
+
+def _job_from_entry(entry: dict[str, Any]) -> Job:
+    """One GitHub Actions job payload parsed into the protocol's ``Job``."""
+    status, conclusion = _run_state(
+        str(entry.get("status", "")), str(entry.get("conclusion") or "")
+    )
+    return Job(
+        id=int(entry["id"]),
+        name=str(entry.get("name", "")),
+        status=status,
+        conclusion=conclusion,
+        started_at=str(entry.get("started_at") or ""),
+        completed_at=str(entry.get("completed_at") or ""),
+        steps=_steps(entry.get("steps") or []),
+    )
+
+
+def _job_looks_stale(job: Job) -> bool:
+    """Whether a listed GitHub job reports non-completed after ``Complete job`` ended.
+
+    GitHub's ``/actions/runs/{run}/jobs`` listing can serve a stale replica
+    snapshot where a finished job still reports ``status: "in_progress"``
+    even though its ``Complete job`` step already carries a ``completed_at``
+    timestamp. Re-reading that job by id hits the single-job endpoint
+    without touching genuinely running jobs.
+    """
+    if job.status == "completed":
+        return False
+    return any(
+        step.name == "Complete job" and bool(step.completed_at) for step in job.steps
+    )
 
 
 class GithubForge:
@@ -260,27 +295,25 @@ class GithubForge:
         return str(data.get("installed_version") or "github.com")
 
     def registry_url(self, kind: RegistryKind, owner: str) -> str:
-        """GitHub hosts a container registry; the others decline.
+        """GitHub hosts container (ghcr.io) and npm registries on github.com.
 
-        ``container`` answers the ghcr prefix on github.com (an
-        enterprise install's registry host is not derivable from the
-        API base, so it declines there too, and the contract's own
-        declaration is the path). ``python`` declines: GitHub hosts
-        no python index, and pypi.org is the resolution ladder's
-        ecosystem default, not this forge's registry. ``conan``
-        declines: GitHub has no conan registry at all.
+        ``container`` / ``oci`` answers the ghcr prefix on github.com, and
+        ``npm`` answers ``https://npm.pkg.github.com`` (an enterprise install's
+        registry host is not derivable from the API base, so it declines there
+        too, and the contract's own declaration is the path).
         """
-        if kind == "container" and self._web_root == "https://github.com":
-            return f"ghcr.io/{owner}"
-        raise Unsupported(
-            f"github hosts no {kind} registry"
-            + (
+        cleaned = kind.strip().lower()
+        if cleaned in ("container", "oci"):
+            if self._web_root == "https://github.com":
+                return f"ghcr.io/{owner}"
+            raise Unsupported(
+                f"github hosts no {kind} registry"
                 " (an enterprise install's registry host is not derivable;"
                 " declare it in the contract)"
-                if kind == "container"
-                else ""
             )
-        )
+        if cleaned == "npm" and self._web_root == "https://github.com":
+            return "https://npm.pkg.github.com"
+        raise Unsupported(f"github hosts no {kind} registry")
 
     def supports(self, capability: Capability) -> bool:
         """Honest per-install: ``ci_secrets`` needs the extra installed."""
@@ -296,7 +329,13 @@ class GithubForge:
             "dismiss_stale_reviews",
             "pages_config",
             "job_annotations",
+            "runner_tokens",
         )
+
+    @property
+    def admin(self) -> Admin:
+        """The administrative operations for this GitHub server."""
+        return _GithubAdmin(self._client)
 
     def repository(self, owner: str, name: str) -> Repository:
         """The view onto one repository. Cheap, no network."""
@@ -459,6 +498,117 @@ class GithubForge:
         return result
 
 
+class _GithubAdmin:
+    """Administrative operations against GitHub's REST v3 API."""
+
+    def __init__(self, client: JsonClient) -> None:
+        self._client = client
+
+    def ensure_org(self, name: str, *, visibility: str = "public") -> None:
+        del name, visibility
+        raise Unsupported(
+            "github declines admin_orgs: organisations cannot be created through"
+            " the REST API"
+        )
+
+    def ensure_user(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        *,
+        admin: bool = False,
+    ) -> None:
+        del username, email, password, admin
+        raise Unsupported(
+            "github declines admin_users: user accounts cannot be created through"
+            " the REST API"
+        )
+
+    def ensure_org_member(self, org: str, username: str) -> None:
+        del org, username
+        raise Unsupported(
+            "github declines admin_users: organisation members cannot be seeded"
+            " directly without an invitation through the REST API"
+        )
+
+    def create_token(
+        self,
+        username: str,
+        name: str,
+        *,
+        scopes: tuple[str, ...] = (),
+    ) -> str:
+        del username, name, scopes
+        raise Unsupported(
+            "github declines admin_users: personal access tokens cannot be minted"
+            " through the REST API"
+        )
+
+    def runner_registration_token(
+        self,
+        *,
+        owner: str = "",
+        repo: str = "",
+    ) -> str:
+        if not owner:
+            raise Unsupported(
+                "github runner registration tokens require an owner (org or repo scope)"
+            )
+        if repo:
+            endpoint = (
+                f"/repos/{quote(owner)}/{quote(repo)}"
+                "/actions/runners/registration-token"
+            )
+        else:
+            endpoint = f"/orgs/{quote(owner)}/actions/runners/registration-token"
+        data = self._client.request(endpoint, method="POST")
+        return str((data or {}).get("token") or "")
+
+    def import_repo(
+        self,
+        owner: str,
+        name: str,
+        source_url: str,
+        *,
+        auth_token: str = "",
+        private: bool = True,
+        description: str = "",
+    ) -> Repository:
+        del owner, name, source_url, auth_token, private, description
+        raise Unsupported(
+            "github declines repo_import: GitHub retired its Source Import API"
+        )
+
+    def list_packages(
+        self,
+        owner: str,
+        *,
+        kind: RegistryKind = "python",
+        repo: str = "",
+    ) -> tuple[PackageVersion, ...]:
+        del owner, kind, repo
+        raise Unsupported(
+            "github declines package_delete: GitHub Packages registry deletion is"
+            " not supported"
+        )
+
+    def delete_package_version(
+        self,
+        owner: str,
+        kind: RegistryKind,
+        name: str,
+        version: str,
+        *,
+        repo: str = "",
+    ) -> bool:
+        del owner, kind, name, version, repo
+        raise Unsupported(
+            "github declines package_delete: GitHub Packages registry deletion is"
+            " not supported"
+        )
+
+
 class _GithubRepository:
     """The livery.forge.Repository view onto one GitHub repository."""
 
@@ -475,6 +625,7 @@ class _GithubRepository:
         self.issue: Issues = _GithubIssues(forge, client, self._base)
         self.release: Releases = _GithubReleases(client, self._base)
         self.schedule: Schedules = DeclinedSchedules("github")
+        self.variables: Variables = _GithubVariables(client, self._base)
 
     @property
     def owner(self) -> str:
@@ -781,6 +932,17 @@ class _GithubRepository:
             is not None
         )
 
+    def branch_sha(self, branch: str) -> str | None:
+        """The head commit SHA of *branch*, or None when *branch* does not exist."""
+        data = self._client.request(
+            f"{self._base}/branches/{quote(branch, safe='')}", none_on=(404,)
+        )
+        if not isinstance(data, Mapping):
+            return None
+        commit = data.get("commit")
+        sha = str(commit.get("sha") or "") if isinstance(commit, Mapping) else ""
+        return sha or None
+
     def protection(self, branch: str) -> Protection | None:
         """The protection on *branch*, or None when none is configured.
 
@@ -924,6 +1086,31 @@ def _label_names(client: JsonClient, base: str) -> set[str]:
     }
 
 
+def _is_fork_pr(head: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
+    """Whether GitHub *head* and *base* pull request descriptors cross repositories."""
+    head_repo = head.get("repo")
+    base_repo = base.get("repo")
+    if isinstance(head_repo, Mapping) and isinstance(base_repo, Mapping):
+        head_id = head_repo.get("id")
+        base_id = base_repo.get("id")
+        if head_id is not None and base_id is not None:
+            return bool(head_id != base_id)
+        head_full = str(head_repo.get("full_name") or "").lower()
+        base_full = str(base_repo.get("full_name") or "").lower()
+        if head_full and base_full:
+            return head_full != base_full
+    elif head_repo is None and "repo" in head and isinstance(base_repo, Mapping):
+        # Deleted fork repository: head.repo is null while base.repo is populated.
+        return True
+    head_label = str(head.get("label") or "")
+    base_label = str(base.get("label") or "")
+    if ":" in head_label and ":" in base_label:
+        return (
+            head_label.partition(":")[0].lower() != base_label.partition(":")[0].lower()
+        )
+    return False
+
+
 def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
     """GitHub's pull request JSON, normalised.
 
@@ -953,6 +1140,7 @@ def _as_pull_request(data: Mapping[str, Any]) -> PullRequest:
             str(label.get("name", "")) for label in (data.get("labels") or [])
         ),
         created_at=str(data.get("created_at") or ""),
+        is_fork=_is_fork_pr(head, base),
     )
 
 
@@ -1397,6 +1585,10 @@ class _GithubPullRequests:
             return False
         return int(data.get("behind_by") or 0) > 0
 
+    def head_ref(self, number: int) -> str:
+        """GitHub's fetch ref for pull request *number*."""
+        return f"refs/pull/{number}/head"
+
 
 class _GithubChecks:
     """The CI operations of one GitHub repository."""
@@ -1541,20 +1733,15 @@ class _GithubChecks:
         )
         jobs = []
         for entry in raw:
-            status, conclusion = _run_state(
-                str(entry.get("status", "")), str(entry.get("conclusion") or "")
-            )
-            jobs.append(
-                Job(
-                    id=int(entry["id"]),
-                    name=str(entry.get("name", "")),
-                    status=status,
-                    conclusion=conclusion,
-                    started_at=str(entry.get("started_at") or ""),
-                    completed_at=str(entry.get("completed_at") or ""),
-                    steps=_steps(entry.get("steps") or []),
+            job = _job_from_entry(entry)
+            if _job_looks_stale(job):
+                fresh = self._client.request(
+                    f"{self._base}/actions/jobs/{job.id}",
+                    none_on=(404,),
                 )
-            )
+                if fresh:
+                    job = _job_from_entry(fresh)
+            jobs.append(job)
         return tuple(jobs)
 
     def job_log(self, job: int) -> str:
@@ -1975,4 +2162,47 @@ class _GithubIssues:
             f"{self._base}/issues/{number}",
             method="PATCH",
             data={"state": "open"},
+        )
+
+
+class _GithubVariables:
+    """The plaintext Actions variable operations of one GitHub repository."""
+
+    def __init__(self, client: JsonClient, base: str) -> None:
+        self._client = client
+        self._base = base
+
+    def get(self, name: str) -> str | None:
+        """Read variable *name*, or None when absent (404)."""
+        data = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if data is None:
+            return None
+        return str(data.get("value", ""))
+
+    def set(self, name: str, value: str) -> None:
+        """Create or update repository Actions variable *name*."""
+        exists = self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}", none_on=(404,)
+        )
+        if exists is None:
+            self._client.request(
+                f"{self._base}/actions/variables",
+                method="POST",
+                data={"name": name, "value": value},
+            )
+        else:
+            self._client.request(
+                f"{self._base}/actions/variables/{quote(name)}",
+                method="PATCH",
+                data={"name": name, "value": value},
+            )
+
+    def delete(self, name: str) -> None:
+        """Delete repository Actions variable *name*; 404 is a no-op."""
+        self._client.request(
+            f"{self._base}/actions/variables/{quote(name)}",
+            method="DELETE",
+            none_on=(404,),
         )

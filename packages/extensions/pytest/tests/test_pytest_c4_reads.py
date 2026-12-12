@@ -368,3 +368,40 @@ def test_git_read_escapes_without_declaration_and_selects_with_tests_reads(
     )
     assert sel_declared.selected == (item_rel,)
     assert sel_declared.reasons[item_rel] == "packages/demo/fixtures/banner.txt"
+
+
+def test_extension_test_reads_handles_missing_contract_empty_and_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.pytest import _runner
+    from livery.workshop import Package
+
+    pkg = Package(
+        path="packages/demo",
+        directory=tmp_path / "packages" / "demo",
+        name="demo",
+        depends=(),
+        extensions=(),
+    )
+    # Missing workshop.toml -> empty.
+    assert _runner._extension_test_reads(tmp_path, pkg) == ()  # pyright: ignore[reportPrivateUsage]
+
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    # Empty providers -> empty.
+    monkeypatch.setattr(_runner, "answer", lambda _r, _q: ())
+    assert _runner._extension_test_reads(tmp_path, pkg) == ()  # pyright: ignore[reportPrivateUsage]
+
+    # Multiple providers deduplicate overlapping patterns in order.
+    monkeypatch.setattr(
+        _runner,
+        "answer",
+        lambda _r, _q: (
+            lambda _root, _pkg: ("//a.hpp", "//b.hpp"),
+            lambda _root, _pkg: ("//b.hpp", "//c.hpp"),
+        ),
+    )
+    assert _runner._extension_test_reads(tmp_path, pkg) == (  # pyright: ignore[reportPrivateUsage]
+        "//a.hpp",
+        "//b.hpp",
+        "//c.hpp",
+    )

@@ -406,7 +406,7 @@ def test_a_disarmed_behind_pr_teaches_integrate(
     verdict = classify(repo, "feat/1-work", root, grace_spent=True)
     assert verdict.state == "disarmed"
     assert "behind" in verdict.detail
-    assert "integrate" in verdict.detail
+    assert "rebase --merge" in verdict.detail
 
 
 def test_the_reconcile_spawns_the_runner_by_a_module_that_resolves(

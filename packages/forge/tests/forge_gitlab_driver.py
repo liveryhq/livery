@@ -361,6 +361,18 @@ class GitlabConformanceDriver:
             time.sleep(1)
         raise AssertionError(f"{branch} existence never became {present} within 60s")
 
+    def await_head_change(
+        self, repo_owner: str, repo_name: str, number: int, previous_sha: str
+    ) -> None:
+        """Poll until merge request *number*'s async rebase advances its head SHA."""
+        pulls = self._gitlab.repository(repo_owner, repo_name).pr
+
+        def advanced() -> bool:
+            pr = pulls.get(number)
+            return pr is not None and pr.head_sha != previous_sha
+
+        self._poll(advanced, subject=f"merge request {number} head to advance")
+
     def await_issue(
         self, repo_owner: str, repo_name: str, number: int, *, assignee: str = ""
     ) -> None:
