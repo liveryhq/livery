@@ -70,6 +70,10 @@ credentials = ["cloudflare-r2", "cloudflare"]
 types = ["str"]
 doc = "target Cloudflare R2 bucket name"
 
+[destinations.providers.cloudflare-r2.options.workers]
+types = ["int"]
+doc = "maximum concurrent R2 object upload/delete workers (integer >= 1); 16 when absent"
+
 [destinations.providers.cloudflare-r2.options.token-env]
 types = ["str"]
 doc = "optional environment variable override for this target's Cloudflare API token"

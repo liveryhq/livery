@@ -137,19 +137,19 @@ def deploy_r2_targets(
 
     results: list[R2SyncResult] = []
     for target in targets:
-        client = _build_client(
+        source_dir = _resolve_dir(root, target.path)
+        with _build_client(
             cfg,
             service="r2",
             token_env=target.token_env,
             environ=env,
             api_base=api_base,
             opener=opener,
-        )
-        source_dir = _resolve_dir(root, target.path)
-        try:
-            result = sync_r2_directory(client, source_dir, target, dry_run=dry_run)
-        except CloudflareError as error:
-            fail(str(error))
+        ) as client:
+            try:
+                result = sync_r2_directory(client, source_dir, target, dry_run=dry_run)
+            except CloudflareError as error:
+                fail(str(error))
         results.append(result)
         prefix_note = f"/{target.prefix}" if target.prefix else ""
         if dry_run:
@@ -193,19 +193,21 @@ def deploy_workers_targets(
 
     results: list[WorkersDeployResult] = []
     for target in targets:
-        client = _build_client(
+        source_dir = _resolve_dir(root, target.path)
+        with _build_client(
             cfg,
             service="workers",
             token_env=target.token_env,
             environ=env,
             api_base=api_base,
             opener=opener,
-        )
-        source_dir = _resolve_dir(root, target.path)
-        try:
-            result = deploy_workers_assets(client, source_dir, target, dry_run=dry_run)
-        except CloudflareError as error:
-            fail(str(error))
+        ) as client:
+            try:
+                result = deploy_workers_assets(
+                    client, source_dir, target, dry_run=dry_run
+                )
+            except CloudflareError as error:
+                fail(str(error))
         results.append(result)
         if dry_run:
             print(
@@ -247,19 +249,21 @@ def deploy_pages_targets(
 
     results: list[PagesDeployResult] = []
     for target in targets:
-        client = _build_client(
+        source_dir = _resolve_dir(root, target.path)
+        with _build_client(
             cfg,
             service="pages",
             token_env=target.token_env,
             environ=env,
             api_base=api_base,
             opener=opener,
-        )
-        source_dir = _resolve_dir(root, target.path)
-        try:
-            result = deploy_pages_directory(client, source_dir, target, dry_run=dry_run)
-        except CloudflareError as error:
-            fail(str(error))
+        ) as client:
+            try:
+                result = deploy_pages_directory(
+                    client, source_dir, target, dry_run=dry_run
+                )
+            except CloudflareError as error:
+                fail(str(error))
         results.append(result)
         branch_note = f"@{target.branch}" if target.branch else ""
         if dry_run:

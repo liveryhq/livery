@@ -43,6 +43,9 @@ if TYPE_CHECKING:
         DEFAULT_NOT_FOUND_HANDLING as DEFAULT_NOT_FOUND_HANDLING,
     )
     from livery.extensions.cloudflare._contract import (
+        DEFAULT_R2_WORKERS as DEFAULT_R2_WORKERS,
+    )
+    from livery.extensions.cloudflare._contract import (
         NOT_FOUND_MODES as NOT_FOUND_MODES,
     )
     from livery.extensions.cloudflare._contract import (
@@ -126,6 +129,7 @@ __all__ = [
     "DEFAULT_COMPATIBILITY_DATE",
     "DEFAULT_ENVIRONMENT",
     "DEFAULT_NOT_FOUND_HANDLING",
+    "DEFAULT_R2_WORKERS",
     "NOT_FOUND_MODES",
     "PAGES_SPECIAL_FILES",
     "PAGES_TOKEN_ENV",
@@ -173,6 +177,7 @@ _EXPORTS: dict[str, str] = {
     "DEFAULT_COMPATIBILITY_DATE": "livery.extensions.cloudflare._contract",
     "DEFAULT_ENVIRONMENT": "livery.extensions.cloudflare._contract",
     "DEFAULT_NOT_FOUND_HANDLING": "livery.extensions.cloudflare._contract",
+    "DEFAULT_R2_WORKERS": "livery.extensions.cloudflare._contract",
     "NOT_FOUND_MODES": "livery.extensions.cloudflare._contract",
     "PAGES_SPECIAL_FILES": "livery.extensions.cloudflare._pages",
     "PAGES_TOKEN_ENV": "livery.extensions.cloudflare._contract",
