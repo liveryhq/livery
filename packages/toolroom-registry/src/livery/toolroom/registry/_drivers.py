@@ -546,6 +546,17 @@ DRIVERS: tuple[Driver, ...] = (
         url="https://github.com/DavidAnson/markdownlint-cli2",
     ),
     Driver(
+        "rumdl",
+        verbs=("check", "fmt"),
+        provision=Provision(kind="github", repo="rvben/rumdl"),
+        url="https://rumdl.dev/",
+    ),
+    Driver(
+        "typos",
+        provision=Provision(kind="github", repo="crate-ci/typos"),
+        url="https://github.com/crate-ci/typos",
+    ),
+    Driver(
         "claude",
         # Claude Code's npm package is a launcher for a per-platform native
         # build, so the node tier fetches a release rather than a bundle —

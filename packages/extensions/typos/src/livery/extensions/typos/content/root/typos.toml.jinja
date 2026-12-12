@@ -1,0 +1,21 @@
+# Written by `{{ prog }} sync` from the typos extension; the gate keeps
+# it matching. Edit inside the region at the end, which is the
+# repository's own; an edit anywhere else is drift.
+[files]
+extend-exclude = [
+    ".venv",
+    ".workshop",
+    "site",
+    "dist",
+    "build",
+    "node_modules",
+    "notes",
+    "*.lock",
+    "uv.lock",
+    "toolroom.lock",
+]
+
+# The repository's own tables: [default.extend-words],
+# [default.extend-identifiers], [type.<name>], or locale settings.
+# -- workshop: region tables, yours to edit; the render keeps it --
+# -- workshop: end tables --

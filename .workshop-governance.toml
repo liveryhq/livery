@@ -26,13 +26,12 @@ description = "the gate runs every runner for this pull request"
 
 [[governance.environments]]
 name = "github-pages"
-name-from = "pages.environment"
 managed = false
 
 [governance.protection]
 required-contexts = ["gate"]
 require-pipeline-success = true
-strict = true
+strict = false
 
 [governance.features]
 issues = true

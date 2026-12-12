@@ -618,19 +618,38 @@ def start(
     if not ref:
         fail(
             f"name what to start: an issue number (`{footman.prog()} start 123`),"
+            f" a pull request (`{footman.prog()} start pr/123`),"
             f' a quoted title (`{footman.prog()} start "fix the flaky watch"`), or'
             f" a branch (`{footman.prog()} start docs/the-plan`)"
         )
     if type and type not in _KINDS:
         fail(f"unknown type {type!r}: one of {', '.join(_KINDS)}")
+    from livery.extensions.workflow import parse_pr_ref, start_context
+    from livery.workshop import forge_kind
+
+    pr_number = parse_pr_ref(ref)
+    if pr_number is not None:
+        if type:
+            fail(f"--type cannot be combined with pull request reference {ref!r}")
+        if body:
+            fail(f"--body cannot be combined with pull request reference {ref!r}")
+        inherited()(
+            ref=ref,
+            from_=from_,
+            wip=wip,
+            worktree=worktree,
+            agent=agent,
+            prompt=prompt,
+            open=open,
+        )
+        return
     plain = _PLAIN_BRANCH_RE.match(ref)
     if plain is None and "/" in ref and " " not in ref:
         fail(
             f"{ref!r} is not a branch this verb starts: spell it"
             f" `<kind>/<slug>` with a kind of {', '.join(_KINDS)} and a"
-            " lowercase slug (`docs/the-plan`)"
+            " lowercase slug (`docs/the-plan`), or `pr/<N>` / `!<N>`"
         )
-    from livery.extensions.workflow import start_context
 
     if plain is not None:
         with start_context(started=f"{ref} (no issue; submit closes nothing)"):
@@ -646,6 +665,27 @@ def start(
         return
     root = _workspace()
     repo = _repo(root)
+    number, _title = parse_ref(ref)
+    if (
+        number
+        and forge_kind(root) != "gitlab"
+        and repo.issue.get(number) is None
+        and repo.pr.get(number) is not None
+    ):
+        if type:
+            fail(f"--type cannot be combined with pull request #{number}")
+        if body:
+            fail(f"--body cannot be combined with pull request #{number}")
+        inherited()(
+            ref=f"pr/{number}",
+            from_=from_,
+            wip=wip,
+            worktree=worktree,
+            agent=agent,
+            prompt=prompt,
+            open=open,
+        )
+        return
     work = _issue_for(repo, ref, type=type, body=body)
     _assign(root, repo, work)
     kind = _issue_kind(work.labels, type)
@@ -667,6 +707,12 @@ def start(
             prompt=prompt,
             open=open,
         )
+
+
+def _default_submit_timeout() -> int:
+    from livery.extensions.workflow import default_submit_timeout
+
+    return default_submit_timeout()
 
 
 @submit.default(serial=True, override=True)
@@ -704,9 +750,17 @@ def submit_default(
             " legs run on fewer"
         ),
     ] = False,
+    sync_pr: Annotated[
+        bool,
+        doc("update an existing open PR's title and body from HEAD"),
+    ] = False,
     follow: Annotated[bool, doc("watch until it lands or says what stopped it")] = True,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
-    timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
+    timeout: Annotated[
+        int,
+        footman.default(_default_submit_timeout),
+        doc("watch deadline seconds (3600 with queue, 1800 otherwise)"),
+    ] = 1800,
 ) -> None:
     """Gate, push, open-or-reuse the PR, link its issue, arm, and watch it land.
 
@@ -740,6 +794,7 @@ def submit_default(
             fix=fix,
             force=force,
             every_runner=every_runner,
+            sync_pr=sync_pr,
             follow=follow,
             interval=interval,
             timeout=timeout,

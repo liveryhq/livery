@@ -75,13 +75,13 @@ def test_isolated_command_consumer_vs_self_hosting_and_refusals(
     assert "./packages/consumer" not in cmd
     assert cmd[-5:] == [
         "--",
-        "python3",
+        "python",
         "-I",
         "-m",
         "livery.workshop._govern_entry",
     ] or cmd[-6:] == [
         "--",
-        "python3",
+        "python",
         "-I",
         "-m",
         "livery.workshop._govern_entry",

@@ -203,7 +203,7 @@ def _fake_r2_server(state: _FakeR2State) -> Iterator[str]:
 def test_cloudflare_extension_conformance(clause: Clause, tmp_path: Path) -> None:
     root = _write_workspace(tmp_path / "conf")
     _mount(root)
-    subject = Subject("livery.extensions.cloudflare", sets=(("python",),), steps=())
+    subject = Subject("livery.extensions.cloudflare", steps=())
     assert clause.judge(subject) == []
 
 
@@ -215,54 +215,176 @@ def test_public_surface_and_lazy_getattr() -> None:
 
 
 def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
-    # Refusals first.
+    # Legacy [[cloudflare.*]] keys refuse cleanly with migration guidance.
+    with pytest.raises(Failed, match=r"\[\[cloudflare\.r2\]\] has been replaced"):
+        parse_cloudflare_config({"cloudflare": {"r2": []}})
+    with pytest.raises(Failed, match=r"\[\[cloudflare\.workers\]\] has been replaced"):
+        parse_cloudflare_config({"cloudflare": {"workers": []}})
+    with pytest.raises(Failed, match=r"\[\[cloudflare\.pages\]\] has been replaced"):
+        parse_cloudflare_config({"cloudflare": {"pages": []}})
+
+    legacy_root = _write_workspace(
+        tmp_path / "legacy",
+        extra_toml='\n[[cloudflare.r2]]\nbucket = "b"\npath = "d"\n',
+    )
+    with pytest.raises(Failed, match=r"\[\[cloudflare\.r2\]\] has been replaced"):
+        read_cloudflare_config(legacy_root)
+
+    # Refusals on [[destinations.bucket]].
     with pytest.raises(Failed, match="expected an array of tables"):
-        parse_cloudflare_config({"cloudflare": {"r2": "bad"}})
+        parse_cloudflare_config({"destinations": {"bucket": "bad"}})
     with pytest.raises(Failed, match="expected a table"):
-        parse_cloudflare_config({"cloudflare": {"r2": ["bad"]}})
+        parse_cloudflare_config({"destinations": {"bucket": ["bad"]}})
+    with pytest.raises(Failed, match="expected a table"):
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "bucket": [{"provider": "cloudflare-r2", "options": "bad"}]
+                }
+            }
+        )
     with pytest.raises(Failed, match="missing required 'bucket'"):
-        parse_cloudflare_config({"cloudflare": {"r2": [{"path": "dist"}]}})
+        parse_cloudflare_config(
+            {"destinations": {"bucket": [{"provider": "cloudflare-r2", "path": "d"}]}}
+        )
     with pytest.raises(Failed, match="missing required 'path'"):
-        parse_cloudflare_config({"cloudflare": {"r2": [{"bucket": "b"}]}})
+        parse_cloudflare_config(
+            {
+                "destinations": {
+                    "bucket": [
+                        {"provider": "cloudflare-r2", "options": {"bucket": "b"}}
+                    ]
+                }
+            }
+        )
     with pytest.raises(Failed, match="duplicate Cloudflare R2 target name"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "r2": [
-                        {"bucket": "b", "path": "d1"},
-                        {"bucket": "b", "path": "d2"},
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d1",
+                            "options": {"bucket": "b"},
+                        },
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d2",
+                            "options": {"bucket": "b"},
+                        },
                     ]
                 }
             }
         )
     with pytest.raises(Failed, match="must not start with '/'"):
         parse_cloudflare_config(
-            {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "prefix": "/bad"}]}}
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "prefix": "/bad",
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
         )
     with pytest.raises(Failed, match=r"must not contain '\.' or '\.\.'"):
         parse_cloudflare_config(
-            {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "prefix": "a/../b"}]}}
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "prefix": "a/../b",
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
         )
     with pytest.raises(Failed, match="path entry cannot be empty"):
         parse_cloudflare_config(
-            {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "last": ["/"]}]}}
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "last": ["/"],
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
         )
     with pytest.raises(Failed, match="expected a list of strings"):
         parse_cloudflare_config(
-            {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "immutable": "x"}]}}
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "immutable": "x",
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
         )
     with pytest.raises(Failed, match="non-empty string"):
         parse_cloudflare_config(
-            {"cloudflare": {"r2": [{"bucket": "b", "path": "d", "immutable": [" "]}]}}
+            {
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "immutable": [" "],
+                            "options": {"bucket": "b"},
+                        }
+                    ]
+                }
+            }
         )
     with pytest.raises(Failed, match="expected a boolean"):
         parse_cloudflare_config(
             {
-                "cloudflare": {
-                    "r2": [{"bucket": "b", "path": "d", "delete-stale": "yes"}]
+                "destinations": {
+                    "bucket": [
+                        {
+                            "provider": "cloudflare-r2",
+                            "path": "d",
+                            "delete-stale": "yes",
+                            "options": {"bucket": "b"},
+                        }
+                    ]
                 }
             }
         )
+
+    # Disabled and foreign-provider targets are skipped cleanly.
+    skipped_cfg = parse_cloudflare_config(
+        {
+            "destinations": {
+                "bucket": [
+                    {
+                        "name": "off",
+                        "provider": "cloudflare-r2",
+                        "path": "d",
+                        "enabled": False,
+                        "options": {"bucket": "b"},
+                    },
+                    {"name": "other", "provider": "other-bucket", "path": "d"},
+                ]
+            }
+        }
+    )
+    assert skipped_cfg.r2 == ()
 
     # Defaults, env account-id fallback, and explicit enabled toggles.
     empty = parse_cloudflare_config({}, environ={"CLOUDFLARE_ACCOUNT_ID": "env-acct"})
@@ -279,9 +401,11 @@ def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
         tmp_path / "cfg",
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-1"\nenvironment = "cf-prod"\n\n'
-            '[[cloudflare.r2]]\nname = "index"\nbucket = "tools-livery-sh"\n'
-            'path = "dist"\nprefix = "v1/"\nimmutable = ["objects/*"]\n'
-            'last = ["keys.json", "pointer.json"]\ndelete-stale = true\n'
+            '[[destinations.bucket]]\nname = "index"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\nprefix = "v1/"\n'
+            'immutable = ["objects/*"]\nlast = ["keys.json", "pointer.json"]\n'
+            "delete-stale = true\n[destinations.bucket.options]\n"
+            'bucket = "tools-livery-sh"\n'
         ),
     )
     _mount(root)
@@ -309,7 +433,8 @@ def test_contract_refusals_and_parsing(tmp_path: Path) -> None:
         tmp_path / "cfg-off",
         extra_toml=(
             "\n[cloudflare]\nenabled = false\n\n"
-            '[[cloudflare.r2]]\nbucket = "b"\npath = "dist"\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\n[destinations.bucket.options]\nbucket = "b"\n'
         ),
     )
     assert cloudflare_enabled(off_root) is False
@@ -322,7 +447,9 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
         tmp_path / "ci-on",
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-1"\n\n'
-            '[[cloudflare.r2]]\nbucket = "tools-livery-sh"\npath = "dist"\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\n'
+            '[destinations.bucket.options]\nbucket = "tools-livery-sh"\n'
         ),
     )
     _mount(root)
@@ -336,11 +463,11 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
     assert cf_cred.secret == "CLOUDFLARE_API_TOKEN"
 
     ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
-    cf_job = ci["jobs"]["cloudflare"]
+    cf_job = ci["jobs"]["deploy-cloudflare-r2"]
     assert cf_job["needs"] == ["gate"]
     assert cf_job["environment"] == "cloudflare"
     assert cf_job["concurrency"] == {
-        "group": "cloudflare",
+        "group": "deploy-cloudflare-r2",
         "cancel-in-progress": False,
     }
     run_step = next(
@@ -348,7 +475,11 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
         for step in cf_job["steps"]
         if "livery.extensions.cloudflare._entry" in str(step.get("run", ""))
     )
-    assert "python3 -I" in run_step["run"]
+    assert "python -I" in run_step["run"]
+    assert "--kind=r2" in run_step["run"]
+    assert (
+        run_step["env"]["CLOUDFLARE_R2_TOKEN"] == "${{ secrets.CLOUDFLARE_R2_TOKEN }}"
+    )
     assert (
         run_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
@@ -363,7 +494,7 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
         plain_creds = {c.name for c in all_credentials(plain)}
     finally:
         _points.restore(saved)
-    assert "cloudflare" not in plain_ci["jobs"]
+    assert "deploy-cloudflare-r2" not in plain_ci["jobs"]
     assert "cloudflare" not in plain_creds
 
 
@@ -664,7 +795,7 @@ def test_entry_cli_and_tasks_end_to_end(
     # Workspace with no targets prints notice and returns ().
     no_targets = _write_workspace(tmp_path / "no-targets")
     assert entry_mod.deploy_r2_targets(no_targets, environ={}) == ()
-    assert "no [[cloudflare.r2]] targets" in capsys.readouterr().out
+    assert "no cloudflare-r2 targets" in capsys.readouterr().out
     with pytest.raises(Failed, match="unknown Cloudflare R2 target 'nope'"):
         entry_mod.deploy_r2_targets(no_targets, target_name="nope", environ={})
 
@@ -673,9 +804,10 @@ def test_entry_cli_and_tasks_end_to_end(
         tmp_path / "deploy",
         extra_toml=(
             '\n[cloudflare]\naccount-id = "acct-123"\n\n'
-            '[[cloudflare.r2]]\nname = "idx"\nbucket = "tools-livery-sh"\n'
-            'path = "dist"\nimmutable = ["objects/*"]\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\nimmutable = ["objects/*"]\n'
             'last = ["pointer.json"]\n'
+            '[destinations.bucket.options]\nbucket = "tools-livery-sh"\n'
         ),
     )
     dist = root / "dist"
@@ -697,7 +829,9 @@ def test_entry_cli_and_tasks_end_to_end(
             tmp_path / "missing-dir",
             extra_toml=(
                 '\n[cloudflare]\naccount-id = "acct-123"\n\n'
-                '[[cloudflare.r2]]\nbucket = "b"\npath = "does-not-exist"\n'
+                '[[destinations.bucket]]\nname = "b"\npath = "does-not-exist"\n'
+                'provider = "cloudflare-r2"\n'
+                '[destinations.bucket.options]\nbucket = "b"\n'
             ),
         )
         assert (
@@ -766,3 +900,120 @@ def test_entry_cli_and_tasks_end_to_end(
         monkeypatch.setattr(tasks_mod, "deploy_r2_targets", _fake_deploy)
         tasks_mod.cloudflare_r2_deploy(target="idx", dry_run=True)
         assert called == [(root, "idx", True)]
+
+
+def test_entry_honours_enforced_deploy_and_deploy_destination_seam(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Tier-1 cloudflare._entry honours workshop-config [enforced.deploy]."""
+    import subprocess
+
+    from livery.workshop import ResolvedDestination, resolve_destinations
+    from livery.workshop._forge_config import CACHE_DIR_ENV
+
+    cache_root = tmp_path / "wc-cache"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(cache_root))
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_R2_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_WORKERS_TOKEN", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_PAGES_TOKEN", raising=False)
+
+    root = _write_workspace(
+        tmp_path / "enforced",
+        extra_toml=(
+            '\n[cloudflare]\naccount-id = "acct-123"\n\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\n'
+            '[destinations.bucket.options]\nbucket = "b"\n'
+            '[[destinations.site]]\nname = "web"\npath = "dist"\n'
+            'provider = "cloudflare-workers"\n'
+            '[destinations.site.options]\nscript = "s"\n'
+            '[[destinations.site]]\nname = "docs"\npath = "dist"\n'
+            'provider = "cloudflare-pages"\n'
+            '[destinations.site.options]\nproject = "p"\n'
+        ),
+    )
+    (root / "dist").mkdir()
+    (root / "dist" / "index.html").write_text("hi", "utf-8")
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(root)], check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "remote",
+            "add",
+            "origin",
+            "http://localhost:3100/acme/demo.git",
+        ],
+        check=True,
+    )
+    wc = cache_root / "LOCALHOST_3100" / "acme" / "workshop-config"
+    wc.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main", str(wc)], check=True)
+    subprocess.run(["git", "-C", str(wc), "config", "user.name", "T"], check=True)
+    subprocess.run(
+        ["git", "-C", str(wc), "config", "user.email", "t@e.invalid"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(wc), "config", "commit.gpgsign", "false"], check=True
+    )
+    (wc / "config.toml").write_text(
+        '[enforced.deploy]\nmode = "local"\nlocal-root = "/tmp/d"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(wc), "add", "config.toml"], check=True)
+    subprocess.run(["git", "-C", str(wc), "commit", "-q", "-m", "local"], check=True)
+
+    # Without ANY Cloudflare token set, every entry call skips cleanly!
+    assert entry_mod.deploy_r2_targets(root, environ={}) == ()
+    assert entry_mod.deploy_workers_targets(root, environ={}) == ()
+    assert entry_mod.deploy_pages_targets(root, environ={}) == ()
+    assert entry_mod.deploy_all_targets(root, environ={}) == ((), (), ())
+    assert "mode = 'local'" in capsys.readouterr().out
+
+    # mode = "off" also skips cleanly.
+    off = _write_workspace(
+        tmp_path / "off-mode",
+        extra_toml=(
+            '\n[deploy]\nmode = "off"\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\n'
+            '[destinations.bucket.options]\nbucket = "b"\n'
+        ),
+    )
+    assert entry_mod.deploy_all_targets(off, environ={}) == ((), (), ())
+    assert "mode = 'off'" in capsys.readouterr().out
+
+    # deploy_destination dispatches R2 and refuses unknown providers.
+    norm = _write_workspace(
+        tmp_path / "norm-r2",
+        extra_toml=(
+            '\n[cloudflare]\naccount-id = "acct-123"\n\n'
+            '[[destinations.bucket]]\nname = "idx"\npath = "dist"\n'
+            'provider = "cloudflare-r2"\n'
+            '[destinations.bucket.options]\nbucket = "tools"\n'
+        ),
+    )
+    (norm / "dist").mkdir()
+    (norm / "dist" / "a.txt").write_text("hi", "utf-8")
+    state = _FakeR2State()
+    with _fake_r2_server(state) as base_url:
+        (resolved_r2,) = resolve_destinations(norm)
+        dr = entry_mod.deploy_destination(
+            norm,
+            resolved_r2,
+            environ={"CLOUDFLARE_API_TOKEN": state.token},
+            api_base=base_url,
+        )
+        assert dr.destination == "r2://tools"
+        assert dr.files_written == 1
+    with pytest.raises(Failed, match="unsupported Cloudflare destination provider"):
+        entry_mod.deploy_destination(
+            norm,
+            ResolvedDestination("x", "site", "dist", "other", "other", "normal"),
+        )

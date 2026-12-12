@@ -28,7 +28,18 @@ def sweep(
     """The workflow's sweep, footman's sweeper contract; the lines to print."""
     del config_dir, now
     root = facts["root"] if "root" in facts else workspace_root()
-    lines = sweep_worktrees(data_dir / WORKTREES, dry_run=dry_run)
+    default_root = data_dir / WORKTREES
+    lines = sweep_worktrees(default_root, dry_run=dry_run)
+    if root is not None:
+        from livery.extensions.workflow._start import worktree_home
+
+        custom = worktree_home(root)
+        try:
+            in_default = custom.resolve().is_relative_to(default_root.resolve())
+        except OSError:
+            in_default = False
+        if not in_default:
+            lines += sweep_worktrees_in(custom, dry_run=dry_run)
     lines += sweep_branches(root, dry_run=dry_run)
     return lines
 
@@ -189,6 +200,21 @@ def sweep_worktrees(home: Path, *, dry_run: bool) -> list[str]:
     return lines
 
 
+def sweep_worktrees_in(directory: Path, *, dry_run: bool) -> list[str]:
+    """Sweep linked git worktrees directly inside *directory*; ignore non-worktrees."""
+    lines: list[str] = []
+    if not directory.is_dir():
+        return lines
+    for tree in sorted(p for p in directory.iterdir() if p.is_dir()):
+        if _gitdir(tree) is None:
+            continue
+        _went, line = finish_worktree(
+            tree, name=f"{directory.name}/{tree.name}", dry_run=dry_run
+        )
+        lines.append(line)
+    return lines
+
+
 def sweep_branches(
     root: Path | None, *, dry_run: bool, allow_switch: bool = False
 ) -> list[str]:
@@ -338,6 +364,8 @@ def finish_flow(
         lines: list[str] = []
         if home.is_dir():
             for tree in sorted(p for p in home.iterdir() if p.is_dir()):
+                if _gitdir(tree) is None:
+                    continue
                 if linked and tree.resolve() == root.resolve():
                     continue
                 _went, line = finish_worktree(

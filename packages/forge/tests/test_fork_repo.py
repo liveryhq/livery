@@ -435,9 +435,12 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.mark.skipif(not LIVE, reason="set FORGE_LIVE=1 for local container e2e")
 def test_live_gitea_fork_pr_ci_isolation() -> None:
     """Live Gitea fork PR: artifacts pass, secrets withheld, zero upstream refs."""
-    env = rig_credentials()
+    env = rig_credentials("gitea")
     if "GITEA_TOKEN" not in env:
-        pytest.skip("no local Gitea credentials: run `fm forge.dev.up`")
+        pytest.skip(
+            "no local Gitea credentials:"
+            " run `fm lodge.up --name=conformance --forge=gitea`"
+        )
     url = env["GITEA_URL"].rstrip("/")
     admin_tok = env["GITEA_TOKEN"]
     admin = GiteaForge.connect(url=url, token=admin_tok)
@@ -616,9 +619,12 @@ jobs:
 @pytest.mark.skipif(not LIVE, reason="set FORGE_LIVE=1 for local container e2e")
 def test_live_gitlab_fork_mr_ci_isolation() -> None:
     """Live GitLab CE fork MR: artifacts pass, protected vars withheld."""
-    env = rig_credentials()
+    env = rig_credentials("gitlab")
     if "GITLAB_TOKEN" not in env:
-        pytest.skip("no local GitLab credentials: run `fm forge.dev.up`")
+        pytest.skip(
+            "no local GitLab credentials:"
+            " run `fm lodge.up --name=conformance-gitlab --forge=gitlab --mode=docker`"
+        )
     url = env["GITLAB_URL"].rstrip("/")
     admin_tok = env["GITLAB_TOKEN"]
     admin = GitlabForge.connect(url=url, token=admin_tok)

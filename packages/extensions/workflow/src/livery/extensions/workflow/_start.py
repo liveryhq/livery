@@ -18,6 +18,7 @@ import contextlib
 import contextvars
 import os
 import re
+import tomllib
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,15 +29,18 @@ import livery.toolroom.tools as tools
 from livery import git
 from livery.extensions.workflow._submit import worktree_for
 from livery.footman import Arg, ask, doc, fail
-from livery.forge import Repository
-from livery.workshop import record_stack, state_store
+from livery.forge import ForgeError, PullRequest, Repository
+from livery.workshop import forge_kind, record_stack, state_store
 
 #: Conventional branch kinds accepted by ``start``.
 BRANCH_KINDS = ("feat", "fix", "chore", "docs", "refactor")
 KINDS = BRANCH_KINDS
 #: Maximum length of a generated branch or worktree slug.
 SLUG_CAP = 40
+#: Environment variable overriding where ``fm start`` creates linked worktrees.
+WORKTREE_HOME_VARIABLE = "WORKSHOP_WORKTREE_HOME"
 _PLAIN_BRANCH_RE = re.compile(rf"^({'|'.join(BRANCH_KINDS)})/([a-z0-9][a-z0-9-]*)$")
+_PR_REF_RE = re.compile(r"^(?:pr/|!)([1-9][0-9]*)$")
 
 
 @dataclass(frozen=True)
@@ -108,13 +112,52 @@ def _repo(root: Path) -> Repository:
     return this_repository(root)
 
 
-def worktree_home(root: Path) -> Path:
-    """Where this repository's worktrees live under the runner's home.
+def parse_pr_ref(ref: str) -> int | None:
+    """Parse an explicit pull-request reference (``pr/<N>`` or ``!<N>``), or None."""
+    match = _PR_REF_RE.match(ref.strip())
+    return int(match.group(1)) if match is not None else None
 
-    The folder is named after the repository's main checkout, which git
-    reports from any of its worktrees, so work started inside a
-    worktree lands beside the rest. A directory that is no checkout is
-    named by itself.
+
+def _main_root(root: Path) -> Path:
+    """The primary checkout root for *root*, or *root* when not a git checkout."""
+    if (root / ".git").exists():
+        return git.main_checkout(root)
+    return root
+
+
+def _configured_worktrees_dir(main_root: Path) -> str:
+    """Read optional ``[workspace] worktrees-dir`` from *main_root*/workshop.toml."""
+    contract = main_root / "workshop.toml"
+    if not contract.is_file():
+        return ""
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return ""
+    raw = workspace.get("worktrees-dir")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _resolve_worktree_dir(raw: str, main_root: Path) -> Path:
+    """Resolve *raw* worktree root path relative to *main_root* unless absolute."""
+    candidate = Path(raw).expanduser()
+    if candidate.is_absolute():
+        return candidate
+    return (main_root / candidate).resolve()
+
+
+def worktree_home(root: Path) -> Path:
+    """Where this repository's linked worktrees live.
+
+    Resolution order:
+
+    1. ``WORKSHOP_WORKTREE_HOME`` environment variable (relative paths resolve
+       against the repository's main checkout root).
+    2. ``[workspace] worktrees-dir`` in root ``workshop.toml`` (same resolution).
+    3. Default ``<footman.data_dir()>/worktrees/<main_checkout_name>``.
 
     Args:
         root: Path to the workspace checkout or one of its worktrees.
@@ -122,10 +165,208 @@ def worktree_home(root: Path) -> Path:
     Returns:
         The directory holding linked worktrees for this repository.
     """
-    name = root.name
-    if (root / ".git").exists():
-        name = git.main_checkout(root).name
-    return footman.data_dir() / "worktrees" / name
+    main_root = _main_root(root)
+    env_raw = os.environ.get(WORKTREE_HOME_VARIABLE, "").strip()
+    if env_raw:
+        return _resolve_worktree_dir(env_raw, main_root)
+    configured = _configured_worktrees_dir(main_root)
+    if configured:
+        return _resolve_worktree_dir(configured, main_root)
+    return footman.data_dir() / "worktrees" / main_root.name
+
+
+def _sweep_before_start(root: Path, home: Path) -> None:
+    """Sweep finished worktrees under *home* without touching unrelated directories."""
+    from livery.extensions.workflow._sweep import sweep_worktrees, sweep_worktrees_in
+
+    default_home = footman.data_dir() / "worktrees" / _main_root(root).name
+    if home == default_home:
+        lines = sweep_worktrees(home.parent, dry_run=False)
+    else:
+        lines = sweep_worktrees_in(home, dry_run=False)
+    for line in lines:
+        print(f"  {line}")
+
+
+def _remote_unmerged(repo: Repository, root: Path, branch: str) -> str:
+    """Return ``origin/<branch>``'s SHA if it holds unmerged remote work, else ''."""
+    remote_sha = git.remote_head(root, branch)
+    if not remote_sha:
+        return ""
+    try:
+        if git.is_ancestor(root, remote_sha, "origin/main"):
+            return ""
+    except git.GitError:
+        pass
+    try:
+        pr = repo.pr.find_by_head(branch, state="all")
+    except (ForgeError, OSError):
+        pr = None
+    if pr is None:
+        try:
+            pr = repo.pr.find_by_head_sha(remote_sha)
+        except (ForgeError, OSError):
+            pr = None
+    if pr is not None and pr.merged and (not pr.head_sha or pr.head_sha == remote_sha):
+        return ""
+    return remote_sha
+
+
+def _pr_refspecs(root: Path, number: int) -> tuple[str, ...]:
+    """Candidate remote PR/MR head refs ordered for this workspace's forge."""
+    try:
+        kind = forge_kind(root)
+    except Exception:
+        kind = ""
+    if kind == "gitlab":
+        return (
+            f"refs/merge-requests/{number}/head",
+            f"refs/pull/{number}/head",
+        )
+    return (
+        f"refs/pull/{number}/head",
+        f"refs/merge-requests/{number}/head",
+    )
+
+
+def _fetch_pr_ref(root: Path, pr: PullRequest) -> tuple[str, str, bool]:
+    """Resolve *(local_branch, start_ref, track)* for open pull request *pr*.
+
+    Uses ``origin/<head_branch>`` with upstream tracking when *pr* comes
+    from the same repository and its branch exists on ``origin``. Falls
+    back to fetching ``refs/pull/<N>/head`` or
+    ``refs/merge-requests/<N>/head`` for fork PRs or deleted/unlisted
+    head refs.
+    """
+    head_branch = pr.head_branch
+    if (
+        head_branch
+        and head_branch != "main"
+        and not pr.is_fork
+        and git.remote_head(root, head_branch)
+    ):
+        return head_branch, f"origin/{head_branch}", True
+    for ref in _pr_refspecs(root, pr.number):
+        res = git.call(root, "fetch", "origin", f"{ref}:{ref}")
+        if res.code == 0:
+            local_branch = (
+                head_branch
+                if head_branch and head_branch != "main" and not pr.is_fork
+                else f"pr/{pr.number}"
+            )
+            return local_branch, ref, False
+    if head_branch and head_branch != "main" and git.remote_head(root, head_branch):
+        return head_branch, f"origin/{head_branch}", True
+    fail(
+        f"PR #{pr.number} ({head_branch or 'unknown branch'}) could not be fetched"
+        " from origin"
+    )
+
+
+def _pr_worktree_name(branch: str, number: int) -> str:
+    """Derive a safe worktree directory name for a checked-out pull request."""
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", branch).strip("-")
+    return cleaned or f"pr-{number}"
+
+
+def start_pr(
+    number: int,
+    *,
+    wip: bool = False,
+    worktree: bool = True,
+    agent: str = "",
+    prompt: str = "",
+    open: str = "",
+) -> None:
+    """Check out an open pull request into a linked worktree (or in place).
+
+    Supports same-repository and fork pull requests across GitHub, Gitea,
+    and GitLab. Refuses clearly when PR *number* does not exist, is
+    already merged, or is closed unmerged. Re-enters an existing worktree
+    holding the PR's branch when one already exists.
+    """
+    root = _workspace()
+    repo = _repo(root)
+    pr = repo.pr.get(number)
+    if pr is None:
+        fail(f"pull request #{number} does not exist in this repository")
+    if pr.merged:
+        fail(f"PR #{number} is already merged; nothing to continue")
+    if pr.state != "open":
+        fail(f"PR #{number} is closed unmerged; reopen it before continuing")
+    if agent:
+        worktree = True
+    fetch_base(root)
+    local_branch, start_ref, track = _fetch_pr_ref(root, pr)
+    home = worktree_home(root)
+    path = home / _pr_worktree_name(local_branch, number)
+    briefing = f"Continue PR #{number}: {pr.title}"
+    if pr.body:
+        briefing = f"{briefing}\n\n{pr.body}"
+
+    if worktree:
+        _sweep_before_start(root, home)
+        held = _started_at(root, local_branch, path)
+        if held is not None:
+            print(f"  already started: PR #{number} ({local_branch}) at {held}")
+            if held == path:
+                _provision(path)
+            if agent:
+                _launch_agent(agent, held, briefing, local_branch, prompt)
+                return
+            _open_work(held, open)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if git.local_branch_exists(root, local_branch):
+            git.run(root, "worktree", "add", str(path), local_branch)
+            print(
+                f"  worktree {path} on PR #{number} ({local_branch}),"
+                " its own commits kept"
+            )
+        elif track:
+            git.run(
+                root,
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                local_branch,
+                str(path),
+                start_ref,
+            )
+            print(f"  worktree {path} on PR #{number} (tracking {start_ref})")
+        else:
+            git.run(root, "worktree", "add", "-b", local_branch, str(path), start_ref)
+            print(f"  worktree {path} on PR #{number} ({start_ref})")
+        _provision(path)
+        if agent:
+            _launch_agent(agent, path, briefing, local_branch, prompt)
+            return
+        _open_work(path, open)
+        return
+
+    if not git.is_clean(root):
+        if wip:
+            git.commit_all(root, f"chore(wip): parked by start (pr/{number})")
+            print("  parked the working tree (squash-only merging evaporates it)")
+        else:
+            fail(
+                "the working tree has uncommitted changes.\n"
+                f"  Park them and reuse this checkout:  {footman.prog()} start --wip"
+                f" --no-worktree pr/{number}\n"
+                "  Or work in a linked worktree:       "
+                f"{footman.prog()} start pr/{number}"
+            )
+    if git.local_branch_exists(root, local_branch):
+        git.switch(root, local_branch)
+        print(f"  already started: back on PR #{number} ({local_branch})")
+        return
+    if track:
+        git.run(root, "checkout", "--track", "-b", local_branch, start_ref)
+        print(f"  on PR #{number} (tracking {start_ref})")
+    else:
+        git.run(root, "checkout", "-b", local_branch, start_ref)
+        print(f"  on PR #{number} ({start_ref})")
 
 
 def _provision(path: Path) -> None:
@@ -169,14 +410,28 @@ def start_branch(
     if not ref:
         fail(
             f"name the branch to start: `{footman.prog()} start docs/the-plan`"
-            f" (`<kind>/<slug>` with a kind of {', '.join(BRANCH_KINDS)})"
+            f" (`<kind>/<slug>` with a kind of {', '.join(BRANCH_KINDS)},"
+            " or `pr/<N>` / `!<N>` for an open pull request)"
         )
+    pr_number = parse_pr_ref(ref)
+    if pr_number is not None:
+        if from_:
+            fail(f"--from cannot be combined with pull request reference {ref!r}")
+        start_pr(
+            pr_number,
+            wip=wip,
+            worktree=worktree,
+            agent=agent,
+            prompt=prompt,
+            open=open,
+        )
+        return
     plain = _PLAIN_BRANCH_RE.match(ref)
     if plain is None:
         fail(
             f"{ref!r} is not a branch this verb starts: spell it"
             f" `<kind>/<slug>` with a kind of {', '.join(BRANCH_KINDS)} and a"
-            " lowercase slug (`docs/the-plan`)"
+            " lowercase slug (`docs/the-plan`), or `pr/<N>` / `!<N>`"
         )
     root = _workspace()
     repo = _repo(root)
@@ -185,7 +440,8 @@ def start_branch(
     kind, slug = plain.group(1), plain.group(2)
     branch = ref
     overrides = _START_OVERRIDES.get() or _StartOverrides()
-    path = worktree_home(root) / (overrides.worktree_name or f"{kind}-{slug}")
+    home = worktree_home(root)
+    path = home / (overrides.worktree_name or f"{kind}-{slug}")
     briefing = overrides.briefing or f"Work on branch {branch}."
     started = overrides.started or branch
     display_ref = overrides.display_ref or ref
@@ -203,10 +459,7 @@ def start_branch(
             )
         base = from_
     if worktree:
-        from livery.extensions.workflow._sweep import sweep_worktrees
-
-        for line in sweep_worktrees(worktree_home(root).parent, dry_run=False):
-            print(f"  {line}")
+        _sweep_before_start(root, home)
         held = _started_at(root, branch, path)
         if held is not None:
             print(f"  already started: {branch} at {held}")
@@ -226,6 +479,20 @@ def start_branch(
             # a worktree on its own tip re-enters it, its commits kept.
             git.run(root, "worktree", "add", str(path), branch)
             print(f"  worktree {path} on {branch}, its own commits kept")
+        elif not from_ and _remote_unmerged(repo, root, branch):
+            # An unmerged remote branch already exists on origin: track it
+            # rather than silently cutting a diverging branch from main.
+            git.run(
+                root,
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                branch,
+                str(path),
+                f"origin/{branch}",
+            )
+            print(f"  worktree {path} tracking origin/{branch}")
         else:
             git.run(root, "worktree", "add", str(path), "-b", branch, f"origin/{base}")
             print(f"  worktree {path} on {started}")
@@ -383,6 +650,10 @@ def start_here(
     if _kept(repo, root, branch):
         git.switch(root, branch)
         print(f"  already started: back on {branch}")
+        return
+    if not parent and _remote_unmerged(repo, root, branch):
+        git.run(root, "checkout", "--track", "-b", branch, f"origin/{branch}")
+        print(f"  tracking origin/{branch}")
         return
     git.run(root, "checkout", "-b", branch, f"origin/{base}")
     print(f"  on {started or branch}")

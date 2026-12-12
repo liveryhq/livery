@@ -22,8 +22,20 @@ doc = "the pull request label that marks urgent membership ahead of normal FIFO;
 
 [contract.root.queue.mode]
 types = ["str"]
-values = ["serial"]
-doc = "the queue execution mode: \"serial\"; \"serial\" when absent"
+values = ["serial", "batched", "speculative"]
+doc = "the queue execution mode: \"serial\", \"batched\", or \"speculative\"; \"serial\" when absent"
+
+[contract.root.queue.max-batch-size]
+types = ["int"]
+doc = "maximum pull requests combined in one batch in batched or speculative mode; 5 when absent (minimum 1)"
+
+[contract.root.queue.max-speculative]
+types = ["int"]
+doc = "maximum concurrent speculative trains in speculative mode; 2 when absent (minimum 1)"
+
+[contract.root.queue.batch-window-seconds]
+types = ["int"]
+doc = "seconds the queue runner waits to coalesce bursts before launching a partial batch; 10 when absent (0..60)"
 
 [contract.root.queue.poll-seconds]
 types = ["int"]
@@ -42,12 +54,15 @@ name-from = "queue.urgent-label"
 color = "d93f0b"
 description = "pull request is queued for urgent merge ahead of normal FIFO"
 
-[governance.protection]
-strict = true
+[governance.protection.strict-when]
+key = "queue.mode"
+default = "serial"
+values = ["serial"]
 
-# Permanent workflow seams: intercept arming to queue the PR, and report queue
-# position in `fm status` / `follow_pull_request`.
+# Permanent workflow seams: intercept arming to queue the PR, report queue
+# position in `fm status` / `follow_pull_request`, and register queue/state.
 [queries]
+"store.series" = "livery.extensions.queue._batch:store_series"
 "submit.arm" = "livery.extensions.queue._hooks:arm_handler"
 "status.verdict" = "livery.extensions.queue._hooks:verdict_contributors"
 
@@ -70,6 +85,8 @@ cancel-in-progress = false
 [ci.jobs.queue.queue]
 access = "write"
 environment = "automation"
+fetch = "full"
+pushes = true
 isolated = "livery.extensions.queue._entry"
 isolated-package = "livery-extensions-queue"
 note = "Run one deterministic tick of the serial merge queue in Tier 1 isolation."

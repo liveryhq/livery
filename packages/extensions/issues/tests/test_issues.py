@@ -189,6 +189,72 @@ def _submitted_in_worktree(
 # --- parsing, policy, closes helpers ----------------------------------------
 
 
+def test_start_number_resolves_open_pr_before_issue_and_refuses_closed_pr(
+    rig: tuple[Path, FakeForge],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, fake = rig
+    repo = fake.repository("willemkokke", "livery")
+    _quiet_provision(monkeypatch)
+
+    remote_url = git.remote_url(root, "origin")
+    peer = root.parent / "issues-peer"
+    _git(root.parent, "clone", remote_url, "issues-peer")
+    _git(peer, "config", "user.name", "Peer")
+    _git(peer, "config", "user.email", "peer@acme.test")
+
+    # Closed PR number (with no issue of that number) refuses clearly.
+    _git(peer, "switch", "-c", "fix/closed-one")
+    (peer / "closed.txt").write_text("c\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "fix: closed one")
+    _git(peer, "push", "-u", "origin", "fix/closed-one")
+    closed_tip = _git(peer, "rev-parse", "HEAD").strip()
+    fake.push("willemkokke", "livery", "fix/closed-one", sha=closed_tip)
+    closed_pr = repo.pr.open("fix/closed-one", "main", "fix: closed one")
+    repo.pr.close(closed_pr.number)
+
+    closed_res = _invoke_start(root, f"{closed_pr.number} --open=none")
+    assert not getattr(closed_res, "ok", True)
+    assert "closed unmerged" in getattr(closed_res, "stderr", "")
+
+    # Open PR #2 (no issue #2 exists): bare `2` and `#2` check out the PR.
+    _git(peer, "switch", "main")
+    _git(peer, "switch", "-c", "feat/remote-pr")
+    (peer / "pr.txt").write_text("hello pr\n", encoding="utf-8")
+    _git(peer, "add", "-A")
+    _git(peer, "commit", "-m", "feat: remote pr")
+    _git(peer, "push", "-u", "origin", "feat/remote-pr")
+    pr_tip = _git(peer, "rev-parse", "HEAD").strip()
+    fake.push("willemkokke", "livery", "feat/remote-pr", sha=pr_tip)
+    open_pr = repo.pr.open("feat/remote-pr", "main", "feat: remote pr")
+
+    # Refusal: --type or --body cannot be combined with a PR reference.
+    bad_type = _invoke_start(root, f"pr/{open_pr.number} --type=fix --open=none")
+    assert not getattr(bad_type, "ok", True)
+    assert "--type cannot be combined" in getattr(bad_type, "stderr", "")
+
+    ok_res = _invoke_start(root, f"#{open_pr.number} --open=none")
+    assert getattr(ok_res, "ok", False), getattr(ok_res, "stderr", "")
+    wt = worktree_home(root) / "feat-remote-pr"
+    assert wt.is_dir()
+    assert _git(wt, "rev-parse", "HEAD").strip() == pr_tip
+
+    # Explicit `!N` works even on GitLab where bare numbers stay issues.
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["issues"]\n\n'
+        '[forge]\nkind = "gitlab"\nowner = "willemkokke"\n',
+        encoding="utf-8",
+    )
+    gl_bare = _invoke_start(root, f"{open_pr.number} --open=none")
+    assert not getattr(gl_bare, "ok", True)
+    assert f"issue #{open_pr.number} does not exist" in getattr(gl_bare, "stderr", "")
+
+    gl_mr = _invoke_start(root, f"!{open_pr.number} --open=none")
+    assert getattr(gl_mr, "ok", False), getattr(gl_mr, "stderr", "")
+    assert f"already started: PR #{open_pr.number}" in getattr(gl_mr, "stdout", "")
+
+
 def test_ref_parsing_branch_grammar_and_worktree_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

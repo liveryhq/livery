@@ -1,0 +1,20 @@
+# Written by `{{ prog }} sync` from the rumdl extension; the gate keeps
+# it matching. Edit inside the region at the end, which is the
+# repository's own; an edit anywhere else is drift.
+[global]
+# The cache lives with the workshop's state, never in the root.
+cache-dir = ".workshop/.cache/rumdl"
+exclude = [
+    ".venv",
+    ".workshop",
+    "site",
+    "dist",
+    "build",
+    "node_modules",
+    "notes",
+]
+
+# The repository's own tables: per-rule tables (such as [MD013]),
+# [per-file-ignores], or flavor overrides.
+# -- workshop: region tables, yours to edit; the render keeps it --
+# -- workshop: end tables --

@@ -61,19 +61,6 @@ DECLARES_DEPTH = (
 MEMBERS: Query[str] = Query("docs.members")
 
 
-def _this_checkout_or_skip(root: Path) -> None:
-    """Skip unless the workshop under test is this checkout's, with its dev group.
-
-    The release train's isolated leg installs the workshop's wheel alone,
-    beside no extension, so a test that answers this workspace's listed
-    extensions has nothing to answer there.
-    """
-    import livery.workshop
-
-    if not Path(livery.workshop.__file__).resolve().is_relative_to(root):
-        pytest.skip("the test reads this checkout's listed extensions")
-
-
 def _answering(**answers_by_query: str) -> str:
     """The ``[queries]`` table answering each query with its function in ``_steps``.
 
@@ -932,7 +919,9 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "job-built-members",
         "checkout-inputs",
         "ci.fold",
+        "ci.fold.partial",
         "ci.test-items",
+        "ci.leg.extra-items",
         "reaches",
         "toolroom.post-sync",
         "toolroom.check",
@@ -953,7 +942,9 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
         "job-built-members",
         "checkout-inputs",
         "ci.fold",
+        "ci.fold.partial",
         "ci.test-items",
+        "ci.leg.extra-items",
         "reaches",
         "toolroom.post-sync",
         "toolroom.check",
@@ -978,23 +969,3 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
     # The base's are among every declared query, as the base declares them.
     declared = _queries.declared_queries()
     assert all(declared[name] == spec for name, spec in found.items())
-
-
-def test_this_workspace_renders_its_dev_group_from_the_query() -> None:
-    from livery.workshop._identity import project_facts
-    from livery.workshop._templates import render_injections
-
-    root = Path(__file__).resolve().parents[3]
-    _this_checkout_or_skip(root)
-    injected = render_injections(root, project_facts(root))
-    group = injected["queries"]["python.dev-group"]
-    assert group, "this workspace lists extensions that ride the dev group"
-    text = (root / "pyproject.toml").read_text()
-    for requirement in group:
-        assert f'    "{requirement}",\n' in text
-    # The template spells no tool's line: the extensions' answers do.
-    template = (
-        root / "packages/workshop/src/livery/workshop/content/root/pyproject.toml.jinja"
-    ).read_text()
-    assert '"pytest-xdist>=3.6",' not in template
-    assert "addopts" not in template

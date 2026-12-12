@@ -37,14 +37,14 @@ def _write_workspace(
     forge_kind: str = "github",
     extra_toml: str = "",
     ci_extra: str = "",
-    extensions: tuple[str, ...] = ("docs", "pages"),
+    extensions: tuple[str, ...] = ("pages",),
 ) -> Path:
     root = tmp_path / f"ws-{forge_kind}"
     root.mkdir(parents=True)
     ext_list = ", ".join(f'"{name}"' for name in extensions)
     (root / "workshop.toml").write_text(
         "[workspace]\n"
-        f'name = "demo"\n'
+        'name = "demo"\n'
         f"extensions = [{ext_list}]\n\n"
         f'[forge]\nkind = "{forge_kind}"\nowner = "acme"\n\n'
         f'[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n{ci_extra}'
@@ -64,7 +64,7 @@ def test_pages_extension_conformance(clause: Clause, tmp_path: Path) -> None:
         tmp_path / "conf", forge_kind="github", extensions=("pages",)
     )
     _mount(root)
-    subject = Subject("livery.extensions.pages", sets=(("python",),), steps=())
+    subject = Subject("livery.extensions.pages", steps=())
     assert clause.judge(subject) == []
 
 
@@ -77,6 +77,24 @@ def test_public_surface_and_lazy_getattr() -> None:
         "actions/upload-pages-artifact@"
     )
     assert PAGES_ACTIONS_PINS["deploy-pages"].startswith("actions/deploy-pages@")
+
+
+def test_legacy_pages_and_docs_publish_refuse_with_migration_message(
+    tmp_path: Path,
+) -> None:
+    legacy_pages = _write_workspace(
+        tmp_path / "leg-pages",
+        extra_toml="\n[pages]\nenabled = true\n",
+    )
+    with pytest.raises(Failed, match=r"\[pages\] has been replaced"):
+        read_pages_config(legacy_pages)
+
+    legacy_docs = _write_workspace(
+        tmp_path / "leg-docs",
+        extra_toml='\n[docs]\npublish = "pages"\n',
+    )
+    with pytest.raises(Failed, match=r"\[docs\] publish has been replaced"):
+        read_pages_config(legacy_docs)
 
 
 def test_read_pages_config_defaults_and_overrides(tmp_path: Path) -> None:
@@ -95,83 +113,86 @@ def test_read_pages_config_defaults_and_overrides(tmp_path: Path) -> None:
     assert read_pages_config(gl_root).enabled is True
     assert read_pages_config(gl_root).ci_host == "gitlab-ci"
 
-    # Gitea defaults to inactive when neither [pages] nor [docs] publish="pages" is set.
+    # Gitea defaults to inactive when no [[destinations.site]] requests pages.
     gt_root = _write_workspace(tmp_path, forge_kind="gitea")
     gt_cfg = read_pages_config(gt_root)
     assert gt_cfg.enabled is False
     assert gt_cfg.supported is False
     assert gt_cfg.ci_host == "gitea-actions"
 
-    # Explicit opt-out via [pages] enabled = false or [docs] publish = "container".
+    # Explicit opt-out via enabled = false or another site provider.
     off_root = _write_workspace(
         tmp_path / "off",
         forge_kind="github",
-        extra_toml='\n[pages]\nenabled = false\npath = "public"\n',
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\nenabled = false\n'
+        ),
     )
-    off_cfg = read_pages_config(off_root)
-    assert off_cfg.enabled is False
-    assert off_cfg.path == "public"
+    assert read_pages_config(off_root).enabled is False
 
-    container_root = _write_workspace(
-        tmp_path / "container",
+    local_root = _write_workspace(
+        tmp_path / "local",
         forge_kind="github",
-        extra_toml='\n[docs]\npublish = "container"\n',
+        extra_toml=(
+            '\n[deploy]\nmode = "local"\nlocal-root = "/tmp/deploys"\n'
+            '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n'
+        ),
     )
-    assert read_pages_config(container_root).enabled is False
+    assert read_pages_config(local_root).enabled is False
 
-    # Explicit [docs] publish = "pages" on GitHub is enabled.
-    explicit_docs = _write_workspace(
-        tmp_path / "explicit-docs",
-        forge_kind="github",
-        extra_toml='\n[docs]\npublish = "pages"\n',
-    )
-    assert read_pages_config(explicit_docs).enabled is True
-
-    # Explicit [pages] enabled = true on GitHub with [ci] host override.
+    # Explicit [[destinations.site]] with provider = "pages" & options.
     explicit_pages = _write_workspace(
         tmp_path / "explicit-pages",
         forge_kind="github",
         extra_toml=(
-            '\n[pages]\nenabled = true\nenvironment = "custom-pages"\n'
-            'concurrency-group = "site-deploy"\n'
+            '\n[[destinations.site]]\nname = "docs"\npath = "public"\n'
+            'provider = "pages"\nenvironment = "custom-pages"\n'
+            '[destinations.site.options]\nconcurrency-group = "site-deploy"\n'
         ),
     )
     cfg = read_pages_config(explicit_pages)
     assert cfg.enabled is True
+    assert cfg.path == "public"
     assert cfg.environment == "custom-pages"
     assert cfg.concurrency_group == "site-deploy"
 
 
 def test_gitea_refuses_explicit_pages_requests(tmp_path: Path) -> None:
-    root_docs = _write_workspace(
-        tmp_path / "gt-docs",
+    root_gitea = _write_workspace(
+        tmp_path / "gt-explicit",
         forge_kind="gitea",
-        extra_toml='\n[docs]\npublish = "pages"\n',
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\n'
+        ),
     )
-    with pytest.raises(Failed, match="gitea-actions does not support"):
-        read_pages_config(root_docs)
-
-    root_enabled = _write_workspace(
-        tmp_path / "gt-enabled",
-        forge_kind="gitea",
-        extra_toml="\n[pages]\nenabled = true\n",
-    )
-    with pytest.raises(Failed, match="gitea-actions does not support"):
-        read_pages_config(root_enabled)
+    with pytest.raises(Failed, match="not supported on CI host 'gitea-actions'"):
+        read_pages_config(root_gitea)
 
     # [ci] host override to gitea-actions on a github repo also refuses.
     root_ci_override = _write_workspace(
         tmp_path / "gh-gitea-ci",
         forge_kind="github",
         ci_extra='host = "gitea-actions"\n',
-        extra_toml="\n[pages]\nenabled = true\n",
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\n'
+        ),
     )
-    with pytest.raises(Failed, match="gitea-actions does not support"):
+    with pytest.raises(Failed, match="not supported on CI host 'gitea-actions'"):
         read_pages_config(root_ci_override)
 
 
 def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> None:
-    gh_root = _write_workspace(tmp_path / "render-gh", forge_kind="github")
+    gh_root = _write_workspace(
+        tmp_path / "render-gh",
+        forge_kind="github",
+        extra_toml=(
+            '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+            'provider = "pages"\n'
+        ),
+    )
     _mount(gh_root)
     gh_ci = yaml.safe_load(generate(gh_root)[".github/workflows/ci.yml"])
     gate_steps = gh_ci["jobs"]["gate"]["steps"]
@@ -180,14 +201,16 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
         for step in gate_steps
         if str(step.get("uses", "")).startswith("actions/upload-pages-artifact@")
     )
-    assert upload["if"] == "github.event_name == 'push'"
+    assert (
+        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     assert upload["with"] == {"path": "site"}
 
     pages_job = gh_ci["jobs"]["pages"]
     assert pages_job["needs"] == ["gate"]
     assert (
-        pages_job["if"]
-        == "always() && needs.gate.result == 'success' && github.event_name == 'push'"
+        pages_job["if"] == "always() && needs.gate.result == 'success'"
+        " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
     assert pages_job["permissions"] == {
         "contents": "read",
@@ -225,7 +248,7 @@ def test_github_and_gitlab_render_pages_from_extension_alone(tmp_path: Path) -> 
         no_pages = _write_workspace(
             tmp_path / "render-no-pages",
             forge_kind="github",
-            extensions=("docs",),
+            extensions=(),
         )
         _mount(no_pages)
         no_pages_ci = yaml.safe_load(generate(no_pages)[".github/workflows/ci.yml"])

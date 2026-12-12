@@ -72,11 +72,43 @@ reads = [{ category = "test" }, { category = "source" }]
 [for.coverage.toolroom]
 requires = ["dotnet_coverage@windows"]
 
-# Written-once C++ starter files guarded on the --package-type answer.
+# Written-once C++ starter files. Yield LICENSE and README.md when python
+# also composes on the package, and yield the C++ layout when scikit-build-core
+# provides its own C++-first wheel library layout.
+[fragments."package/LICENSE"]
+once = true
+when = '"python" not in member_extensions'
+
+[fragments."package/README.md"]
+once = true
+when = '"python" not in member_extensions'
+
+[fragments."package/CMakeLists.txt"]
+once = true
+when = '"scikit-build-core" not in member_extensions'
+
 [fragments."package/src/main.cpp"]
 once = true
-when = 'package_type == "application"'
+when = 'package_type == "application" and "scikit-build-core" not in member_extensions'
 
 [fragments."package/src/{{ project_slug }}.cpp"]
 once = true
-when = 'package_type != "header-library"'
+when = 'package_type != "header-library" and "scikit-build-core" not in member_extensions'
+
+[fragments."package/src/{{ project_slug }}.hpp"]
+once = true
+when = '"scikit-build-core" not in member_extensions'
+
+[fragments."package/tests/test_{{ project_slug }}.cpp"]
+once = true
+when = '"scikit-build-core" not in member_extensions'
+
+# Pure Conan-free C++ preset built with CMake and tested with ctest.
+[presets.cmake-package]
+doc = "a C++ package built with CMake and ctest (no Conan)"
+extensions = ["cmake", "cpp"]
+
+[presets.cmake-package.options.package-type]
+doc = "the CMake target shape: library, application, header-library, static-library, or shared-library"
+choices = ["library", "application", "header-library", "static-library", "shared-library"]
+default = "library"

@@ -127,10 +127,10 @@ def _render_r2_contract(
     lines.extend(
         [
             "",
-            "[[cloudflare.r2]]",
+            "[[destinations.bucket]]",
             'name = "tools-index"',
-            f"bucket = {_toml_str(bucket)}",
             f"path = {_toml_str(str(target_dir))}",
+            'provider = "cloudflare-r2"',
             'immutable = ["objects/*"]',
             f"last = [{_toml_str(KEYS_FILE)}, {_toml_str(POINTER)}]",
             f"delete-stale = {'true' if delete_stale else 'false'}",
@@ -138,6 +138,12 @@ def _render_r2_contract(
     )
     if prefix:
         lines.append(f"prefix = {_toml_str(prefix)}")
+    lines.extend(
+        [
+            "[destinations.bucket.options]",
+            f"bucket = {_toml_str(bucket)}",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -217,15 +223,17 @@ def sign_and_publish_index(
             cmd.extend(["--api-base", api_base])
         proc = subprocess.run(
             cmd,
-            env=env,
+            env={**env, "PYTHONUTF8": "1"},
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip()
+            detail = (proc.stderr or proc.stdout or "").strip()
             fail(detail or f"cloudflare publish exited {proc.returncode}")
-        sync_out = proc.stdout.strip()
+        sync_out = (proc.stdout or "").strip()
 
     prefix_note = f"/{cleaned_prefix}" if cleaned_prefix else ""
     mode_label = "publish dry-run" if dry_run else "published"

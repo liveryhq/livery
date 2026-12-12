@@ -2,7 +2,7 @@
 # Read at every mount; its verbs arrive through its plugin.
 
 [extension]
-description = "Trunk-based + pull-request + release-train workflow: development verbs (`start`, `commit`, `submit`, `integrate`, `abandon`, `finish`, `status`), reserved-branch release train (`workflow.*`, `release.*`), static repository governance, and `change.send` / `sync.branch` seams."
+description = "Trunk-based + pull-request + release-train workflow: development verbs (`start`, `commit`, `submit`, `abandon`, `finish`, `status`), reserved-branch release train (`workflow.*`, `release.*`), static repository governance, and `change.send` / `sync.branch` seams."
 api-version = 1
 # The footman plugin that carries the workflow and release-train verbs.
 plugin = "livery.extensions.workflow"

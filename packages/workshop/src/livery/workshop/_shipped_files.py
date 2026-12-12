@@ -30,7 +30,7 @@ more ([livery.workshop._shipped_files.delivery_order][]).
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from operator import itemgetter
 from pathlib import Path
 from typing import Any, cast
@@ -137,7 +137,7 @@ def _shipped_from_tree(
         base = tree / kind
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*")):
+        for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
             if not source.is_file() or "__pycache__" in source.parts:
                 continue
             relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
@@ -171,7 +171,7 @@ def _shipped_from_tree(
     for base, prefix, tag in once_dirs:
         if not base.is_dir():
             continue
-        for source in sorted(base.rglob("*")):
+        for source in sorted(base.rglob("*"), key=lambda p: p.as_posix()):
             if not source.is_file() or "__pycache__" in source.parts:
                 continue
             relative = source.relative_to(base).as_posix().removesuffix(TEMPLATE)
@@ -328,7 +328,10 @@ def _data(root: Path) -> dict[str, Any]:
 
 
 def package_option_answers(
-    directory: Path, held_extensions: tuple[str, ...]
+    directory: Path,
+    held_extensions: tuple[str, ...],
+    *,
+    within: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Option answers for *directory*, combining defaults, file traces and receipts.
 
@@ -346,7 +349,7 @@ def package_option_answers(
     answers: dict[str, Any] = {}
     held = set(held_extensions)
     try:
-        available = available_templates()
+        available = available_templates(within=within)
     except Exception:
         available = {}
     for name, preset in available.items():
@@ -426,7 +429,7 @@ def _packaged(
     # extension's package fragments cleanly even when another package
     # still lists it.
     workspace_wide = tuple(
-        ext for ext in root_set(root) if not composes_per_package(ext)
+        ext for ext in root_set(root) if not composes_per_package(ext, within=order)
     )
     paths: dict[str, tuple[str, ...]] = {
         package.path: tuple(
@@ -437,14 +440,18 @@ def _packaged(
     injected = package_injections(root) if packages else {}
     data: dict[str, dict[str, Any]] = {}
     for package in packages:
+        member_exts = extension_set(package)
         facts = {
             **package_facts(root, package.directory),
             **injected,
+            "member_extensions": member_exts,
             "release_baseline": _release_baseline(package.directory),
             "release_exclude": _release_exclude(package.directory),
         }
         facts.update(derived(facts))
-        facts.update(package_option_answers(package.directory, extension_set(package)))
+        facts.update(
+            package_option_answers(package.directory, member_exts, within=order)
+        )
         data[package.path] = facts
     return fragments, paths, data
 
@@ -763,5 +770,6 @@ def computed_outputs(
                         (owner,),
                         local=fragment.local,
                         once=fragment.once,
+                        executable=fragment.executable,
                     )
     return list(outputs_by_path.values())

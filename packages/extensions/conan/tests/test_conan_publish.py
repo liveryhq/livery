@@ -566,8 +566,6 @@ _CONAN_GAP = (
 )
 needs_conan = pytest.mark.skipif(bool(_CONAN_GAP), reason=_CONAN_GAP)
 
-ROOT = Path(__file__).resolve().parents[4]
-
 
 @pytest.fixture
 def conan_homes() -> Iterator[Callable[[], Path]]:
@@ -594,11 +592,8 @@ def _render_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: Path
 ) -> Package:
     """A rendered cpp-conan package, built into an isolated CONAN_HOME."""
-    from livery.workshop._identity import project_facts
-
     monkeypatch.setenv("CONAN_HOME", str(home))
     destination = tmp_path / "packages" / "geometry"
-    answers = project_facts(ROOT)
     seed_into(
         destination,
         "cpp-package",
@@ -606,9 +601,9 @@ def _render_library(
             "package_name": "acme-geometry",
             "package_description": "acme-geometry: a native library.",
             "namespace_package": "acme",
-            "author_name": answers["author_name"],
-            "author_email": answers["author_email"],
-            "copyright_year": answers["copyright_year"],
+            "author_name": "Acme Author",
+            "author_email": "author@acme.example",
+            "copyright_year": "2026",
             "project_name": "acme",
         },
     )

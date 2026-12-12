@@ -55,6 +55,7 @@ reads = [{ category = "example", suffixes = [".py", ".pyi"] }]
 [queries]
 "ci.test-items" = "livery.extensions.pytest._slice:item_listers"
 "python.test.item-runner" = "livery.extensions.pytest._runner:item_runner"
+"python.test.session-config" = "livery.extensions.pytest._runner:session_config"
 
 # pytest imports the project's environment, so it lives in the venv:
 # pytest 9 for the pytest.toml it reads, and xdist for -n auto.
@@ -65,6 +66,14 @@ value = ["pytest>=9.0", "pytest-xdist>=3.6"]
 # pytest.toml hands every run, after this extension's own, which its
 # template writes: the union of the answers, in composition order.
 [queries."python.test.addopts"]
+level = "workspace"
+combine = "union"
+
+# Extra read-set patterns extensions contribute to a package's per-item
+# test read-sets (each answer is a callable ``(root, package) -> tuple[str, ...]``
+# returning package-relative or ``//``-prefixed root-relative patterns, for
+# example C/C++/CMake sources compiled into an extension module).
+[queries."python.test.extra-reads"]
 level = "workspace"
 combine = "union"
 

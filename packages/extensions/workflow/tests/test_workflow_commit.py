@@ -258,3 +258,60 @@ def test_commit_preserves_cmd_metacharacters_in_subject_and_body(
     body = 'origin/x^{commit} & %PATH% "ok"'
     commit("fix", subject, body=body, check=False)
     assert _subject_and_body(root) == (f"fix(x): {subject}", body)
+
+
+def test_commit_amend_updates_head_and_refuses_merged_commit(
+    seeds: Seeds,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``fm commit --amend`` rewrites unmerged HEAD and refuses landed HEAD."""
+    from types import SimpleNamespace
+
+    root = _rig(seeds, monkeypatch)
+
+    # Refusal 1: HEAD is still on main (no feature commits yet).
+    (root / "packages" / "x" / "b.py").write_text("B = 2\n")
+    with pytest.raises(_FAILURES, match="already on main"):
+        commit(amend=True, check=False)
+
+    # Create a real feature commit on feat/1-x.
+    commit("feat", "adds b", body="initial body", check=False)
+    first_sha = _git(root, "rev-parse", "HEAD").strip()
+    assert _subject_and_body(root) == ("feat(x): adds b", "initial body")
+
+    # Refusal 2: nothing to amend when tree is clean and no new message given.
+    with pytest.raises(_FAILURES, match="nothing to amend"):
+        commit(amend=True, check=False)
+
+    # Refusal 3: --scope without type/subject refuses cleanly.
+    with pytest.raises(_FAILURES, match="require type and subject"):
+        commit(scope="x", amend=True, check=False)
+
+    # Happy path 1: fold new edits into HEAD preserving existing message.
+    (root / "packages" / "x" / "b.py").write_text("B = 3\n")
+    commit(amend=True, check=False)
+    out = capsys.readouterr().out
+    assert "amended " in out
+    second_sha = _git(root, "rev-parse", "HEAD").strip()
+    assert second_sha != first_sha
+    assert _subject_and_body(root) == ("feat(x): adds b", "initial body")
+    assert _git(root, "rev-list", "--count", "main..HEAD").strip() == "1"
+
+    # Happy path 2: message-only amend rewrites subject/body with full-commit scope.
+    commit("fix", "revises b", body="updated body", amend=True, check=False)
+    assert _subject_and_body(root) == ("fix(x): revises b", "updated body")
+    assert _git(root, "rev-list", "--count", "main..HEAD").strip() == "1"
+
+    # Refusal 4: HEAD already landed in a squash-merged PR on the forge refuses.
+    landed_sha = _git(root, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: SimpleNamespace())
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit.merged_pull_request",
+        lambda _repo, _root, _branch: SimpleNamespace(
+            number=77, merged=True, head_sha=landed_sha
+        ),
+    )
+    (root / "packages" / "x" / "b.py").write_text("B = 4\n")
+    with pytest.raises(_FAILURES, match="PR #77 already merged it"):
+        commit(amend=True, check=False)

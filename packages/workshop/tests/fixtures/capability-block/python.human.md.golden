@@ -7,6 +7,7 @@ Python distributions: each package's version stamped, its wheel and sdist built,
 | `fm layering.declared-imports` | verb | Run the layering.declared-imports step alone, over the named paths or the workspace. |
 | `fm layering.private-reaches` | verb | Run the layering.private-reaches step alone, over the named paths or the workspace. |
 | `fm layering.runner-terminal` | verb | Run the layering.runner-terminal step alone, over the named paths or the workspace. |
+| `fm lint.path-sort` | verb | Run the lint.path-sort step alone, over the named paths or the workspace. |
 | `fm new.package.python-library <name>` | template | a python library: a typed module, its tests, a pyproject.toml uv builds, and with --command a script on PATH |
 | `fm new.package.python-library --command` | template option, str, default "" | the name of a script on PATH that runs the package's main(); none by default |
 | `[python]` | root contract key | the python extension's settings for the workspace |

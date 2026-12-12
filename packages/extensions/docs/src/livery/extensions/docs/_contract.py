@@ -1,29 +1,26 @@
 """What the docs extension reads from a workspace's contracts.
 
-The root contract's ``[docs]`` table, which the extension owns; the
+The root contract's ``[docs]`` table, which the extension owns; and the
 generators a package declares under ``[docs] generators``, with the
-system packages each needs on a docs machine; and the seam the site
-publishes through. The extension's declaration file names
-`docs_requirements` as both jobs' ``installs`` and `publish_seam` as
-the deploy's ``deploy``, so the CI render asks them and reads no
-``[docs]`` table itself. The site's assembly reads the same two.
+system packages each needs on a docs machine. The extension's
+declaration file names `docs_requirements` as both jobs' ``installs``,
+so the CI render asks it and reads no ``[docs]`` table itself.
 """
 
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeGuard
 
 from livery.footman import fail
-from livery.workshop import Package, discover_packages, read_contract
-
-#: Where the site may publish: the forge's own hosting, a container, a
-#: host over ssh, or nowhere.
-SEAMS = ("pages", "container", "ssh", "none")
-
-#: The publish seam each forge kind defaults to.
-DEFAULT_SEAMS = {"github": "pages", "gitlab": "pages", "gitea": "container"}
+from livery.workshop import (
+    Package,
+    discover_packages,
+    load_contract_unjudged,
+    read_contract,
+)
 
 
 def docs_table(root: Path) -> dict[str, object]:
@@ -138,17 +135,13 @@ def docs_requirements(root: Path) -> tuple[str, ...]:
     return tuple(sorted(union))
 
 
-def publish_seam(root: Path) -> str:
-    """The seam the site publishes through: pages, container, ssh, or none.
-
-    The root contract's ``[docs] publish`` wins, one of `SEAMS`, which
-    the contract's judge holds it to; without it the forge kind picks
-    its default from `DEFAULT_SEAMS`.
-    """
-    contract = read_contract(root)
-    table = contract.get("docs") or {}
-    declared = str(table.get("publish", "")) if isinstance(table, dict) else ""
-    if declared:
-        return declared
-    kind = str((contract.get("forge") or {}).get("kind", ""))
-    return DEFAULT_SEAMS.get(kind, "none")
+def refuse_legacy_docs_publish(root: Path) -> None:
+    """Refuse legacy ``[docs] publish`` with migration guidance."""
+    raw = load_contract_unjudged(root / "workshop.toml")
+    table = raw.get("docs")
+    if isinstance(table, Mapping) and "publish" in table:
+        fail(
+            "[docs] publish has been replaced by [[destinations.site]]"
+            ' (provider = "pages", "docs-container", or "docs-ssh");'
+            " migrate your workshop.toml"
+        )

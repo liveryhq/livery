@@ -7,14 +7,14 @@ queue extensions return. Pull request classification (`classify`,
 `follow_pull_request`) lives in the ``workflow`` extension.
 
 Exit codes:
-    10: the merge would conflict; integrate the base and re-submit.
+    10: the merge would conflict; bring the base in (`fm rebase --merge`) and re-submit.
     11: nothing will merge it; the pull request is not armed.
     12: the pull request is closed unmerged.
     13: CI is red; the message names the failing job.
     14: still in flight when the watch deadline passed.
     15: the forge was unreachable past the transient budget.
     16: green and armed with no merge; the server lost the evaluation.
-    17: the head is behind the base; integrate and re-submit.
+    17: the head is behind the base; run `fm rebase --merge` and re-submit.
     18: runs are still moving or none has started (`ci.status`).
 """
 
@@ -349,12 +349,16 @@ class Verdict:
             ``no-pr``).
         detail: One sentence for a person, naming the evidence.
         pr_number: The pull request, when one exists.
+        watch_sha: Optional commit SHA for `follow_pull_request` to stream CI
+            jobs from instead of ``pr.head_sha`` (for example an active
+            synthetic batch branch tip ``livery-queue/batch-<id>``).
     """
 
     state: str
     exit_code: int
     detail: str
     pr_number: int = 0
+    watch_sha: str = ""
 
 
 _GREEN_CONCLUSIONS = ("", "success", "skipped", "neutral")

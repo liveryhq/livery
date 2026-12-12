@@ -5,6 +5,20 @@
 description = "Python distributions: each package's version stamped, its wheel and sdist built, published and verified, its suite run against the installed wheel, and the layering rules over the python sources. Its run phase starts the scripts a pyproject.toml names."
 api-version = 1
 
+# Python package registry metadata: generates [[registries.python]] in the root
+# workshop.toml and drives the resolution ladder for Python distributions.
+[registries.python]
+protocol = "pypi"
+doc = "ordered python index destinations ([[registries.python]]); the forge's own on Gitea, else pypi.org, when absent"
+env-vars = ["PYTHON_REGISTRY_URL", "PYTHON_PUBLISH_INDEX"]
+credential-var = "PYTHON_REGISTRY_TOKEN"
+ecosystem-read = "https://pypi.org/simple"
+ecosystem-publish = "https://upload.pypi.org/legacy/"
+oidc-audience = "pypi"
+oidc-reads-as = "PYPI_ID_TOKEN"
+forge-simple-suffix = true
+prerelease = true
+
 # The questions about a package this extension answers. Its requirement
 # writers write into the pyproject for a sibling that holds python: a
 # build or runtime requirement into its dependencies, and a test
@@ -50,6 +64,12 @@ combine = "nearest"
 # test extension, CI runs each test file in its own observed process
 # instead of one pooled pytest invocation.
 [queries."python.test.item-runner"]
+level = "workspace"
+combine = "nearest"
+
+# Optional session configurator for single-session pytest invocations
+# (e.g. BLAS thread pinning and LIVERY_TEST_WORKERS / cgroup worker caps).
+[queries."python.test.session-config"]
 level = "workspace"
 combine = "nearest"
 
@@ -158,6 +178,18 @@ reads = [
     { category = "source", suffixes = [".py"] },
     { category = "test", suffixes = [".py"] },
     { category = "test-support", suffixes = [".py"] },
+]
+widens = [{ set = "graph" }]
+
+# Recursive path walks must pass key= (e.g. key=lambda p: p.as_posix()) or
+# sort POSIX strings so Windows case-insensitive Path ordering cannot diverge.
+[phases.lint.path-sort]
+main = "livery.extensions.python._path_sort:path_sort"
+
+[phases.lint.path-sort.inputs]
+reads = [
+    { category = "source", suffixes = [".py"] },
+    { set = "tasks" },
 ]
 widens = [{ set = "graph" }]
 

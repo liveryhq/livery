@@ -540,6 +540,96 @@ def test_the_merge_base_raises_without_shared_history(
         git.merge_base(clone, "main")
 
 
+def test_commit_tree_and_merge_tree_never_modify_working_tree_or_index(
+    repo: tuple[Path, Path],
+) -> None:
+    clone, _ = repo
+    base_sha = git.head_sha(clone)
+
+    # Create two disjoint feature branches and one conflicting branch from base_sha.
+    git.create_branch(clone, "feat/a")
+    _commit(clone, "a.txt", "alpha\n", "feat: alpha")
+    a_sha = git.head_sha(clone)
+
+    git.switch(clone, "main")
+    git.create_branch(clone, "feat/b")
+    _commit(clone, "b.txt", "beta\n", "feat: beta")
+    b_sha = git.head_sha(clone)
+
+    git.switch(clone, "main")
+    git.create_branch(clone, "feat/conflict")
+    _commit(clone, "a.txt", "conflicting\n", "feat: conflict")
+    conflict_sha = git.head_sha(clone)
+
+    # Return to main and introduce both a staged change and an untracked file so
+    # any accidental working-tree or index touch is caught immediately.
+    git.switch(clone, "main")
+    (clone / "staged.txt").write_text("staged-content\n", encoding="utf-8")
+    git.add(clone, "staged.txt")
+    (clone / "untracked.txt").write_text("untracked-content\n", encoding="utf-8")
+    status_before = _git(clone, "status", "--porcelain")
+    index_before = (clone / ".git" / "index").read_bytes()
+    head_before = git.head_sha(clone)
+
+    # Refusals FIRST: conflicting merge_tree (with explicit merge_base) and
+    # invalid tree for commit_tree must raise GitError without touching anything.
+    with pytest.raises(git.GitError):
+        git.merge_tree(clone, a_sha, conflict_sha, merge_base=base_sha)
+    with pytest.raises(git.GitError):
+        git.commit_tree(
+            clone,
+            "0" * 40,
+            parents=(base_sha,),
+            message="bad tree",
+        )
+    assert _git(clone, "status", "--porcelain") == status_before
+    assert (clone / ".git" / "index").read_bytes() == index_before
+    assert git.head_sha(clone) == head_before
+
+    # Synthesize batch tip: main + feat/a -> commit M1, then M1 + feat/b using
+    # explicit merge_base=base_sha -> commit M2, all purely in .git/objects.
+    t1 = git.merge_tree(clone, base_sha, a_sha, merge_base=base_sha)
+    m1 = git.commit_tree(
+        clone,
+        t1,
+        parents=(base_sha,),
+        message="feat: alpha\n\nBody line with ^ and %s\n",
+        author=("Alice Dev", "alice@example.invalid"),
+        committer=("Queue Bot", "bot@example.invalid"),
+    )
+    t2 = git.merge_tree(clone, m1, b_sha, merge_base=base_sha)
+    m2 = git.commit_tree(
+        clone,
+        t2,
+        parents=(m1,),
+        message="feat: beta",
+        author=("Bob Dev", "bob@example.invalid"),
+        committer=("Queue Bot", "bot@example.invalid"),
+    )
+
+    # Verify synthesized objects exist and carry the exact trees, parents,
+    # identities, and messages.
+    assert len(m1) == 40 and len(m2) == 40
+    assert git.file_at(clone, m2, "a.txt") == "alpha\n"
+    assert git.file_at(clone, m2, "b.txt") == "beta\n"
+    assert git.commit_message(clone, m1).startswith("feat: alpha\n\nBody line")
+    assert _git(clone, "rev-parse", f"{m2}~1").strip() == m1
+    assert _git(clone, "rev-parse", f"{m1}~1").strip() == base_sha
+    assert _git(clone, "show", "-s", "--format=%an <%ae>", m1).strip() == (
+        "Alice Dev <alice@example.invalid>"
+    )
+    assert _git(clone, "show", "-s", "--format=%cn <%ce>", m1).strip() == (
+        "Queue Bot <bot@example.invalid>"
+    )
+
+    # Working tree, index, and HEAD must be 100% untouched!
+    assert _git(clone, "status", "--porcelain") == status_before
+    assert (clone / ".git" / "index").read_bytes() == index_before
+    assert git.head_sha(clone) == head_before
+    assert not (clone / "a.txt").exists()
+    assert not (clone / "b.txt").exists()
+
+
 def test_changed_paths_count_commits_renames_and_untracked_files(
     repo: tuple[Path, Path],
 ) -> None:
@@ -791,3 +881,25 @@ def test_behind_and_conflicts_accept_an_explicit_head_ref(
     assert git.behind_base(clone, "main", head=branch_sha) == 1
     assert not git.conflicts_with_base(clone, "main")
     assert git.conflicts_with_base(clone, "main", head=branch_sha)
+
+
+def test_tree_entries_reads_direct_children_and_omits_missing_or_blobs(
+    repo: tuple[Path, Path],
+) -> None:
+    clone, _ = repo
+    (clone / "pkg" / "src").mkdir(parents=True)
+    (clone / "pkg" / "tests").mkdir(parents=True)
+    (clone / "pkg" / "src" / "mod.py").write_text("x = 1\n")
+    (clone / "pkg" / "tests" / "test_mod.py").write_text("assert True\n")
+    (clone / "pkg" / "pyproject.toml").write_text("[project]\nname = 'p'\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-q", "-m", "feat: add pkg tree")
+
+    assert git.tree_entries(clone, "HEAD", ()) == {}
+    entries = git.tree_entries(clone, "HEAD", ("pkg", "seed.txt", "does/not/exist"))
+    assert set(entries) == {"pkg"}
+    assert set(entries["pkg"]) == {"src", "tests", "pyproject.toml"}
+    ids = git.object_ids(clone, "HEAD", ("pkg/src", "pkg/tests", "pkg/pyproject.toml"))
+    assert entries["pkg"]["src"] == ids["pkg/src"]
+    assert entries["pkg"]["tests"] == ids["pkg/tests"]
+    assert entries["pkg"]["pyproject.toml"] == ids["pkg/pyproject.toml"]

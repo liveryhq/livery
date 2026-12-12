@@ -534,7 +534,7 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
     ci = github[".github/workflows/ci.yml"]
     gov = ci.split("  govern:")[1].split("  dispatch:")[0]
     assert "setup.sh" not in gov
-    assert "python3 -I" in gov
+    assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     for path, content in github.items():
@@ -542,13 +542,13 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     gitea = generate(_contract_root(tmp_path, "gitea", runners=["host-linux"]))
     # The gitea lane folds governance into ci.yml's merge point: the
-    # govern job runs on the push alone, isolated under python3 -I, and
+    # govern job runs on the push alone, isolated under python -I, and
     # the admin secret is mounted there and nowhere else.
     assert ".gitea/workflows/governance.yml" not in gitea
     ci = gitea[".gitea/workflows/ci.yml"]
     gov = ci.split("  govern:")[1]
     assert "setup.sh" not in gov
-    assert "python3 -I" in gov
+    assert "python -I" in gov
     assert "livery.workshop._govern_entry" in gov
     assert "FORGE_ADMIN_TOKEN" in gov
     assert "FORGE_ADMIN_TOKEN" not in ci.split("  govern:")[0]
@@ -559,12 +559,12 @@ def test_governance_jobs_are_runnable_where_they_land(tmp_path: Path) -> None:
 
     gitlab = generate(_contract_root(tmp_path, "gitlab", floor="3.12"))
     # GitLab's govern job is the merge point's, like the other two
-    # forges: isolated under python3 -I without setup.sh, on the uv
-    # image where both python3 and uv exist.
+    # forges: isolated under python -I without setup.sh, on the uv
+    # image where both python and uv exist.
     section = gitlab[".gitlab-ci.yml"].split("\ngovern:")[1].split("\nscheduled:")[0]
     assert "image: ghcr.io/astral-sh/uv:python3.12-bookworm" in section
     assert "setup.sh" not in section
-    assert "python3 -I" in section
+    assert "python -I" in section
     assert "livery.workshop._govern_entry" in section
     assert "FORGE_ADMIN_TOKEN: $FORGE_ADMIN_TOKEN" in section
     assert "governance-apply" not in gitlab[".gitlab-ci.yml"]
@@ -771,8 +771,17 @@ def test_release_workflow_verifies_ref_ancestry_before_entering_workspace(
     # Non-ancestor feature branch commit must be refused.
     import os
     import shutil
+    import sys
 
-    bash = shutil.which("bash")
+    bash: str | None = None
+    if sys.platform == "win32":
+        git_exe = shutil.which("git")
+        if git_exe:
+            candidate = Path(git_exe).resolve().parent.parent / "bin" / "bash.exe"
+            if candidate.is_file():
+                bash = str(candidate)
+    if bash is None:
+        bash = shutil.which("bash")
     assert bash is not None
     _git(work, "checkout", "--detach", evil_sha)
     bad = subprocess.run(
@@ -985,7 +994,7 @@ def test_adding_isolated_job_for_editable_package_guards_closure_in_codeowners(
         assert "tomllib" not in queue_yml
         assert (
             "uv run --isolated --no-project --with ./packages/helper"
-            " --with ./packages/queue -- python3 -I -m demo_queue._entry"
+            " --with ./packages/queue -- python -I -m demo_queue._entry"
         ) in queue_yml
         assert "./packages/unrelated" not in queue_yml
 
@@ -1167,3 +1176,136 @@ def test_static_extension_governance_manifest_drift_retirement_and_contract_conf
         GovernanceContribution(protection=DeclaredProtection(strict=False)),
     )
     assert ratcheted.block_on_outdated is True
+
+
+def test_contract_changed_walks_back_over_skip_ci_batch_commits(tmp_path: Path) -> None:
+    """contract_changed diffs M_0..HEAD over preceding [skip ci] commits."""
+    from livery.workshop._governance import contract_changed
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "user.email", "test@example.invalid")
+    _git(repo, "config", "commit.gpgsign", "false")
+
+    # M_0: initial commit with workshop.toml and an unrelated file.
+    (repo / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    (repo / "app.txt").write_text("v0\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: init")
+
+    # Non-batch commit touching workshop.toml followed by a normal commit:
+    # contract_changed must NOT walk past a commit without [skip ci] in its body.
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[owners]\nusers = ["alice"]\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "docs: mention [skip ci] in subject only")
+
+    (repo / "app.txt").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: normal follow-up")
+    assert contract_changed(repo) == ()
+
+    # Now simulate a 3-PR batch landing on main:
+    # M_1 (body has [skip ci]): modifies workshop.toml
+    # M_2 (body has [skip ci]): modifies packages/core/workshop.toml
+    # M_3 (HEAD, no [skip ci]): modifies only app.txt
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[owners]\nusers = ["alice", "bob"]\n',
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore: update owners\n\n[skip ci]")
+
+    pkg_dir = repo / "packages" / "core"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "workshop.toml").write_text('name = "demo-core"\n', encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: add core contract\n\nDetails\n\n[skip ci]")
+
+    (repo / "app.txt").write_text("v2\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: batch tip without skip ci")
+
+    changed = contract_changed(repo)
+    assert "workshop.toml" in changed
+    assert "packages/core/workshop.toml" in changed
+    assert "app.txt" not in changed
+
+
+def test_strict_when_conditional_protection_resolves_purely_from_data(
+    tmp_path: Path,
+) -> None:
+    """Data-only strict-when refuses invalid specs and resolves at sync time."""
+    from livery.workshop._governance import (
+        parse_governance,
+        render_governance_manifest,
+        resolve_governance_rules,
+    )
+
+    # Refusals FIRST: cannot declare both strict and strict-when, or malformed fields.
+    with pytest.raises(ValueError, match="cannot declare both"):
+        parse_governance(
+            {
+                "protection": {
+                    "strict": True,
+                    "strict-when": {
+                        "key": "queue.mode",
+                        "default": "serial",
+                        "values": ["serial"],
+                    },
+                }
+            }
+        )
+    with pytest.raises(ValueError, match="strict-when"):
+        parse_governance(
+            {"protection": {"strict-when": {"key": "", "values": ["serial"]}}}
+        )
+    with pytest.raises(ValueError, match="strict-when"):
+        parse_governance(
+            {"protection": {"strict-when": {"key": "queue.mode", "values": []}}}
+        )
+
+    parsed = parse_governance(
+        {
+            "protection": {
+                "strict-when": {
+                    "key": "queue.mode",
+                    "default": "serial",
+                    "values": ["serial"],
+                }
+            }
+        }
+    )
+
+    # Absent [queue] mode -> uses default "serial" -> strict = True.
+    ws_default = tmp_path / "default"
+    ws_default.mkdir()
+    (ws_default / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    resolved_default = resolve_governance_rules(ws_default, parsed)
+    assert resolved_default.protection.strict is True
+    assert resolved_default.protection.strict_when is None
+    rendered_default = render_governance_manifest(resolved_default)
+    assert rendered_default is not None and "strict = true" in rendered_default
+    assert "strict-when" not in rendered_default
+
+    # Explicit mode = "batched" -> resolves to strict = False in manifest.
+    ws_batched = tmp_path / "batched"
+    ws_batched.mkdir()
+    (ws_batched / "workshop.toml").write_text(
+        '[workspace]\nextensions = []\n\n[queue]\nmode = "batched"\n',
+        encoding="utf-8",
+    )
+    resolved_batched = resolve_governance_rules(ws_batched, parsed)
+    assert resolved_batched.protection.strict is False
+    assert resolved_batched.protection.strict_when is None
+    rendered_batched = render_governance_manifest(resolved_batched)
+    assert rendered_batched is not None and "strict = false" in rendered_batched
+    assert "strict-when" not in rendered_batched

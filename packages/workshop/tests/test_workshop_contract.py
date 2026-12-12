@@ -433,7 +433,13 @@ def test_kebab_and_single_word_keys_parse() -> None:
 
 
 def test_underscore_keys_are_listed_with_their_paths() -> None:
-    tree = {"ci": {"required_context": "gate", "schedule": [{"point_name": "n"}]}}
+    tree = {
+        "ci": {
+            "required_context": "gate",
+            "schedule": [{"point_name": "n"}],
+            "runner-env": {"macos_mini": {"TEST_WORKERS": "2"}},
+        }
+    }
     assert _contract.underscore_keys(tree) == [
         "ci.required_context",
         "ci.schedule.point_name",

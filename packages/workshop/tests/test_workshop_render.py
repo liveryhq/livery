@@ -119,7 +119,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         **{name: [] for name in pages},
     }
     govern_runs = "\n".join(str(s.get("run", "")) for s in jobs["govern"]["steps"])
-    assert "python3 -I" in govern_runs
+    assert "python -I" in govern_runs
     assert "livery.workshop._govern_entry" in govern_runs
     assert "setup.sh" not in govern_runs
     # The needs and the only conditions: event filters and the
@@ -132,15 +132,16 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         "govern": [],
         **{name: ["gate"] for name in pages},
     }
+    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert {name: job.get("if", "") for name, job in jobs.items()} == {
         "legs": "",
         "check": "",
         "docs": "",
         "gate": "always()",
-        "govern": "github.event_name == 'push'",
+        "govern": main_push,
         **dict.fromkeys(
             pages,
-            "always() && needs.gate.result == 'success' && github.event_name == 'push'",
+            f"always() && needs.gate.result == 'success' && {main_push}",
         ),
     }
     # The matrix: the legs job's pick, read from its output; the legs
@@ -199,7 +200,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
             "run-legs-${{ matrix.os }}-${{ matrix.python }}",
             ".workshop/run-legs\n",
         ),
-        ("docs", "github.event_name == 'push'", "site", "site\n"),
+        ("docs", main_push, "site", "site\n"),
     ]
     assert uploads[0][1]["with"]["retention-days"] == 1
     assert uploads[0][1]["with"]["include-hidden-files"] is True
@@ -214,7 +215,7 @@ def test_the_gate_shell_runs_the_declared_jobs_on_the_declared_events(
         for n, s in downloads
     ] == [
         ("gate", "", "run-legs*", ".workshop/run-legs"),
-        ("gate", "github.event_name == 'push'", "site*", "site"),
+        ("gate", main_push, "site*", "site"),
     ]
     # Both downloads tolerate missing artifacts so the verdict still runs.
     assert downloads[0][1]["continue-on-error"] is True
@@ -241,7 +242,9 @@ def test_the_github_gate_grants_the_store_writes_and_the_pages_deploy(
         for step in jobs["gate"]["steps"]
         if str(step.get("uses", "")).startswith("actions/upload-pages-artifact")
     )
-    assert upload["if"] == "github.event_name == 'push'"
+    assert (
+        upload["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
     assert upload["with"] == {"path": "site"}
     assert jobs["pages"]["permissions"] == {
         "contents": "read",
@@ -480,7 +483,7 @@ def test_the_release_shell_is_dispatched_with_a_ref_and_publishes_it(
     # livery.workshop._publish_entry directly under python3 -I.
     assert _calls(publish) == []
     publish_runs = "\n".join(str(s.get("run", "")) for s in publish["steps"])
-    assert "python3 -I" in publish_runs
+    assert "python -I" in publish_runs
     assert "livery.workshop._publish_entry" in publish_runs
     assert "setup.sh" not in publish_runs
     assert not [step for step in publish["steps"] if "if" in step]
@@ -580,7 +583,8 @@ def test_a_gitlab_site_published_elsewhere_runs_no_pages_job(tmp_path: Path) -> 
     contract = (root / "workshop.toml").read_text()
     (root / "workshop.toml").write_text(
         contract.replace("extensions = []", 'extensions = ["docs"]')
-        + '\n[docs]\npublish = "ssh"\n'
+        + '\n[[destinations.site]]\nname = "docs"\npath = "site"\n'
+        'provider = "docs-ssh"\n'
     )
     jobs = _doc(generate(root)[".gitlab-ci.yml"])
     assert "pages" not in jobs
@@ -1139,4 +1143,53 @@ def test_gitlab_check_uploads_run_legs_always_with_one_day_expiry(
         "paths": [".workshop/run-legs"],
         "when": "always",
         "expire_in": "1 day",
+    }
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_pull_request_types_omits_labeled_when_all_runners_run_on_pr(
+    tmp_path: Path, kind: str
+) -> None:
+    # When pull-request-runners equals runners, ci:every-runner is a no-op, so
+    # "labeled" is omitted to avoid firing a duplicate run when labels apply.
+    same_dir = tmp_path / "same"
+    same_dir.mkdir()
+    same = _root_sharded(
+        same_dir,
+        kind,
+        'pull-request-runners = ["ubuntu-latest", "macos-latest"]\n',
+    )
+    same_triggers = _triggers(_doc(generate(same)[f".{kind}/workflows/ci.yml"]))
+    assert same_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened"]
+    }
+
+    # Single-runner workspace also has pull-request-runners == runners by default.
+    single = tmp_path / "single" / kind
+    single.mkdir(parents=True)
+    (single / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n\n[forge]\n"
+        f'kind = "{kind}"\nowner = "owner"\n\n[ci]\n'
+        'runners = ["ubuntu-latest"]\npython-versions = ["3.14"]\n'
+    )
+    (single / "pyproject.toml").write_text(
+        '[project]\nname = "scratch"\nrequires-python = ">=3.11"\n'
+    )
+    single_triggers = _triggers(_doc(generate(single)[f".{kind}/workflows/ci.yml"]))
+    assert single_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened"]
+    }
+
+    # When pull-request-runners is a strict subset of runners, "labeled" stays
+    # so applying ci:every-runner still triggers the full matrix.
+    subset_dir = tmp_path / "subset"
+    subset_dir.mkdir()
+    subset = _root_sharded(
+        subset_dir,
+        kind,
+        'pull-request-runners = ["ubuntu-latest"]\n',
+    )
+    subset_triggers = _triggers(_doc(generate(subset)[f".{kind}/workflows/ci.yml"]))
+    assert subset_triggers["pull_request"] == {
+        "types": ["opened", "synchronize", "reopened", "labeled"]
     }

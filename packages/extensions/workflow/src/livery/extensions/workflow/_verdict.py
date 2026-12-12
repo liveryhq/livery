@@ -17,7 +17,7 @@ from typing import Annotated
 import livery.footman as footman
 import livery.workshop as workshop
 from livery import git
-from livery.footman import doc, fail, task
+from livery.footman import Failed, doc, fail, task
 from livery.forge import (
     CombinedStatus,
     ForgeError,
@@ -276,7 +276,7 @@ def classify(
                 EXIT_DISARMED,
                 f"PR #{pr.number} is green, parked unarmed, and {behind}"
                 f" commit(s) behind {pr.base_branch}:"
-                f" `{footman.prog()} integrate`, then"
+                f" `{footman.prog()} rebase --merge`, then"
                 f" `{footman.prog()} submit`, then merge",
                 pr.number,
             )
@@ -411,7 +411,7 @@ def follow_pull_request(
         verdict = classify(
             repo, active_branch, root, grace_spent=grace_spent, pr=current_pr
         )
-        head_sha = (
+        head_sha = verdict.watch_sha or (
             current_pr.head_sha
             if current_pr is not None
             else _head_of(repo, active_branch, pr_number=pr_number, head_repo=head_repo)
@@ -506,13 +506,6 @@ def status_flow(repo: Repository, root: Path, *, pr: PullRequest | None = None) 
     return verdict.exit_code
 
 
-def _resolved() -> tuple[Repository, Path]:
-    root = workspace_root()
-    if root is None:
-        fail("no workspace: no workshop.toml above the working directory")
-    return this_repository(root), root
-
-
 PullRef = Annotated[
     str,
     doc("pull request number (optional leading #); the current branch's PR when empty"),
@@ -522,24 +515,47 @@ PullRef = Annotated[
 @task
 def status(
     pr: PullRef = "",
+    all: Annotated[
+        bool, doc("show all worktrees, local branches, and open pull requests")
+    ] = False,
     watch: Annotated[bool, doc("follow until it lands or needs a person")] = False,
     workflow: Annotated[bool, doc("the reserved workflows instead")] = False,
     interval: Annotated[int, doc("watch poll seconds")] = 15,
     timeout: Annotated[int, doc("watch deadline seconds")] = 1800,
 ) -> None:
-    """Say where the branch's pull request (or the one numbered) stands; exit its code.
+    """Say where the branch's pull request (or the whole workspace) stands.
 
-    Exit 0 covers merged, in flight, and no pull request; each blocker
-    state keeps its own stable code, and the printed sentence always says
-    what to do next. ``--watch`` follows instead of reading once: the same
-    classification, polled until the pull request lands or a person is
-    needed. ``--workflow`` reads the reserved workflows instead, one line
-    each with its state, author, and, for a mid-publish release, the
-    members whose receipt tag is already cut.
+    On a feature branch (or with ``--pr=<N>``), reports that pull request's
+    single verdict and exits with its stable code (0 covers merged, in
+    flight, and no pull request). On ``main`` with no flags, or whenever
+    ``--all`` is passed, renders a read-only overview of every local
+    worktree, local feature branch, and open forge pull request (degrading
+    cleanly offline when the forge cannot be reached). ``--watch`` follows
+    until the pull request lands or a person is needed. ``--workflow``
+    reads the reserved workflows instead.
     """
     if pr and workflow:
         fail("name a pull request or --workflow, not both")
-    repo, root = _resolved()
+    if all and (pr or workflow or watch):
+        fail("--all cannot be combined with --pr, --workflow, or --watch")
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    on_main_bare = (
+        not pr and not workflow and not watch and (git.current_branch(root) == "main")
+    )
+    if all or on_main_bare:
+        from livery.extensions.workflow._board import status_board_flow
+
+        repo: Repository | None = None
+        offline_note = ""
+        try:
+            repo = this_repository(root)
+        except (ForgeError, Failed) as exc:
+            offline_note = f"forge state skipped ({exc})"
+        status_board_flow(root, repo=repo, offline_note=offline_note)
+        return
+    repo = this_repository(root)
     if workflow:
         from livery.extensions.workflow._workflow_state import workflow_states
         from livery.extensions.workflow._workflow_tasks import render_workflows

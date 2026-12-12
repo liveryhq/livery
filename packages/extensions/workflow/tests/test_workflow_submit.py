@@ -633,7 +633,7 @@ def test_merge_by_number_judges_that_pull_requests_head_not_this_checkouts(
     _git(root, "push", "origin", "main")
     with pytest.raises(_FAILURES) as caught:
         submit_merge(str(number))
-    assert f"PR #{number} is behind main: on feat/1-first, `fm integrate`" in str(
+    assert f"PR #{number} is behind main: on feat/1-first, `fm rebase --merge`" in str(
         caught.value
     )
     assert not _pr(fake, number).merged
@@ -1320,3 +1320,108 @@ def test_release_train_arms_urgent_when_queue_is_listed(
     assert pr is not None
     assert "ci:urgent" in pr.labels
     assert not repo.pr.is_armed(pr.number)
+
+
+def test_submit_updates_existing_pr_metadata_and_defaults_queue_timeout_to_3600(
+    rig: tuple[FakeForge, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reusing a PR updates metadata with --title/--body/--sync-pr and 3600s timeout."""
+    from types import SimpleNamespace
+
+    from livery.extensions.workflow import default_submit_timeout, submit_flow
+
+    fake, root = rig
+    repo = _repo(fake)
+
+    # Without queue extension, default timeout is 1800s.
+    assert default_submit_timeout(root) == 1800
+
+    # With queue extension listed in workshop.toml, default timeout is 3600s.
+    queued_ws = tmp_path / "queued-ws"
+    queued_ws.mkdir()
+    (queued_ws / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n\n'
+        '[forge]\nkind = "github"\nowner = "willemkokke"\n',
+        encoding="utf-8",
+    )
+    assert default_submit_timeout(queued_ws) == 3600
+
+    # Verify submit_flow forwards the 3600s default when timeout=None.
+    observed_timeouts: list[float] = []
+
+    def _capture_follow(
+        _repo: object,
+        _branch: str,
+        _root: Path,
+        *,
+        interval: float = 15,
+        timeout: float = 1800,
+        **_k: object,
+    ) -> object:
+        observed_timeouts.append(timeout)
+        return SimpleNamespace(state="merged", exit_code=0, detail="merged")
+
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit.follow_pull_request", _capture_follow
+    )
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit._tidy_after_merge", lambda *_a: None
+    )
+
+    number = _submit(fake, root, armed=False, follow_to_verdict=False)
+    pr_initial = _pr(fake, number)
+
+    # Explicit --title and --body update the existing open PR.
+    capsys.readouterr()
+    _submit(
+        fake,
+        root,
+        title="fix(workshop): explicit updated title",
+        body="explicit updated body",
+        armed=False,
+        follow_to_verdict=False,
+    )
+    pr_explicit = _pr(fake, number)
+    assert pr_explicit.title == "fix(workshop): explicit updated title"
+    assert pr_explicit.body == "explicit updated body"
+    assert pr_explicit.title != pr_initial.title
+
+    # Amending HEAD and submitting with sync_pr=True syncs PR title & body from HEAD.
+    _git(
+        root,
+        "commit",
+        "--amend",
+        "-m",
+        "feat(workshop): amended head title",
+        "-m",
+        "amended head body",
+    )
+    _submit(
+        fake,
+        root,
+        force=True,
+        sync_pr=True,
+        armed=False,
+        follow_to_verdict=False,
+    )
+    pr_synced = _pr(fake, number)
+    assert pr_synced.title == "feat(workshop): amended head title"
+    assert pr_synced.body == "amended head body"
+
+    # When queue is active, submit_flow(..., timeout=None) passes 3600.0 to follow.
+    monkeypatch.setattr(
+        "livery.extensions.workflow._submit._queue_active", lambda _r: True
+    )
+    submit_flow(
+        repo,
+        root,
+        armed=False,
+        local_check=False,
+        follow_to_verdict=True,
+        interval=0,
+        timeout=None,
+    )
+    assert observed_timeouts == [3600.0]

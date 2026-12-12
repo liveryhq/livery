@@ -243,6 +243,77 @@ def test_gitea_update_branch_happy_and_conflict() -> None:
     opener.verify_exhausted()
 
 
+def test_gitea_update_branch_absorbs_500_already_up_to_date() -> None:
+    """Gitea 500 naming 'is up to date' absorbs as no-op; other 500s raise."""
+    url = f"{_GT}/repos/acme/ws/pulls/10/update"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    url,
+                    500,
+                    '{"message":"HeadBranch of PR 10 is up to date","url":"http://gitea:3000/api/swagger"}',
+                ),
+                _exchange("POST", url, 500, '{"message":"internal database failure"}'),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.update_branch(10)
+    with pytest.raises(ForgeError, match="internal database failure") as real_500:
+        pulls.update_branch(10)
+    assert real_500.value.status == 500
+    opener.verify_exhausted()
+
+
+def test_gitea_merge_now_absorbs_500_already_merged() -> None:
+    """Gitea 500 on a concurrent merge race absorbs only once PR reads merged."""
+    merge_url = f"{_GT}/repos/acme/ws/pulls/3/merge"
+    get_url = f"{_GT}/repos/acme/ws/pulls/3"
+    merged_body = (
+        '{"number": 3, "state": "closed", "merged": true,'
+        ' "title": "t", "body": "", "draft": false,'
+        ' "head": {"ref": "feat/a", "sha": "1111111111111111111111111111111111111111"},'
+        ' "base": {"ref": "main"}, "labels": []}'
+    )
+    open_body = (
+        '{"number": 3, "state": "open", "merged": false,'
+        ' "title": "t", "body": "", "draft": false,'
+        ' "head": {"ref": "feat/a", "sha": "1111111111111111111111111111111111111111"},'
+        ' "base": {"ref": "main"}, "labels": []}'
+    )
+    merge_req = '{"Do": "squash", "merge_title_field": "t", "merge_message_field": ""}'
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "POST",
+                    merge_url,
+                    500,
+                    '{"message":"PullRequest[3] already merged"}',
+                    request_body=merge_req,
+                ),
+                _exchange("GET", get_url, 200, merged_body),
+                _exchange(
+                    "POST",
+                    merge_url,
+                    500,
+                    '{"message":"internal database failure"}',
+                    request_body=merge_req,
+                ),
+                _exchange("GET", get_url, 200, open_body),
+            ]
+        )
+    )
+    pulls = GiteaForge(_GT, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.merge_now(3, title="t")
+    with pytest.raises(ForgeError, match="internal database failure") as real_500:
+        pulls.merge_now(3, title="t")
+    assert real_500.value.status == 500
+    opener.verify_exhausted()
+
+
 # --- FakeForge ------------------------------------------------------------
 
 
@@ -473,6 +544,68 @@ def test_gitlab_merge_now_pins_expected_head_and_refuses_mismatch() -> None:
     assert mismatch.value.status == 409
     pulls.merge_now(5, title="feat: pin", expected_head="good222")
     pulls.merge_now(5, title="feat: pin")
+    opener.verify_exhausted()
+
+
+def test_gitlab_merge_now_and_arm_send_merge_commit_message_when_body_present() -> None:
+    proj_url = f"{_GL}/projects/acme%2Fws"
+    mr_url = f"{_GL}/projects/acme%2Fws/merge_requests/5"
+    merge_url = f"{mr_url}/merge"
+    body_text = "Batch member body.\n\n[skip ci] (1/2 in batch abcdef123456; PR #5)"
+    full_message = f"feat: batch member\n\n{body_text}"
+    merge_now_body = json.dumps(
+        {
+            "sha": "good222",
+            "squash": True,
+            "squash_commit_message": full_message,
+            "should_remove_source_branch": True,
+            "merge_commit_message": full_message,
+        }
+    )
+    arm_body = json.dumps(
+        {
+            "sha": "fetched333",
+            "merge_when_pipeline_succeeds": True,
+            "squash": True,
+            "squash_commit_message": full_message,
+            "should_remove_source_branch": True,
+            "merge_commit_message": full_message,
+        }
+    )
+    mr_payload = json.dumps(
+        {
+            "iid": 5,
+            "title": "feat: batch member",
+            "description": "",
+            "state": "opened",
+            "source_branch": "feat/batch",
+            "target_branch": "main",
+            "sha": "fetched333",
+            "web_url": "http://gl.invalid/acme/ws/-/merge_requests/5",
+        }
+    )
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange(
+                    "PUT", merge_url, 200, '{"iid": 5}', request_body=merge_now_body
+                ),
+                _exchange("GET", mr_url, 200, mr_payload),
+                _exchange(
+                    "GET", proj_url, 200, '{"remove_source_branch_after_merge": true}'
+                ),
+                _exchange("PUT", merge_url, 200, '{"iid": 5}', request_body=arm_body),
+            ]
+        )
+    )
+    pulls = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws").pr
+    pulls.merge_now(
+        5, title="feat: batch member", message=body_text, expected_head="good222"
+    )
+    pulls.arm(5, title="feat: batch member", message=body_text)
     opener.verify_exhausted()
 
 
@@ -1058,3 +1191,375 @@ def test_configure_block_on_outdated_across_github_gitea_gitlab_and_fake() -> No
     assert prot_after is not None
     assert prot_after.block_on_outdated is True
     assert prot_after.required_contexts == ("gate",)
+
+
+# --- Repository.branch_sha, PullRequest.is_fork, PullRequests.head_ref -----
+
+
+def test_branch_sha_is_fork_and_head_ref_conformance() -> None:
+    """Conformance for branch_sha, is_fork, and head_ref across all forges."""
+    # --- GitHub (fallbacks / fork / deleted-fork tested FIRST) ---
+    gh_missing = f"{_GH}/repos/acme/ws/branches/does-not-exist"
+    gh_main = f"{_GH}/repos/acme/ws/branches/main"
+    gh_pr_deleted_fork = f"{_GH}/repos/acme/ws/pulls/1"
+    gh_pr_fork = f"{_GH}/repos/acme/ws/pulls/2"
+    gh_pr_same = f"{_GH}/repos/acme/ws/pulls/3"
+    gh_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", gh_missing, 404, '{"message": "Branch not found"}'),
+                _exchange(
+                    "GET",
+                    gh_main,
+                    200,
+                    json.dumps({"name": "main", "commit": {"sha": "a" * 40}}),
+                ),
+                # Deleted fork repo (head.repo is null): must be treated as fork!
+                _exchange(
+                    "GET",
+                    gh_pr_deleted_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 1,
+                            "title": "feat: deleted fork",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "patch-1",
+                                "sha": "1" * 40,
+                                "label": "stranger:patch-1",
+                                "repo": None,
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "a" * 40,
+                                "label": "acme:main",
+                                "repo": {"id": 100, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+                # Active fork PR (head.repo.id != base.repo.id).
+                _exchange(
+                    "GET",
+                    gh_pr_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 2,
+                            "title": "feat: fork",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "feat/fork",
+                                "sha": "2" * 40,
+                                "label": "contrib:feat/fork",
+                                "repo": {"id": 200, "full_name": "contrib/ws"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "a" * 40,
+                                "label": "acme:main",
+                                "repo": {"id": 100, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+                # Same-repo PR (head.repo.id == base.repo.id).
+                _exchange(
+                    "GET",
+                    gh_pr_same,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 3,
+                            "title": "feat: same",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "feat/same",
+                                "sha": "3" * 40,
+                                "label": "acme:feat/same",
+                                "repo": {"id": 100, "full_name": "acme/ws"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "a" * 40,
+                                "label": "acme:main",
+                                "repo": {"id": 100, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+            ]
+        )
+    )
+    gh_repo = GithubForge(_GH, token="t", opener=gh_opener).repository("acme", "ws")
+    assert gh_repo.branch_sha("does-not-exist") is None
+    assert gh_repo.branch_sha("main") == "a" * 40
+    assert gh_repo.pr.head_ref(42) == "refs/pull/42/head"
+    pr_del = gh_repo.pr.get(1)
+    pr_fk = gh_repo.pr.get(2)
+    pr_sm = gh_repo.pr.get(3)
+    assert pr_del is not None and pr_del.is_fork is True
+    assert pr_fk is not None and pr_fk.is_fork is True
+    assert pr_sm is not None and pr_sm.is_fork is False
+    gh_opener.verify_exhausted()
+
+    # --- GitLab (missing branch, deleted fork, fork MR, same-repo MR) ---
+    gl_missing = f"{_GL}/projects/acme%2Fws/repository/branches/does-not-exist"
+    gl_main = f"{_GL}/projects/acme%2Fws/repository/branches/main"
+    gl_mr_deleted_fork = f"{_GL}/projects/acme%2Fws/merge_requests/1"
+    gl_mr_fork = f"{_GL}/projects/acme%2Fws/merge_requests/2"
+    gl_mr_same = f"{_GL}/projects/acme%2Fws/merge_requests/3"
+    gl_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET", gl_missing, 404, '{"message": "404 Branch Not Found"}'
+                ),
+                _exchange(
+                    "GET",
+                    gl_main,
+                    200,
+                    json.dumps({"name": "main", "commit": {"id": "b" * 40}}),
+                ),
+                _exchange(
+                    "GET",
+                    gl_mr_deleted_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "iid": 1,
+                            "title": "feat: deleted fork",
+                            "description": "",
+                            "state": "opened",
+                            "source_branch": "patch-1",
+                            "target_branch": "main",
+                            "sha": "1" * 40,
+                            "source_project_id": None,
+                            "target_project_id": 818,
+                        }
+                    ),
+                ),
+                _exchange(
+                    "GET",
+                    gl_mr_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "iid": 2,
+                            "title": "feat: fork",
+                            "description": "",
+                            "state": "opened",
+                            "source_branch": "feat/fork",
+                            "target_branch": "main",
+                            "sha": "2" * 40,
+                            "source_project_id": 999,
+                            "target_project_id": 818,
+                        }
+                    ),
+                ),
+                _exchange(
+                    "GET",
+                    gl_mr_same,
+                    200,
+                    json.dumps(
+                        {
+                            "iid": 3,
+                            "title": "feat: same",
+                            "description": "",
+                            "state": "opened",
+                            "source_branch": "feat/same",
+                            "target_branch": "main",
+                            "sha": "3" * 40,
+                            "source_project_id": 818,
+                            "target_project_id": 818,
+                        }
+                    ),
+                ),
+            ]
+        )
+    )
+    gl_repo = GitlabForge(_GL, token="t", opener=gl_opener).repository("acme", "ws")
+    assert gl_repo.branch_sha("does-not-exist") is None
+    assert gl_repo.branch_sha("main") == "b" * 40
+    assert gl_repo.pr.head_ref(42) == "refs/merge-requests/42/head"
+    mr_del = gl_repo.pr.get(1)
+    mr_fk = gl_repo.pr.get(2)
+    mr_sm = gl_repo.pr.get(3)
+    assert mr_del is not None and mr_del.is_fork is True
+    assert mr_fk is not None and mr_fk.is_fork is True
+    assert mr_sm is not None and mr_sm.is_fork is False
+    gl_opener.verify_exhausted()
+
+    # --- Gitea (missing branch, deleted fork, fork PR, same-repo PR) ---
+    gt_missing = f"{_GT}/repos/acme/ws/branches/does-not-exist"
+    gt_main = f"{_GT}/repos/acme/ws/branches/main"
+    gt_pr_deleted_fork = f"{_GT}/repos/acme/ws/pulls/1"
+    gt_pr_fork = f"{_GT}/repos/acme/ws/pulls/2"
+    gt_pr_same = f"{_GT}/repos/acme/ws/pulls/3"
+    gt_opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange("GET", gt_missing, 404, '{"message": "not found"}'),
+                _exchange(
+                    "GET",
+                    gt_main,
+                    200,
+                    json.dumps({"name": "main", "commit": {"id": "c" * 40}}),
+                ),
+                _exchange(
+                    "GET",
+                    gt_pr_deleted_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 1,
+                            "title": "feat: deleted fork",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "patch-1",
+                                "sha": "1" * 40,
+                                "label": "stranger:patch-1",
+                                "repo_id": 0,
+                                "repo": None,
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "c" * 40,
+                                "label": "main",
+                                "repo_id": 198,
+                                "repo": {"id": 198, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+                _exchange(
+                    "GET",
+                    gt_pr_fork,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 2,
+                            "title": "feat: fork",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "feat/fork",
+                                "sha": "2" * 40,
+                                "label": "contrib:feat/fork",
+                                "repo_id": 250,
+                                "repo": {"id": 250, "full_name": "contrib/ws"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "c" * 40,
+                                "label": "main",
+                                "repo_id": 198,
+                                "repo": {"id": 198, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+                _exchange(
+                    "GET",
+                    gt_pr_same,
+                    200,
+                    json.dumps(
+                        {
+                            "number": 3,
+                            "title": "feat: same",
+                            "body": "",
+                            "state": "open",
+                            "merged": False,
+                            "head": {
+                                "ref": "feat/same",
+                                "sha": "3" * 40,
+                                "label": "feat/same",
+                                "repo_id": 198,
+                                "repo": {"id": 198, "full_name": "acme/ws"},
+                            },
+                            "base": {
+                                "ref": "main",
+                                "sha": "c" * 40,
+                                "label": "main",
+                                "repo_id": 198,
+                                "repo": {"id": 198, "full_name": "acme/ws"},
+                            },
+                        }
+                    ),
+                ),
+            ]
+        )
+    )
+    gt_repo = GiteaForge(_GT, token="t", opener=gt_opener).repository("acme", "ws")
+    assert gt_repo.branch_sha("does-not-exist") is None
+    assert gt_repo.branch_sha("main") == "c" * 40
+    assert gt_repo.pr.head_ref(42) == "refs/pull/42/head"
+    gt_del = gt_repo.pr.get(1)
+    gt_fk = gt_repo.pr.get(2)
+    gt_sm = gt_repo.pr.get(3)
+    assert gt_del is not None and gt_del.is_fork is True
+    assert gt_fk is not None and gt_fk.is_fork is True
+    assert gt_sm is not None and gt_sm.is_fork is False
+    gt_opener.verify_exhausted()
+
+    # --- FakeForge parity ---
+    fake = FakeForge()
+    upstream = fake.create_repo("acme", "ws")
+    assert upstream.branch_sha("does-not-exist") is None
+    main_sha = fake.push("acme", "ws", "main")
+    assert upstream.branch_sha("main") == main_sha
+    assert upstream.pr.head_ref(42) == "refs/pull/42/head"
+
+    fake.push("acme", "ws", "feat/same")
+    same_pr = upstream.pr.open("feat/same", "main", "feat: same", "")
+    assert same_pr.is_fork is False
+
+    fake.fork_repo("acme", "ws", into="contrib")
+    fake.push("contrib", "ws", "feat/fork")
+    fork_pr = upstream.pr.open(
+        "feat/fork", "main", "feat: fork", "", head_repo="contrib"
+    )
+    assert fork_pr.is_fork is True
+    fetched_fork = upstream.pr.get(fork_pr.number)
+    assert fetched_fork is not None and fetched_fork.is_fork is True
+
+
+def test_gitlab_download_asset_rewrites_project_upload_web_url_to_api_route() -> None:
+    """GitLab 18.x private upload web URLs rewrite to the authenticated API route."""
+    base = f"{_GL}/projects/acme%2Fws"
+    tag = "packages/forge/v0.0.2"
+    enc_tag = "packages%2Fforge%2Fv0.0.2"
+    web_url = "http://gl.invalid/-/project/46/uploads/4fdd2813/notes.txt"
+    api_url = f"{_GL}/projects/46/uploads/4fdd2813/notes.txt"
+    opener = ReplayOpener(
+        Cassette(
+            [
+                _exchange(
+                    "GET",
+                    f"{base}/releases/{enc_tag}",
+                    200,
+                    '{"tag_name": "packages/forge/v0.0.2"}',
+                ),
+                _exchange(
+                    "GET",
+                    f"{base}/releases/{enc_tag}/assets/links",
+                    200,
+                    json.dumps([{"name": "notes.txt", "url": web_url}]),
+                ),
+                _exchange("GET", api_url, 200, "the notes"),
+            ]
+        )
+    )
+    repo = GitlabForge(_GL, token="t", opener=opener).repository("acme", "ws")
+    assert repo.release.download_asset(tag, "notes.txt") == b"the notes"
+    opener.verify_exhausted()

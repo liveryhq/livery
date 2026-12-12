@@ -12,7 +12,7 @@ extensions = ["workflow"]
 When listed, it provides:
 
 - **Development verbs:** `fm start`, `fm commit`, `fm submit` (`submit.arm`,
-  `submit.disarm`, `submit.merge`), `fm integrate`, `fm abandon`, `fm finish`,
+  `submit.disarm`, `submit.merge`), `fm abandon`, `fm finish`,
   and `fm status`.
 - **Reserved-branch & release-train verbs:** `fm workflow.abort`,
   `fm workflow.configure`, `fm workflow.secret.set`, `fm workflow.release`

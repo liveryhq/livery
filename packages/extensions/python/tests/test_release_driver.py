@@ -248,7 +248,7 @@ def test_the_leg_reads_the_repos_declared_indexes(tmp_path: Path) -> None:
     )
     assert _index_args(tmp_path) == (
         "--index",
-        "http://gitea:3000/api/packages/livery/pypi/simple",
+        "loop=http://gitea:3000/api/packages/livery/pypi/simple",
     )
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\n'

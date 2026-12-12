@@ -1,4 +1,4 @@
-"""Public API of the workshop self-testing loop, devenv, and scale bench.
+"""Public API of the workshop self-testing loop and scale bench.
 
 Exposes the loop stack helpers ([livery.workshop_e2e.LOOP_MEMBERS][],
 [livery.workshop_e2e.dev_members][], [livery.workshop_e2e.loop_stack][],
