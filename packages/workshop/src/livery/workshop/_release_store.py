@@ -119,6 +119,29 @@ def _redact_secret(text: str, secret: Secret | None) -> str:
     return cleaned
 
 
+def _lock_private_key_permissions(key_path: Path) -> None:
+    """Restrict *key_path* to owner-only access (POSIX ``0o600`` / Windows ACL)."""
+    if os.name != "nt":
+        key_path.chmod(0o600)
+        return
+    icacls = shutil.which("icacls")
+    if not icacls:
+        return
+    user = os.environ.get("USERNAME", "").strip()
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    principal = f"{domain}\\{user}" if domain and user else user
+    if not principal:
+        return
+    # Strip inherited NTFS ACEs (including S-1-3-4 OWNER RIGHTS) and grant only
+    # the owner full control so Win32-OpenSSH accepts it and cleanup can unlink.
+    subprocess.run(
+        [icacls, str(key_path), "/inheritance:r", "/grant:r", f"{principal}:F"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+
+
 def sign_manifest_ssh(
     manifest_bytes: bytes,
     *,
@@ -180,8 +203,7 @@ def sign_manifest_ssh(
                 os.write(fd, normalised.encode("utf-8"))
             finally:
                 os.close(fd)
-            if os.name != "nt":
-                key_path.chmod(0o600)
+            _lock_private_key_permissions(key_path)
 
         payload_path = tmp_path / RELEASE_MANIFEST_ASSET
         payload_path.write_bytes(manifest_bytes)
