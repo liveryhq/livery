@@ -2982,6 +2982,33 @@ def _registry_contract_keys(specs: tuple[RegistryKindSpec, ...]) -> list[Declare
                     (),
                     f"{kind} registry read address or local folder",
                 ),
+                Declared(
+                    "root",
+                    f"{prefix}.verify-principal",
+                    ("str",),
+                    (),
+                    ("expected signer principal (identity) when verify-scheme = 'ssh'"),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.verify-scheme",
+                    ("str",),
+                    ("ssh", "sigstore"),
+                    (
+                        "required signature verification scheme when"
+                        " store = 'releases' ('ssh' or 'sigstore')"
+                    ),
+                ),
+                Declared(
+                    "root",
+                    f"{prefix}.verify-signers",
+                    ("str",),
+                    (),
+                    (
+                        "path to consumer allowed_signers file when"
+                        " verify-scheme = 'ssh' (never fetched from the release)"
+                    ),
+                ),
             ]
         )
         if spec.prerelease:

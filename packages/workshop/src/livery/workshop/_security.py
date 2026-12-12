@@ -41,6 +41,7 @@ PRIVILEGED_SECRETS: tuple[str, ...] = (
     "PYPI_TOKEN",
     "UV_PUBLISH_TOKEN",
     "GITLAB_PUSH_TOKEN",
+    "RELEASE_SIGNING_KEY",
 )
 
 #: Canonical forge identity role names (``default`` is the implicit ephemeral
@@ -55,13 +56,20 @@ SECRET_ROLES: dict[str, str] = {
     "FORGE_TOKEN": "automation",
     "PYPI_TOKEN": "pypi",
     "UV_PUBLISH_TOKEN": "pypi",
+    "RELEASE_SIGNING_KEY": "pypi",
 }
 
 _RUNG_SECRET_RE = re.compile(r"RUNG_[A-Z0-9_]+\s*:\s*\$\{\{\s*secrets\.")
 _SECRET_REF_RE = re.compile(r"\$\{\{\s*secrets\.([A-Za-z0-9_]+)\s*\}\}")
 _ANY_SECRET_EXPR_RE = re.compile(r"\bsecrets\.([A-Za-z0-9_]+)\b")
 _QUEUE_PRIVILEGED_SECRETS: frozenset[str] = frozenset(
-    {"FORGE_ADMIN_TOKEN", "FORGE_TOKEN", "PYPI_TOKEN", "UV_PUBLISH_TOKEN"}
+    {
+        "FORGE_ADMIN_TOKEN",
+        "FORGE_TOKEN",
+        "PYPI_TOKEN",
+        "UV_PUBLISH_TOKEN",
+        "RELEASE_SIGNING_KEY",
+    }
 )
 _PR_JOBS = ("legs", "check", "docs", "gate")
 
@@ -149,6 +157,16 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         govern_scope = f"environment {envs['govern']!r} (protected branches)"
         automation_scope = f"environment {envs['automation']!r} (protected branches)"
         pypi_scope = f"environment {envs['pypi']!r} (protected branches)"
+    from livery.workshop._release_store import (
+        RELEASE_SIGNING_KEY_ENV,
+        release_sign_mode,
+    )
+
+    publish_secret_label = (
+        f"PYPI_TOKEN / OIDC / {RELEASE_SIGNING_KEY_ENV}"
+        if release_sign_mode(root) in ("ssh", "both")
+        else "PYPI_TOKEN / OIDC"
+    )
     entries: list[TierEntry] = [
         TierEntry(
             tier=1,
@@ -165,7 +183,7 @@ def secret_tiers(root: Path) -> tuple[TierEntry, ...]:
         ),
         TierEntry(
             tier=1,
-            secret="PYPI_TOKEN / OIDC",
+            secret=publish_secret_label,
             scope=pypi_scope,
             jobs="publish (isolated python3 -I)",
             exposure=(
@@ -811,6 +829,20 @@ def _check_workflows(root: Path) -> list[Finding]:
     release_path = wf_dir / "release.yml"
     if release_path.is_file():
         rel_text = release_path.read_text("utf-8")
+        build_job = _actions_job_block(rel_text, "build")
+        if build_job:
+            bad_build = sorted(
+                {s for s in _SECRET_REF_RE.findall(build_job) if s != "GITHUB_TOKEN"}
+            )
+            if bad_build:
+                findings.append(
+                    Finding(
+                        "security: workflows",
+                        f"unprivileged build job in {release_path.relative_to(root)}"
+                        f" references secret(s): {', '.join(bad_build)}",
+                        "remove secrets from the unprivileged release build job",
+                    )
+                )
         publish = _actions_job_block(rel_text, "publish")
         if publish:
             if (

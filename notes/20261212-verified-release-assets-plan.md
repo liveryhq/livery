@@ -1,6 +1,6 @@
 # Verified release assets: manifests, signing, and multi-target release stores
 
-Status: in progress 2026-12-12 (Phase 1 done). Continues and supersedes Phases 3–6 of
+Status: in progress 2026-12-12 (Phases 1–2 done). Continues and supersedes Phases 3–6 of
 `notes/20260927-releases-as-a-target.md` against the current codebase
 (after `[[registries.<kind>]]` array-of-tables, `store = "releases"`,
 Tier-1 isolated publish, extensible registries/destinations, and
@@ -216,7 +216,7 @@ Status: done 2026-12-12.
 
 ### Phase 2: SSHSIG key-based signing and consumer verification policy
 
-Status: proposed 2026-12-12.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/contract.toml`, `_declaration.py`, and `_registries.py`:
@@ -242,13 +242,13 @@ Status: proposed 2026-12-12.
     environment checks in `fm security.check`.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop` exits 0, including tests written first for:
-  - [ ] `test_signature_by_unnamed_signer_or_wrong_principal_refuses`
-  - [ ] `test_policy_with_missing_signature_or_missing_allowed_signers_refuses`
-  - [ ] `test_tampered_manifest_fails_signature_before_digest_check`
-  - [ ] `test_no_policy_verifies_integrity_only_and_says_so`
-  - [ ] `test_ssh_signing_roundtrip_verifies_via_ssh_keygen_and_redacts_key`
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop` exits 0, including tests written first for:
+  - [x] `test_signature_by_unnamed_signer_or_wrong_principal_refuses`
+  - [x] `test_policy_with_missing_signature_or_missing_allowed_signers_refuses`
+  - [x] `test_tampered_manifest_fails_signature_before_digest_check`
+  - [x] `test_no_policy_verifies_integrity_only_and_says_so`
+  - [x] `test_ssh_signing_roundtrip_verifies_via_ssh_keygen_and_redacts_key`
+- [x] `fm check` exits 0.
 
 ### Phase 3: Keyless Sigstore OIDC signing and offline verification (opt-in extra)
 
