@@ -28,7 +28,7 @@ prints this classification for the active repository.
 
 | Tier | Credentials | Scope | Runtime | Exposure |
 | --- | --- | --- | --- | --- |
-| Tier 1 | `FORGE_ADMIN_TOKEN`, `PYPI_TOKEN` / OIDC, artifact-only publish jobs | Protected branches only (`govern`, `pypi`, or `protected: true` variables) | Isolated `python3 -I` (no `setup.sh`, no `packages/*/`, no `tasks.py`, no `.repo.env`) | Protected from unmerged PRs and from merged `packages/*/` code |
+| Tier 1 | `FORGE_ADMIN_TOKEN`, `PYPI_TOKEN` / OIDC, `RELEASE_SIGNING_KEY`, artifact-only publish jobs | Protected branches only (`govern`, `pypi`, or `protected: true` variables) | Isolated `python3 -I` (no `setup.sh`, no `packages/*/`, no `tasks.py`, no `.repo.env`) | Protected from unmerged PRs and from merged `packages/*/` code |
 | Tier 2 | `FORGE_TOKEN` (`scheduled`), extension jobs that enter the workspace on `main` | Protected branches only (`automation`, or `protected: true` variables) | Normal workspace environment (`setup.sh` + `fm ci.run`) | Protected from unmerged PRs; **readable by any contributor who can merge into `packages/*/`** |
 | Tier 3 | Any secret in a `pull_request` job, or any repository-level secret on GitHub | Unscoped | Pull request or any branch | Exfiltrable without merging; disallowed and flagged as a failure by `fm security.check` |
 
@@ -126,13 +126,39 @@ The release workflow separates building distributions from uploading them:
    uploads them as the short-lived `dists` artifact (1-day retention),
    alongside any platform wheel artifacts.
 3. **Isolated `publish`.** The `publish` job runs in the protected `pypi`
-   environment with `PYPI_TOKEN` / OIDC and downloads `dists` (and
-   `wheels` when present). Without running `setup.sh`, loading `tasks.py`,
-   or installing workspace members, it launches pinned `livery-workshop`
-   under `python3 -I -m livery.workshop._publish_entry`, verifies every
-   SHA-256 digest against `packages/.release-dists.json` and the dispatched
-   ref, uploads distributions with `uv publish`, waits until the index
-   serves each version, and cuts receipt tags.
+   environment with `PYPI_TOKEN` / OIDC (plus `RELEASE_SIGNING_KEY` when
+   `[release] sign` includes `"ssh"`, or `id-token: write` and the
+   `livery-workshop[sigstore]` extra when `[release] sign` includes
+   `"sigstore"`) and downloads `dists` (and `wheels` when present).
+   Without running `setup.sh`, loading `tasks.py`, or installing
+   workspace members, it launches pinned `livery-workshop` under
+   `python3 -I -m livery.workshop._publish_entry`, verifies every
+   SHA-256 digest against `packages/.release-dists.json` and the
+   dispatched ref, uploads distributions to every configured HTTP index
+   and `store = "releases"` target (signing release manifests when
+   configured and attaching `livery-release-manifest.json` last), waits
+   until every target serves each version, and cuts receipt tags.
+
+### Release manifest signing and transparency-log privacy
+
+- **`RELEASE_SIGNING_KEY` is Tier 1.** `fm security.check` treats
+  `RELEASE_SIGNING_KEY` as a privileged publishing secret scoped to the
+  protected `pypi` environment (or protected CI variable on GitLab). It
+  is never mapped into `pull_request` jobs, queue batch branches, or the
+  unprivileged release `build` job.
+- **Consumer trust anchors stay local.** Consumer verification under
+  `verify-scheme = "ssh"` reads `allowed_signers` strictly from consumer
+  configuration (`verify-signers` or `gpg.ssh.allowedSignersFile`),
+  never from release assets, and verifies the signature before parsing
+  `livery-release-manifest.json`.
+- **Keyless Sigstore Rekor disclosure.** Enabling
+  `[release] sign = "sigstore"` or `"both"` publishes an entry to the
+  public Rekor transparency log naming the repository, tag ref, and
+  workflow path. Keyless signing is strictly opt-in and never enabled by
+  default so private repositories do not leak metadata unintentionally.
+  On releases-only workspaces (`store = "releases"` with no HTTP index),
+  `id-token: write` is omitted unless `[release] sign` includes
+  `"sigstore"`.
 
 Future publishing destinations (static sites, SSH targets, registries, and
 other package indices) follow the same split: build artifacts in an

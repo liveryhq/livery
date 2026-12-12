@@ -190,6 +190,137 @@ wheel whose tag says the wrong thing: python's build refuses a wheel
 tagged for a platform, and nanobind's a pure one, so no wheel reaches
 the wave with a tag that contradicts what built it.
 
-Not covered today: attestation or signing of the built wheels, a
-non-PyPI index for the github kind, and publishing anywhere but the
-one configured index per workspace.
+Not covered today: a non-PyPI default index for the github kind when
+`[[registries.python]]` is omitted.
+
+## Verified release assets (`store = "releases"`)
+
+Any package kind can publish to forge releases — either as its sole
+store or alongside an HTTP package registry — by declaring a
+`store = "releases"` entry under `[[registries.<kind>]]`:
+
+```toml
+[[registries.python]]
+url = "https://pypi.org/simple/"
+publish = "https://upload.pypi.org/legacy/"
+
+[[registries.python]]
+store = "releases"
+```
+
+Every writable target in `[[registries.<kind>]]` receives the member's
+artifacts and must serve the released version before the wave stamps the
+receipt tag. A read-only consumer can also point at a foreign
+repository's releases by adding `repository = "owner/repo"`.
+
+### Bound manifest and write-once immutability
+
+Every `store = "releases"` upload attaches a canonical
+`livery-release-manifest.json` **very last** as the atomic completion
+seal:
+
+```json
+{
+  "schema": 1,
+  "algorithm": "sha256",
+  "binding": {
+    "repository": "owner/repo",
+    "tag": "packages/foo/v1.2.3",
+    "package": "foo",
+    "version": "1.2.3",
+    "commit": "<40-char sha>"
+  },
+  "assets": {
+    "foo-1.2.3-py3-none-any.whl": "sha256:<hex>",
+    "foo-1.2.3.tar.gz": "sha256:<hex>"
+  }
+}
+```
+
+- **Digest grammar.** All digests use `livery.strongroom` (`sha256` is
+  always written; unregistered algorithms refuse loudly). On forges that
+  omit `Asset.digest` (such as Gitea and GitLab), restore still verifies
+  every downloaded file against the manifest digest and states explicitly
+  that the forge reported no digest.
+- **Write-once uploads.** Uploads compare SHA-256 digests from the
+  in-memory buffer before sending bytes: an already-attached asset or
+  signature with matching bytes is walked past, while differing bytes or
+  a differing sealed manifest refuse loudly rather than mutating a
+  published release tag.
+- **Upload order.** Artifacts upload first, signature sidecars next
+  (computed over the in-memory manifest bytes), and
+  `livery-release-manifest.json` last so an interrupted wave never reads
+  as served.
+
+### Signing release manifests (`[release] sign`)
+
+Signing is opt-in and configured at root `[release] sign` in
+`workshop.toml` (`"none"` by default, `"ssh"`, `"sigstore"`, or
+`"both"`):
+
+```toml
+[release]
+sign = "ssh"
+```
+
+- **Key-based SSHSIG (`sign = "ssh"` or `"both"`).** Works on GitHub,
+  Gitea, GitLab, and local lodges. Delegates signing and verification to
+  OpenSSH `ssh-keygen -Y sign` / `ssh-keygen -Y verify` in namespace
+  `livery-release`, attaching `livery-release-manifest.json.ssh.sig`
+  before the manifest seal. The publisher reads `RELEASE_SIGNING_KEY`
+  (inline PEM private key or key file path) as a redacted `Secret`,
+  writes inline keys to an owner-only temporary file, and deletes it on
+  exit. In CI, `fm sync` maps `RELEASE_SIGNING_KEY` only into the Tier 1
+  isolated `publish` job.
+- **Opt-in keyless Sigstore OIDC (`sign = "sigstore"` or `"both"`).**
+  Available on OIDC-capable CI hosts (GitHub Actions and GitLab CI;
+  refused on Gitea Actions). Delegates signing and offline verification
+  to the official `sigstore` library behind the optional
+  `livery-workshop[sigstore]` extra, attaching
+  `livery-release-manifest.json.sigstore.json`. `fm sync` adds
+  `id-token: write` (GitHub Actions), `id_tokens.SIGSTORE_ID_TOKEN`
+  (GitLab CI), and the `[sigstore]` extra to the Tier 1 isolated
+  `publish` job only when `[release] sign` includes `"sigstore"`.
+
+> **Privacy notice for private repositories:** Keyless Sigstore records
+> every signing certificate in the public Rekor transparency log, which
+> publicly discloses the repository name, tag ref, and workflow path.
+> Because of this disclosure, keyless Sigstore is never inferred as a
+> default; private repositories should use `sign = "ssh"` unless public
+> transparency-log entries are acceptable.
+
+### Consumer verification policies
+
+Consumers declare verification requirements directly on each
+`store = "releases"` entry under `[[registries.<kind>]]`:
+
+```toml
+# Key-based SSHSIG verification (all forges and lodges)
+[[registries.python]]
+store = "releases"
+repository = "acme/widgets"
+verify-scheme = "ssh"
+verify-signers = "keys/allowed_signers"
+verify-principal = "release@acme.example"
+
+# Keyless Sigstore offline verification (requires livery-workshop[sigstore])
+[[registries.conan]]
+store = "releases"
+repository = "acme/native-widgets"
+verify-scheme = "sigstore"
+verify-issuer = "https://token.actions.githubusercontent.com"
+verify-workflow = "acme/native-widgets/.github/workflows/release.yml"
+```
+
+- **Verify before trusting.** Restore verifies the manifest signature
+  before parsing manifest JSON or checking asset digests.
+- **Local trust anchors only.** For `verify-scheme = "ssh"`, the
+  `allowed_signers` file is read strictly from `verify-signers` (or git's
+  `gpg.ssh.allowedSignersFile` fallback), never from assets attached to
+  the release.
+- **No silent downgrade.** A `verify-scheme = "sigstore"` policy refuses
+  a release carrying only an SSH signature; any policy refuses an
+  unsigned manifest.
+- **Integrity-only default.** When a `store = "releases"` entry declares
+  no `verify-scheme`, restore verifies manifest digests and prints an
+  explicit `integrity only (no verification policy declared)` line.
