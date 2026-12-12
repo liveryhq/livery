@@ -62,6 +62,28 @@ class DeclaredLabel:
 
 
 @dataclass(frozen=True)
+class DeclaredEnvironment:
+    """One static deployment environment an extension declares.
+
+    Attributes:
+        name: Default environment name (e.g. ``"cloudflare"``).
+        protected_branches_only: Whether deployments are restricted to
+            protected branches (default True).
+        managed: Whether governance creates/locks this environment (True) or
+            only recognises it as known so stale-environment pruning leaves
+            it to the forge (False, e.g. ``github-pages``).
+        name_from: Optional dotted key path in root ``workshop.toml`` whose
+            non-empty string value overrides ``name`` (e.g.
+            ``"cloudflare.environment"``).
+    """
+
+    name: str
+    protected_branches_only: bool = True
+    managed: bool = True
+    name_from: str = ""
+
+
+@dataclass(frozen=True)
 class StrictCondition:
     """Data-only rule resolving ``[governance.protection] strict`` at sync time.
 
@@ -138,6 +160,8 @@ class GovernanceContribution:
 
     Attributes:
         labels: Repository labels required by listed extensions.
+        environments: Deployment environments required or recognised by listed
+            extensions.
         protection: Default-branch protection requirements.
         features: Repository feature toggles (such as issues).
         squash_only: Optional squash-only merge requirement.
@@ -147,6 +171,7 @@ class GovernanceContribution:
     """
 
     labels: tuple[DeclaredLabel, ...] = ()
+    environments: tuple[DeclaredEnvironment, ...] = ()
     protection: DeclaredProtection = DeclaredProtection()
     features: DeclaredFeatures = DeclaredFeatures()
     squash_only: bool | None = None
@@ -159,6 +184,7 @@ class GovernanceContribution:
         """Whether this contribution declares no governance setting at all."""
         return (
             not self.labels
+            and not self.environments
             and self.protection.is_empty
             and self.features.is_empty
             and self.squash_only is None
@@ -184,6 +210,12 @@ def ci_environments(contract: dict[str, Any]) -> dict[str, str]:
     for role, default in DEFAULT_ENVIRONMENTS.items():
         value = str(overrides.get(role) or "").strip()
         resolved[role] = value or default
+    for role, raw in overrides.items():
+        if role in DEFAULT_ENVIRONMENTS:
+            continue
+        value = str(raw or "").strip()
+        if value:
+            resolved[str(role)] = value
     return resolved
 
 
@@ -464,6 +496,32 @@ def _parse_label(item: Any, *, where: str) -> DeclaredLabel:
     )
 
 
+def _parse_environment(item: Any, *, where: str) -> DeclaredEnvironment:
+    if not isinstance(item, Mapping):
+        raise ValueError(f"{where}: each environment entry must be a table")
+    entry = cast("Mapping[str, Any]", item)
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"{where}: environment requires a non-empty string 'name'")
+    name_from = entry.get("name-from", "")
+    if not isinstance(name_from, str):
+        raise ValueError(f"{where}: environment {name!r} 'name-from' must be a string")
+    protected = entry.get("protected-branches-only", True)
+    if not isinstance(protected, bool):
+        raise ValueError(
+            f"{where}: environment {name!r} 'protected-branches-only' must be a bool"
+        )
+    managed = entry.get("managed", True)
+    if not isinstance(managed, bool):
+        raise ValueError(f"{where}: environment {name!r} 'managed' must be a bool")
+    return DeclaredEnvironment(
+        name=name.strip(),
+        protected_branches_only=protected,
+        managed=managed,
+        name_from=name_from.strip(),
+    )
+
+
 def _parse_strict_when(raw: Any, *, where: str) -> StrictCondition | None:
     if raw is None:
         return None
@@ -502,6 +560,14 @@ def parse_governance(
     labels = tuple(
         _parse_label(item, where=f"{where}.labels[{idx}]")
         for idx, item in enumerate(cast("list[object]", raw_labels))
+    )
+
+    raw_envs = table.get("environments", [])
+    if not isinstance(raw_envs, list):
+        raise ValueError(f"{where}: environments must be a list of tables")
+    environments = tuple(
+        _parse_environment(item, where=f"{where}.environments[{idx}]")
+        for idx, item in enumerate(cast("list[object]", raw_envs))
     )
 
     raw_prot = table.get("protection")
@@ -547,6 +613,7 @@ def parse_governance(
 
     return GovernanceContribution(
         labels=labels,
+        environments=environments,
         protection=protection,
         features=features,
         squash_only=_opt_bool(table, "squash-only", where),
@@ -590,6 +657,18 @@ def merge_governance_contributions(
                 )
             labels_by_key[key] = label
 
+    envs_by_key: dict[tuple[str, str], DeclaredEnvironment] = {}
+    for contrib in contributions:
+        for env in contrib.environments:
+            key = (env.name, env.name_from)
+            existing_env = envs_by_key.get(key)
+            if existing_env is not None and existing_env != env:
+                raise ValueError(
+                    f"conflicting governance environment declarations for"
+                    f" {env.name!r}: {existing_env} vs {env}"
+                )
+            envs_by_key[key] = env
+
     required_contexts: list[str] = []
     min_approvals_vals: list[int] = []
     tag_patterns: list[str] = []
@@ -620,6 +699,7 @@ def merge_governance_contributions(
     )
     return GovernanceContribution(
         labels=tuple(labels_by_key.values()),
+        environments=tuple(envs_by_key.values()),
         protection=protection,
         features=features,
         squash_only=_merge_bool_agreed(
@@ -785,6 +865,17 @@ def render_governance_manifest(contribution: GovernanceContribution) -> str | No
         if label.description:
             lines.append(f"description = {_toml_str(label.description)}")
 
+    for env in contribution.environments:
+        lines.append("")
+        lines.append("[[governance.environments]]")
+        lines.append(f"name = {_toml_str(env.name)}")
+        if env.name_from:
+            lines.append(f"name-from = {_toml_str(env.name_from)}")
+        if not env.protected_branches_only:
+            lines.append("protected-branches-only = false")
+        if not env.managed:
+            lines.append("managed = false")
+
     prot = contribution.protection
     if not prot.is_empty:
         lines.append("")
@@ -877,9 +968,11 @@ def resolve_governance_rules(
 def _resolve_contract_names(
     root: Path, contribution: GovernanceContribution
 ) -> GovernanceContribution:
-    """Resolve ``name_from`` labels and conditional rules against ``workshop.toml``."""
+    """Resolve ``name_from`` names and conditional rules against ``workshop.toml``."""
     contribution = resolve_governance_rules(root, contribution)
-    if not any(label.name_from for label in contribution.labels):
+    has_label_ref = any(label.name_from for label in contribution.labels)
+    has_env_ref = any(env.name_from for env in contribution.environments)
+    if not has_label_ref and not has_env_ref:
         return contribution
     contract_path = root / "workshop.toml"
     raw = (
@@ -887,15 +980,27 @@ def _resolve_contract_names(
         if contract_path.is_file()
         else {}
     )
-    resolved: list[DeclaredLabel] = []
+    resolved_labels: list[DeclaredLabel] = []
     for label in contribution.labels:
         if label.name_from:
             override = _lookup_dotted(raw, label.name_from)
             if isinstance(override, str) and override.strip():
-                resolved.append(replace(label, name=override.strip()))
+                resolved_labels.append(replace(label, name=override.strip()))
                 continue
-        resolved.append(label)
-    return replace(contribution, labels=tuple(resolved))
+        resolved_labels.append(label)
+    resolved_envs: list[DeclaredEnvironment] = []
+    for env in contribution.environments:
+        if env.name_from:
+            override = _lookup_dotted(raw, env.name_from)
+            if isinstance(override, str) and override.strip():
+                resolved_envs.append(replace(env, name=override.strip()))
+                continue
+        resolved_envs.append(env)
+    return replace(
+        contribution,
+        labels=tuple(resolved_labels),
+        environments=tuple(resolved_envs),
+    )
 
 
 def extension_governance(root: Path) -> GovernanceContribution:
@@ -937,6 +1042,24 @@ def merge_repo_config(
     merged_labels: tuple[Label, ...] | None = (
         tuple(labels_by_name.values())
         if (base.labels is not None or contribution.labels)
+        else None
+    )
+
+    managed_envs = [env for env in contribution.environments if env.managed]
+    envs_by_name: dict[str, EnvironmentConfig] = {
+        env.name: env for env in (base.environments or ())
+    }
+    for declared_env in managed_envs:
+        envs_by_name.setdefault(
+            declared_env.name,
+            EnvironmentConfig(
+                name=declared_env.name,
+                protected_branches_only=declared_env.protected_branches_only,
+            ),
+        )
+    merged_environments: tuple[EnvironmentConfig, ...] | None = (
+        tuple(envs_by_name.values())
+        if (base.environments is not None or managed_envs)
         else None
     )
 
@@ -1018,7 +1141,15 @@ def merge_repo_config(
         require_codeowner_review=merged_codeowner,
         dismiss_stale_reviews=merged_dismiss,
         block_on_outdated=merged_block_on_outdated,
+        environments=merged_environments,
         labels=merged_labels,
+    )
+
+
+def preserved_environments(root: Path) -> frozenset[str]:
+    """Environment names declared unmanaged (kept during stale cleanup)."""
+    return frozenset(
+        env.name for env in extension_governance(root).environments if not env.managed
     )
 
 
@@ -1315,6 +1446,16 @@ def assert_configuration(root: Path) -> None:
     if pages_active and forge.supports("pages_config"):
         repo.ensure_pages(build_type="workflow")
         print("  pages hosting asserted (workflow build type)")
+    if config.environments is not None and forge.supports("scoped_secrets"):
+        known_envs = {env.name for env in config.environments} | preserved_environments(
+            root
+        )
+        if pages_active:
+            known_envs = known_envs | {"github-pages"}
+        for existing in sorted(repo.environments(), key=lambda item: item.name):
+            if existing.name not in known_envs:
+                repo.delete_environment(existing.name)
+                print(f"  environment {existing.name!r}: deleted, no longer declared")
     for line in reconcile_schedules(repo, forge):
         print(line)
     print("  repository configuration asserted from the contract")
@@ -1375,7 +1516,8 @@ def place_secret(
         )
 
     if kind == "github" and not target_env:
-        known = ", ".join(sorted(dict.fromkeys(envs.values())))
+        configured = [env.name for env in (contract_config(root).environments or ())]
+        known = ", ".join(sorted(dict.fromkeys((*envs.values(), *configured))))
         fail(
             f"{cleaned} has no default GitHub environment: pass"
             f" --environment=<name> (configured environments: {known});"

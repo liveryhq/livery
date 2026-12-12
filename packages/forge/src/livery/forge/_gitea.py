@@ -911,6 +911,10 @@ class _GiteaRepository:
         """Gitea Actions has no deployment environments."""
         return ()
 
+    def delete_environment(self, name: str) -> None:
+        """Gitea Actions has no deployment environments."""
+        del name
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Repository Actions secret names; empty for any named environment."""
         if environment:

@@ -2505,14 +2505,14 @@ def _ensure_members(
                 + "\n\n[release]\n# The first release lands at the baseline.\n"
                 + 'baseline = "0.1.0"\n'
             )
-        if name == CONTRIBUTING_MEMBER and "[[ci.point]]" not in body:
-            # The member contributes a point: the loop dispatches it
-            # by hand, so the point is proven against the real runner
+        if name == CONTRIBUTING_MEMBER and "[[ci.trigger]]" not in body:
+            # The member contributes a trigger: the loop dispatches it
+            # by hand, so the trigger is proven against the real runner
             # rather than against the renderer's own output.
             body = (
                 body.rstrip("\n")
-                + "\n\n# A point of this member's own, run by hand in the loop.\n"
-                + "[[ci.point]]\n"
+                + "\n\n# A trigger of this member's own, run by hand in the loop.\n"
+                + "[[ci.trigger]]\n"
                 + f'name = "{CONTRIBUTED_POINT}"\n'
                 + 'task = "extensions"\n'
                 # The environment's runner, as the root's runners name

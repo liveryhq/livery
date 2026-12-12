@@ -42,7 +42,7 @@ from typing import Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import doc, fail, group, pre_tasks
+from livery.footman import doc, fail, group, pre_tasks, suggest
 from livery.forge import (
     Annotation,
     ForgeError,
@@ -79,7 +79,7 @@ ci = group("ci", help="The head commit's CI runs")
 def remember_mounted_tasks(inv: footman.Invocation) -> None:
     """Keep this run's merged task tree for the declared points' task check.
 
-    A ``[[ci.point]]`` names a task some extension mounts; the check reads
+    A ``[[ci.trigger]]`` names a task some extension mounts; the check reads
     the tree discovery merged for this invocation, which the
     module-level registry no longer holds by the time a task runs.
     """
@@ -666,11 +666,26 @@ def footman_prog() -> str:
     return footman.prog()
 
 
+def _dispatchable_triggers() -> list[str]:
+    """Triggers ``fm ci.dispatch`` can start, for shell completion."""
+    from livery.workshop._points import dispatchable
+
+    return list(dispatchable(workspace_root()))
+
+
+def _all_triggers() -> list[str]:
+    """Every declared trigger in the workspace, for shell completion."""
+    from livery.workshop._points import point_by_name
+
+    return list(point_by_name(workspace_root()))
+
+
 @ci.task(name="dispatch")
 def ci_dispatch(
     trigger: Annotated[
         str,
-        doc("the trigger to start: pull-request, scheduled, or a package-defined one"),
+        doc("the trigger to start: builtin, extension-contributed, or package-defined"),
+        suggest(_dispatchable_triggers, strict=False),
     ] = "scheduled",
     ref: Annotated[str, doc("the branch or tag the run checks out")] = "main",
     follow: Annotated[bool, doc("wait for the run's verdict")] = True,
@@ -944,7 +959,11 @@ def ci_status(
     wait: Annotated[bool, doc("poll until the runs are no longer pending")] = False,
     interval: Annotated[int, doc("poll seconds under --wait")] = 15,
     timeout: Annotated[int, doc("deadline seconds under --wait")] = 1800,
-    trigger: Annotated[str, doc("read the newest run of this trigger instead")] = "",
+    trigger: Annotated[
+        str,
+        doc("read the newest run of this trigger instead"),
+        suggest(_all_triggers, strict=False),
+    ] = "",
 ) -> None:
     """Say where the head commit's (or a numbered PR's) runs stand; exit its code.
 
@@ -1111,7 +1130,11 @@ def ci_logs(
     pr: PullRef = "",
     lines: Annotated[int, doc("log lines per job, from the tail")] = 80,
     failed_only: Annotated[bool, doc("only jobs that did not succeed")] = True,
-    trigger: Annotated[str, doc("read the newest run of this trigger instead")] = "",
+    trigger: Annotated[
+        str,
+        doc("read the newest run of this trigger instead"),
+        suggest(_all_triggers, strict=False),
+    ] = "",
 ) -> None:
     """Print the head commit's (or a numbered PR's) job logs, failed jobs by default.
 
@@ -1134,7 +1157,11 @@ def ci_logs(
 @ci.task(name="due")
 def ci_due(
     *,
-    trigger: Annotated[str, doc("the scheduled trigger to check: e.g. scheduled")],
+    trigger: Annotated[
+        str,
+        doc("the scheduled trigger to check: e.g. scheduled"),
+        suggest(_all_triggers, strict=False),
+    ],
     only: Annotated[
         str, doc("comma-separated tasks to consider; dispatch input when absent")
     ] = "",

@@ -25,7 +25,7 @@ deploy, the governance reconcile). A shell spells
 ``--trigger=pull-request`` on the shared jobs and the verb promotes
 the trigger on a push, so the YAML carries no decision.
 
-A package contributes a trigger of its own through ``[[ci.point]]`` in
+A package contributes a trigger of its own through ``[[ci.trigger]]`` in
 its ``workshop.toml``: a scheduled trigger with a dispatch entry, one
 job on the runners and Pythons it names, running the task it names
 with the default job token and nothing more. `points` is every trigger
@@ -364,6 +364,8 @@ class Point:
         pull_request_types: Activity types for ``pull_request`` or
             ``pull_request_target`` events.
         concurrency: Optional workflow-level concurrency group.
+        push_paths: Optional path globs restricting ``push`` events to
+            matching file changes.
         note: The comment the rendered shell prints under its name.
     """
 
@@ -383,6 +385,7 @@ class Point:
         "reopened",
         "labeled",
     )
+    push_paths: tuple[str, ...] = ()
     concurrency: ConcurrencySpec | None = None
     note: str = ""
 
@@ -775,10 +778,10 @@ def _mounted(task: str) -> bool:
 
 @dataclass(frozen=True)
 class Contribution:
-    """A point a package contributes, and the entry that runs it.
+    """A trigger a package contributes, and the entry that runs it.
 
     Attributes:
-        point: The point, a scheduled one with a dispatch entry and
+        point: The trigger, a scheduled one with a dispatch entry and
             one job named after it.
         entry: The task the job runs, with its cadence.
     """
@@ -790,7 +793,7 @@ class Contribution:
 def contributed(
     root: Path, *, mounted: Callable[[str], bool] | None = None
 ) -> tuple[Contribution, ...]:
-    """The ``[[ci.point]]`` declarations of *root*'s packages, refusing bad ones.
+    """The ``[[ci.trigger]]`` declarations of *root*'s packages, refusing bad ones.
 
     Each table names a ``name`` (the point's, a workflow file name and
     a job name at once), a ``task``, and optionally ``args``,
@@ -816,11 +819,13 @@ def contributed(
     contributions: list[Contribution] = []
     for package in discover_packages(root):
         package_contract = load_contract(package.directory / "workshop.toml")
-        raw = (package_contract.get("ci") or {}).get("point") or []
+        raw = (package_contract.get("ci") or {}).get("trigger") or []
         if not isinstance(raw, list):
-            fail(f"{package.path}: [ci] point must be a list of [[ci.point]] tables")
+            fail(
+                f"{package.path}: [ci] trigger must be a list of [[ci.trigger]] tables"
+            )
         for index, item in enumerate(raw, start=1):
-            where = f"{package.path} [[ci.point]] entry {index}"
+            where = f"{package.path} [[ci.trigger]] entry {index}"
             if not isinstance(item, dict):
                 fail(f"{where} is not a table")
             name = str(item.get("name", ""))

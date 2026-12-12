@@ -197,6 +197,11 @@ profile = true
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
 
+[ci.environments]
+# Protected deployment environment holding TOOLROOM_SIGNING_SEED and
+# CLOUDFLARE_API_TOKEN for .github/workflows/tools-publish.yml.
+tools-publish = "tools-publish"
+
 # Batched merge queue: combines ready same-tier PRs on synthetic
 # livery-queue/* branches with cross-branch proved-unit reuse, bisect-on-red,
 # urgent preemption, and [skip ci] intermediate landings while inheriting

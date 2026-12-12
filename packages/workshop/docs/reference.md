@@ -1759,7 +1759,7 @@ loop alone: `fm ci.dispatch --trigger=scheduled --ref=<branch> --only=ci.e2e`.
 A tool refresh asked to submit observes nothing off the default branch,
 since it submits from the default branch alone; the balancer asked to
 submit does the same.
-A package contributes a trigger of its own with `[[ci.point]]` in its
+A package contributes a trigger of its own with `[[ci.trigger]]` in its
 `workshop.toml`: `name` (a workflow file name and a job name at once),
 `task`, and optionally `args`, `every`, `runners` (the root contract's
 when absent) and `pythons` (the newest gate Python when absent). The

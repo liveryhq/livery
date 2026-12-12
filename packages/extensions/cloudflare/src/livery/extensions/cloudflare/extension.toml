@@ -161,3 +161,9 @@ optional = true
 reads-as = "CLOUDFLARE_PAGES_TOKEN"
 secret = "CLOUDFLARE_PAGES_TOKEN"
 create = "https://dash.cloudflare.com/profile/api-tokens"
+
+# Protected deployment environment holding Cloudflare API tokens for
+# synthesized Cloudflare destination deploy jobs.
+[[governance.environments]]
+name = "cloudflare"
+name-from = "cloudflare.environment"

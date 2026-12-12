@@ -975,6 +975,12 @@ class _FakeRepository:
         state = self._fake._require_repo(self._owner, self._name)
         return tuple(state.environments.values())
 
+    def delete_environment(self, name: str) -> None:
+        """Delete deployment environment *name*; idempotent when absent."""
+        state = self._fake._require_repo(self._owner, self._name)
+        state.environments.pop(name, None)
+        state.environment_secrets.pop(name, None)
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Stored CI secret names at repository scope or within *environment*."""
         state = self._fake._require_repo(self._owner, self._name)

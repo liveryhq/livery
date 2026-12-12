@@ -21,8 +21,10 @@ from livery.workshop._extensions import workspace_root
 from livery.workshop._governance import (
     ci_environments,
     codeowners_file,
+    contract_config,
     governance_config,
     owners_of,
+    preserved_environments,
     privileged_paths,
 )
 
@@ -957,7 +959,6 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
     expected_ctx = required_context_string(kind, context)
     gov = governance_config(root)
     highest = gov.min_approvals or 0
-    envs = ci_environments(contract)
     prog = footman.prog()
     findings: list[Finding] = []
 
@@ -1015,7 +1016,10 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
 
     if kind == "github":
         existing_envs = {env.name: env for env in repo.environments()}
-        for env_name in dict.fromkeys(envs.values()):
+        cfg = contract_config(root)
+        declared_managed = cfg.environments or ()
+        managed_by_name = {env.name: env for env in declared_managed}
+        for env_name, env_cfg in managed_by_name.items():
             info = existing_envs.get(env_name)
             if info is None:
                 findings.append(
@@ -1025,7 +1029,7 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                         f"run `{prog} workflow.configure` to create and lock it",
                     )
                 )
-            elif not info.protected_branches_only:
+            elif env_cfg.protected_branches_only and not info.protected_branches_only:
                 findings.append(
                     Finding(
                         "security: environments",
@@ -1043,6 +1047,25 @@ def live_security_findings(root: Path, forge: Forge, repo: Repository) -> list[F
                         f" only (secrets: {listed})"
                     )
                 )
+        known_envs = set(managed_by_name) | preserved_environments(root)
+        from livery.workshop._points import emitted_points
+
+        if any(
+            job.name == "pages" and (job.when is None or job.when(root))
+            for point in emitted_points(root)
+            for job in point.jobs
+            if not job.joins
+        ):
+            known_envs.add("github-pages")
+        for extra_name in sorted(set(existing_envs) - known_envs):
+            findings.append(
+                Finding(
+                    "security: environments",
+                    f"GitHub environment {extra_name!r} is not declared in the"
+                    " contract",
+                    f"run `{prog} workflow.configure` to remove stale environments",
+                )
+            )
         for secret in repo.secret_names():
             findings.append(
                 Finding(

@@ -1011,6 +1011,13 @@ class _ActionsHostBase:
                     lines.append("  push:\n    branches: [main, 'livery-queue/**']\n")
                 else:
                     lines.append("  push:\n    branches: [main]\n")
+                push_paths = tuple(
+                    dict.fromkeys(path for owner in owners for path in owner.push_paths)
+                )
+                if push_paths:
+                    lines.append("    paths:\n")
+                    for pattern in push_paths:
+                        lines.append(f'      - "{pattern}"\n')
             elif event == "schedule":
                 lines.append(f'  schedule:\n    - cron: "{owners[0].cron}"\n')
             elif event == "workflow_run":

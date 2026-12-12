@@ -39,6 +39,7 @@ def _gitlab_rules_for_events(
     workflow: str,
     *,
     always: bool = False,
+    push_paths: tuple[str, ...] = (),
     queue_batch_branches: bool = False,
     exclude_main_push: bool = False,
 ) -> str:
@@ -74,6 +75,10 @@ def _gitlab_rules_for_events(
             lines.append(f"    - when: always\n      if: '{condition}'\n")
         else:
             lines.append(f"    - if: '{condition}'\n")
+        if event == "push" and push_paths:
+            lines.append("      changes:\n")
+            for pattern in push_paths:
+                lines.append(f'        - "{pattern}"\n')
         added += 1
     if queue_batch_branches:
         q_cond = (
@@ -319,6 +324,7 @@ class GitlabCIHost:
                 events,
                 trigger.workflow,
                 always=job.always and not job.host_only,
+                push_paths=trigger.push_paths,
                 queue_batch_branches=(
                     spec.queue_batch_branches and trigger.trust == "untrusted"
                 ),

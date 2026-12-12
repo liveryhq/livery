@@ -20,6 +20,12 @@ environment = "github-pages"
 types = ["str"]
 doc = "concurrency group name serializing Pages deployments; 'pages' when absent"
 
+# GitHub Pages owns the `github-pages` environment's branch policy; governance
+# recognises it as known so stale-environment cleanup leaves it untouched.
+[[governance.environments]]
+name = "github-pages"
+managed = false
+
 # Join the merge gate job to upload the Pages artifact on GitHub Actions and
 # retain site/ as an artifact for GitLab Pages.
 [ci.jobs.merge.gate]

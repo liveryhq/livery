@@ -1236,6 +1236,10 @@ class _GitlabRepository:
         """GitLab scopes secrets via ``protected: true`` variables, not environments."""
         return ()
 
+    def delete_environment(self, name: str) -> None:
+        """GitLab scopes secrets via ``protected: true`` variables, not environments."""
+        del name
+
     def secret_names(self, *, environment: str = "") -> tuple[SecretInfo, ...]:
         """Project CI variable names and their ``protected`` flags, never values."""
         rows = (
