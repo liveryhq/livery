@@ -1,6 +1,6 @@
 # Verified release assets: manifests, signing, and multi-target release stores
 
-Status: in progress 2026-12-12 (Phases 1–3 done). Continues and supersedes Phases 3–6 of
+Status: complete 2026-12-12 (Phases 1–4 done). Continues and supersedes Phases 3–6 of
 `notes/20260927-releases-as-a-target.md` against the current codebase
 (after `[[registries.<kind>]]` array-of-tables, `store = "releases"`,
 Tier-1 isolated publish, extensible registries/destinations, and
@@ -284,7 +284,7 @@ Status: done 2026-12-12.
 
 ### Phase 4: Live lodge E2E proof and documentation
 
-Status: proposed 2026-12-12.
+Status: done 2026-12-12.
 
 **Deliverables:**
 - `packages/workshop-e2e/`:
@@ -298,10 +298,10 @@ Status: proposed 2026-12-12.
     for private repositories), and consumer verification policies.
 
 **Acceptance:**
-- [ ] `fm test packages/workshop-e2e` exits 0.
-- [ ] Live Gitea lodge E2E proof of SSH-signed release publish and consumer restore exits 0.
-- [ ] `fm docs.build` exits 0 with zero broken links or warnings.
-- [ ] `fm check` exits 0.
+- [x] `fm test packages/workshop-e2e` exits 0.
+- [x] Live Gitea lodge E2E proof of SSH-signed release publish and consumer restore exits 0 (`fm lodge.up --name=verified-release-proof --forge=gitea --mode=host --offline` + `LIVERY_LIVE_LODGE_PROOF=1 LIVERY_LIVE_LODGE_NAME=verified-release-proof fm test.pytest -- -v packages/workshop-e2e/tests/test_e2e_verified_releases.py`, 3/3 passed in 5.0s, followed by `fm lodge.rm verified-release-proof --force`).
+- [x] `fm docs.build` exits 0 with zero broken links or warnings.
+- [x] `fm check` exits 0.
 
 ## Temporary, replaced by
 
