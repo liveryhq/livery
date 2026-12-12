@@ -15,6 +15,7 @@ def test_importing_the_bench_mounts_its_verbs() -> None:
     assert set(package.__all__) == {
         "Refreshed",
         "__version__",
+        "build",
         "submit_refresh",
         "tasks",
     }

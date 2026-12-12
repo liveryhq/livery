@@ -1296,3 +1296,87 @@ def test_job_watch_falls_back_to_annotations_and_failure_reason_when_log_missing
         "      0s  ci.yml / gate: failed",
         "          failure reason: runner_system_failure",
     ]
+
+
+def test_submit_post_merge_cleanup_fast_forwards_clean_main(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Post-merge worktree cleanup fast-forwards clean main and spares dirty main."""
+    from livery.extensions.workflow._submit import _tidy_after_merge
+
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    main_repo = tmp_path / "ws"
+    _git(tmp_path, "clone", str(origin), str(main_repo))
+    for k, v in (
+        ("user.name", "Test"),
+        ("user.email", "test@acme.test"),
+        ("commit.gpgsign", "false"),
+    ):
+        _git(main_repo, "config", k, v)
+    (main_repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = []\n\n'
+        '[forge]\nkind = "github"\nowner = "willemkokke"\n',
+        encoding="utf-8",
+    )
+    (main_repo / "seed.txt").write_text("s\n", encoding="utf-8")
+    _git(main_repo, "add", "-A")
+    _git(main_repo, "commit", "-m", "chore: seed")
+    _git(main_repo, "push", "-u", "origin", "main")
+    old_main_sha = _git(main_repo, "rev-parse", "HEAD").strip()
+
+    fake = FakeForge()
+    fake.create_repo(OWNER, NAME, private=True, description="demo")
+    repo = fake.repository(OWNER, NAME)
+
+    def _merge_on_origin(branch: str, filename: str) -> tuple[Path, int, str]:
+        wt = tmp_path / f"wt-{filename}"
+        _git(main_repo, "worktree", "add", "-b", branch, str(wt), "main")
+        (wt / f"{filename}.txt").write_text(f"{filename}\n", encoding="utf-8")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-m", f"feat: {filename}")
+        _git(wt, "push", "-u", "origin", branch)
+        tip = _git(wt, "rev-parse", "HEAD").strip()
+        fake.push(OWNER, NAME, branch, sha=tip)
+        pr = repo.pr.open(branch, "main", f"feat: {filename}")
+        fake.settle(OWNER, NAME, tip)
+        repo.pr.merge_now(pr.number, title=f"feat: {filename}")
+        # Simulate the merged squash landing on origin/main via a second clone.
+        peer = tmp_path / f"peer-{filename}"
+        _git(tmp_path, "clone", str(origin), str(peer))
+        for k, v in (
+            ("user.name", "Test"),
+            ("user.email", "test@acme.test"),
+            ("commit.gpgsign", "false"),
+        ):
+            _git(peer, "config", k, v)
+        (peer / f"{filename}.txt").write_text(f"{filename}\n", encoding="utf-8")
+        _git(peer, "add", "-A")
+        _git(peer, "commit", "-m", f"feat: {filename} (#{pr.number})")
+        _git(peer, "push", "origin", "main")
+        new_main = _git(peer, "rev-parse", "HEAD").strip()
+        return wt, pr.number, new_main
+
+    # Case 1 (refusal/guard first): dirty primary checkout on main is NEVER touched.
+    wt_dirty, pr_dirty, main_after_1 = _merge_on_origin("feat/dirty-guard", "one")
+    (main_repo / "local-untracked.txt").write_text("keep me\n", encoding="utf-8")
+    monkeypatch.chdir(wt_dirty)
+    _tidy_after_merge(repo, wt_dirty, "feat/dirty-guard", "main", pr_dirty)
+    out_dirty = capsys.readouterr().out
+    assert not wt_dirty.exists()
+    assert "fast-forwarded main" not in out_dirty
+    assert _git(main_repo, "rev-parse", "HEAD").strip() == old_main_sha
+    assert (main_repo / "local-untracked.txt").is_file()
+    (main_repo / "local-untracked.txt").unlink()
+
+    # Case 2 (happy path): clean primary checkout on main fast-forwards to origin/main.
+    wt_clean, pr_clean, main_after_2 = _merge_on_origin("feat/clean-ff", "two")
+    monkeypatch.chdir(wt_clean)
+    _tidy_after_merge(repo, wt_clean, "feat/clean-ff", "main", pr_clean)
+    out_clean = capsys.readouterr().out
+    assert not wt_clean.exists()
+    assert f"fast-forwarded main to {main_after_2[:8]}" in out_clean
+    assert _git(main_repo, "rev-parse", "HEAD").strip() == main_after_2
+    assert main_after_2 != main_after_1

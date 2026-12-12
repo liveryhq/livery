@@ -1,10 +1,10 @@
 """Pages site-hosting destination extension for the livery workshop.
 
-[livery.extensions.pages.read_pages_config][] reads ``[pages]`` and
-``[docs] publish`` from ``workshop.toml`` into a
-[livery.extensions.pages.PagesConfig][]; [livery.extensions.pages.pages_enabled][]
-answers whether the Pages CI deployment jobs render for a workspace and
-refuses explicitly when Pages hosting is requested on Gitea.
+[livery.extensions.pages.read_pages_config][] reads ``[[destinations.site]]``
+from ``workshop.toml`` into a [livery.extensions.pages.PagesConfig][];
+[livery.extensions.pages.pages_enabled][] answers whether the Pages CI
+deployment jobs render for a workspace and refuses explicitly when Pages
+hosting is requested on Gitea.
 """
 
 from __future__ import annotations

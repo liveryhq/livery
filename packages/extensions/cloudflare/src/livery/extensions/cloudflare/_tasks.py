@@ -105,16 +105,14 @@ def cloudflare_status() -> None:
 def cloudflare_r2_deploy(
     target: Annotated[
         str,
-        doc(
-            "Single [[cloudflare.r2]] target name to deploy; all targets when omitted."
-        ),
+        doc("Single cloudflare-r2 target name to deploy; all targets when omitted."),
     ] = "",
     dry_run: Annotated[
         bool,
         doc("Plan uploads and deletions without mutating the R2 bucket."),
     ] = False,
 ) -> None:
-    """Deploy configured ``[[cloudflare.r2]]`` targets to Cloudflare R2."""
+    """Deploy configured ``cloudflare-r2`` targets to Cloudflare R2."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
@@ -126,8 +124,7 @@ def cloudflare_workers_deploy(
     target: Annotated[
         str,
         doc(
-            "Single [[cloudflare.workers]] target name to deploy;"
-            " all targets when omitted."
+            "Single cloudflare-workers target name to deploy; all targets when omitted."
         ),
     ] = "",
     dry_run: Annotated[
@@ -137,7 +134,7 @@ def cloudflare_workers_deploy(
         ),
     ] = False,
 ) -> None:
-    """Deploy configured ``[[cloudflare.workers]]`` Static Assets targets."""
+    """Deploy configured ``cloudflare-workers`` Static Assets targets."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
@@ -148,17 +145,14 @@ def cloudflare_workers_deploy(
 def cloudflare_pages_deploy(
     target: Annotated[
         str,
-        doc(
-            "Single [[cloudflare.pages]] target name to deploy;"
-            " all targets when omitted."
-        ),
+        doc("Single cloudflare-pages target name to deploy; all targets when omitted."),
     ] = "",
     dry_run: Annotated[
         bool,
         doc("Check missing assets and report counts without creating a deployment."),
     ] = False,
 ) -> None:
-    """Deploy configured ``[[cloudflare.pages]]`` Direct Upload targets."""
+    """Deploy configured ``cloudflare-pages`` Direct Upload targets."""
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")

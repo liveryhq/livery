@@ -820,7 +820,7 @@ def place_binary(
 def _find_binary(tree: Path, tool: str) -> Path | None:
     """The first file under *tree* named *tool* or `tool.exe`, in path order."""
     wanted = {tool, f"{tool}.exe"}
-    for path in sorted(tree.rglob("*")):
+    for path in sorted(tree.rglob("*"), key=lambda p: p.as_posix()):
         if path.is_file() and path.name in wanted:
             return path
     return None

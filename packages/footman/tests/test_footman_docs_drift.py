@@ -224,13 +224,13 @@ from livery.footman import task
 @task
 def green():
     "A task that shells out."
-    footman.run("echo hello")
+    footman.run("echo hello", shell=True)
 
 
 @task
 def red():
     "A task that fails."
-    footman.fail("boom", 3)
+    footman.fail("boom", code=3)
 """
 
 

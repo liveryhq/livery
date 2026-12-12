@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import subprocess
@@ -252,6 +253,7 @@ def test_sharded_workspace_with_selection_on_renders_dynamic_legs_job(
     assert jobs["legs"]["outputs"] == {
         "matrix": "${{ steps.legs.outputs.matrix }}",
         "skip_check": "${{ steps.legs.outputs.skip_check }}",
+        "skip_docs": "${{ steps.legs.outputs.skip_docs }}",
     }
     if kind == "github":
         assert jobs["legs"]["permissions"] == {"contents": "write"}
@@ -299,7 +301,13 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
             )
         )
 
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {"test.pytest": _lister})
+    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+
+    monkeypatch.setattr(
+        _legs,
+        "answer",
+        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+    )
 
     # Seed proved green item rows and durations on main for all 3 platforms.
     platforms: tuple[tuple[str, str, str, dict[str, str]], ...] = (
@@ -419,6 +427,7 @@ def test_five_selected_items_start_one_shard_per_platform_in_timings(
     assert written == [
         f"matrix={json.dumps(matrix, separators=(',', ':'))}",
         "skip_check=false",
+        "skip_docs=false",
     ]
     assert _shard.read_shard_plan(work, "701", store=store) == (planned, "")
 
@@ -635,7 +644,13 @@ def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(
             sorted(f"{suite.path}/tests/{p.name}" for p in base.glob("test_*.py"))
         )
 
-    monkeypatch.setattr(_legs, "answer", lambda _r, _q: {"test.pytest": _lister})
+    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+
+    monkeypatch.setattr(
+        _legs,
+        "answer",
+        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+    )
 
     # 1. Cold proved store -> fails open to max_shards (macos=2, windows=4).
     pr_run = RunContext(
@@ -678,3 +693,214 @@ def test_plan_legs_fails_open_on_dispatch_cold_store_and_escaped_package(
     _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store, record=False)
     assert planned["check-windows-latest-3.14"] == 4
     assert planned["check-macos-latest-3.14"] == 2
+
+
+def test_plan_legs_pins_shard_scopes_and_shards_align_against_mid_run_proved_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`plan/<run_id>` pins each split leg's scope so shards never diverge mid-run."""
+    from livery.workshop import _quality, _scope
+    from livery.workshop._phases import PhaseContext
+    from livery.workshop._steps import StepRecord
+
+    work, store, sha1 = _make_workspace_with_remote(tmp_path)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._shard.state_store", lambda _r: store)
+    monkeypatch.setattr("livery.workshop._quality.state_store", lambda _r: store)
+
+    # 1. read_planned_scope edge cases: empty args, missing plan, missing scopes,
+    #    invalid scope name, and valid round-trip keyed by platform leg.
+    assert _shard.read_planned_scope(
+        work, "", "check-macos-latest-3.14", store=store
+    ) == (
+        None,
+        "",
+    )
+    assert _shard.read_planned_scope(
+        work, "999", "check-macos-latest-3.14", store=store
+    ) == (
+        None,
+        "",
+    )
+    assert (
+        _shard.write_shard_plan(
+            work, "901", {"check-macos-latest-3.14": 2}, store=store
+        )
+        == ""
+    )
+    assert _shard.read_planned_scope(
+        work, "901", "check-macos-latest-3.14-2of2", store=store
+    ) == (None, "")
+    assert (
+        _shard.write_shard_plan(
+            work,
+            "902",
+            {"check-macos-latest-3.14": 2},
+            store=store,
+            scopes={"check-macos-latest-3.14": {"scope": "bogus", "packages": []}},
+        )
+        == ""
+    )
+    bad_scope, bad_why = _shard.read_planned_scope(
+        work, "902", "check-macos-latest-3.14-2of2", store=store
+    )
+    assert bad_scope is None and "invalid planned scope" in bad_why
+
+    # 2. plan_legs writes scopes onto plan/<run_id> for split legs (count > 1).
+    def _lister(suite: Package) -> tuple[str, ...]:
+        base = suite.directory / "tests"
+        if not base.is_dir():
+            return ()
+        return tuple(
+            sorted(f"{suite.path}/tests/{p.name}" for p in base.glob("test_*.py"))
+        )
+
+    from livery.workshop._queries import TEST_ITEMS as _TEST_ITEMS
+
+    monkeypatch.setattr(
+        _legs,
+        "answer",
+        lambda _r, q: {"test.pytest": _lister} if q == _TEST_ITEMS else {},
+    )
+    pr_run = RunContext(
+        "github",
+        "903",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_sha=sha1,
+        base_ref="main",
+    )
+    _matrix, planned = _legs.plan_legs(work, run=pr_run, store=store, record=True)
+    assert planned["check-macos-latest-3.14"] == 2
+    assert planned["check-ubuntu-latest-3.14"] == 1
+    mac_scope, mac_why = _shard.read_planned_scope(
+        work, "903", "check-macos-latest-3.14-2of2", store=store
+    )
+    assert mac_why == "" and mac_scope is not None
+    assert mac_scope.scope == _scope.FULL
+    # Unsharded leg (count == 1) does not pin a scope.
+    assert _shard.read_planned_scope(
+        work, "903", "check-ubuntu-latest-3.14", store=store
+    ) == (None, "")
+
+    # 3. Mid-run drift regression: plan/903 pinned FULL; shard 2of2 starts later when
+    #    proved/main would otherwise narrow to AFFECTED -> shard 2of2 aligns to FULL!
+    rec = StepRecord(
+        step="pytest",
+        phase="test",
+        run=lambda _ctx: None,
+        scope="package",
+    )
+    ctx_stub = PhaseContext(
+        root=work,
+        packages=(),
+        trigger="pull-request",
+        shard=_shard.Shard(2, 2),
+    )
+    fake_decision = _proved.UnitDecision(
+        proved=frozenset({_proved.unit_id("test.pytest", "packages/beta")}),
+        running=((rec, "packages/alpha", "changed"),),
+        copied=(),
+        matched_branches=(),
+    )
+    shard_run = RunContext(
+        "github",
+        "903",
+        "pull_request",
+        "refs/pull/9/merge",
+        head_sha=sha1,
+        base_ref="main",
+        leg="check-macos-latest-3.14-2of2",
+        attempt="1",
+    )
+    walked: list[frozenset[str]] = []
+    monkeypatch.setattr(_quality, "workspace_root", lambda: work)
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: shard_run)
+    monkeypatch.setattr(_quality, "_current_point", lambda: "pull-request")
+    monkeypatch.setattr(
+        _quality,
+        "_candidate_units",
+        lambda _ctx: [(rec, "packages/alpha"), (rec, "packages/beta")],
+    )
+    monkeypatch.setattr(
+        _quality,
+        "_proved_decision",
+        lambda *_a, **_kw: (ctx_stub, fake_decision, _proved.current_platform()),
+    )
+    monkeypatch.setattr(
+        _quality,
+        "walk",
+        lambda _ctx, **kw: walked.append(kw.get("skip_units", frozenset())),
+    )
+
+    _quality._run_check(
+        full=False,
+        fix=False,
+        base="main",
+        point="pull-request",
+        shard=_shard.Shard(2, 2),
+    )
+    marker = _scope.leg_scope(work)
+    assert marker.scope == _scope.FULL
+    assert marker.packages == ()
+    assert walked == [frozenset()]
+
+    # 4. Reverse direction: plan/904 pins AFFECTED(["packages/alpha"]), shard 2of2
+    #    sees no proved rows (decided=None) -> aligns to AFFECTED(["packages/alpha"]).
+    assert (
+        _shard.write_shard_plan(
+            work,
+            "904",
+            {"check-macos-latest-3.14": 2},
+            store=store,
+            scopes={
+                "check-macos-latest-3.14": {
+                    "scope": _scope.AFFECTED,
+                    "packages": ["packages/alpha"],
+                }
+            },
+        )
+        == ""
+    )
+    shard_run_2 = dataclasses.replace(shard_run, run_id="904")
+    walked.clear()
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: shard_run_2)
+    monkeypatch.setattr(_quality, "_context", lambda **_kw: ctx_stub)
+    monkeypatch.setattr(_quality, "_proved_decision", lambda *_a, **_kw: None)
+    _quality._run_check(
+        full=False,
+        fix=False,
+        base="main",
+        point="pull-request",
+        shard=_shard.Shard(2, 2),
+    )
+    marker2 = _scope.leg_scope(work)
+    assert marker2.scope == _scope.AFFECTED
+    assert marker2.packages == ("packages/alpha",)
+    assert walked == [frozenset({_proved.unit_id("test.pytest", "packages/beta")})]
+
+
+def test_candidate_units_includes_unsharded_judges_on_non_first_shard(
+    tmp_path: Path,
+) -> None:
+    """Every shard evaluates the whole leg's judge set so scopes agree in ci.fold."""
+    from livery.workshop import _phases, _quality, _shard
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "root-only"\nextensions = []\n', encoding="utf-8"
+    )
+    ctx_first = _phases.PhaseContext(
+        root=tmp_path,
+        packages=(),
+        shard=_shard.Shard(1, 2),
+    )
+    ctx_second = _phases.PhaseContext(
+        root=tmp_path,
+        packages=(),
+        shard=_shard.Shard(2, 2),
+    )
+    first_units = [(r.name, t) for r, t in _quality._candidate_units(ctx_first)]
+    second_units = [(r.name, t) for r, t in _quality._candidate_units(ctx_second)]
+    assert first_units, "expected at least one root-level judge"
+    assert second_units == first_units

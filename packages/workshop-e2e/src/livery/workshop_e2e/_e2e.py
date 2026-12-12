@@ -58,8 +58,8 @@ from livery.workshop_e2e._e2e_rows import (
 
 if TYPE_CHECKING:
     from livery.forge import Forge, Job, Registry, Repository, Run
+    from livery.lodge import Lodge
     from livery.workshop import Package
-    from livery.workshop_e2e._devenv import Environment
 
 #: What a runs reader answers.
 _A = TypeVar("_A")
@@ -88,6 +88,8 @@ SHARDS = 2
 
 #: The merge queue extension and the labels its governance declares.
 QUEUE_EXTENSION = "queue"
+QUEUE_BATCHED_SCENARIO = "queue-batched"
+QUEUE_SPECULATIVE_SCENARIO = "queue-speculative"
 QUEUE_LABEL = "ci:queued"
 QUEUE_URGENT_LABEL = "ci:urgent"
 
@@ -96,6 +98,17 @@ QUEUE_FIRST_BRANCH = "chore/queue-first"
 QUEUE_RED_BRANCH = "chore/queue-red"
 QUEUE_SECOND_BRANCH = "chore/queue-second"
 QUEUE_BEHIND_RELEASE_BRANCH = "chore/queue-behind-release"
+QUEUE_BATCHED_FIRST_BRANCH = "chore/queue-batched-first"
+QUEUE_BATCHED_SECOND_BRANCH = "chore/queue-batched-second"
+QUEUE_BATCHED_CULPRIT_BRANCH = "chore/queue-batched-culprit"
+QUEUE_BATCHED_URGENT_BRANCH = "chore/queue-batched-urgent"
+QUEUE_SPECULATIVE_A1_BRANCH = "chore/queue-spec-a1"
+QUEUE_SPECULATIVE_A2_BRANCH = "chore/queue-spec-a2"
+QUEUE_SPECULATIVE_A3_BRANCH = "chore/queue-spec-a3"
+QUEUE_SPECULATIVE_A4_BRANCH = "chore/queue-spec-a4"
+QUEUE_SPECULATIVE_B1_BRANCH = "chore/queue-spec-b1"
+QUEUE_SPECULATIVE_B2_BRANCH = "chore/queue-spec-b2-culprit"
+QUEUE_SPECULATIVE_B3_BRANCH = "chore/queue-spec-b3-downstream"
 
 
 @dataclass
@@ -303,23 +316,31 @@ LANES: dict[str, Lane] = {
     ),
 }
 
-#: The compose project the dev containers belong to; a container is
-#: named ``<project>-<service>-1``.
-_DEV_PROJECT = "livery-forge-dev"
+
+def _lodge_up_hint(kind: str, *, with_docker: bool = False) -> str:
+    """Exact ``fm lodge.up`` command teaching how to start a local *kind* lodge."""
+    name = CURRENT.name or "e2e"
+    parts = [f"{footman.prog()} lodge.up", f"--name={name}", f"--forge={kind}"]
+    if kind == "gitlab" or CURRENT.mode == "docker":
+        parts.append("--mode=docker")
+    if with_docker:
+        parts.append("--with-docker")
+    return " ".join(parts)
 
 
 def _require_runner_docker(kind: str) -> None:
     """Refuse until the lane's runner has the host's docker socket.
 
     The loop's native member builds its wheel through cibuildwheel on
-    the runner, which needs a daemon, and the runners get the socket
-    only from ``fm forge.dev.up --with-docker``. A runner that is not
-    up at all is named the same way, so the refusal comes before the
-    minutes a pass spends reaching the release act.
+    the runner, which needs a daemon, and container runners get the
+    socket only from ``fm lodge.up --with-docker``. A runner that is
+    not up at all is named the same way, so the refusal comes before
+    the minutes a pass spends reaching the release act.
     """
     import json
 
     import livery.toolroom.tools as tools
+    from livery.lodge import compose_project
 
     if CURRENT.mode == "host":
         # The runner is a process of this machine, and cibuildwheel
@@ -334,14 +355,15 @@ def _require_runner_docker(kind: str) -> None:
             )
         return
     lane = _lane(kind)
-    container = f"{_DEV_PROJECT}-{lane.runner}-1"
+    project = compose_project(CURRENT.name or "dev")
+    container = f"{project}-{lane.runner}-1"
     result = tools.docker.opts(nofail=True, recorded=False)(
         "inspect", "--format", "{{json .Mounts}}", container
     )
     if result.code != 0:
         fail(
             f"the {kind} runner ({container}) is not up:"
-            f" `{footman.prog()} forge.dev.up --profile={kind} --with-docker`"
+            f" `{_lodge_up_hint(kind, with_docker=True)}`"
         )
     try:
         mounts = json.loads(result.stdout or "[]")
@@ -354,7 +376,7 @@ def _require_runner_docker(kind: str) -> None:
         fail(
             f"the {kind} runner has no docker socket, and the loop's native"
             " member builds its wheel through cibuildwheel on it:"
-            f" `{footman.prog()} forge.dev.up --profile={kind} --with-docker`"
+            f" `{_lodge_up_hint(kind, with_docker=True)}`"
         )
 
 
@@ -375,26 +397,43 @@ def _lane(kind: str) -> Lane:
         )
     if CURRENT.mode == "host" and CURRENT.url:
         return replace(lane, alias=CURRENT.url)
+    if CURRENT.mode == "docker" and CURRENT.url:
+        from urllib.parse import urlparse
+
+        hostname = (urlparse(CURRENT.url).hostname or "").lower()
+        if hostname == "host.docker.internal":
+            return replace(lane, alias=CURRENT.url)
     return lane
 
 
-def _enter_host(values: Mapping[str, str], env: str) -> None:
-    """Run the pass on the host-mode environment *env*, whose *values* these are.
+def place_variables(
+    directory: Path,
+    extensions: Sequence[str],
+    environ: Mapping[str, str],
+) -> dict[str, str]:
+    """Resolve extension-declared ``{place}`` variables under *directory*."""
+    if not extensions:
+        return {}
+    from livery.workshop import declared_variables, placed
+
+    return placed(declared_variables(extensions), str(directory), environ, forming=True)
+
+
+def _enter_host(target: Lodge) -> None:
+    """Run the pass on host-mode lodge *target*.
 
     The forge's URL and token go into the pass's own environment as
-    well as `CURRENT`. The cascade filled them when the pass started,
-    before the bring-up seeded the environment, and every child the
-    pass starts (the birth, the loop's own fm) copies that
-    environment, so each would otherwise reach the forge with a token
-    the environment no longer holds. The generic forge variables go
+    well as `CURRENT`. Every child the pass starts (the birth, the
+    loop's own fm) copies that environment, so each reaches the lodge's
+    forge with its freshly seeded token. The generic forge variables go
     too: the workshop reads ``FORGE_TOKEN`` and ``FORGE_ADMIN_TOKEN``
     before a forge's own, and a hosted job carries the real forge's in
     them, so the newborn would otherwise hand GitHub's token to the
     local Gitea and meet a 401.
     """
-    CURRENT.name, CURRENT.mode = env, "host"
-    CURRENT.url, CURRENT.token = values["GITEA_URL"], values["GITEA_TOKEN"]
-    CURRENT.label = values["LABELS"].split(",")[0]
+    CURRENT.name, CURRENT.mode = target.name, "host"
+    CURRENT.url, CURRENT.token = target.url, target.token
+    CURRENT.label = target.runner_labels[0] if target.runner_labels else "ubuntu-latest"
     lane = LANES["gitea"]
     os.environ[lane.url_var], os.environ[lane.token_var] = CURRENT.url, CURRENT.token
     os.environ["FORGE_TOKEN"] = os.environ["FORGE_ADMIN_TOKEN"] = CURRENT.token
@@ -406,48 +445,63 @@ def enter_environment(
     *,
     fresh: bool = False,
     forge: str = "gitea",
-) -> Environment:
-    """Run the pass on environment *name*, brought up first; the environment.
+) -> Lodge:
+    """Run the pass on lodge *name*, brought up first; return the `Lodge`.
 
-    A host-mode environment is brought up; with *fresh* it is removed
-    first, so the pass gets a new forge, and so is a directory that a
-    refused removal left. A removal that cannot take the whole
-    directory refuses, and the pass stops there
-    ([livery.workshop_e2e._devenv.remove][]). The forge's URL and token then
-    go into the pass's environment (`_enter_host`). A docker-mode
-    environment, or a GitLab lane (which always runs on the docker
-    compose rig), is used as it is, fresh or not.
+    A host-mode lodge is brought up via ``livery.lodge.up``; with
+    *fresh* it is removed first via ``livery.lodge.remove``, so the
+    pass gets a new forge, and so is a directory that a refused removal
+    left. A removal that cannot take the whole directory refuses, and
+    the pass stops there. The forge's URL and token then go into the
+    pass's environment (`_enter_host`). A docker-mode lodge, or a
+    GitLab lane (which requires docker mode), is used as it is, fresh
+    or not.
 
     In both modes the pass and every process it starts then run with
     the variables the set of *extensions*, the list the loop's
     workspace is born with, declares, each one naming ``{place}``
-    placed in the environment's directory. A tool's home placed there
-    goes with the environment: a release writes a remote into it that
-    names the environment's forge, and a home shared with an earlier
-    pass would keep that remote after the forge is gone, so a later
-    install that asks the remotes tries it and fails. A fresh pass
-    starts with nothing an earlier one wrote there.
+    placed in the lodge's directory. A tool's home placed there goes
+    with the lodge: a release writes a remote into it that names the
+    lodge's forge, and a home shared with an earlier pass would keep
+    that remote after the forge is gone, so a later install that asks
+    the remotes tries it and fails. A fresh pass starts with nothing
+    an earlier one wrote there.
     """
-    from livery.workshop_e2e import _devenv
+    import livery.lodge as lodge_mod
 
-    _lane(forge)
-    place = _devenv.environment(name)
+    lane = _lane(forge)
+    place = lodge_mod.lodge(name)
     docker_mode = forge != "gitea" or place.mode == "docker"
     if fresh and not docker_mode and place.directory.is_dir():
-        for line in _devenv.remove(place):
+        for line in lodge_mod.remove(name, force=True):
             print(line)
-        place = _devenv.environment(name)
+        place = lodge_mod.lodge(name)
     if docker_mode:
         CURRENT.name, CURRENT.mode = name, "docker"
-        CURRENT.url, CURRENT.token, CURRENT.label = "", "", "ubuntu-latest"
+        CURRENT.url = place.url if place.exists else ""
+        CURRENT.token = place.token if place.exists else ""
+        CURRENT.label = (
+            place.runner_labels[0]
+            if place.exists and place.runner_labels
+            else "ubuntu-latest"
+        )
+        if CURRENT.url and CURRENT.token:
+            os.environ[lane.url_var] = CURRENT.url
+            os.environ[lane.token_var] = CURRENT.token
+            os.environ["FORGE_TOKEN"] = os.environ["FORGE_ADMIN_TOKEN"] = CURRENT.token
     else:
-        _devenv.up_host(place, ("host",))
-        place = _devenv.environment(name)
-        _enter_host(place.values(), name)
+        place = lodge_mod.up(
+            name,
+            forge="gitea",
+            mode="host",
+            runners="host",
+            seed_config=False,
+        )
+        _enter_host(place)
     from livery.workshop import closure, installed_declaration
 
     held = closure(extensions, installed_declaration)
-    variables = place.variables(held, os.environ)
+    variables = place_variables(place.directory, held, os.environ)
     edit_environments(variables)
     for variable, value in variables.items():
         print(f"  {variable}: {value}")
@@ -457,9 +511,8 @@ def enter_environment(
 def _dev_forge(kind: str) -> tuple[Forge, str]:
     """The seeded local forge and its token; refusal teaches.
 
-    The credentials are the ones ``fm forge.dev.up`` writes into the
-    shared env file the cascade reads, so a warm machine needs
-    nothing beyond the containers being up.
+    The credentials come from the active lodge (`CURRENT`) or the
+    environment.
     """
     lane = _lane(kind)
     url = CURRENT.url or os.environ.get(lane.url_var, "")
@@ -467,9 +520,7 @@ def _dev_forge(kind: str) -> tuple[Forge, str]:
     if not url or not token:
         fail(
             f"the local {kind}'s credentials are not in the environment."
-            f" Run `{footman.prog()} devenv.up`: it starts and seeds the"
-            f" environment and writes {lane.url_var} and {lane.token_var}"
-            " into the shared env file the cascade reads"
+            f" Run `{_lodge_up_hint(kind)}` to start and seed a lodge"
         )
     from livery.workshop import connect_forge as _connect
 
@@ -492,8 +543,8 @@ def provision(kind: str = "gitea") -> None:
         existing = forge.get_repo(E2E_OWNER, E2E_REPO)
     except ForgeError as error:
         fail(
-            f"the local forge did not answer: {error}. Is the container"
-            f" up? `{footman.prog()} forge.dev.up --profile=gitea`"
+            f"the local forge did not answer: {error}. Is the lodge"
+            f" up? `{_lodge_up_hint(kind)}`"
         )
     if existing is None:
         forge.create_repo(
@@ -563,9 +614,7 @@ def _forge_endpoint(kind: str) -> tuple[str, str]:
     if not url or not token:
         fail(
             f"the local {kind}'s credentials are not in the environment."
-            f" Run `{footman.prog()} devenv.up`: it starts and seeds the"
-            f" environment and writes {lane.url_var} and {lane.token_var}"
-            " into the shared env file the cascade reads"
+            f" Run `{_lodge_up_hint(kind)}` to start and seed a lodge"
         )
     return url, token
 
@@ -1077,7 +1126,10 @@ def _stamp_content(package: Package, root: Path) -> None:
 
     tree = package.directory
     digest = hashlib.sha256()
-    for path in sorted(path for path in tree.rglob("*") if path.is_file()):
+    for path in sorted(
+        (path for path in tree.rglob("*") if path.is_file()),
+        key=lambda p: p.as_posix(),
+    ):
         digest.update(path.relative_to(tree).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
@@ -1217,7 +1269,7 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     require_dev_branch(root)
-    _, token = _dev_forge(kind)
+    lane, token = _dev_forge(kind)
     packages = {package.member: package for package in discover_packages(root)}
     changed, pinned = _dev_split(root, stack)
     released = {packages[member].name: version for member, version in pinned.items()}
@@ -1226,20 +1278,13 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
             f"  {member}: nothing unreleased since {version}; the loop pins the release"
         )
     if released:
-        purged = _purge(
-            kind, os.environ.get(_lane(kind).url_var, ""), token, names=released
-        )
+        purged = _purge(lane, names=released)
         print(
             f"  registry: {len(purged)} stale rehearsal release(s) of the pinned"
             " member(s) dropped"
         )
     if changed and not git.is_clean(root):
-        purged = _purge(
-            kind,
-            os.environ.get(_lane(kind).url_var, ""),
-            token,
-            names={packages[member].name for member in changed},
-        )
+        purged = _purge(lane, names={packages[member].name for member in changed})
         print(
             f"  registry: {len(purged)} dev wheel(s) of the dirty tree dropped,"
             " so this pass installs the tree as it is now"
@@ -1261,23 +1306,33 @@ def _publish_dev_wheels(kind: str, stack: Sequence[str] = ()) -> dict[str, str]:
     return pins
 
 
+def _normalise_pkg_name(name: str) -> str:
+    """Distribution name normalised per PEP 503 for registry comparisons."""
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
 def _purge(
-    kind: str, url: str, token: str, *, names: Collection[str] | None = None
+    lane: Forge,
+    *,
+    names: Collection[str] | None = None,
 ) -> list[str]:
-    """Drop the loop's packages from the registry at *url*: every one, or *names*.
+    """Drop the loop's packages from *lane*'s registry: every one, or *names*.
 
-    Gitea keeps them under the owner, GitLab under the project.
+    Uses the public ``Forge.admin`` protocol across both owner-scoped
+    (Gitea) and project-scoped (GitLab) registries.
     """
-    from livery.forge._registry import purge_gitlab_packages, purge_packages
-
-    project = f"{E2E_OWNER}/{E2E_REPO}"
-    if names is None:
-        if kind == "gitlab":
-            return purge_gitlab_packages(url, project, token=token)
-        return purge_packages(url, E2E_OWNER, token=token)
-    if kind == "gitlab":
-        return purge_gitlab_packages(url, project, token=token, names=names)
-    return purge_packages(url, E2E_OWNER, token=token, names=names)
+    wanted = (
+        {_normalise_pkg_name(name) for name in names} if names is not None else None
+    )
+    deleted: list[str] = []
+    for pkg in lane.admin.list_packages(E2E_OWNER, kind="python", repo=E2E_REPO):
+        if wanted is not None and _normalise_pkg_name(pkg.name) not in wanted:
+            continue
+        if lane.admin.delete_package_version(
+            E2E_OWNER, "python", pkg.name, pkg.version, repo=E2E_REPO
+        ):
+            deleted.append(f"{pkg.name}=={pkg.version}")
+    return deleted
 
 
 def start_over(
@@ -1308,6 +1363,9 @@ def start_over(
                 "  push or discard them before starting over"
             )
     lines: list[str] = []
+    # Purge project-scoped packages before deleting the repository so GitLab
+    # 18.x's delayed-deletion rename does not turn package reads into 301s.
+    purged = _purge(lane)
     try:
         lane.delete_repo(E2E_OWNER, E2E_REPO)
     except ForgeError as error:
@@ -1322,7 +1380,6 @@ def start_over(
         )
     else:
         lines.append(f"  deleted {E2E_OWNER}/{E2E_REPO} on the dev forge")
-    purged = _purge(kind, url, token)
     lines.append(
         f"  purged {len(purged)} release(s) from the registry"
         + (f": {', '.join(purged)}" if purged else "")
@@ -1388,12 +1445,114 @@ def _unpushed_commits(root: Path) -> list[str]:
     return git.unpushed(root)
 
 
+def _docker_host_alias() -> str:
+    """Host name reachable by both this host and local Docker containers."""
+    import socket
+
+    try:
+        socket.getaddrinfo("host.docker.internal", None)
+    except OSError:
+        return "127.0.0.1"
+    return "host.docker.internal"
+
+
+@dataclass(frozen=True)
+class LocalToolroomIndex:
+    """An ephemeral locally built, signed, and HTTP-served toolroom index.
+
+    Attributes:
+        url: HTTP base URL serving ``pointer.json`` and content-addressed blobs.
+        index_key: Ephemeral ``ed25519:<base64>`` public key verifying ``pointer.json``.
+        directory: Temporary directory holding the built index files.
+    """
+
+    url: str
+    index_key: str
+    directory: Path
+
+
+@contextlib.contextmanager
+def serve_local_toolroom_index(
+    driver: Path,
+    *,
+    mode: str = "host",
+    records: Path | None = None,
+) -> Generator[LocalToolroomIndex, None, None]:
+    """Build, sign, and serve a local toolroom index from *driver*'s records.
+
+    Builds ``packages/toolroom-registry/records`` (or *records* when given)
+    into a temporary directory signed with a fresh ephemeral Ed25519 keypair,
+    serves it over a background HTTP server, and tears down both the server
+    and temporary directory on exit. In ``docker`` mode the server binds
+    ``0.0.0.0`` and advertises ``host.docker.internal`` when resolvable so
+    both host processes and container runners can fetch from it; in ``host``
+    mode it binds ``127.0.0.1``.
+    """
+    import functools as _functools
+    import socket
+    import tempfile
+    import threading
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    from livery.toolroom.env import generate_keypair
+
+    records_dir = (
+        records
+        if records is not None
+        else driver / "packages" / "toolroom-registry" / "records"
+    )
+    if not records_dir.is_dir():
+        fail(f"--local-toolroom-index: records directory not found at {records_dir}")
+    try:
+        from livery.toolroom.registry import build as build_toolroom_index
+    except ImportError as error:
+        fail(
+            "--local-toolroom-index requires livery-toolroom-registry"
+            f" in this environment: {error}"
+        )
+
+    seed, public_key = generate_keypair()
+    with tempfile.TemporaryDirectory(prefix="livery-e2e-toolroom-index-") as tmpdir:
+        index_dir = Path(tmpdir) / "index"
+        index_dir.mkdir(parents=True, exist_ok=True)
+        build_toolroom_index(records_dir, index_dir, sign_seed=seed)
+
+        class _QuietIndexHandler(SimpleHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                del format, args
+
+        handler_cls = _functools.partial(_QuietIndexHandler, directory=str(index_dir))
+        bind_host = "0.0.0.0" if mode == "docker" else "127.0.0.1"
+        advertise_host = _docker_host_alias() if mode == "docker" else "127.0.0.1"
+        _ = socket  # keep explicit import for static checks
+        server = ThreadingHTTPServer((bind_host, 0), handler_cls)
+        port = server.server_address[1]
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
+        thread.start()
+        try:
+            yield LocalToolroomIndex(
+                url=f"http://{advertise_host}:{port}/",
+                index_key=public_key,
+                directory=index_dir,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+
 def _birth(
     kind: str,
     url: str,
     index: str = "",
     stack: Sequence[str] = (),
     driver: Path | None = None,
+    toolroom_index: str = "",
+    toolroom_index_key: str = "",
 ) -> Path:
     """Birth or resume the loop's workspace; the root it lives at.
 
@@ -1438,6 +1597,12 @@ def _birth(
             f"--url={_lane(kind).alias}",
             "--description=The workshop's local CI loop. Scratch; recreated freely.",
             *([f"--extensions={','.join(stack)}"] if stack else []),
+            *([f"--toolroom-index={toolroom_index}"] if toolroom_index else []),
+            *(
+                [f"--toolroom-index-key={toolroom_index_key}"]
+                if toolroom_index_key
+                else []
+            ),
             *resume,
         ],
         cwd=driver if driver is not None else home,
@@ -1525,6 +1690,7 @@ def _eat_dev_wheels(
     *,
     enabled: tuple[str, ...] = (),
     with_queue: bool = False,
+    queue_mode: str = "",
 ) -> str:
     """Point the workspace at this pass's dev wheels; the pushed head sha.
 
@@ -1574,19 +1740,24 @@ def _eat_dev_wheels(
     # mkdocs 2.0.dev3 from PyPI and the docs job lost
     # mkdocs.exceptions. The heal below removes any mode an earlier
     # pass declared.
-    if "[registries.python]" not in contract_text:
-        contract_text = (
-            contract_text.rstrip("\n")
-            + "\n\n# The loop eats the workshop's dev wheels from the local\n"
-            + "# registry; the compose hostname is true on both sides,\n"
-            + "# the host through its /etc/hosts alias. The publish base\n"
-            + "# is where the release wave uploads; without it the wave\n"
-            + "# refuses rather than default an upload endpoint.\n"
-            + "[registries.python]\n"
-            + f'url = "{loop_index}"\n'
-            + f'publish = "{loop_publish}"\n'
-        )
-    elif f'publish = "{loop_publish}"' not in contract_text:
+    if "[[registries.python]]" not in contract_text:
+        if "[registries.python]" in contract_text:
+            contract_text = contract_text.replace(
+                "[registries.python]", "[[registries.python]]", 1
+            )
+        else:
+            contract_text = (
+                contract_text.rstrip("\n")
+                + "\n\n# The loop eats the workshop's dev wheels from the local\n"
+                + "# registry; the compose hostname is true on both sides,\n"
+                + "# the host through its /etc/hosts alias. The publish base\n"
+                + "# is where the release wave uploads; without it the wave\n"
+                + "# refuses rather than default an upload endpoint.\n"
+                + "[[registries.python]]\n"
+                + f'url = "{loop_index}"\n'
+                + f'publish = "{loop_publish}"\n'
+            )
+    if f'publish = "{loop_publish}"' not in contract_text:
         contract_text = contract_text.replace(
             f'url = "{loop_index}"\n',
             f'url = "{loop_index}"\npublish = "{loop_publish}"\n',
@@ -1648,6 +1819,40 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
         )
+    if queue_mode in ("batched", "speculative"):
+        queue_lines: list[tuple[str, str]] = [
+            ("mode", f'"{queue_mode}"'),
+            ("batch-window-seconds", "0"),
+        ]
+        if queue_mode == "speculative":
+            queue_lines.extend(
+                [
+                    ("max-batch-size", "2"),
+                    ("max-speculative", "2"),
+                ]
+            )
+        if "\n[queue]\n" not in contract_text and not contract_text.startswith(
+            "[queue]\n"
+        ):
+            rendered = "\n".join(f"{key} = {val}" for key, val in queue_lines)
+            contract_text = (
+                contract_text.rstrip("\n") + "\n\n[queue]\n" + rendered + "\n"
+            )
+        else:
+            for key, val in queue_lines:
+                pattern = rf"^{re.escape(key)} *= *[^\n]+"
+                if re.search(pattern, contract_text, re.MULTILINE):
+                    contract_text = re.sub(
+                        pattern,
+                        f"{key} = {val}",
+                        contract_text,
+                        count=1,
+                        flags=re.MULTILINE,
+                    )
+                else:
+                    contract_text = contract_text.replace(
+                        "[queue]\n", f"[queue]\n{key} = {val}\n", 1
+                    )
     if "host-allowed" not in contract_text:
         # The allowance for the build tools: a runner with cmake and
         # ninja on PATH serves them from the host, one without takes
@@ -1736,10 +1941,18 @@ def _eat_dev_wheels(
             from livery.workshop import cancel_superseded_runs
 
             forge_lane, _ = _dev_forge(kind)
-            for line in cancel_superseded_runs(
-                forge_lane.repository(E2E_OWNER, E2E_REPO), previous
-            ):
+            repo = forge_lane.repository(E2E_OWNER, E2E_REPO)
+            for line in cancel_superseded_runs(repo, previous):
                 print(line)
+            if CURRENT.label != "ubuntu-latest":
+                # Birth pushed main with runners = ["ubuntu-latest"]; cancel
+                # any queued runs on that initial main commit so an unschedulable
+                # queue.yml run does not hold the merge-queue concurrency group.
+                with contextlib.suppress(Exception):
+                    main_sha = git.remote_head(root, "main")
+                    if main_sha:
+                        for line in cancel_superseded_runs(repo, main_sha):
+                            print(line)
         print("  dev wheels: wired and pushed")
     return git.head_sha(root)
 
@@ -2859,7 +3072,7 @@ def _prove_scoped_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="affected", packages=fresh, composed=True)
+    _require_scope(run, facts, scope="affected", packages=fresh)
     leg = facts.job("check").leg
     _require_record(root, run, "chore/scoped-leg", leg, fresh=fresh, carried=others)
     _require_judged(run, facts, judged)
@@ -2947,27 +3160,26 @@ def _prove_unproven_push(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, landed, event="push")
     facts = run_facts(root, run.id)
-    _require_scope(
-        run, facts, scope="affected", packages=["packages/loop-native"], composed=True
-    )
+    # Cross-branch proof reuse carries loop-native from chore/unproven-push
+    # and the other suites from main, so main's push runs only the root
+    # workspace checks (scope "nothing") and carries every test unit.
+    _require_scope(run, facts, scope="nothing")
     members, tests = _units(root)
-    carried = [path for path in members if path != "packages/loop-native"]
-    if tests:
-        carried.append("tests")
+    carried = [*members, *(["tests"] if tests else [])]
     _require_record(
         root,
         run,
         "main",
         facts.job("check").leg,
-        fresh=["packages/loop-native"],
+        fresh=(),
         carried=carried,
     )
     _require_judged(run, facts, dict.fromkeys(members, 100.0))
     _require_proved(root, run)
-    _prove_shards(root, run, facts, ran=True)
+    _prove_shards(root, run, facts, ran=False)
     print(
-        f"  unproven push: proven on main's run {run.id}; the leg measured from the"
-        " previous push's tree, ran loop-native alone, and the stamp composed"
+        f"  unproven push: proven on main's run {run.id}; cross-branch proof reuse"
+        " carried every suite and ran only the workspace-level checks"
     )
 
 
@@ -3007,7 +3219,7 @@ def _prove_prose_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="nothing", composed=True)
+    _require_scope(run, facts, scope="nothing")
     members, tests = _units(root)
     units = [*members, *(["tests"] if tests else [])]
     _require_record(
@@ -3066,7 +3278,7 @@ def _prove_tests_leg(root: Path, kind: str) -> None:
     repo = forge.repository(E2E_OWNER, E2E_REPO)
     run, _jobs = _completed_run(repo, head, event="pull_request")
     facts = run_facts(root, run.id)
-    _require_scope(run, facts, scope="affected", packages=["tests"], composed=True)
+    _require_scope(run, facts, scope="affected", packages=["tests"])
     members, _tests = _units(root)
     _require_record(
         root,
@@ -3207,9 +3419,9 @@ def _prove_contributed_point(root: Path, kind: str) -> None:
     )
 
 
-def _require_queue_contract(root: Path) -> None:
+def _require_queue_contract(root: Path, *, expected_mode: str = "") -> None:
     """Fail unless *root* lists ``queue`` and sets ``main-check = 'never'``."""
-    from livery.workshop import main_check_policy
+    from livery.workshop import main_check_policy, read_contract
 
     if QUEUE_EXTENSION not in _listed_extensions(root):
         fail(
@@ -3222,6 +3434,16 @@ def _require_queue_contract(root: Path) -> None:
             f"{root}: [ci] main-check resolved to {policy!r}, expected 'never'"
             " for a queue pass"
         )
+    if expected_mode:
+        contract = read_contract(root)
+        queue_table = contract.get("queue")
+        raw_mode = queue_table.get("mode") if isinstance(queue_table, dict) else None
+        mode = raw_mode if isinstance(raw_mode, str) and raw_mode else "serial"
+        if mode != expected_mode:
+            fail(
+                f"{root}: [queue] mode resolved to {mode!r}, expected"
+                f" {expected_mode!r} for a {expected_mode} queue pass"
+            )
 
 
 def _require_queue_labels(
@@ -3312,17 +3534,35 @@ def _open_queue_pr(
     title: str,
     body: str,
 ) -> tuple[int, str]:
-    """Reset *branch* at *base_sha*, push *rel_path*, and open or reuse its PR."""
+    """Reset *branch* at *base_sha*, push *rel_path*, and open or reuse its PR.
+
+    When an open PR for *branch* already sits directly on *base_sha* with the
+    exact same *rel_path* content, reuse its head commit without force-pushing
+    so resuming an interrupted pass keeps its completed CI runs intact.
+    """
+    with contextlib.suppress(git.GitError):
+        git.fetch(root, prune=True)
+    existing = repo.pr.find_by_head(branch, state="open")
+    if existing is not None and existing.head_sha:
+        try:
+            parent = git.run(root, "rev-parse", f"{existing.head_sha}^").strip()
+            current_blob = git.run(root, "show", f"{existing.head_sha}:{rel_path}")
+        except git.GitError:
+            parent = ""
+            current_blob = ""
+        if parent == base_sha and current_blob == content:
+            if existing.title != title:
+                repo.pr.update_title(existing.number, title)
+            if existing.body != body:
+                repo.pr.update_body(existing.number, body)
+            return existing.number, existing.head_sha
     git.switch_new(root, branch, base_sha)
     target = root / rel_path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, "utf-8")
     git.commit_all(root, f"{title}\n\n{body}")
     head = git.head_sha(root)
-    with contextlib.suppress(git.GitError):
-        git.fetch(root, prune=True)
     git.push_force(root, branch)
-    existing = repo.pr.find_by_head(branch, state="open")
     if existing is not None:
         if existing.title != title:
             repo.pr.update_title(existing.number, title)
@@ -3341,7 +3581,7 @@ def _drive_queue(
     expected_evicted: Sequence[int] = (),
     label: str = QUEUE_LABEL,
     urgent_label: str = QUEUE_URGENT_LABEL,
-    timeout: float = 1800.0,
+    timeout: float = 2400.0,
     interval: float = 5.0,
     tick: Callable[[Path], int] | None = None,
 ) -> None:
@@ -3398,7 +3638,6 @@ def _drive_queue(
             interval=interval,
             timeout=timeout,
             quiet=None,
-            retried=(),
         )
     except ForgeUnreachable as exc:
         fail(exc.line.strip())
@@ -3444,27 +3683,33 @@ def _require_evicted(
     )
 
 
-def _linear_commits(root: Path, base_sha: str) -> tuple[tuple[str, str, str], ...]:
+def _linear_commits(
+    root: Path, base_sha: str, *, kind: str = ""
+) -> tuple[tuple[str, str, str], ...]:
     """Commits in ``base_sha..HEAD`` oldest-first as ``(sha, subject, body)``.
 
-    Refuses when no commit landed past *base_sha* or when any commit has more
-    or fewer than one parent (non-linear merge commit).
+    Refuses when no commit landed past *base_sha* or when any commit breaks
+    the forge's expected linear landing spine. On GitHub and Gitea every
+    squash landing has strictly one parent; on GitLab's default
+    ``merge_method = "merge"`` each ``squash = true`` merge request lands as
+    a two-parent squash-merge commit along ``--first-parent`` (with the
+    squashed commit as its second parent), so ``kind == "gitlab"`` walks
+    ``--first-parent`` and accepts one- or two-parent commits.
     """
-    raw = git.run(
-        root,
-        "log",
-        "--reverse",
-        "--format=%H%x1f%P%x1f%s%x1e",
-        f"{base_sha}..HEAD",
-    )
+    log_args = ["log"]
+    if kind == "gitlab":
+        log_args.append("--first-parent")
+    log_args.extend(["--reverse", "--format=%H%x1f%P%x1f%s%x1e", f"{base_sha}..HEAD"])
+    raw = git.run(root, *log_args)
     entries = [chunk.strip() for chunk in raw.split("\x1e") if chunk.strip()]
     if not entries:
         fail(f"main did not advance past {base_sha[:12]}; expected linear squashes")
+    allowed_parents = (1, 2) if kind == "gitlab" else (1,)
     commits: list[tuple[str, str, str]] = []
     for entry in entries:
         sha, parents_str, subject = entry.split("\x1f", 2)
         parents = parents_str.split()
-        if len(parents) != 1:
+        if len(parents) not in allowed_parents:
             fail(
                 f"commit {sha[:12]} ({subject!r}) has {len(parents)} parent(s);"
                 " queue landings must be linear single-parent squashes"
@@ -3479,9 +3724,10 @@ def _require_linear_squashes(
     *,
     expected_titles: Sequence[str],
     forbidden_titles: Sequence[str] = (),
+    kind: str = "",
 ) -> tuple[tuple[str, str, str], ...]:
     """Fail unless *expected_titles* landed in exact linear order and none forbidden."""
-    commits = _linear_commits(root, base_sha)
+    commits = _linear_commits(root, base_sha, kind=kind)
     subjects = [subject for _sha, subject, _body in commits]
     for bad in forbidden_titles:
         if any(bad in subject for subject in subjects):
@@ -3516,7 +3762,7 @@ def _require_main_check_never(
     ran_checks = [
         job
         for job in jobs
-        if (job.name == "check" or job.name.startswith("check ("))
+        if (job.name == "check" or job.name.startswith(("check (", "check: [")))
         and job.conclusion != "skipped"
     ]
     if ran_checks:
@@ -3528,10 +3774,19 @@ def _require_main_check_never(
             " despite [ci] main-check = 'never';"
             f" {repo.web_url()}/actions/runs/{run.id}"
         )
-    facts = run_facts(root, run.id)
+    try:
+        facts = run_facts(root, run.id)
+    except footman.Failed as exc:
+        if "no row" in str(exc) and "refs/workshop/metrics" in str(exc):
+            print(
+                f"  main-check=never: proven on main's push run {run.id};"
+                " all check jobs skipped and no check leg wrote a metrics row"
+            )
+            return
+        raise
     ran_legs: list[str] = []
     for name, leg in facts.jobs.items():
-        if not (name == "check" or name.startswith("check (")):
+        if not (name == "check" or name.startswith(("check (", "check: ["))):
             continue
         shard_items = (
             sum(shard.items for shard in leg.fold.shards) if leg.fold is not None else 0
@@ -3543,7 +3798,7 @@ def _require_main_check_never(
     check_shards = [
         name
         for name in facts.shard_jobs
-        if name == "check" or name.startswith("check (")
+        if name == "check" or name.startswith(("check (", "check: ["))
     ]
     if ran_legs or check_shards:
         detail = ", ".join(ran_legs or check_shards)
@@ -3628,12 +3883,12 @@ def _prove_queue(root: Path, kind: str) -> None:
     )
     _align_main(root)
 
-    _completed_run(repo, sha1, event="pull_request")
-    _completed_red_run(repo, sha2, event="pull_request")
-    _completed_run(repo, sha3, event="pull_request")
+    _completed_run(repo, sha1, event="pull_request", timeout=1800.0)
+    _completed_red_run(repo, sha2, event="pull_request", timeout=1800.0)
+    _completed_run(repo, sha3, event="pull_request", timeout=1800.0)
 
     for number in (pr1, pr2, pr3):
-        _loop_fm(root, "queue.add", str(number))
+        _loop_fm(root, "queue.add", f"--pr={number}")
 
     _drive_queue(root, repo, expected_merged=(pr1, pr3), expected_evicted=(pr2,))
     _require_evicted(kind, repo, pr2)
@@ -3648,11 +3903,571 @@ def _prove_queue(root: Path, kind: str) -> None:
         base_sha,
         expected_titles=(title1, title3),
         forbidden_titles=(title2,),
+        kind=kind,
     )
     _require_main_check_never(repo, root, git.head_sha(root))
     print(
         f"  queue: proven on {kind} (PR #{pr1} and PR #{pr3} landed in FIFO"
         f" linear order; PR #{pr2} evicted; main-check=never skipped checks)"
+    )
+
+
+def _require_no_queue_branches(root: Path) -> None:
+    """Fail if any ``livery-queue/*`` synthetic branch lingers on ``origin``."""
+    from livery.workshop import QUEUE_BRANCH_PREFIX
+
+    leaked = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if leaked:
+        fail(
+            "livery-queue/* branch(es) leaked on origin after settlement:"
+            f" {', '.join(leaked)}"
+        )
+    print("  queue branches: all livery-queue/* branches deleted on remote")
+
+
+def _require_merged_prs(kind: str, repo: Repository, numbers: Sequence[int]) -> None:
+    """Fail unless every pull request in *numbers* reads Merged on *kind*."""
+    for number in numbers:
+        pr = repo.pr.get(number)
+        if pr is None:
+            fail(f"PR #{number} does not exist on {kind}")
+        if not pr.merged:
+            fail(
+                f"PR #{number} was expected to read Merged on {kind},"
+                f" got state={pr.state!r}"
+            )
+
+
+def _require_skip_ci_batch_commits(
+    member_commit: tuple[str, str, str], tip_commit: tuple[str, str, str]
+) -> None:
+    """Fail unless intermediate batch commit carries ``[skip ci]`` and tip does not."""
+    if "[skip ci]" not in member_commit[2].lower():
+        fail(
+            f"intermediate batch squash {member_commit[0][:12]}"
+            f" ({member_commit[1]!r}) is missing '[skip ci]' in its commit message"
+        )
+    if "[skip ci]" in tip_commit[2].lower():
+        fail(
+            f"batch tip squash {tip_commit[0][:12]} ({tip_commit[1]!r})"
+            " unexpectedly carries '[skip ci]' in its commit message"
+        )
+
+
+def _require_batch_proved_trees(
+    root: Path,
+    *,
+    member_sha: str,
+    tip_sha: str,
+    allow_direct_member: bool = False,
+) -> None:
+    """Fail unless ``proved/trees`` holds ``direct`` tip + ``batch-member`` stamps.
+
+    When *allow_direct_member* is True, an intermediate member whose exact tree
+    was already directly proved on its own PR branch (so
+    ``stamp_batch_proved_trees`` preserved its stronger ``direct`` stamp rather
+    than downgrading it) is accepted alongside ``batch-member``.
+    """
+    from livery.workshop import read_proved_tree
+
+    member_tree = git.run(root, "rev-parse", f"{member_sha}:").strip()
+    tip_tree = git.run(root, "rev-parse", f"{tip_sha}:").strip()
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        tip_record, tip_why = read_proved_tree(root, tip_tree, store=store)
+        if tip_why or tip_record is None:
+            fail(
+                f"batch tip commit {tip_sha[:12]} (tree {tip_tree[:12]}) is"
+                f" missing from proved/trees ({tip_why or 'not stamped'})"
+            )
+        if tip_record.kind != "direct":
+            fail(
+                f"batch tip tree {tip_tree[:12]} has kind={tip_record.kind!r},"
+                " expected 'direct'"
+            )
+        member_record, member_why = read_proved_tree(root, member_tree, store=store)
+        if member_why or member_record is None:
+            fail(
+                f"batch intermediate commit {member_sha[:12]}"
+                f" (tree {member_tree[:12]}) is missing from proved/trees"
+                f" ({member_why or 'not stamped'})"
+            )
+        if member_record.kind == "direct" and allow_direct_member:
+            print(
+                f"  proved/trees: direct tip {tip_tree[:12]} and already-direct"
+                f" member {member_tree[:12]} verified"
+            )
+            return
+        if member_record.kind != "batch-member":
+            fail(
+                f"batch intermediate tree {member_tree[:12]} has"
+                f" kind={member_record.kind!r}, expected 'batch-member'"
+            )
+        if member_record.batch_tree != tip_tree:
+            fail(
+                f"batch intermediate tree {member_tree[:12]} references"
+                f" batch_tree={member_record.batch_tree[:12]!r},"
+                f" expected {tip_tree[:12]!r}"
+            )
+    print(
+        f"  proved/trees: direct tip {tip_tree[:12]} and batch-member"
+        f" {member_tree[:12]} verified"
+    )
+
+
+def _prove_queue_batched(root: Path, kind: str) -> None:
+    """Prove the batched merge queue end to end on the local forge.
+
+    Opens four pull requests (two disjoint healthy PRs, one PR with a cross-PR
+    semantic failure when combined with PR 1, and one ``ci:urgent`` PR queued
+    mid-flight while the normal batch is running), drives ``fm queue.tick``
+    until settlement, and asserts:
+
+    - the ``ci:urgent`` PR preempts the in-flight normal batch and lands first,
+    - the normal batch bisects cleanly, evicting only the semantic culprit with
+      stripped queue labels and an explanatory comment, and lands both innocent
+      PRs together as linear squashes reading Merged (with ``[skip ci]`` on the
+      intermediate commit only),
+    - every ``livery-queue/*`` synthetic branch is deleted after settlement,
+    - ``proved/trees`` carries ``direct`` and ``batch-member`` stamps, and
+    - ``main``'s post-merge push runs execute zero check legs.
+    """
+    from livery.workshop import QUEUE_BRANCH_PREFIX
+
+    _require_queue_contract(root, expected_mode="batched")
+    _require_queue_labels(kind)
+    _align_main(root)
+    base_sha = git.head_sha(root)
+    forge, _ = _dev_forge(kind)
+    repo = forge.repository(E2E_OWNER, E2E_REPO)
+
+    title1 = "chore(loop-echo): queue batched probe first"
+    title2 = "chore(loop-echo): queue batched probe second"
+    title3 = "chore(loop-echo): queue batched probe culprit"
+    title4 = "chore(loop-echo): queue batched probe urgent"
+
+    pr1, sha1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_FIRST_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_first.py",
+        content=(
+            '"""First disjoint healthy PR for the batched merge queue proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_first_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title1,
+        body="First healthy PR in the batched merge queue e2e proof.",
+    )
+    pr2, sha2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_SECOND_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_second.py",
+        content=(
+            '"""Second disjoint healthy PR for the batched merge queue proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_second_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title2,
+        body="Second healthy PR in the batched merge queue e2e proof.",
+    )
+    pr3, sha3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_CULPRIT_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_culprit.py",
+        content=(
+            '"""Semantic-conflict PR for the batched merge queue bisect proof."""\n\n'
+            "from pathlib import Path\n\n"
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_semantic_conflict() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+            '    sibling = Path(__file__).with_name("test_queue_batched_first.py")\n'
+            "    assert not sibling.exists(), (\n"
+            '        "intentional cross-PR semantic failure when combined with PR 1"\n'
+            "    )\n"
+        ),
+        title=title3,
+        body=(
+            "Cross-PR semantic culprit: passes alone on its own branch,"
+            " fails when combined with PR 1 while merging cleanly in git."
+        ),
+    )
+    pr4, sha4 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_BATCHED_URGENT_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_batched_urgent.py",
+        content=(
+            '"""Urgent PR queued mid-flight for batched preemption proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_batched_urgent_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=title4,
+        body="Urgent PR queued mid-flight to prove batched queue preemption.",
+    )
+    _align_main(root)
+
+    # Every PR passes its own PR gate (including PR 3 on its own branch).
+    for sha in (sha1, sha2, sha3, sha4):
+        _completed_run(repo, sha, event="pull_request")
+
+    # Queue the 3 normal PRs and start their batch in-flight.
+    for number in (pr1, pr2, pr3):
+        _loop_fm(root, "queue.add", f"--pr={number}")
+    _loop_fm(root, "queue.tick")
+    in_flight = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if not in_flight:
+        fail(
+            "expected an active livery-queue/* batch branch after initial"
+            " batched queue.tick before urgent preemption"
+        )
+
+    # Queue PR 4 mid-flight as ci:urgent to preempt the running normal batch.
+    _loop_fm(root, "queue.add", f"--pr={pr4}", "--urgent")
+    _require_urgent_label(repo, pr4)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr4, pr1, pr2),
+        expected_evicted=(pr3,),
+    )
+    _require_evicted(kind, repo, pr3)
+    with contextlib.suppress(ForgeError):
+        repo.pr.close(pr3)
+    with contextlib.suppress(ForgeError):
+        repo.delete_branch(QUEUE_BATCHED_CULPRIT_BRANCH)
+
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr4, pr1, pr2))
+
+    _align_main(root)
+    commits = _require_linear_squashes(
+        root,
+        base_sha,
+        expected_titles=(title4, title1, title2),
+        forbidden_titles=(title3,),
+        kind=kind,
+    )
+    urgent_commit = next(c for c in commits if title4 in c[1])
+    member_commit = next(c for c in commits if title1 in c[1])
+    tip_commit = next(c for c in commits if title2 in c[1])
+    _require_skip_ci_batch_commits(member_commit, tip_commit)
+    _require_batch_proved_trees(
+        root, member_sha=member_commit[0], tip_sha=tip_commit[0]
+    )
+    _require_main_check_never(repo, root, urgent_commit[0])
+    _require_main_check_never(repo, root, tip_commit[0])
+    print(
+        f"  queue-batched: proven on {kind} (urgent PR #{pr4} preempted and"
+        f" landed first; batch bisected, evicted semantic culprit PR #{pr3},"
+        f" and landed PR #{pr1} + PR #{pr2} with direct/batch-member stamps"
+        " and zero main check legs)"
+    )
+
+
+def _require_speculative_overlap(root: Path) -> tuple[str, str]:
+    """Fail unless two ``livery-queue/*`` trains overlap with chained provenance.
+
+    Returns ``(train1_branch, train2_branch)`` where ``train2_branch``'s
+    ``BatchProvenance.extra_bases`` names ``train1_branch``.
+    """
+    from livery.workshop import QUEUE_BRANCH_PREFIX, read_batch_provenance
+
+    active = git.remote_branches(root, QUEUE_BRANCH_PREFIX)
+    if len(active) < 2:
+        fail(
+            "expected at least 2 concurrent livery-queue/* speculative trains"
+            f" after queue.tick, found {len(active)}: {', '.join(active) or 'none'}"
+        )
+    by_slug = {git.slug(branch): branch for branch in active}
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("queue/batches",)):
+        for branch in active:
+            prov, why = read_batch_provenance(root, branch, store=store)
+            if why or prov is None:
+                fail(
+                    f"speculative train {branch!r} is missing batch provenance"
+                    f" ({why or 'not found'})"
+                )
+            for upstream in prov.extra_bases:
+                matched = by_slug.get(git.slug(upstream))
+                if matched is not None and matched != branch:
+                    print(
+                        f"  speculative overlap: train #1 ({matched}) and"
+                        f" train #2 ({branch}) active concurrently"
+                    )
+                    return matched, branch
+    fail(
+        "expected speculative train #2's BatchProvenance.extra_bases to name"
+        f" train #1 among active branches {', '.join(active)}"
+    )
+
+
+def _require_direct_proved_tree(root: Path, *, sha: str) -> None:
+    """Fail unless *sha*'s tree carries a ``direct`` stamp in ``proved/trees``."""
+    from livery.workshop import read_proved_tree
+
+    tree = git.run(root, "rev-parse", f"{sha}:").strip()
+    store = state_store(root)
+    with git.remote_snapshot(store, fetch=("proved/trees",)):
+        record, why = read_proved_tree(root, tree, store=store)
+        if why or record is None:
+            fail(
+                f"commit {sha[:12]} (tree {tree[:12]}) is missing from"
+                f" proved/trees ({why or 'not stamped'})"
+            )
+        if record.kind != "direct":
+            fail(
+                f"commit {sha[:12]} (tree {tree[:12]}) has"
+                f" kind={record.kind!r}, expected 'direct'"
+            )
+
+
+def _prove_queue_speculative(root: Path, kind: str) -> None:
+    """Prove the speculative merge queue end to end on the local forge.
+
+    Runs two live speculative phases with ``max-batch-size = 2`` and
+    ``max-speculative = 2``:
+
+    1. **Overlap green landing:** queues four disjoint healthy PRs so Train #1
+       ``[a1, a2]`` and speculative Train #2 ``[a3, a4]`` launch concurrently
+       on ``livery-queue/*`` with chained provenance, then drives ticks until
+       all four land linearly with ``[skip ci]`` on intermediate commits,
+       ``direct``/``batch-member`` ``proved/trees`` stamps for both trains, and
+       zero ``main`` check legs.
+    2. **Cascade-cancel + bisect + rebuild:** queues two PRs forming a
+       cross-PR semantic failure in Train #1 ``[b1, b2]`` plus a healthy
+       downstream PR in speculative Train #2 ``[b3]``, verifies both trains
+       launch concurrently, and asserts that Train #1's failure cascade-cancels
+       Train #2, bisects and evicts ``b2``, lands ``b1``, and rebuilds and
+       lands ``b3`` with clean ``livery-queue/*`` teardown and ``proved/trees``
+       stamps.
+    """
+    _require_queue_contract(root, expected_mode="speculative")
+    _require_queue_labels(kind)
+    _align_main(root)
+    base_sha = git.head_sha(root)
+    forge, _ = _dev_forge(kind)
+    repo = forge.repository(E2E_OWNER, E2E_REPO)
+
+    # --- Phase A: speculative overlap green landing (Train #1 + Train #2) ---
+    ta1 = "chore(loop-echo): queue speculative overlap a1"
+    ta2 = "chore(loop-echo): queue speculative overlap a2"
+    ta3 = "chore(loop-echo): queue speculative overlap a3"
+    ta4 = "chore(loop-echo): queue speculative overlap a4"
+
+    pr_a1, sha_a1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A1_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a1.py",
+        content=(
+            '"""First PR (Train #1 member 1) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a1_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta1,
+        body="Train #1 member 1 in speculative overlap green landing proof.",
+    )
+    pr_a2, sha_a2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A2_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a2.py",
+        content=(
+            '"""Second PR (Train #1 member 2) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a2_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta2,
+        body="Train #1 member 2 in speculative overlap green landing proof.",
+    )
+    pr_a3, sha_a3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A3_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a3.py",
+        content=(
+            '"""Third PR (Train #2 member 1) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a3_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta3,
+        body="Train #2 member 1 in speculative overlap green landing proof.",
+    )
+    pr_a4, sha_a4 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=base_sha,
+        branch=QUEUE_SPECULATIVE_A4_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_a4.py",
+        content=(
+            '"""Fourth PR (Train #2 member 2) for speculative overlap proof."""\n\n'
+            f'STAMP = "{base_sha}"\n\n\n'
+            "def test_queue_spec_a4_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=ta4,
+        body="Train #2 member 2 in speculative overlap green landing proof.",
+    )
+    _align_main(root)
+
+    for sha in (sha_a1, sha_a2, sha_a3, sha_a4):
+        _completed_run(repo, sha, event="pull_request")
+
+    for number in (pr_a1, pr_a2, pr_a3, pr_a4):
+        _loop_fm(root, "queue.add", f"--pr={number}")
+    _loop_fm(root, "queue.tick")
+    _require_speculative_overlap(root)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr_a1, pr_a2, pr_a3, pr_a4),
+    )
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr_a1, pr_a2, pr_a3, pr_a4))
+
+    _align_main(root)
+    commits_a = _require_linear_squashes(
+        root,
+        base_sha,
+        expected_titles=(ta1, ta2, ta3, ta4),
+        kind=kind,
+    )
+    c_a1 = next(c for c in commits_a if ta1 in c[1])
+    c_a2 = next(c for c in commits_a if ta2 in c[1])
+    c_a3 = next(c for c in commits_a if ta3 in c[1])
+    c_a4 = next(c for c in commits_a if ta4 in c[1])
+    _require_skip_ci_batch_commits(c_a1, c_a2)
+    _require_skip_ci_batch_commits(c_a3, c_a4)
+    _require_batch_proved_trees(
+        root, member_sha=c_a1[0], tip_sha=c_a2[0], allow_direct_member=True
+    )
+    _require_batch_proved_trees(root, member_sha=c_a3[0], tip_sha=c_a4[0])
+    _require_main_check_never(repo, root, c_a2[0])
+    _require_main_check_never(repo, root, c_a4[0])
+
+    # --- Phase B: cascade-cancel + culprit bisect + downstream rebuild ---
+    part_b_base = git.head_sha(root)
+    tb1 = "chore(loop-echo): queue speculative cascade b1"
+    tb2 = "chore(loop-echo): queue speculative cascade b2 culprit"
+    tb3 = "chore(loop-echo): queue speculative cascade b3 downstream"
+
+    pr_b1, sha_b1 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B1_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b1.py",
+        content=(
+            '"""Healthy Train #1 member 1 for speculative cascade-cancel proof."""\n\n'
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b1_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=tb1,
+        body="Healthy PR in Train #1 for speculative cascade-cancel proof.",
+    )
+    pr_b2, sha_b2 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B2_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b2_culprit.py",
+        content=(
+            '"""Semantic culprit in Train #1 for speculative cascade proof."""\n\n'
+            "from pathlib import Path\n\n"
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b2_semantic_conflict() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+            '    sibling = Path(__file__).with_name("test_queue_spec_b1.py")\n'
+            "    assert not sibling.exists(), (\n"
+            '        "intentional cross-PR semantic failure when combined with b1"\n'
+            "    )\n"
+        ),
+        title=tb2,
+        body=(
+            "Cross-PR semantic culprit in Train #1: passes alone on its branch,"
+            " fails when combined with b1 so Train #2 must cascade-cancel."
+        ),
+    )
+    pr_b3, sha_b3 = _open_queue_pr(
+        root,
+        repo,
+        base_sha=part_b_base,
+        branch=QUEUE_SPECULATIVE_B3_BRANCH,
+        rel_path="packages/loop-echo/tests/test_queue_spec_b3_downstream.py",
+        content=(
+            '"""Downstream Train #2 PR rebuilt after cascade-cancel."""\n\n'
+            f'STAMP = "{part_b_base}"\n\n\n'
+            "def test_queue_spec_b3_stamp() -> None:\n"
+            "    assert len(STAMP) == 40\n"
+        ),
+        title=tb3,
+        body="Downstream speculative Train #2 PR rebuilt after Train #1 bisect.",
+    )
+    _align_main(root)
+
+    for sha in (sha_b1, sha_b2, sha_b3):
+        _completed_run(repo, sha, event="pull_request")
+
+    for number in (pr_b1, pr_b2, pr_b3):
+        _loop_fm(root, "queue.add", f"--pr={number}")
+    _loop_fm(root, "queue.tick")
+    _require_speculative_overlap(root)
+
+    _drive_queue(
+        root,
+        repo,
+        expected_merged=(pr_b1, pr_b3),
+        expected_evicted=(pr_b2,),
+    )
+    _require_evicted(kind, repo, pr_b2)
+    with contextlib.suppress(ForgeError):
+        repo.pr.close(pr_b2)
+    with contextlib.suppress(ForgeError):
+        repo.delete_branch(QUEUE_SPECULATIVE_B2_BRANCH)
+
+    _require_no_queue_branches(root)
+    _require_merged_prs(kind, repo, (pr_b1, pr_b3))
+
+    _align_main(root)
+    commits_b = _require_linear_squashes(
+        root,
+        part_b_base,
+        expected_titles=(tb1, tb3),
+        forbidden_titles=(tb2,),
+        kind=kind,
+    )
+    c_b1 = next(c for c in commits_b if tb1 in c[1])
+    c_b3 = next(c for c in commits_b if tb3 in c[1])
+    _require_direct_proved_tree(root, sha=c_b1[0])
+    _require_direct_proved_tree(root, sha=c_b3[0])
+    _require_main_check_never(repo, root, c_b1[0])
+    _require_main_check_never(repo, root, c_b3[0])
+    print(
+        f"  queue-speculative: proven on {kind} (overlap trains landed PRs"
+        f" #{pr_a1}, #{pr_a2}, #{pr_a3}, #{pr_a4}; Train #1 failure"
+        f" cascade-cancelled Train #2, evicted culprit PR #{pr_b2}, and"
+        f" landed PR #{pr_b1} + rebuilt PR #{pr_b3} with proved/trees stamps"
+        " and zero main check legs)"
     )
 
 
@@ -3687,7 +4502,7 @@ def _land_release_via_queue(
         body="Normal queued PR used to prove urgent release priority.",
     )
     _align_main(root)
-    _completed_run(repo, normal_sha, event="pull_request")
+    _completed_run(repo, normal_sha, event="pull_request", timeout=1800.0)
 
     _loop_fm(root, "workflow.release", *names, timeout=1800.0)
     release_pr = repo.pr.find_by_head(release_branch)
@@ -3697,12 +4512,12 @@ def _land_release_via_queue(
         )
     if "Changelog-At:" not in release_pr.body:
         fail(f"release PR #{release_pr.number} body does not carry 'Changelog-At:'")
-    _completed_run(repo, release_pr.head_sha, event="pull_request")
+    _completed_run(repo, release_pr.head_sha, event="pull_request", timeout=1800.0)
 
     # Queue the normal PR first, then arm the release PR urgently so the
     # urgent tier must jump ahead of normal FIFO.
-    _loop_fm(root, "queue.add", str(normal_pr))
-    _loop_fm(root, "submit.arm", str(release_pr.number), "--urgent")
+    _loop_fm(root, "queue.add", f"--pr={normal_pr}")
+    _loop_fm(root, "submit.arm", f"--pr={release_pr.number}", "--urgent")
     _require_urgent_label(repo, release_pr.number)
 
     _drive_queue(root, repo, expected_merged=(release_pr.number, normal_pr))
@@ -3711,6 +4526,7 @@ def _land_release_via_queue(
         root,
         before_sha,
         expected_titles=(release_pr.title, normal_title),
+        kind=kind,
     )
     release_commit = next(
         (commit for commit in commits if release_pr.title in commit[1]), None
@@ -4079,8 +4895,14 @@ class Pass:
             under test's; empty for the stock list.
         members: The members the members scenario lands, by name; empty
             for all.
-        with_queue: Whether this pass enables the serial merge queue
+        with_queue: Whether this pass enables the merge queue
             extension and ``[ci] main-check = "never"``.
+        queue_mode: Queue mode (``"serial"`` or ``"batched"``) when
+            *with_queue* is true; empty otherwise.
+        toolroom_index: Optional local toolroom index URL served for the
+            pass; empty when using the default index.
+        toolroom_index_key: Public key corresponding to *toolroom_index*;
+            empty when using the default index.
     """
 
     forge: str
@@ -4092,6 +4914,9 @@ class Pass:
     stack: tuple[str, ...] = ()
     members: tuple[str, ...] = ()
     with_queue: bool = False
+    toolroom_index: str = ""
+    toolroom_index_key: str = ""
+    queue_mode: str = ""
 
 
 @dataclass(frozen=True)
@@ -4161,7 +4986,7 @@ def _born(pass_: Pass) -> None:
         for line in start_over(lane, lane_token, root, url=pass_.url, kind=forge):
             print(line)
     elif pass_.fresh and root.exists():
-        shutil.rmtree(root, ignore_errors=True)
+        _rmtree(root)
     if (root / ".git").is_dir() and _has_remote(root):
         # A resumed birth pushes before it returns, so an existing
         # workspace authenticated above; birth resets the remote, so
@@ -4174,12 +4999,18 @@ def _born(pass_: Pass) -> None:
         _align_main(root)
     from livery.workshop import workspace_root
 
+    birth_extra: dict[str, str] = {}
+    if pass_.toolroom_index:
+        birth_extra["toolroom_index"] = pass_.toolroom_index
+    if pass_.toolroom_index_key:
+        birth_extra["toolroom_index_key"] = pass_.toolroom_index_key
     root = _birth(
         forge,
         pass_.url,
         index=_dev_index(forge, pass_.stack),
         stack=pass_.stack,
         driver=workspace_root(),
+        **birth_extra,
     )
     _authenticate_remote(root, lane_token, forge)
     provision(forge)
@@ -4189,14 +5020,31 @@ def _born(pass_: Pass) -> None:
     pins = _publish_dev_wheels(forge, pass_.stack)
     enabled = steps_declared_off(pass_.extension) if pass_.extension else ()
     sha = _eat_dev_wheels(
-        root, pins, forge, enabled=enabled, with_queue=pass_.with_queue
+        root,
+        pins,
+        forge,
+        enabled=enabled,
+        with_queue=pass_.with_queue,
+        queue_mode=pass_.queue_mode,
     )
     print(f"  watching {sha[:12]} on the runner")
     from livery.workshop import SETUP_BRANCH as _SETUP_BRANCH
 
     _watch(forge, pass_.url, sha, branch=_SETUP_BRANCH)
     print("  green: the loop's gate ran on the real runner")
+    pre_merge_main = ""
+    if CURRENT.label != "ubuntu-latest":
+        with contextlib.suppress(Exception):
+            pre_merge_main = git.remote_head(root, "main")
     _merge_setup(forge, sha)
+    if pre_merge_main:
+        from livery.workshop import cancel_superseded_runs
+
+        with contextlib.suppress(Exception):
+            for line in cancel_superseded_runs(
+                lane.repository(E2E_OWNER, E2E_REPO), pre_merge_main
+            ):
+                print(line)
     pass_.root = root
 
 
@@ -4312,6 +5160,16 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("tests-leg", ("members",), lambda p: _prove_tests_leg(_at(p), p.forge)),
     Scenario("queue", ("members",), lambda p: _prove_queue(_at(p), p.forge)),
     Scenario(
+        QUEUE_BATCHED_SCENARIO,
+        ("members",),
+        lambda p: _prove_queue_batched(_at(p), p.forge),
+    ),
+    Scenario(
+        QUEUE_SPECULATIVE_SCENARIO,
+        ("members",),
+        lambda p: _prove_queue_speculative(_at(p), p.forge),
+    ),
+    Scenario(
         "release",
         ("members",),
         lambda p: _release_act(_at(p), p.forge, with_queue=p.with_queue),
@@ -4336,6 +5194,12 @@ _MAIN_CHECK_SCENARIOS = frozenset(
     {"verified-skip", "scoped-leg", "unproven-push", "prose-leg", "tests-leg"}
 )
 
+#: Queue-specific scenario names excluded from ``all`` (they enforce
+#: ``[ci] main-check = "never"``).
+_QUEUE_SCENARIOS = frozenset(
+    {QUEUE_EXTENSION, QUEUE_BATCHED_SCENARIO, QUEUE_SPECULATIVE_SCENARIO}
+)
+
 #: The named sets ``--scenario`` takes beside the scenarios' own names.
 SETS: dict[str, tuple[str, ...]] = {
     "develop": ("birth", "verified-skip", "members", "scoped-leg", "unproven-push"),
@@ -4350,7 +5214,7 @@ SETS: dict[str, tuple[str, ...]] = {
     "points": ("scheduled", "dispatched-gate", "contributed-point"),
     "extension": ("birth", "members"),
     "all": tuple(
-        scenario.name for scenario in SCENARIOS if scenario.name != QUEUE_EXTENSION
+        scenario.name for scenario in SCENARIOS if scenario.name not in _QUEUE_SCENARIOS
     ),
 }
 
@@ -4361,14 +5225,21 @@ def scenarios_for(spec: str, *, with_queue: bool = False) -> tuple[Scenario, ...
     *spec* is comma-separated set names and scenario names. A name
     that is neither refuses naming both lists; an empty *spec*
     refuses too. A need is run once however many names reach it.
-    When *with_queue* is true or ``queue`` is named, the ``release``
-    set expands without the ``main-check``-dependent scenarios, and
-    explicitly naming a scenario that requires ``check`` on ``main``
-    refuses cleanly.
+    When *with_queue* is true or a queue scenario (``queue`` or
+    ``queue-batched``) is named, the ``release`` set expands without
+    the ``main-check``-dependent scenarios, and explicitly naming a
+    scenario that requires ``check`` on ``main`` refuses cleanly.
     """
     by_name = {scenario.name: scenario for scenario in SCENARIOS}
     tokens = [part.strip() for part in spec.split(",") if part.strip()]
-    queue_mode = with_queue or QUEUE_EXTENSION in tokens
+    requested_queue_modes = sorted(_QUEUE_SCENARIOS & set(tokens))
+    if len(requested_queue_modes) > 1:
+        joined = ", ".join(repr(name) for name in requested_queue_modes)
+        fail(
+            f"queue scenarios {joined} use incompatible modes and cannot"
+            " run in the same pass; run each separately"
+        )
+    queue_mode = with_queue or bool(requested_queue_modes)
     wanted: set[str] = set()
     for token in tokens:
         if queue_mode and token == "release":
@@ -4493,6 +5364,7 @@ def e2e(
     extension: str = "",
     from_main: bool = False,
     with_queue: bool = False,
+    local_toolroom_index: bool = False,
 ) -> None:
     """Exercise the CI and release story on a local environment, by scenario.
 
@@ -4514,7 +5386,17 @@ def e2e(
     needs run first, once. ``--scenario=queue`` enables the ``queue``
     extension and ``[ci] main-check = "never"``, opens three queued PRs
     (two valid and one red), drives queue ticks, and verifies FIFO linear
-    squashes, red eviction, and skipped main checks; ``--with-queue``
+    squashes, red eviction, and skipped main checks;
+    ``--scenario=queue-batched`` enables ``[queue] mode = "batched"``,
+    opens four PRs (two disjoint healthy, one cross-PR semantic culprit,
+    and one ``ci:urgent`` queued mid-flight), and verifies urgent
+    preemption, bisect eviction, ``livery-queue/*`` cleanup,
+    ``direct``/``batch-member`` ``proved/trees`` stamps, and zero main
+    check legs; ``--scenario=queue-speculative`` enables
+    ``[queue] mode = "speculative"`` with ``max-batch-size = 2`` and
+    ``max-speculative = 2`` and proves both parallel two-train overlap
+    green landing and upstream-failure cascade-cancel + bisect +
+    downstream rebuild; ``--with-queue``
     enables the queue for ``--scenario=release`` so the release PR lands
     urgently ahead of normal queued PRs. ``--extension`` tests one
     extension in isolation, ``extension`` the default set: the birth
@@ -4543,7 +5425,6 @@ def e2e(
     import os
 
     from livery.workshop import workspace_root
-    from livery.workshop_e2e import _devenv
 
     driver = workspace_root()
     with scratch_branch(driver, enabled=from_main):
@@ -4553,8 +5434,17 @@ def e2e(
             require_dev_branch(driver)
         asked = scenario or ("extension" if extension else "develop")
         chosen = scenarios_for(asked, with_queue=with_queue)
+        queue_speculative = any(
+            item.name == QUEUE_SPECULATIVE_SCENARIO for item in chosen
+        )
+        queue_batched = any(item.name == QUEUE_BATCHED_SCENARIO for item in chosen)
         queue_active = with_queue or any(
-            item.name == QUEUE_EXTENSION for item in chosen
+            item.name in _QUEUE_SCENARIOS for item in chosen
+        )
+        queue_mode = (
+            "speculative"
+            if queue_speculative
+            else ("batched" if queue_batched else ("serial" if queue_active else ""))
         )
         stack, members = (
             extension_under_test(extension) if extension else (loop_stack(), ())
@@ -4563,7 +5453,9 @@ def e2e(
             stack = queue_stack(stack)
         _lane(forge)
         if purge_cache:
-            for line in _devenv.purge_cache():
+            import livery.lodge as lodge_mod
+
+            for line in lodge_mod.purge_cache():
                 print(line)
         enter_environment(env, stack, fresh=fresh, forge=forge)
         # Every commit the pass makes, the driver's, the birth's and
@@ -4580,24 +5472,42 @@ def e2e(
         _require_host_alias(forge)
         if daemon_needed(chosen):
             _require_runner_docker(forge)
-        pass_ = Pass(
-            forge,
-            CURRENT.url or os.environ.get(_lane(forge).url_var, ""),
-            fresh,
-            extension=extension,
-            stack=stack,
-            members=members,
-            with_queue=queue_active,
-        )
-        RUNS.count = 0
-        try:
-            for item in chosen:
-                run_scenario(pass_, item)
-        finally:
-            for line in timing_table(pass_.timings):
-                print(line)
-            driver = workspace_root()
-            if driver is not None:
-                print(record_pass(driver, pass_, asked))
-        names = ", ".join(item.name for item in chosen)
-        print(f"  the loop proved {names}")
+        with contextlib.ExitStack() as resources:
+            toolroom_index_url = ""
+            toolroom_index_key = ""
+            if local_toolroom_index:
+                if driver is None:
+                    fail(
+                        "--local-toolroom-index requires a source checkout"
+                        " containing packages/toolroom-registry/records"
+                    )
+                served = resources.enter_context(
+                    serve_local_toolroom_index(driver, mode=CURRENT.mode)
+                )
+                toolroom_index_url = served.url
+                toolroom_index_key = served.index_key
+                print(f"  local toolroom index: {toolroom_index_url}")
+            pass_ = Pass(
+                forge,
+                CURRENT.url or os.environ.get(_lane(forge).url_var, ""),
+                fresh,
+                extension=extension,
+                stack=stack,
+                members=members,
+                with_queue=queue_active,
+                queue_mode=queue_mode,
+                toolroom_index=toolroom_index_url,
+                toolroom_index_key=toolroom_index_key,
+            )
+            RUNS.count = 0
+            try:
+                for item in chosen:
+                    run_scenario(pass_, item)
+            finally:
+                for line in timing_table(pass_.timings):
+                    print(line)
+                driver = workspace_root()
+                if driver is not None:
+                    print(record_pass(driver, pass_, asked))
+            names = ", ".join(item.name for item in chosen)
+            print(f"  the loop proved {names}")

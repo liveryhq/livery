@@ -8,8 +8,8 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-        "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{CMAKE_CONAN_PROVIDER}"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"{% if "conan" in (member_extensions | default([])) %},
+        "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{CMAKE_CONAN_PROVIDER}"{% endif %}
       }
     },
     {

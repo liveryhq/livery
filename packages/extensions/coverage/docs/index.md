@@ -31,7 +31,11 @@ that clears it by more than epsilon raises it, and a store that cannot
 be read falls open with its reason and writes nothing. Lowering a mark
 is a person's act: `fm coverage.accept <package> <value> --reason=<why>`
 writes a row naming who and why, and refuses without a reason, at or
-above the current mark, or for a package not under auto-ratchet. The
+above the current mark, or for a package not under auto-ratchet. To
+inspect which files, lines, and partial branches are uncovered across
+any measured language (Python `coverage.py`, C++ `gcov`/`llvm-cov`,
+Cobertura), run `fm coverage.report [paths...]` (pass `--all-files` to
+include fully covered files as well). The
 number that is judged is the CI union: on every leg the tests run
 measured, each process a test starts included and the gate's own driver
 never, so a line counts only when a test reached it, and the gate job

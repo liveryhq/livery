@@ -213,3 +213,71 @@ def test_birth_records_written_once_root_files_so_deleted_ones_stay_deleted(
     (root / "README.md").unlink()
     _birth(local=True, resume=True)
     assert not (root / "README.md").exists()
+
+
+def test_birth_toolroom_index_defaults_and_overrides_hand_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tomllib
+
+    from livery.workshop._new_project import PUBLISHED_INDEX
+
+    # 1. Default birth keeps PUBLISHED_INDEX and writes no index-key.
+    _birth(local=True)
+    root = tmp_path / "acme-tools"
+    contract = tomllib.loads((root / "workshop.toml").read_text("utf-8"))
+    assert contract["toolroom"] == {"index": PUBLISHED_INDEX}
+
+    # 2. Explicit --toolroom-index and --toolroom-index-key write both and
+    #    forward them through _hand_off on --resume.
+    forwarded: list[list[str]] = []
+
+    def _capture_run(argv: list[str], **kwargs: Any) -> None:
+        del kwargs
+        forwarded.append(list(argv))
+
+    custom_dir = tmp_path / "custom-index-project"
+    _birth(
+        folder=str(custom_dir),
+        local=True,
+        toolroom_index="http://127.0.0.1:4242/",
+        toolroom_index_key="ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    custom_contract = tomllib.loads((custom_dir / "workshop.toml").read_text("utf-8"))
+    assert custom_contract["toolroom"] == {
+        "index": "http://127.0.0.1:4242/",
+        "index-key": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    }
+
+    # Verify _hand_off passes --toolroom-index and --toolroom-index-key.
+    from livery.workshop._pythons import runner_script
+
+    runner = runner_script(custom_dir / ".venv")
+    runner.parent.mkdir(parents=True, exist_ok=True)
+    runner.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr("livery.footman.run", _capture_run)
+    _REAL_HAND_OFF(
+        custom_dir,
+        local=True,
+        toolroom_index="http://127.0.0.1:5353/",
+        toolroom_index_key="ed25519:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+    )
+    assert "--toolroom-index=http://127.0.0.1:5353/" in forwarded[-1]
+    assert (
+        "--toolroom-index-key=ed25519:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+        in forwarded[-1]
+    )
+
+    # 3. Resuming with updated overrides rewrites [toolroom] cleanly.
+    _birth(
+        folder=str(custom_dir),
+        local=True,
+        resume=True,
+        toolroom_index="http://127.0.0.1:6464/",
+        toolroom_index_key="ed25519:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+    )
+    resumed = tomllib.loads((custom_dir / "workshop.toml").read_text("utf-8"))
+    assert resumed["toolroom"] == {
+        "index": "http://127.0.0.1:6464/",
+        "index-key": "ed25519:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=",
+    }

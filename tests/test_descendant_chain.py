@@ -96,22 +96,13 @@ def _list_also(contract: Path, *names: str) -> None:
 
 
 def _rig() -> tuple[str, str]:
-    """The dev containers' Gitea URL and token, as their seed recorded them.
+    """A local Gitea lodge's URL and token, read from its lodge record."""
+    from livery.forge.testing import lodge_credentials
 
-    Never the shared env file's: it names whichever forge is current,
-    and a local loop environment rewrites its keys with its own Gitea's.
-    """
-    from livery.forge.testing import rig_record_path
-
-    record = rig_record_path()
-    if not record.is_file():
-        pytest.skip("no record of the dev containers: run `fm forge.dev.up`")
-    values = dict(
-        line.split("=", 1) for line in record.read_text().splitlines() if "=" in line
-    )
+    values = lodge_credentials("gitea")
     url, token = values.get("GITEA_URL", ""), values.get("GITEA_TOKEN", "")
     if not (url and token):
-        pytest.skip("the containers' record names no Gitea: run `fm forge.dev.seed`")
+        pytest.skip("no local Gitea lodge: run `fm lodge.up`")
     return url, token
 
 

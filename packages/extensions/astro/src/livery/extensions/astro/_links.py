@@ -90,7 +90,7 @@ def check_html_links(site_dir: Path) -> list[str]:
             f"{site_dir} does not exist: run `fm build` to build the Astro site"
             " before checking links"
         )
-    html_files = sorted(site_dir.rglob("*.html"))
+    html_files = sorted(site_dir.rglob("*.html"), key=lambda p: p.as_posix())
     if not html_files:
         fail(
             f"{site_dir} contains no HTML files: run `fm build` to build the"

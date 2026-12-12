@@ -272,7 +272,7 @@ def parsed_modules(
                 for source in named:
                     _collect(found, package, source, root, area, base)
                 continue
-            for source in sorted(base.rglob("*.py")):
+            for source in sorted(base.rglob("*.py"), key=lambda p: p.as_posix()):
                 _collect(found, package, source, root, area, base)
     return tuple(found)
 

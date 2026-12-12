@@ -83,13 +83,15 @@ The child's own commits then follow the parent:
 
 A conflict in the child's own commits leaves the branch as it was and
 names `fm sync`, which offers the rebase to a person at a terminal.
-`fm integrate` merges main in instead, which conflicts wherever the
+`fm rebase --merge` merges main in instead, which conflicts wherever the
 child edited lines next to the parent's.
 
 The parent must be pushed before the child starts on it: an
 unpushed parent is refused by name.
 
 ## What the forge does with several green pull requests
+
+### Without a merge queue
 
 Each armed pull request merges on its own green, onto whatever main
 is at that moment. Main moving under a pull request does not cancel
@@ -101,9 +103,41 @@ Two pull requests that touch different lines both land without a
 second run. The combination was proved by neither run; the next push
 of anything proves it. Two that touch the same lines cannot both
 apply: the forge stops the second, the watch reports it as
-conflicting, and `fm integrate` followed by `fm submit --armed`
+conflicting, and `fm rebase --merge` followed by `fm submit --armed`
 resolves it at the cost of one local gate on the changed paths and
 one CI run.
+
+### With the batched merge queue (`[queue] mode = "batched"`)
+
+When a workspace enables the `queue` extension in batched mode,
+`fm submit --armed` (or `fm submit --armed --urgent`) labels the pull
+request (`ci:queued` or `ci:urgent`) and hands landing to `queue.yml`:
+
+- **Pre-checked FIFO batching.** Each pull request first passes its own
+  PR `gate`, then joins a synthetic `livery-queue/batch-<id>` branch
+  with other ready pull requests in the same priority tier (a single
+  up-to-date green PR fast-paths straight to merge without a batch
+  branch or settle wait).
+- **Cross-branch proof reuse.** The batch run reuses proved unit and
+  test-item records from each member PR branch and `main`, so disjoint
+  PRs skip already-proved packages and run only cross-cutting checks,
+  while overlapping changes automatically reselect affected tests.
+- **Linear `[skip ci]` landing.** Once the batch passes, every member
+  lands in order as its own forge-signed linear squash reading Merged.
+  Intermediate commits carry `[skip ci]` so `main` runs post-merge
+  housekeeping (`docs`, `pages`, `govern`, `release`, `janitor`) once at
+  the batch tip, with zero redundant `main` check legs under default
+  `[ci] main-check = "never"`.
+- **Automatic bisect and urgent preemption.** If a combined batch turns
+  red on a cross-PR semantic conflict, the queue bisects its prefix
+  automatically — landing the innocent PRs together and evicting only
+  the culprit with a reason comment and stripped labels. A `ci:urgent`
+  PR preempts an in-flight normal batch and lands first while preserving
+  completed unit proofs for reuse.
+- **Live follow.** `fm submit --armed` and `fm status --follow` stream
+  live CI job progress directly from the active `livery-queue/*` batch
+  tip while your pull request is inside a batch; `fm queue.status` shows
+  every queued PR's position and batch role.
 
 ## Where the clock goes
 
@@ -114,6 +148,8 @@ every host; `fm ci.timings` prints each host's medians per task from
 the recorded runs, and the slowest host sets the pull request's time.
 
 A flaky test costs a whole re-run of its host every time it trips.
+Run `fm ci.flaky` to list active flakes whose fingerprint still matches
+the current checkout (resolved flakes clear automatically once fixed).
 Fixing the flake pays more than retrying it: file the issue the same
 day, with the log line, and fix it on its own branch while the
 re-run proves the change at hand.

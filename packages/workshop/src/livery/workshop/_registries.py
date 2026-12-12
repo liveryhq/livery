@@ -1,35 +1,38 @@
 """Where each artifact kind's destinations live: ``[[registries.<kind>]]`` ladder.
 
 One resolution for every artifact kind the ecosystem publishes or probes,
-driven by ``registries.toml`` and optional extension registrations so no
-caller derives a registry address on its own.
+driven by extension ``[registries.<kind>]`` declarations and optional
+runtime registrations so no caller derives a registry address on its own.
 
 The ladder, per kind:
 1. Environment cascade variables (machine truth; replaces the declared list).
-2. Committed ``[[registries.<kind>]]`` array-of-tables in ``workshop.toml``
+2. When ``[registries] source = "forge"``, resolve strictly against the
+   active forge's hosted registry (or forge releases when
+   ``releases-fallback = true``) and fail closed rather than falling
+   through to public ecosystem defaults.
+3. Committed ``[[registries.<kind>]]`` array-of-tables in ``workshop.toml``
    (supporting multiple ordered targets, local folders, ``store = "releases"``,
    read-only foreign ``repository = "owner/repo"`` release stores, per-entry
    ``token-env``, and ``oidc = true`` trusted publishing).
-3. The forge's own hosted registry of that kind (or the repository's own
+4. The forge's own hosted registry of that kind (or the repository's own
    release store for kinds configured with ``releases-fallback = true``).
-4. The ecosystem default where one exists (honouring ``[<kind>] trusted-publishing``).
-5. Refusal naming the kind and every rung tried.
+5. The ecosystem default where one exists (honouring ``[<kind>] trusted-publishing``).
+6. Refusal naming the kind and every rung tried.
 """
 
 from __future__ import annotations
 
 import os
-import tomllib
 from collections.abc import Mapping
 from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from livery.footman import fail
 from livery.workshop._contract import load_contract
 
 if TYPE_CHECKING:
-    from livery.forge import OidcAudience, RegistryKind
+    from livery.forge import OidcAudience
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,9 @@ class RegistryKindSpec:
     """Data-driven metadata for one artifact registry kind."""
 
     kind: str
-    env_vars: tuple[str, ...]
+    env_vars: tuple[str, ...] = ()
+    protocol: str = ""
+    doc: str = ""
     credential_var: str = ""
     ecosystem_read: str = ""
     ecosystem_publish: str = ""
@@ -45,9 +50,13 @@ class RegistryKindSpec:
     oidc_reads_as: str = ""
     forge_simple_suffix: bool = False
     releases_fallback: bool = False
+    prerelease: bool = False
 
+    @property
+    def forge_protocol(self) -> str:
+        """Forge package protocol identifier (defaults to ``kind``)."""
+        return self.protocol or self.kind
 
-_REGISTRIES_FILE = Path(__file__).with_name("registries.toml")
 
 _ALLOWED_ENTRY_KEYS: frozenset[str] = frozenset(
     {
@@ -62,53 +71,59 @@ _ALLOWED_ENTRY_KEYS: frozenset[str] = frozenset(
     }
 )
 
+#: Policy keys reserved on ``[registries]`` that are not artifact kind arrays.
+RESERVED_REGISTRY_KEYS: frozenset[str] = frozenset({"source", "oidc"})
 
-def _load_builtin_specs() -> dict[str, RegistryKindSpec]:
-    raw = tomllib.loads(_REGISTRIES_FILE.read_text("utf-8"))
-    specs: dict[str, RegistryKindSpec] = {}
-    for kind, table in raw.items():
-        if not isinstance(table, dict):
-            continue
-        specs[kind] = RegistryKindSpec(
-            kind=kind,
-            env_vars=tuple(str(v) for v in table.get("env-vars", ())),
-            credential_var=str(table.get("credential-var", "")),
-            ecosystem_read=str(table.get("ecosystem-read", "")),
-            ecosystem_publish=str(table.get("ecosystem-publish", "")),
-            oidc_audience=str(table.get("oidc-audience", "")),
-            oidc_reads_as=str(table.get("oidc-reads-as", "")),
-            forge_simple_suffix=bool(table.get("forge-simple-suffix", False)),
-            releases_fallback=bool(table.get("releases-fallback", False)),
-        )
-    return specs
+#: Runtime-registered registry kind specs (from mounts and tests).
+_RUNTIME_SPECS: dict[str, RegistryKindSpec] = {}
 
 
-_SPECS: dict[str, RegistryKindSpec] = _load_builtin_specs()
+def snapshot(*, initial: bool = False) -> dict[str, RegistryKindSpec]:
+    """Snapshot runtime registry kind registrations for test isolation."""
+    return {} if initial else dict(_RUNTIME_SPECS)
 
-#: Compatibility map of kind -> env cascade declaration variables.
-_ENV_VARS: dict[str, tuple[str, ...]] = {
-    kind: spec.env_vars for kind, spec in _SPECS.items()
-}
 
-#: Compatibility map of kind -> ecosystem default ``(read_url, publish_url)``.
-_ECOSYSTEM: dict[str, tuple[str, str]] = {
-    kind: (spec.ecosystem_read, spec.ecosystem_publish)
-    for kind, spec in _SPECS.items()
-    if spec.ecosystem_read
-}
+def restore(state: dict[str, RegistryKindSpec]) -> None:
+    """Restore runtime registry kind registrations to *state*."""
+    _RUNTIME_SPECS.clear()
+    _RUNTIME_SPECS.update(state)
+
+
+def _extension_specs() -> dict[str, RegistryKindSpec]:
+    """Read ``[registries.<kind>]`` specs from installed extensions (pure TOML)."""
+    from livery.footman import installed_entry_points
+    from livery.workshop._declaration import registry_specs
+
+    found: dict[str, RegistryKindSpec] = {}
+    owners: dict[str, str] = {}
+    for entry in installed_entry_points("workshop.extensions"):
+        for spec in registry_specs(entry.value):
+            existing = found.get(spec.kind)
+            if existing is not None and existing != spec:
+                fail(
+                    f"registry kind {spec.kind!r} is declared inconsistently by"
+                    f" both {owners[spec.kind]} and {entry.name}"
+                )
+            found[spec.kind] = spec
+            owners[spec.kind] = entry.name
+    return found
+
+
+def all_registry_specs() -> dict[str, RegistryKindSpec]:
+    """All known registry kind specs (installed extensions + runtime overrides)."""
+    merged = _extension_specs()
+    merged.update(_RUNTIME_SPECS)
+    return merged
 
 
 def register_registry_kind(spec: RegistryKindSpec) -> None:
     """Register or replace metadata for an artifact registry kind."""
-    _SPECS[spec.kind] = spec
-    _ENV_VARS[spec.kind] = spec.env_vars
-    if spec.ecosystem_read:
-        _ECOSYSTEM[spec.kind] = (spec.ecosystem_read, spec.ecosystem_publish)
+    _RUNTIME_SPECS[spec.kind] = spec
 
 
 def registry_kind_spec(kind: str) -> RegistryKindSpec | None:
     """Return the registered `RegistryKindSpec` for *kind*, or None."""
-    return _SPECS.get(kind)
+    return all_registry_specs().get(kind)
 
 
 @dataclass(frozen=True)
@@ -329,6 +344,7 @@ def _resolve_declared_entries(
     raw_entries: list[Any],
     *,
     kind_token: str,
+    oidc_disabled: bool = False,
 ) -> tuple[RegistryTarget, ...]:
     """Validate and resolve a ``[[registries.<kind>]]`` array-of-tables declaration."""
     kind = spec.kind
@@ -340,7 +356,7 @@ def _resolve_declared_entries(
     def _forge_once() -> tuple[str, str] | None:
         nonlocal forge_pair, forge_probed
         if not forge_probed:
-            forge_pair = _forge_registry(root, kind)
+            forge_pair = _forge_registry(root, spec)
             forge_probed = True
         return forge_pair
 
@@ -363,8 +379,8 @@ def _resolve_declared_entries(
         pub_url = str(raw_entry.get("publish", "")).strip()
         repo_name = str(raw_entry.get("repository", "")).strip()
         token_env = str(raw_entry.get("token-env", "")).strip()
-        oidc = bool(raw_entry.get("oidc", False))
-        audience = str(raw_entry.get("audience", "")).strip()
+        oidc = False if oidc_disabled else bool(raw_entry.get("oidc", False))
+        audience = "" if not oidc else str(raw_entry.get("audience", "")).strip()
 
         if oidc:
             _check_oidc_supported(contract, where=where)
@@ -430,11 +446,33 @@ def _resolve_declared_entries(
     return tuple(targets)
 
 
+def _forge_target(
+    spec: RegistryKindSpec,
+    forge_url: str,
+    lane_token: str,
+    *,
+    kind_token: str,
+) -> RegistryTarget:
+    if spec.forge_simple_suffix:
+        return RegistryTarget(
+            kind=spec.kind,
+            url=f"{forge_url}/simple",
+            publish_url=forge_url,
+            token=kind_token or lane_token,
+        )
+    return RegistryTarget(
+        kind=spec.kind,
+        url=forge_url,
+        token=kind_token or lane_token,
+    )
+
+
 def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
     """Resolve all ordered destinations for *kind* through the unified ladder."""
-    spec = _SPECS.get(kind)
+    specs = all_registry_specs()
+    spec = specs.get(kind)
     if spec is None:
-        known = ", ".join(_SPECS)
+        known = ", ".join(sorted(specs))
         fail(f"{kind!r} is not an artifact registry kind: {known}")
 
     kind_token = os.environ.get(spec.credential_var, "") if spec.credential_var else ""
@@ -446,7 +484,7 @@ def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
         read = declared_read or declared_publish
         token = kind_token
         if not token:
-            resolved = _forge_registry(root, kind)
+            resolved = _forge_registry(root, spec)
             if resolved is not None:
                 forge_url, lane_token = resolved
                 if forge_url and (
@@ -465,6 +503,25 @@ def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
 
     contract = load_contract(root / "workshop.toml")
     table = contract.get("registries") or {}
+    policy_source = (
+        str(table.get("source", "") or "").strip() if isinstance(table, Mapping) else ""
+    ) or "default"
+    oidc_disabled = isinstance(table, Mapping) and table.get("oidc") is False
+
+    if policy_source == "forge":
+        resolved = _forge_registry(root, spec)
+        if resolved is not None:
+            forge_url, lane_token = resolved
+            return (_forge_target(spec, forge_url, lane_token, kind_token=kind_token),)
+        if spec.releases_fallback:
+            return (_resolve_release_entry(root, kind),)
+        fail(
+            f"no {kind} registry resolves on this forge"
+            " ([registries] source = 'forge'):"
+            f" this forge hosts no {spec.forge_protocol} registry"
+            " (public ecosystem defaults are disabled)"
+        )
+
     entry = table.get(kind) if isinstance(table, Mapping) else None
     if entry is not None:
         if isinstance(entry, (str, Mapping)):
@@ -474,29 +531,23 @@ def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
             )
         if isinstance(entry, list) and entry:
             return _resolve_declared_entries(
-                root, contract, spec, entry, kind_token=kind_token
+                root,
+                contract,
+                spec,
+                entry,
+                kind_token=kind_token,
+                oidc_disabled=oidc_disabled,
             )
 
-    resolved = _forge_registry(root, kind)
+    resolved = _forge_registry(root, spec)
     if resolved is None and spec.releases_fallback:
         return (_resolve_release_entry(root, kind),)
     if resolved is not None:
         forge_url, lane_token = resolved
-        if spec.forge_simple_suffix:
-            return (
-                RegistryTarget(
-                    kind=kind,
-                    url=f"{forge_url}/simple",
-                    publish_url=forge_url,
-                    token=kind_token or lane_token,
-                ),
-            )
-        return (
-            RegistryTarget(kind=kind, url=forge_url, token=kind_token or lane_token),
-        )
+        return (_forge_target(spec, forge_url, lane_token, kind_token=kind_token),)
 
     if spec.ecosystem_read:
-        oidc = _kind_trusted_publishing(contract, kind)
+        oidc = False if oidc_disabled else _kind_trusted_publishing(contract, kind)
         audience = ""
         if oidc:
             _check_oidc_supported(contract, where=f"[{kind}] trusted-publishing")
@@ -538,12 +589,15 @@ def trusted_publishing_audiences(
     """OIDC audiences active for *root* from trusted-publishing or registry oidc.
 
     Refuses explicitly if OIDC trusted publishing is requested on a CI host
-    that lacks OIDC support (such as Gitea Actions).
+    that lacks OIDC support (such as Gitea Actions), unless ``[registries]
+    oidc = false`` disables OIDC workspace-wide.
     """
     from livery.forge import OidcAudience
 
     contract = load_contract(root / "workshop.toml")
     registries = contract.get("registries") or {}
+    if isinstance(registries, Mapping) and registries.get("oidc") is False:
+        return ()
     audiences: list[OidcAudience] = []
     seen: set[tuple[str, str]] = set()
 
@@ -558,7 +612,7 @@ def trusted_publishing_audiences(
                 OidcAudience(audience=aud, reads_as=reads_as, extension=ext)
             )
 
-    for kind, spec in _SPECS.items():
+    for kind, spec in all_registry_specs().items():
         if _kind_trusted_publishing(contract, kind):
             _add(
                 spec.oidc_audience,
@@ -581,8 +635,8 @@ def trusted_publishing_audiences(
     return tuple(audiences)
 
 
-def _forge_registry(root: Path, kind: str) -> tuple[str, str] | None:
-    """The forge's registry of *kind* and the lane token, or None."""
+def _forge_registry(root: Path, spec: RegistryKindSpec) -> tuple[str, str] | None:
+    """The forge's registry for *spec* and the lane token, or None."""
     from livery.forge import Unsupported
     from livery.workshop._forge_lane import this_forge
     from livery.workshop._tokens import forge_token
@@ -597,9 +651,8 @@ def _forge_registry(root: Path, kind: str) -> tuple[str, str] | None:
     except BaseException as error:
         print(f"  the forge rung did not answer: {error}")
         return None
-    registry_kind = cast("RegistryKind", kind)
     try:
-        url = forge.registry_url(registry_kind, owner)
+        url = forge.registry_url(spec.forge_protocol, owner)
     except Unsupported:
         return None
     forge_kind = str(forge_table.get("kind", ""))

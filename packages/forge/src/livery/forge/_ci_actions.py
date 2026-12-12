@@ -94,6 +94,10 @@ _EVENT_ORDER: tuple[str, ...] = (
     "workflow_dispatch",
 )
 
+#: Actions expression matching a push to the default branch (never a queue branch).
+_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+_NOT_MAIN_PUSH = "(github.event_name != 'push' || github.ref != 'refs/heads/main')"
+
 
 def _comment(text: str, indent: str = "") -> str:
     """Wrap *text* as YAML comment lines under *indent*; empty for empty."""
@@ -385,11 +389,46 @@ class _ActionsHostBase:
             lines.extend(line + "\n" for line in with_lines)
         return "".join(lines)
 
+    def _workshop_config_step(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+        if not spec.workshop_config_repo:
+            return ""
+        repo = spec.workshop_config_repo
+        token_expr = (
+            "${{ secrets.FORGE_TOKEN || github.token }}"
+            if job.access in ("write", "admin")
+            else "${{ github.token }}"
+        )
+        return (
+            "      - name: Fetch workshop-config\n"
+            "        shell: bash\n"
+            "        env:\n"
+            "          WORKSHOP_CONFIG_CACHE_DIR: ${{ runner.temp }}/workshop-config\n"
+            f"          _WC_TOKEN: {token_expr}\n"
+            "        run: |\n"
+            "          _qual=$(printf '%s' \"$GITHUB_SERVER_URL\""
+            " | sed -E 's|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g'"
+            " | tr '[:lower:]' '[:upper:]')\n"
+            f'          _dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"\n'
+            '          mkdir -p "$(dirname "$_dest")"\n'
+            f'          _url="${{GITHUB_SERVER_URL%/}}/{repo}.git"\n'
+            '          if [ -n "${_WC_TOKEN:-}" ]; then\n'
+            "            _url=$(printf '%s' \"$_url\""
+            ' | sed -E "s|^(https?://)|\\1oauth2:${_WC_TOKEN}@|")\n'
+            "          fi\n"
+            '          if [ ! -d "$_dest/.git" ]; then\n'
+            "            git -c credential.helper= clone --depth=1"
+            ' "$_url" "$_dest" || true\n'
+            "          fi\n"
+            '          echo "WORKSHOP_CONFIG_CACHE_DIR=$WORKSHOP_CONFIG_CACHE_DIR"'
+            ' >> "$GITHUB_ENV"\n'
+        )
+
     def _verify_ref_step(self, trigger: CITriggerSpec) -> str:
         if not trigger.ref_input:
             return ""
         return (
             "      - name: Verify ref is on default branch\n"
+            "        shell: bash\n"
             "        env:\n"
             f"          TARGET_REF: ${{{{ inputs.{trigger.ref_input} }}}}\n"
             "        run: >-\n"
@@ -531,6 +570,9 @@ class _ActionsHostBase:
         for cred in job.credentials:
             add_env(cred.env_var, f"${{{{ secrets.{cred.secret_name} }}}}")
 
+        for var_name in job.vars:
+            add_env(var_name, f"${{{{ vars.{var_name} }}}}")
+
         if isolated:
             if trigger.ref_input:
                 add_env("TARGET_REF", f"${{{{ inputs.{trigger.ref_input} }}}}")
@@ -585,7 +627,7 @@ class _ActionsHostBase:
             "github.event_name == 'pull_request' && !contains("
             f"github.event.pull_request.labels.*.name, '{spec.every_runner_label}')"
         )
-        push_guard = "    if: github.event_name != 'push'\n" if skip_push else ""
+        push_guard = f"    if: {_NOT_MAIN_PUSH}\n" if skip_push else ""
         return (
             _comment(
                 "The check legs' matrix, two literals: a pull request's runners"
@@ -598,6 +640,11 @@ class _ActionsHostBase:
             + "  legs:\n"
             + push_guard
             + f"    runs-on: {runners[0]}\n"
+            + (
+                f"    timeout-minutes: {spec.timeout_minutes}\n"
+                if spec.timeout_minutes is not None
+                else ""
+            )
             + "    outputs:\n"
             + "      matrix: ${{ steps.legs.outputs.matrix }}\n"
             + "    steps:\n"
@@ -626,15 +673,21 @@ class _ActionsHostBase:
             "  legs:\n",
         ]
         if skip_push:
-            lines.append("    if: github.event_name != 'push'\n")
+            lines.append(f"    if: {_NOT_MAIN_PUSH}\n")
         if self._kind == "github-actions":
             lines.append("    permissions:\n      contents: write\n")
         lines.extend(
             [
                 f"    runs-on: {first}\n",
+                *(
+                    [f"    timeout-minutes: {spec.timeout_minutes}\n"]
+                    if spec.timeout_minutes is not None
+                    else []
+                ),
                 "    outputs:\n",
                 "      matrix: ${{ steps.legs.outputs.matrix }}\n",
                 "      skip_check: ${{ steps.legs.outputs.skip_check }}\n",
+                "      skip_docs: ${{ steps.legs.outputs.skip_docs }}\n",
                 "    steps:\n",
                 self._checkout_step(
                     spec,
@@ -643,6 +696,11 @@ class _ActionsHostBase:
                 ),
             ]
         )
+        lines.append(
+            self._workshop_config_step(
+                spec, CIJobSpec(name="legs", trigger=trigger.name)
+            )
+        )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
         lines.append(self._enter_step(spec, matrix_python=False))
@@ -650,6 +708,8 @@ class _ActionsHostBase:
             [
                 "      - id: legs\n",
                 "        name: Plan check legs\n",
+                "        env:\n",
+                "          LIVERY_SKIP_RUNNERS: ${{ vars.LIVERY_SKIP_RUNNERS }}\n",
                 f"        run: {spec.prog} ci.legs --trigger={trigger.name}"
                 ' --output="$GITHUB_OUTPUT"\n',
             ]
@@ -669,6 +729,11 @@ class _ActionsHostBase:
             ),
             "  due:\n",
             f"    runs-on: {first}\n",
+            *(
+                [f"    timeout-minutes: {spec.timeout_minutes}\n"]
+                if spec.timeout_minutes is not None
+                else []
+            ),
             "    outputs:\n",
             *(
                 f"      {name}: ${{{{ steps.due.outputs.{name} }}}}\n"
@@ -679,6 +744,11 @@ class _ActionsHostBase:
                 spec, trigger, CIJobSpec(name="due", trigger=trigger.name)
             ),
         ]
+        lines.append(
+            self._workshop_config_step(
+                spec, CIJobSpec(name="due", trigger=trigger.name)
+            )
+        )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
         lines.append(self._enter_step(spec, matrix_python=False))
@@ -711,15 +781,43 @@ class _ActionsHostBase:
             )
         return f"        run: {call}\n"
 
-    def _isolated_run_line(self, job: CIJobSpec) -> str:
-        if job.isolated_override_env and job.isolated_override_command:
+    def _isolated_run_line(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+        has_override = bool(job.isolated_override_env and job.isolated_override_command)
+        if has_override:
             var = job.isolated_override_env
-            return (
-                f'        run: if [ -n "${{{var}:-}}" ]; then '
+            cmd = (
+                f'if [ -n "${{{var}:-}}" ]; then '
                 f"{job.isolated_override_command}; else "
-                f"{job.isolated_command}; fi\n"
+                f"{job.isolated_command}; fi"
             )
-        return f"        run: {job.isolated_command}\n"
+        else:
+            cmd = job.isolated_command
+        if self.supports("action_caches"):
+            shell = "        shell: bash\n" if has_override else ""
+            return f"{shell}        run: {cmd}\n"
+        # Self-hosted / Gitea runners skip setup-uv and Tier-1 isolated jobs
+        # never source setup.sh; bootstrap uv at the locked pin inline so each
+        # job keeps one run step and works on bare runners.
+        pin = spec.uv_pin
+        installer = (
+            f"https://astral.sh/uv/{pin}/install.sh"
+            if pin
+            else "https://astral.sh/uv/install.sh"
+        )
+        uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (pin or "any")
+        return (
+            "        shell: bash\n"
+            "        run: |\n"
+            "          if ! command -v uv >/dev/null 2>&1; then\n"
+            f'            _uv_dir="{uv_dir}"\n'
+            '            if [ ! -x "$_uv_dir/uv" ]; then\n'
+            f"              curl -LsSf {installer} |\n"
+            '                env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2\n'
+            "            fi\n"
+            '            export PATH="$_uv_dir:$PATH"\n'
+            "          fi\n"
+            f"          {cmd}\n"
+        )
 
     def _render_job(
         self,
@@ -740,9 +838,18 @@ class _ActionsHostBase:
         if self._needs_due(trigger, spec):
             conditions.append(f"needs.due.outputs.{job.name} == 'true'")
         if job.matrix == "legs" and self._skip_main_check(trigger, spec):
-            conditions.append("github.event_name != 'push'")
+            conditions.append(_NOT_MAIN_PUSH)
         if job.matrix == "legs" and self._dynamic_shards(trigger, spec):
             conditions.append("needs.legs.outputs.skip_check != 'true'")
+        if job.name == "docs" and self._dynamic_shards(trigger, spec):
+            if self._skip_main_check(trigger, spec):
+                conditions.append(
+                    f"always() && !cancelled() && (({_MAIN_PUSH})"
+                    " || (needs.legs.result == 'success'"
+                    " && needs.legs.outputs.skip_docs != 'true'))"
+                )
+            else:
+                conditions.append("needs.legs.outputs.skip_docs != 'true'")
         if conditions:
             lines.append(f"    if: {' && '.join(conditions)}\n")
 
@@ -750,6 +857,12 @@ class _ActionsHostBase:
         if self._needs_due(trigger, spec):
             needs = ["due", *needs]
         if job.matrix == "legs" and self._uses_legs_job(trigger, spec):
+            needs = ["legs", *needs]
+        if (
+            job.name == "docs"
+            and self._dynamic_shards(trigger, spec)
+            and "legs" not in needs
+        ):
             needs = ["legs", *needs]
         if (
             job.always
@@ -822,6 +935,8 @@ class _ActionsHostBase:
         else:
             lines.append(f"    runs-on: {first}\n")
 
+        if spec.timeout_minutes is not None:
+            lines.append(f"    timeout-minutes: {spec.timeout_minutes}\n")
         lines.append("    steps:\n")
         if job.host_only:
             for host_step in job.host_steps:
@@ -829,6 +944,7 @@ class _ActionsHostBase:
             return "".join(lines)
 
         lines.append(self._checkout_step(spec, trigger, job))
+        lines.append(self._workshop_config_step(spec, job))
         lines.append(self._verify_ref_step(trigger))
         lines.append(self._setup_uv_step(spec))
         for collect in job.collects:
@@ -839,7 +955,7 @@ class _ActionsHostBase:
             lines.append(
                 self._env_block(self._credential_env_lines(trigger, job, isolated=True))
             )
-            lines.append(self._isolated_run_line(job))
+            lines.append(self._isolated_run_line(spec, job))
             for host_step in job.host_steps:
                 lines.append(_render_host_step(host_step))
             return "".join(lines)
@@ -889,7 +1005,12 @@ class _ActionsHostBase:
                 types = _csv(owners[0].pull_request_types)
                 lines.append(f"  pull_request_target:\n    types: [{types}]\n")
             elif event == "push":
-                lines.append("  push:\n    branches: [main]\n")
+                if spec.queue_batch_branches and any(
+                    trigger.trust == "untrusted" for trigger in owners_all
+                ):
+                    lines.append("  push:\n    branches: [main, 'livery-queue/**']\n")
+                else:
+                    lines.append("  push:\n    branches: [main]\n")
             elif event == "schedule":
                 lines.append(f'  schedule:\n    - cron: "{owners[0].cron}"\n')
             elif event == "workflow_run":

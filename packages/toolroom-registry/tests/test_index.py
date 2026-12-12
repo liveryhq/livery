@@ -512,3 +512,16 @@ def test_index_build_supports_download_only_records_and_two_level_signing(tmp_pa
     assert listed.allowed_origins == ("https://github.com/jqlang/jq/releases/",)
     with pytest.raises(CatalogueError, match=r"never read"):
         cat.observation("jq", "1.7.1")
+
+
+def test_gitlab_runner_record_covers_all_lodge_hosts() -> None:
+    from livery.toolroom.env import Catalogue
+
+    records_dir = pathlib.Path(__file__).resolve().parents[1] / "records"
+    cat = Catalogue.of_records(records_dir)
+    listed = cat.listed("gitlab_runner")
+    assert "19.1.1" in listed.versions
+    for host in ("macos-arm", "macos-x64", "linux-x64", "linux-arm", "windows-x64"):
+        dep = cat.deployment("gitlab_runner", "19.1.1", host)
+        assert dep.url.startswith("https://gitlab-runner-downloads.s3.amazonaws.com/")
+        assert len(dep.sha256) == 64

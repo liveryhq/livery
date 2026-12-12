@@ -246,7 +246,7 @@ def _is_pytest_config_search() -> bool:
     frame: FrameType | None = sys._getframe(2)
     depth = 0
     while frame is not None and depth < 14:
-        filename = frame.f_code.co_filename.replace("\\", "/")
+        filename = frame.f_code.co_filename.replace("\\", "/").lower()
         if "/_pytest/config/" in filename or "/iniconfig/" in filename:
             return True
         frame = frame.f_back
@@ -255,26 +255,36 @@ def _is_pytest_config_search() -> bool:
 
 
 def _is_importlib_path_cache() -> bool:
-    """Whether the current call stack is an importlib ``sys.path`` scan.
+    """Whether the current call stack is a framework directory scan.
 
     Python's import machinery lists every ``sys.path`` / ``pythonpath`` entry
     when populating ``FileFinder._fill_cache`` and when ``importlib.metadata``
-    scans for entry points (``FastPath.children``). Recording those probes
-    would place every workspace ``src/`` and ``tests/`` directory in every test
-    item's ``dirs`` read-set so adding or deleting any file anywhere
-    invalidates all items. Actual imported files are still recorded by
-    ``_on_open`` and ``flush()``, and explicit ``os.listdir`` / ``os.scandir``
-    calls from test or production code are still recorded.
+    scans for entry points (``FastPath.children``), pytest descends the
+    repository tree via ``_pytest.pathlib.scandir`` while collecting a test
+    file, and coverage.py calls ``os.listdir`` on every ancestor directory in
+    ``coverage.files.actual_path`` to recover on-disk case on Windows.
+    Recording those probes would place ``.``, ``packages``, and every
+    workspace ``src/`` and ``tests/`` directory in every test item's ``dirs``
+    read-set so adding or deleting any file anywhere invalidates all items.
+    Actual imported files are still recorded by ``_on_open`` and ``flush()``,
+    and explicit ``os.listdir`` / ``os.scandir`` calls from test or
+    production code are still recorded.
     """
     frame: FrameType | None = sys._getframe(2)
     depth = 0
     while frame is not None and depth < 6:
         code = frame.f_code
-        filename = code.co_filename.replace("\\", "/")
+        filename = code.co_filename.replace("\\", "/").lower()
         if code.co_name == "_fill_cache" and "importlib._bootstrap" in filename:
             return True
-        if code.co_name == "children" and filename.endswith(
-            "/importlib/metadata/__init__.py"
+        if "/importlib/metadata/" in filename or "/importlib_metadata/" in filename:
+            return True
+        if code.co_name == "scandir" and (
+            filename.endswith("/_pytest/pathlib.py") or filename == "_pytest/pathlib.py"
+        ):
+            return True
+        if code.co_name == "actual_path" and (
+            filename.endswith("/coverage/files.py") or filename == "coverage/files.py"
         ):
             return True
         frame = frame.f_back

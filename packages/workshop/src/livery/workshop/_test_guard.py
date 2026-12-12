@@ -31,8 +31,10 @@ from contextlib import AbstractContextManager
 
 #: The workshop modules that hold what an extension mount writes.
 MOUNT_MODULES = (
+    "livery.workshop._destinations",
     "livery.workshop._extensions",
     "livery.workshop._points",
+    "livery.workshop._registries",
     "livery.workshop._steps",
 )
 
@@ -68,30 +70,78 @@ def _mount_loaded() -> bool:
 
 def _mount_reset() -> None:
     """Put the mount's registries back as a process starts with them."""
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop import (
+        _destinations,
+        _extensions,
+        _points,
+        _registries,
+        _steps,
+    )
 
     _steps.restore(_steps.snapshot(initial=True))
     _points.restore(_points.snapshot(initial=True))
     _extensions.restore(_extensions.snapshot(initial=True))
+    _registries.restore(_registries.snapshot(initial=True))
+    _destinations.restore(_destinations.snapshot(initial=True))
 
 
 @contextlib.contextmanager
 def mount_state_stays() -> Generator[None, None, None]:
-    """Put back what an extension mount wrote during the test.
+    """Put back what an extension mount wrote, and scrub the outer CI trigger.
+
+    The job runner exports ``WORKSHOP_TRIGGER`` (and historically
+    ``WORKSHOP_POINT``) for every entry it spawns so pytest's points
+    plugin selects the trigger's tests at collection and handles an
+    empty selection at session finish, and xdist workers inherit it
+    from the controller. Clearing it around each test rather than at
+    configure keeps collection, xdist, and session finish reading the
+    outer trigger while a test that drives the gate in-process runs at
+    the default trigger unless it sets the variable itself.
 
     The registries go back as they were before the test. When the test
     loaded them itself, they go back as a process starts with them. A
     session that loads none of them imports nothing here.
     """
-    if not _mount_loaded():
-        yield
-        if _mount_loaded():
-            _mount_reset()
-        return
-    from livery.workshop import _extensions, _points, _steps
+    from livery.workshop._pytest_common import TRIGGER_VARIABLE
 
-    steps, jobs, record = _steps.snapshot(), _points.snapshot(), _extensions.snapshot()
-    yield
-    _steps.restore(steps)
-    _points.restore(jobs)
-    _extensions.restore(record)
+    trigger_vars = (TRIGGER_VARIABLE, "WORKSHOP_POINT")
+    saved_triggers = {
+        name: os.environ.pop(name) for name in trigger_vars if name in os.environ
+    }
+    try:
+        if not _mount_loaded():
+            try:
+                yield
+            finally:
+                if _mount_loaded():
+                    _mount_reset()
+            return
+        from livery.workshop import (
+            _destinations,
+            _extensions,
+            _points,
+            _registries,
+            _steps,
+        )
+
+        steps, jobs, record, regs, dests = (
+            _steps.snapshot(),
+            _points.snapshot(),
+            _extensions.snapshot(),
+            _registries.snapshot(),
+            _destinations.snapshot(),
+        )
+        try:
+            yield
+        finally:
+            _steps.restore(steps)
+            _points.restore(jobs)
+            _extensions.restore(record)
+            _registries.restore(regs)
+            _destinations.restore(dests)
+    finally:
+        for name in trigger_vars:
+            if name in saved_triggers:
+                os.environ[name] = saved_triggers[name]
+            else:
+                os.environ.pop(name, None)

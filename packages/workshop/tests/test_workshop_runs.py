@@ -146,3 +146,83 @@ def test_the_verdict_names_the_run_that_superseded_a_cancelled_job(
     monkeypatch.setenv("GITHUB_SHA", A)
     red = verdict_flow(repo, needs=("gate",), job="verdict")
     assert red == [f"gate: cancelled, superseded by run {newer.id} for the same head"]
+
+
+def test_verdict_waits_out_stale_running_jobs_and_fails_on_timeout_or_terminal_red(
+    rig: tuple[FakeForge, Repository],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.forge import Job
+
+    fake, repo = rig
+    fake.push(OWNER, NAME, "feat/stale-jobs", sha=A)
+    fake.settle(OWNER, NAME, A)
+    (run,) = repo.checks.runs(head_sha=A)
+    for name in ("GITHUB_EVENT_PATH", "GITEA_ACTIONS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", str(run.id))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_REF", "refs/pull/1/merge")
+    monkeypatch.setenv("GITHUB_SHA", A)
+
+    # 1. Transient stale "running" job reads settle to green without failing.
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    fake.faults.stale_job_reads = 2
+    red = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=1.0,
+        settle_timeout=10.0,
+        clock=lambda: now[0],
+        sleep=_sleep,
+    )
+    assert red == []
+    assert len(sleeps) == 2
+    assert (
+        "waiting for forge to settle completed job status: gate"
+        in capsys.readouterr().out
+    )
+
+    # 2. A job that stays running past settle_timeout still fails red (no false green).
+    now[0] = 0.0
+    sleeps.clear()
+    fake.faults.stale_job_reads = 10
+    timed_out = verdict_flow(
+        repo,
+        needs=("gate",),
+        job="verdict",
+        settle_interval=1.0,
+        settle_timeout=2.0,
+        clock=lambda: now[0],
+        sleep=_sleep,
+    )
+    assert timed_out == ["gate: running"]
+    assert len(sleeps) == 2
+
+    # 3. Terminal failure alongside an unsettled job returns red with 0 sleeps.
+    sleeps.clear()
+    mixed_jobs = (
+        Job(1, "check (macos-latest, 3.14, 3of3)", "running", ""),
+        Job(2, "docs", "completed", "failure"),
+    )
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: mixed_jobs)
+    mixed = verdict_flow(
+        repo,
+        needs=("check", "docs"),
+        job="gate",
+        settle_interval=1.0,
+        settle_timeout=10.0,
+        clock=lambda: 0.0,
+        sleep=_sleep,
+    )
+    assert mixed == ["check (macos-latest, 3.14, 3of3): running", "docs: failure"]
+    assert sleeps == []

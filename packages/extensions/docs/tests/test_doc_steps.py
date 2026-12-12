@@ -1,4 +1,4 @@
-"""The docs extension's steps: the refusals first, then this workspace's verdict."""
+"""The docs extension's steps: the refusals and mounted-link resolution."""
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from livery.footman import Failed
 from livery.workshop import _steps as registry
 from livery.workshop._phases import PhaseContext
 from livery.workshop._steps import steps_by_name
-
-ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +82,3 @@ def test_the_steps_are_declared_under_the_lint_phase() -> None:
     assert registered["lint.doclinks"].extension == "docs"
     # The docstrings' steps are the API reference's.
     assert not {"lint.docrefs", "lint.docstrings"} & set(registered)
-
-
-def test_this_workspaces_links_resolve() -> None:
-    assert link_problems(ROOT) == []

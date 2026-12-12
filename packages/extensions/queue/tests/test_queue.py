@@ -837,10 +837,10 @@ def test_cli_verbs_add_drop_status_tick_watch(
     queue_tasks.tick()
     assert "queue empty" in capsys.readouterr().out
 
-    # queue.add with default current branch PR, and explicit #number.
+    # queue.add with default current branch PR, and explicit --pr=#number.
     queue_tasks.add()
     assert f"queued PR #{pr1.number}" in capsys.readouterr().out
-    queue_tasks.add(f"#{pr2.number}")
+    queue_tasks.add(pr=f"#{pr2.number}")
     assert f"queued PR #{pr2.number}" in capsys.readouterr().out
 
     # queue.status lists both FIFO.
@@ -849,11 +849,20 @@ def test_cli_verbs_add_drop_status_tick_watch(
     assert f"1. PR #{pr1.number} [ready]" in status_out
     assert f"2. PR #{pr2.number} [ready]" in status_out
 
-    # queue.drop removes label from PR #2.
-    queue_tasks.drop(str(pr2.number))
+    # queue.drop removes label from PR #2 via --pr=<N>.
+    queue_tasks.drop(pr=str(pr2.number))
     assert f"dropped PR #{pr2.number}" in capsys.readouterr().out
     got2 = repo.pr.get(pr2.number)
     assert got2 is not None and DEFAULT_LABEL not in got2.labels
+
+    # Verify CLI option shape matches status/submit.arm/ci.* (--pr=VALUE).
+    from typing import get_args, get_type_hints
+
+    for fn in (queue_tasks.add, queue_tasks.drop):
+        target = getattr(fn, "__wrapped__", fn)
+        pr_hint = get_type_hints(target, include_extras=True)["pr"]
+        assert get_args(pr_hint)[0] is str
+        assert "optional-arg" not in repr(pr_hint)
 
     # queue.tick merges PR #1.
     queue_tasks.tick()
@@ -1677,7 +1686,7 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
         assert wf_key in files
         text = files[wf_key]
         assert "uv run --isolated --no-project" in text
-        assert "python3 -I -m livery.extensions.queue._entry" in text
+        assert "python -I -m livery.extensions.queue._entry" in text
         assert "tomllib" not in text
 
         doc = yaml.safe_load(text)
@@ -1717,6 +1726,44 @@ def test_queue_extension_renders_isolated_workflows_across_forges_and_codeowners
                 '$CI_PIPELINE_SOURCE == "schedule" && $FORGE_WORKFLOW == "queue.yml"'
                 in rules_text
             )
+
+
+def test_queue_workflow_emits_full_fetch_and_forge_token_for_batch_pushes(
+    tmp_path: Path,
+) -> None:
+    """`queue.yml` must check out with `fetch-depth: 0` and `FORGE_TOKEN`.
+
+    GitHub Actions suppresses `on: push` workflow triggers for pushes made with
+    `GITHUB_TOKEN`, so batched queue pushes to `livery-queue/**` require
+    `pushes = true` (`token: ${{ secrets.FORGE_TOKEN || github.token }}`), and
+    `git merge-base` for behind-main PRs requires `fetch-depth: 0`.
+    """
+    from livery.workshop._ci_generate import generate
+
+    root = _workspace(
+        tmp_path,
+        '["queue"]',
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[ci]\nrunners = ["ubuntu-latest"]\npython-versions = ["3.13"]\n'
+        '[queue]\nmode = "batched"\n',
+    )
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nrequires-python = ">=3.11"\n',
+        encoding="utf-8",
+    )
+    (root / "uv.lock").write_text(
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "livery-extensions-queue"\n'
+        'version = "0.0.1"\n'
+        'source = { editable = "packages/extensions/queue" }\n',
+        encoding="utf-8",
+    )
+    with _mounted(root):
+        emitted = generate(root)
+    queue_yml = emitted[".github/workflows/queue.yml"]
+    assert "fetch-depth: 0" in queue_yml
+    assert "token: ${{ secrets.FORGE_TOKEN || github.token }}" in queue_yml
 
 
 # --- Phase 1: urgent priority, label-time FIFO, eviction, and hooks --------
@@ -2316,3 +2363,259 @@ def test_flagged_flaky_unit_retries_once_then_evicts_on_second_red(
     )
     assert race_entry.action == "waiting"
     assert "test.pytest@packages/demo" in race_entry.detail
+
+
+def test_gate_failure_with_cancelled_shard_reruns_once_without_false_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When gate fails only because a check shard was cancelled, treat as unfinished."""
+    from livery.extensions.queue._engine import _check_verdict
+    from livery.forge import Job, Run
+
+    fake, repo = _setup_repo()
+    pr = _open_pr(fake, repo, "feat/macos-shard-cancelled", outcome="failure")
+    real_run = repo.checks.runs(head_sha=pr.head_sha)[0]
+    failed_run = Run(
+        id=real_run.id,
+        workflow="ci.yml",
+        head_sha=pr.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    shard_jobs = (
+        Job(id=10, name="legs", status="completed", conclusion="success"),
+        Job(
+            id=11,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="success",
+        ),
+        Job(
+            id=12,
+            name="check (macos-latest, 3.14, 3of3)",
+            status="completed",
+            conclusion="cancelled",
+        ),
+        Job(id=13, name="docs", status="completed", conclusion="success"),
+        Job(id=14, name="gate", status="completed", conclusion="failure"),
+    )
+
+    active_runs: list[Run] = [failed_run]
+    active_jobs: tuple[Job, ...] = shard_jobs
+    rerun_calls: list[int] = []
+
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: tuple(active_runs))
+    monkeypatch.setattr(repo.checks, "jobs", lambda _rid: active_jobs)
+    monkeypatch.setattr(
+        repo.checks,
+        "rerun",
+        lambda rid, **_kw: rerun_calls.append(rid),
+    )
+
+    # 1. Verdict is unfinished (NOT red) and names the cancelled shard.
+    verdict = _check_verdict(
+        repo, pr.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict.state == "unfinished"
+    assert verdict.unfinished_run == failed_run
+    assert verdict.attempts == 1
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in verdict.detail
+
+    status_before = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_before] == [(pr.number, "waiting")]
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in status_before[0].detail
+
+    # Tick 1: triggers one bounded rerun and does NOT evict.
+    res1 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res1.actions] == [(pr.number, "waiting")]
+    assert "re-running unfinished check" in res1.actions[0].detail
+    assert "check (macos-latest, 3.14, 3of3) (cancelled)" in res1.actions[0].detail
+    assert rerun_calls == [failed_run.id]
+    assert res1.remaining == (pr.number,)
+    got = repo.pr.get(pr.number)
+    assert got is not None and DEFAULT_LABEL in got.labels
+    assert fake.comment_bodies("acme", "demo", pr.number, kind="pr") == ()
+
+    # 2. Second attempt still cancelled -> hits attempt cap -> held, no 2nd rerun.
+    active_runs[0] = Run(
+        id=failed_run.id,
+        workflow="ci.yml",
+        head_sha=pr.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=2,
+    )
+    status_attempt2 = queue_status(repo)
+    assert [(s.pr_number, s.state) for s in status_attempt2] == [(pr.number, "held")]
+    assert "after rerun" in status_attempt2[0].detail
+    res2 = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res2.actions] == [(pr.number, "held")]
+    assert "after rerun" in res2.actions[0].detail
+    assert rerun_calls == [failed_run.id]
+
+    # 3. Real non-gate check job failure alongside a cancelled shard -> red & evicted.
+    pr_mixed = _open_pr(fake, repo, "feat/real-failure-plus-cancel", outcome="failure")
+    repo.pr.remove_label(pr.number, DEFAULT_LABEL)
+    mixed_run = Run(
+        id=2001,
+        workflow="ci.yml",
+        head_sha=pr_mixed.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    active_runs[0] = mixed_run
+    active_jobs = (
+        Job(
+            id=21,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="failure",
+        ),
+        Job(
+            id=22,
+            name="check (macos-latest, 3.14, 3of3)",
+            status="completed",
+            conclusion="cancelled",
+        ),
+        Job(id=23, name="gate", status="completed", conclusion="failure"),
+    )
+    rerun_calls.clear()
+    verdict_mixed = _check_verdict(
+        repo, pr_mixed.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict_mixed.state == "red"
+    assert "check (ubuntu-latest, 3.14, 1of2) (failure)" in verdict_mixed.detail
+    res_mixed = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res_mixed.actions] == [
+        (pr_mixed.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+    got_mixed = repo.pr.get(pr_mixed.number)
+    assert got_mixed is not None and DEFAULT_LABEL not in got_mixed.labels
+
+    # 4. Gate failure alone (zero unfinished jobs, e.g. floor drop) -> red & evicted.
+    pr_gate = _open_pr(fake, repo, "feat/gate-only-red", outcome="failure")
+    gate_run = Run(
+        id=2002,
+        workflow="ci.yml",
+        head_sha=pr_gate.head_sha,
+        event="pull_request",
+        status="completed",
+        conclusion="failure",
+        attempt=1,
+    )
+    active_runs[0] = gate_run
+    active_jobs = (
+        Job(
+            id=31,
+            name="check (ubuntu-latest, 3.14, 1of2)",
+            status="completed",
+            conclusion="success",
+        ),
+        Job(id=32, name="gate", status="completed", conclusion="failure"),
+    )
+    verdict_gate = _check_verdict(
+        repo, pr_gate.head_sha, required_context=DEFAULT_REQUIRED_CONTEXT
+    )
+    assert verdict_gate.state == "red"
+    assert "gate (failure)" in verdict_gate.detail
+    res_gate = queue_tick(repo)
+    assert [(a.pr_number, a.action) for a in res_gate.actions] == [
+        (pr_gate.number, "evicted-red")
+    ]
+    assert rerun_calls == []
+
+
+def test_queue_status_prints_degraded_banner_and_degrades_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from livery.forge import Unsupported
+
+    root = _workspace(tmp_path / "ws", '["queue"]')
+    fake, repo = _setup_repo()
+    pr1 = _open_pr(fake, repo, "feat/one", title="feat: one", queued=True)
+
+    monkeypatch.setattr(queue_tasks, "workspace_root", lambda: root)
+    monkeypatch.setattr(queue_tasks, "this_repository", lambda _r: repo)
+    monkeypatch.setattr(queue_tasks, "this_forge", lambda _r: fake)
+
+    # Active degraded runner variable prints banner at top of queue.status.
+    future = (datetime.now(UTC) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    repo.variables.set("LIVERY_SKIP_RUNNERS", f"macos-latest@{future}")
+    queue_tasks.status()
+    out = capsys.readouterr().out
+    lines = out.strip().splitlines()
+    assert f"DEGRADED: skipping macos-latest until {future}" in lines[0]
+    assert f"1. PR #{pr1.number} [ready]" in out
+
+    # Expired degraded entry prints no banner.
+    past = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    repo.variables.set("LIVERY_SKIP_RUNNERS", f"macos-latest@{past}")
+    queue_tasks.status()
+    out_expired = capsys.readouterr().out
+    assert "DEGRADED:" not in out_expired
+    assert f"1. PR #{pr1.number} [ready]" in out_expired
+
+    # Best-effort: ForgeError and Unsupported from variables.get are swallowed silently.
+    for exc in (ForgeError("forbidden", status=403), Unsupported("no vars")):
+        monkeypatch.setattr(
+            repo.variables,
+            "get",
+            lambda _name, _e=exc: (_ for _ in ()).throw(_e),
+        )
+        queue_tasks.status()
+        out_err = capsys.readouterr().out
+        assert "DEGRADED:" not in out_err
+        assert f"1. PR #{pr1.number} [ready]" in out_err
+
+
+def test_isolated_queue_honours_workshop_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from livery.extensions.queue import _entry as queue_entry
+    from livery.workshop._contract import forget_contracts
+    from livery.workshop._forge_config import CACHE_DIR_ENV
+
+    cache = tmp_path / "wc-cache"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(cache))
+    forget_contracts()
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=main", str(repo)], check=True
+    )
+    (repo / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["queue"]\n'
+        '[forge]\nkind = "github"\nowner = "liveryhq"\n',
+        encoding="utf-8",
+    )
+
+    wc_dir = cache / "LOCALHOST_50011" / "livery" / "workshop-config"
+    wc_dir.mkdir(parents=True)
+    (wc_dir / "config.toml").write_text(
+        '[enforced.forge]\nkind = "gitea"\nowner = "livery"\n'
+        'url = "http://localhost:50011"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GITHUB_SERVER_URL", "http://localhost:50011")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "livery/demo")
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(repo))
+
+    data = queue_entry._read_raw_contract(repo)
+    assert data["forge"] == {
+        "kind": "gitea",
+        "owner": "livery",
+        "url": "http://localhost:50011",
+    }

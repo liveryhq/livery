@@ -35,6 +35,7 @@ from livery.workshop._points import (
     EVERY_RUNNER_LABEL,
     Job,
     Point,
+    ci_timeout_minutes,
     contributor_of,
     emitted_points,
     host_contribution_for,
@@ -89,13 +90,28 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     """What the spec builder reads: contract CI facts and derived matrices."""
     from livery.workshop._entry import locked_uv_version
     from livery.workshop._envfile import parse_env_file
+    from livery.workshop._forge_config import CONFIG_REPO, active_forge_config
     from livery.workshop._governance import ci_environments
     from livery.workshop._packages import discover_packages
-    from livery.workshop._points import schedule
+    from livery.workshop._points import queue_enabled, schedule
     from livery.workshop._queries import CHECKOUT_INPUTS, answer
 
     contract = load_contract(root / "workshop.toml")
     ci = contract.get("ci") or {}
+    queue_table = contract.get("queue") or {}
+    queue_mode = str(queue_table.get("mode") or "serial").strip()
+    queue_batch_branches = queue_enabled(root) and queue_mode in (
+        "batched",
+        "speculative",
+    )
+    raw_batch_size = queue_table.get("max-batch-size")
+    queue_max_batch_size = (
+        raw_batch_size
+        if isinstance(raw_batch_size, int)
+        and not isinstance(raw_batch_size, bool)
+        and raw_batch_size >= 1
+        else 5
+    )
     forge_kind = str((contract.get("forge") or {}).get("kind", "github"))
     host_override = str(ci.get("host") or "").strip()
     resolved_host = host_override or default_ci_host(forge_kind)
@@ -107,10 +123,15 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
     except ValueError:
         packages = ()
     selection_enabled = any(pkg.test_selection == "on" for pkg in packages)
+    forge_cfg = active_forge_config(root)
+    workshop_config_repo = (
+        f"{forge_cfg.owner}/{CONFIG_REPO}" if forge_cfg is not None else ""
+    )
     return {
         "root": root,
         "forge_kind": forge_kind,
         "ci_host": resolved_host,
+        "workshop_config_repo": workshop_config_repo,
         "checkout_inputs": dict(answer(root, CHECKOUT_INPUTS)),
         "runners": runners,
         "pull_request_runners": narrowed,
@@ -118,6 +139,9 @@ def _facts(root: Path, everything: tuple[Point, ...] | None = None) -> dict[str,
         "pull_request_shards": pull_request_shards,
         "selection_enabled": selection_enabled,
         "main_check": main_check_policy(root),
+        "timeout_minutes": ci_timeout_minutes(root),
+        "queue_batch_branches": queue_batch_branches,
+        "queue_max_batch_size": queue_max_batch_size,
         "required_context": str(ci.get("required-context", "gate")),
         "environments": ci_environments(contract),
         "python_versions": python_matrix(root),
@@ -208,8 +232,20 @@ def _joins_of(
     ]
 
 
+def _event_clause(event: str) -> str:
+    if event == "push":
+        return "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    return f"github.event_name == '{event}'"
+
+
 def _event_filter(point: Point) -> str:
-    return " || ".join(f"github.event_name == '{event}'" for event in point.events)
+    if len(point.events) == 1:
+        return _event_clause(point.events[0])
+    clauses = [
+        f"({_event_clause(event)})" if event == "push" else _event_clause(event)
+        for event in point.events
+    ]
+    return " || ".join(clauses)
 
 
 def _condition(point: Point, other: Point) -> str:
@@ -232,10 +268,58 @@ def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
     return tuple(str(label) for label in found)
 
 
+def _deploy_mode(root: Path | None) -> str:
+    """Effective deploy mode ('normal', 'local', or 'off') for *root*."""
+    if root is None or not (root / "workshop.toml").is_file():
+        return "normal"
+    from livery.workshop._contract import load_contract
+    from livery.workshop._destinations import read_deploy_policy
+
+    return read_deploy_policy(load_contract(root / "workshop.toml")).mode
+
+
+def _ci_deploy_enabled(root: Path | None) -> bool:
+    """Whether ``[ci] deploy`` / ``[deploy] mode`` allows production deploy jobs."""
+    return _deploy_mode(root) == "normal"
+
+
 def _job_enabled(job: Job, root: Path | None) -> bool:
+    if job.deploy:
+        mode = _deploy_mode(root)
+        if mode == "off":
+            return False
+        if mode == "local" and job.name != "deploy-local":
+            return False
     if job.when is None or root is None:
         return True
     return job.when(root)
+
+
+def disabled_deploy_jobs(root: Path) -> tuple[str, ...]:
+    """Names of deploy jobs skipped because deploy mode is 'off' or 'local'."""
+    mode = _deploy_mode(root)
+    if mode == "normal":
+        return ()
+    from livery.footman import Failed
+    from livery.workshop._points import points as all_points
+
+    skipped: list[str] = []
+    for point in all_points(root):
+        for job in point.jobs:
+            if not job.deploy:
+                continue
+            if mode == "local" and job.name == "deploy-local":
+                continue
+            if job.when is not None:
+                try:
+                    if not job.when(root):
+                        continue
+                except Failed:
+                    pass
+            label = f"{point.name}.{job.name}"
+            if label not in skipped:
+                skipped.append(label)
+    return tuple(skipped)
 
 
 def _renders(point: Point, job: Job, answers: dict[str, Any]) -> bool:
@@ -482,6 +566,15 @@ def _build_job_spec(
     if point.name == "scheduled":
         stage = "check"
 
+    fetch = job.fetch
+    if (
+        point.name == "merge"
+        and job.name == "govern"
+        and bool(answers.get("queue_batch_branches", False))
+    ):
+        max_batch_size = int(answers.get("queue_max_batch_size", 5))
+        fetch = str(max(max_batch_size + 2, 20))
+
     return CIJobSpec(
         name=job.name,
         trigger=point.name,
@@ -491,7 +584,7 @@ def _build_job_spec(
         pythons=job.pythons,
         needs=_needs(point, job, answers, everything),
         always=job.always,
-        fetch=job.fetch,
+        fetch=fetch,
         token=job.token,
         token_var=token_var,
         token_secret=token_secret,
@@ -512,6 +605,7 @@ def _build_job_spec(
         isolated_override_command=override_cmd,
         dispatches=job.dispatches,
         credentials=job.credentials,
+        vars=job.vars,
         oidc_audiences=oidc_audiences,
         concurrency=job.concurrency,
         hosts=job.hosts,
@@ -561,6 +655,13 @@ def build_workspace_spec(
             for job in point.jobs
             if not job.joins and _renders(point, job, answers)
         )
+        pr_types = point.pull_request_types
+        if (
+            point.name == "pull-request"
+            and "pull_request" in point.events
+            and narrowed == runners
+        ):
+            pr_types = tuple(t for t in pr_types if t != "labeled")
         triggers.append(
             CITriggerSpec(
                 name=point.name,
@@ -581,7 +682,7 @@ def build_workspace_spec(
                 ref_input=point.ref_input,
                 cron=point.cron,
                 workflow_run=point.workflow_run,
-                pull_request_types=point.pull_request_types,
+                pull_request_types=pr_types,
                 concurrency=point.concurrency,
                 note=point.note,
             )
@@ -602,8 +703,11 @@ def build_workspace_spec(
         selection_enabled=bool(answers.get("selection_enabled", False)),
         due_triggers=tuple(str(p) for p in answers.get("due_points", ())),
         main_check=answers.get("main_check", "if-unproved"),
+        timeout_minutes=answers.get("timeout_minutes"),
+        queue_batch_branches=bool(answers.get("queue_batch_branches", False)),
         every_runner_label=EVERY_RUNNER_LABEL,
         rung_prefix=RUNG_PREFIX,
+        workshop_config_repo=str(answers.get("workshop_config_repo", "")),
         header=header,
     )
 

@@ -49,6 +49,7 @@ from livery.footman import Tasks, fail
 from livery.workshop._ci_context import (
     LEG_VARIABLE,
     TRIGGER_VARIABLE,
+    is_main_push,
     run_context,
     state_store,
 )
@@ -123,6 +124,46 @@ def main_check_policy(root: Path) -> MainCheckPolicy:
     from livery.workshop._contract_keys import listed_extensions
 
     return "never" if "queue" in listed_extensions(contract) else "if-unproved"
+
+
+def ci_timeout_minutes(root: Path) -> int | None:
+    """Resolve optional ``[ci] timeout-minutes`` for *root*, or ``None`` when absent.
+
+    Raises:
+        Failed: When ``[ci] timeout-minutes`` is set to a non-integer or a
+            value less than 1.
+    """
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return None
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("timeout-minutes")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        fail(f"[ci] timeout-minutes is {raw!r}; use a positive integer (minutes)")
+    return raw
+
+
+def ci_runner_env(root: Path) -> dict[str, dict[str, str]]:
+    """Resolve optional ``[ci.runner-env.<runner>]`` env overrides for *root*."""
+    path = root / "workshop.toml"
+    if not path.is_file():
+        return {}
+    contract = load_contract(path)
+    ci = contract.get("ci") or {}
+    raw = ci.get("runner-env")
+    if not raw:
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for runner, table in raw.items():
+        vars_map = {
+            str(key).strip(): str(val) for key, val in table.items() if str(key).strip()
+        }
+        if vars_map:
+            out[str(runner)] = vars_map
+    return out
 
 
 #: Maximum permitted access levels per builtin trigger.
@@ -269,6 +310,7 @@ class Job:
     environment_url: str = ""
     if_condition: str = ""
     host_only: bool = False
+    deploy: bool = False
     when: Callable[[Path], bool] | None = None
     per_host: tuple[HostContribution, ...] = ()
     isolated: str = ""
@@ -277,6 +319,7 @@ class Job:
     dispatches: bool = False
     inputs: Inputs | None = None
     credentials: tuple[CredentialSpec, ...] = ()
+    vars: tuple[str, ...] = ()
     oidc_audiences: tuple[OidcAudience, ...] = ()
     concurrency: ConcurrencySpec | None = None
     hosts: tuple[CIHostKind, ...] = ()
@@ -391,6 +434,7 @@ DECLARED: tuple[Point, ...] = (
                 writes=True,
                 collects="run-legs",
                 dispatches=True,
+                vars=("LIVERY_SKIP_RUNNERS",),
                 step="Verdict",
                 note=(
                     "The one required context. Branch protection points"
@@ -1258,10 +1302,122 @@ def points(root: Path | None) -> tuple[Point, ...]:
     return everything
 
 
+def _destination_merge_jobs_and_entries(
+    root: Path,
+) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
+    """Synthesize merge-point deploy jobs/entries from ``[[destinations.*]]``."""
+    from livery.forge import ConcurrencySpec, CredentialSpec
+    from livery.workshop._contract import load_contract
+    from livery.workshop._destinations import resolve_destinations
+
+    contract_path = root / "workshop.toml"
+    if not contract_path.is_file():
+        return (), ()
+    contract = load_contract(contract_path)
+    if not contract.get("destinations"):
+        return (), ()
+    resolved = resolve_destinations(root)
+    active = [item for item in resolved if item.mode != "skipped"]
+    if not active:
+        return (), ()
+
+    jobs: list[Job] = []
+    entries: list[Entry] = []
+
+    if any(item.mode == "local" for item in active):
+        jobs.append(
+            Job(
+                "deploy-local",
+                needs=("gate",),
+                always=True,
+                access="minimal",
+                deploy=True,
+                if_condition="needs.gate.result == 'success'",
+                note=(
+                    "Deploy resolved destinations through local providers"
+                    " after the merge gate passes."
+                ),
+            )
+        )
+        entries.append(
+            Entry("merge", "deploy-local", "deploy", source="livery.workshop")
+        )
+
+    isolated_groups: dict[tuple[str, str], list[Any]] = {}
+    for item in active:
+        if item.mode != "normal" or item.provider_spec is None:
+            continue
+        if item.provider_spec.isolated:
+            key = (item.provider_spec.name, item.environment)
+            isolated_groups.setdefault(key, []).append(item)
+
+    provider_counts: dict[str, int] = {}
+    for prov_name, _env in isolated_groups:
+        provider_counts[prov_name] = provider_counts.get(prov_name, 0) + 1
+
+    all_creds = declared_credentials()
+    for (prov_name, env), items in sorted(isolated_groups.items()):
+        spec = items[0].provider_spec
+        assert spec is not None
+        job_name = (
+            f"deploy-{prov_name}"
+            if provider_counts[prov_name] == 1 or not env
+            else f"deploy-{prov_name}-{env}"
+        )
+        matched_creds: list[CredentialSpec] = []
+        seen_vars: set[str] = set()
+        for cname in spec.credentials:
+            hit = next(
+                (
+                    c
+                    for c in all_creds
+                    if c.name == cname or c.reads_as == cname or c.secret == cname
+                ),
+                None,
+            )
+            if hit is not None:
+                if hit.env_var not in seen_vars:
+                    matched_creds.append(hit)
+                    seen_vars.add(hit.env_var)
+            elif cname not in seen_vars:
+                matched_creds.append(
+                    CredentialSpec(
+                        name=cname.lower(),
+                        access="write",
+                        reads_as=cname,
+                        secret=cname,
+                        extension=spec.extension,
+                    )
+                )
+                seen_vars.add(cname)
+        jobs.append(
+            Job(
+                job_name,
+                needs=("gate",),
+                always=True,
+                access="write",
+                deploy=True,
+                environment=env,
+                if_condition="needs.gate.result == 'success'",
+                isolated=spec.isolated,
+                isolated_package=spec.isolated_package,
+                isolated_args=spec.isolated_args,
+                credentials=tuple(matched_creds),
+                concurrency=ConcurrencySpec(group=job_name, cancel_in_progress=False),
+                note=(
+                    f"Deploy {prov_name} destination target(s) in Tier 1"
+                    " isolation after the merge gate passes."
+                ),
+            )
+        )
+    return tuple(jobs), tuple(entries)
+
+
 def emitted_points(root: Path) -> tuple[Point, ...]:
-    """`points`, plus derived jobs from ``[[ci.tasks]]`` by access and matrix."""
+    """`points`, plus derived jobs from ``[[ci.tasks]]`` and ``[[destinations.*]]``."""
     everything = points(root)
     entries, derived_jobs = _resolve_declared_tasks(root, everything)
+    dest_jobs, _ = _destination_merge_jobs_and_entries(root)
     out: list[Point] = []
     for point in everything:
         names = {job.name for job in point.jobs} | {point.name}
@@ -1272,6 +1428,11 @@ def emitted_points(root: Path) -> tuple[Point, ...]:
             if derived.name not in names:
                 names.add(derived.name)
                 added.append(derived)
+        if point.name == "merge":
+            for djob in dest_jobs:
+                if djob.name not in names:
+                    names.add(djob.name)
+                    added.append(djob)
         for entry in entries:
             if entry.point != point.name or entry.job in names:
                 continue
@@ -1684,7 +1845,9 @@ def _row_matches_point(data: Mapping[str, Any], point: str) -> bool:
     jobs = data.get("jobs")
     if isinstance(jobs, Mapping):
         return any(
-            name == point or name.startswith(f"{point} (") or name.startswith("suite")
+            name == point
+            or name.startswith((f"{point} (", f"{point}: ["))
+            or name.startswith("suite")
             for name in jobs
         )
     return False
@@ -2261,10 +2424,12 @@ def schedule(root: Path) -> tuple[Entry, ...]:
     Then the record each job of a point without a verdict job ends
     with (`recording`), after every entry the contract gave the job.
     """
+    _, dest_entries = _destination_merge_jobs_and_entries(root)
     scheduled = (
         builtin_schedule()
         + tuple(item.entry for item in contributed(root))
         + declared(root)
+        + dest_entries
     )
     return scheduled + recording(root, scheduled)
 
@@ -2678,14 +2843,15 @@ def sharded_legs(root: Path) -> list[str]:
 
 
 def effective_point(point: str) -> str:
-    """The trigger a shell's ``pull-request`` means on a push: the merge trigger.
+    """The trigger a shell's ``pull-request`` means on a main push: the merge trigger.
 
     The shared jobs spell ``--trigger=pull-request``; inside CI, a push
-    event is the merge trigger, so the promotion happens here and never
-    in the YAML. Outside CI, and on every other event, the trigger stands.
+    to the default branch (never a ``livery-queue/**`` branch) is the merge
+    trigger, so the promotion happens here and never in the YAML. Outside
+    CI, and on every other event or branch, the trigger stands.
     """
     run = run_context()
-    if point == "pull-request" and run is not None and run.event == "push":
+    if point == "pull-request" and is_main_push(run):
         return "merge"
     return point
 
@@ -2823,6 +2989,16 @@ def run_point(
             remote_snapshot(state_store(root), publish=True)
         )
         env = {**os.environ, LEG_VARIABLE: label, TRIGGER_VARIABLE: resolved}
+        runner_envs = ci_runner_env(root)
+        if runner_envs:
+            runner_key = os_label
+            if not runner_key:
+                from livery.workshop._degrade import configured_runners
+
+                declared = configured_runners(root)
+                runner_key = declared[0] if declared else ""
+            for key, value in runner_envs.get(runner_key, {}).items():
+                env.setdefault(key, value)
         if (
             run is not None
             and run.forge == "github"
@@ -2855,8 +3031,39 @@ def run_point(
             if needs_head
             else ("", "", "")
         )
+        superseded_batch_tree = None
+        if (
+            resolved == "merge"
+            and job in ("docs", "gate")
+            and run is not None
+            and run.event != "workflow_dispatch"
+        ):
+            from livery.workshop._proved import is_superseded_batch_member
+
+            candidate_tree, is_superseded = is_superseded_batch_member(root, run=run)
+            if is_superseded and candidate_tree is not None:
+                superseded_batch_tree = candidate_tree
+        if superseded_batch_tree is not None and job == "docs":
+            print(
+                f"  {resolved}/{job}: tree {superseded_batch_tree.tree[:12]} is a"
+                f" superseded batch-member of"
+                f" {superseded_batch_tree.batch_tree[:12]} on origin/main;"
+                " fast-exiting"
+            )
+            return
         try:
             for entry in entries:
+                if (
+                    superseded_batch_tree is not None
+                    and job == "gate"
+                    and entry.point == "merge"
+                ):
+                    print(
+                        f"  {resolved}/{job}: {entry.task} ({entry.source}) skipped"
+                        f" (superseded batch-member of"
+                        f" {superseded_batch_tree.batch_tree[:12]} on origin/main)"
+                    )
+                    continue
                 if asked and entry.task not in asked:
                     print(
                         f"  {resolved}/{job}: {entry.task} ({entry.source}) is not"

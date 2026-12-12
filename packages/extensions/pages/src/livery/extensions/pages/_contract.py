@@ -8,7 +8,12 @@ from pathlib import Path
 
 from livery.footman import fail
 from livery.forge import ci_host, default_ci_host
-from livery.workshop import read_contract
+from livery.workshop import (
+    load_contract_unjudged,
+    read_contract,
+    read_deploy_policy,
+    resolve_destinations,
+)
 
 #: Default built-site directory uploaded to Pages.
 DEFAULT_PATH = "site"
@@ -33,7 +38,7 @@ PAGES_ACTIONS_PINS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class PagesConfig:
-    """Resolved Pages destination settings from ``workshop.toml``.
+    """Resolved Pages destination settings from ``[[destinations.site]]``.
 
     Attributes:
         enabled: Whether Pages deployment is active for this workspace.
@@ -68,64 +73,72 @@ def _resolved_ci_host(contract: Mapping[str, object]) -> str:
     return default_ci_host(kind or "github")
 
 
+def _refuse_legacy_pages(root: Path) -> None:
+    raw = load_contract_unjudged(root / "workshop.toml")
+    if "pages" in raw:
+        fail(
+            "[pages] has been replaced by [[destinations.site]] with"
+            ' provider = "pages"; migrate your workshop.toml'
+        )
+    docs_table = raw.get("docs")
+    if isinstance(docs_table, Mapping) and "publish" in docs_table:
+        fail(
+            "[docs] publish has been replaced by [[destinations.site]];"
+            " migrate your workshop.toml"
+        )
+
+
 def read_pages_config(root: Path) -> PagesConfig:
     """Read and validate Pages destination configuration from *root*'s contract.
 
-    Refuses explicitly if Pages publishing is requested (via
-    ``[docs] publish = "pages"`` or ``[pages] enabled = true``) on a CI host
-    that lacks the ``pages_deploy`` capability (such as Gitea Actions).
+    Reads ``[[destinations.site]]`` via [livery.workshop.resolve_destinations][]
+    and refuses legacy ``[pages]`` / ``[docs] publish`` keys cleanly. When no
+    ``[[destinations.site]]`` target is declared, defaults to enabled on CI
+    hosts supporting ``pages_deploy`` (GitHub Actions, GitLab CI) under
+    ``[deploy] mode = "normal"``.
     """
+    _refuse_legacy_pages(root)
     contract = read_contract(root)
     host_name = _resolved_ci_host(contract)
     supported = ci_host(host_name).supports("pages_deploy")
+    policy = read_deploy_policy(contract)
 
-    pages_table = contract.get("pages")
-    pages_map: Mapping[str, object] = (
-        pages_table if isinstance(pages_table, Mapping) else {}
-    )
-    docs_table = contract.get("docs")
-    docs_map: Mapping[str, object] = (
-        docs_table if isinstance(docs_table, Mapping) else {}
-    )
-
-    explicit_enabled = pages_map.get("enabled")
-    docs_publish = str(docs_map.get("publish") or "").strip()
-
-    if explicit_enabled is False:
-        enabled = False
-    elif explicit_enabled is True:
-        if not supported:
-            fail(
-                f"{host_name} does not support Pages deployment"
-                " (capability: pages_deploy); set [pages] enabled = false or"
-                ' [docs] publish = "container" / "ssh" / "none"'
+    resolved_sites = resolve_destinations(root, kind="site")
+    if resolved_sites:
+        pages_target = next(
+            (
+                item
+                for item in resolved_sites
+                if item.mode == "normal" and item.effective_provider == "pages"
+            ),
+            None,
+        )
+        if pages_target is None:
+            return PagesConfig(
+                enabled=False,
+                path=DEFAULT_PATH,
+                environment=DEFAULT_ENVIRONMENT,
+                concurrency_group=DEFAULT_CONCURRENCY_GROUP,
+                ci_host=host_name,
+                supported=supported,
             )
-        enabled = True
-    elif docs_publish:
-        if docs_publish == "pages":
-            if not supported:
-                fail(
-                    f'{host_name} does not support [docs] publish = "pages"'
-                    " (capability: pages_deploy); use"
-                    ' [docs] publish = "container", "ssh", or "none"'
-                )
-            enabled = True
-        else:
-            enabled = False
-    else:
-        enabled = supported
+        return PagesConfig(
+            enabled=True,
+            path=pages_target.path or DEFAULT_PATH,
+            environment=pages_target.environment or DEFAULT_ENVIRONMENT,
+            concurrency_group=(
+                str(pages_target.options.get("concurrency-group") or "").strip()
+                or DEFAULT_CONCURRENCY_GROUP
+            ),
+            ci_host=host_name,
+            supported=supported,
+        )
 
-    path = str(pages_map.get("path") or "").strip() or DEFAULT_PATH
-    environment = str(pages_map.get("environment") or "").strip() or DEFAULT_ENVIRONMENT
-    concurrency_group = (
-        str(pages_map.get("concurrency-group") or "").strip()
-        or DEFAULT_CONCURRENCY_GROUP
-    )
     return PagesConfig(
-        enabled=enabled,
-        path=path,
-        environment=environment,
-        concurrency_group=concurrency_group,
+        enabled=supported and policy.mode == "normal",
+        path=DEFAULT_PATH,
+        environment=DEFAULT_ENVIRONMENT,
+        concurrency_group=DEFAULT_CONCURRENCY_GROUP,
         ci_host=host_name,
         supported=supported,
     )

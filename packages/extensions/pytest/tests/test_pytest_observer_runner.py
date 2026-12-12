@@ -150,6 +150,38 @@ def test_observer_and_runner_internals_cover_edge_cases(
     meta_probe = meta_ns["children"]
     assert callable(meta_probe) and meta_probe() is True
 
+    pytest_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+    exec(
+        compile(
+            "def _inner():\n    return check()\ndef scandir():\n    return _inner()\n",
+            "/venv/lib/python3.14/site-packages/_pytest/pathlib.py",
+            "exec",
+        ),
+        pytest_ns,
+    )
+    pytest_probe = pytest_ns["scandir"]
+    assert callable(pytest_probe) and pytest_probe() is True
+
+    # Windows backslash paths for importlib.metadata, _pytest.pathlib, and
+    # coverage.files.actual_path (which walks ancestor dirs via os.listdir).
+    for fn_name, win_path in (
+        ("children", r"C:\Python314\Lib\importlib\metadata\__init__.py"),
+        ("scandir", r"C:\venv\Lib\site-packages\_pytest\pathlib.py"),
+        ("actual_path", r"C:\venv\Lib\site-packages\coverage\files.py"),
+    ):
+        win_ns: dict[str, object] = {"check": _observer._is_importlib_path_cache}
+        exec(
+            compile(
+                f"def _inner():\n    return check()\n"
+                f"def {fn_name}():\n    return _inner()\n",
+                win_path,
+                "exec",
+            ),
+            win_ns,
+        )
+        win_probe = win_ns[fn_name]
+        assert callable(win_probe) and win_probe() is True
+
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     monkeypatch.chdir(repo)
@@ -645,3 +677,109 @@ def test_observer_ignores_importlib_filefinder_path_probes_but_keeps_explicit_li
     assert "packages/alpha/src/alpha_probe_mod.py" in rs.files
     assert "packages/beta/src" not in rs.dirs
     assert "packages/gamma/src" in rs.dirs
+
+
+def test_worker_cap_cgroup_quota_blas_pinning_and_session_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Test LIVERY_TEST_WORKERS, cgroup v1/v2 quotas, BLAS pinning, and sessions."""
+    from livery.footman import Failed
+
+    # Refusals FIRST: non-integer or non-positive LIVERY_TEST_WORKERS.
+    for bad in ("abc", "0", "-3"):
+        with pytest.raises(Failed, match="LIVERY_TEST_WORKERS"):
+            _runner.effective_worker_limit({"LIVERY_TEST_WORKERS": bad})
+
+    # Explicit LIVERY_TEST_WORKERS wins over host CPUs and cgroup quota.
+    cg_v2 = tmp_path / "cg-v2"
+    cg_v2.mkdir()
+    (cg_v2 / "cpu.max").write_text("400000 100000\n", encoding="utf-8")
+    assert (
+        _runner.effective_worker_limit(
+            {"LIVERY_TEST_WORKERS": "2"}, cgroup_root=cg_v2, cpu_count=16
+        )
+        == 2
+    )
+    assert (
+        _runner.explicit_worker_cap(
+            {"LIVERY_TEST_WORKERS": "2"}, cgroup_root=cg_v2, cpu_count=16
+        )
+        == 2
+    )
+
+    # cgroup v2 finite quota caps host CPUs; 'max' or malformed falls back.
+    assert _runner.effective_worker_limit({}, cgroup_root=cg_v2, cpu_count=16) == 4
+    assert _runner.explicit_worker_cap({}, cgroup_root=cg_v2, cpu_count=16) == 4
+    assert _runner.explicit_worker_cap({}, cgroup_root=cg_v2, cpu_count=2) is None
+    (cg_v2 / "cpu.max").write_text("max 100000\n", encoding="utf-8")
+    assert _runner.effective_worker_limit({}, cgroup_root=cg_v2, cpu_count=12) == 12
+    assert _runner.explicit_worker_cap({}, cgroup_root=cg_v2, cpu_count=12) is None
+    (cg_v2 / "cpu.max").write_text("0 100000\n", encoding="utf-8")
+    assert _runner._cgroup_cpu_quota(cg_v2) is None
+    (cg_v2 / "cpu.max").write_text("not-a-number 100000\n", encoding="utf-8")
+    assert _runner._cgroup_cpu_quota(cg_v2) is None
+
+    # cgroup v1 fallback when cpu.max is absent.
+    cg_v1 = tmp_path / "cg-v1"
+    (cg_v1 / "cpu").mkdir(parents=True)
+    (cg_v1 / "cpu" / "cpu.cfs_quota_us").write_text("300000\n", encoding="utf-8")
+    (cg_v1 / "cpu" / "cpu.cfs_period_us").write_text("100000\n", encoding="utf-8")
+    assert _runner.effective_worker_limit({}, cgroup_root=cg_v1, cpu_count=16) == 3
+    (cg_v1 / "cpu" / "cpu.cfs_quota_us").write_text("-1\n", encoding="utf-8")
+    assert _runner._cgroup_cpu_quota(cg_v1) is None
+    (cg_v1 / "cpu" / "cpu.cfs_quota_us").write_text("bad\n", encoding="utf-8")
+    assert _runner._cgroup_cpu_quota(cg_v1) is None
+
+    # Blank/unset env falls back to host CPU count without cgroup.
+    monkeypatch.delenv(_runner.WORKERS_VARIABLE, raising=False)
+    assert _runner.effective_worker_limit(None, cgroup_root=cg_v1, cpu_count=6) == 6
+    assert _runner.effective_worker_limit({}, cpu_count=6) == 6
+    assert _runner.explicit_worker_cap(None, cpu_count=6) is None
+
+    # BLAS thread pinning defaults unset/empty vars to "1" and keeps explicit values.
+    pinned = _runner.pin_blas_threads({"OMP_NUM_THREADS": "4", "MKL_NUM_THREADS": ""})
+    assert pinned["OMP_NUM_THREADS"] == "4"
+    for var in _runner.BLAS_THREAD_VARIABLES:
+        if var != "OMP_NUM_THREADS":
+            assert pinned[var] == "1"
+
+    # Session configurator applies BLAS pinning and appends -n <cap> unless -n set.
+    assert _runner.session_config(tmp_path) is _runner.configure_pytest_session
+    cfg_env, cfg_args = _runner.configure_pytest_session(
+        {"LIVERY_TEST_WORKERS": "3"}, ("-q",)
+    )
+    assert cfg_env["OPENBLAS_NUM_THREADS"] == "1"
+    assert cfg_args == ("-q", "-n", "3")
+    for explicit_n in (("-n", "0"), ("-n=4",), ("-n2",), ("--numprocesses=1",)):
+        _, kept_args = _runner.configure_pytest_session(
+            {"LIVERY_TEST_WORKERS": "3"}, explicit_n
+        )
+        assert kept_args == explicit_n
+    # Without cap, args stay untouched.
+    _, plain_args = _runner.configure_pytest_session({}, ("-q",))
+    assert plain_args == ("-q",)
+
+    # End-to-end subprocess proof: run_items pins BLAS vars in child process.
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_blas.py").write_text(
+        "import os\n"
+        "def test_blas_pinned():\n"
+        "    assert os.environ['OMP_NUM_THREADS'] == '1'\n"
+        "    assert os.environ['OPENBLAS_NUM_THREADS'] == '1'\n"
+        "    assert os.environ['VECLIB_MAXIMUM_THREADS'] == '1'\n",
+        encoding="utf-8",
+    )
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _runner.BLAS_THREAD_VARIABLES and k != _runner.WORKERS_VARIABLE
+    }
+    clean_env[_runner.WORKERS_VARIABLE] = "1"
+    outcomes = _runner.run_items(
+        repo,
+        ["tests/test_blas.py"],
+        pytest_args=("-o", "addopts="),
+        env=clean_env,
+    )
+    assert [o.verdict for o in outcomes] == ["green"]

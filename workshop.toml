@@ -61,8 +61,8 @@ extensions = [
     # tests are python, and so is tasks.py: the root's tests hold the
     # root's set, so the python steps judge them and pytest runs them.
     "python",
-    # The cross-forge serial merge queue, advancing queued PRs in Tier 1
-    # isolation via queue.yml, in livery-extensions-queue.
+    # The cross-forge merge queue (serial or batched), advancing queued PRs
+    # in Tier 1 isolation via queue.yml, in livery-extensions-queue.
     "queue",
     # The python formatter and linter, configured by the root ruff.toml.
     "ruff",
@@ -94,6 +94,11 @@ enabled = ["claude", "antigravity"]
 # settings and pointed at liveryhq.github.io.
 site-url = "https://docs.livery.sh/"
 description = "The livery ecosystem: one forge interface and the workshop that runs every project on it."
+
+[[destinations.site]]
+name = "docs"
+path = "site"
+provider = "pages"
 
 [forge]
 kind = "github"
@@ -128,6 +133,8 @@ requires = [
     "cmake_conan",
     "clang_format@!windows-arm",
     "clang_tidy@!windows-arm",
+    "rumdl@!windows-arm",
+    "typos",
     # Microsoft's coverage engine, the measurer of a cpp-conan package
     # built with MSVC, which the workshop's own tests prove on the
     # Windows leg; the .NET SDK it runs on rides as its runtime, on
@@ -190,6 +197,13 @@ profile = true
 # channel stays bounded to ~15-20 MiB packed instead of accumulating 100 runs.
 profile-window = 20
 
+# Batched merge queue: combines ready same-tier PRs on synthetic
+# livery-queue/* branches with cross-branch proved-unit reuse, bisect-on-red,
+# urgent preemption, and [skip ci] intermediate landings while inheriting
+# queue's default [ci] main-check = "never".
+[queue]
+mode = "batched"
+
 # The balancer, weekly on Mondays: it reads the timing rows and, when
 # a count should move and the predicted wall moves by more than 10%,
 # writes the counts into `[ci] shards` and `[ci] pull-request-shards`
@@ -226,16 +240,3 @@ trigger = "scheduled"
 task = "ci.e2e"
 args = ["--scenario=release", "--from-main"]
 once = true
-
-# The reaches into another distribution's private names the python
-# extension's private-reaches rule allows, each with the public seam
-# that will replace it. An entry no source uses any more refuses.
-[[python.private-reaches]]
-from = "livery-workshop-e2e"
-reaches = "livery.forge._registry.purge_gitlab_packages"
-reason = "the loop deletes published versions: the forge's admin protocol, phase 15"
-
-[[python.private-reaches]]
-from = "livery-workshop-e2e"
-reaches = "livery.forge._registry.purge_packages"
-reason = "the loop deletes published versions: the forge's admin protocol, phase 15"

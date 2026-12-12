@@ -13,7 +13,8 @@ from livery.extensions.workflow._submit import prepare
 from livery.footman import Failed
 from livery.workshop import _stack
 from livery.workshop._packages import discover_packages
-from livery.workshop._sync import bring_current, integrate, sweep_residue
+from livery.workshop._rebase import rebase
+from livery.workshop._sync import bring_current, sweep_residue
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 from workshop_spawns import counting_spawns
 
@@ -217,7 +218,7 @@ def test_a_conflicted_rebase_parks_and_restores_the_branch(
     before = _git(clone, "rev-parse", "HEAD").strip()
     bring_current(clone, interactive=False)
     out = capsys.readouterr().out
-    assert "conflicts" in out and "fm integrate" in out
+    assert "conflicts" in out and "fm rebase --merge" in out
     # The attempt was aborted: the branch is exactly as it was.
     assert _git(clone, "rev-parse", "HEAD").strip() == before
     assert "rebase" not in _git(clone, "status")
@@ -296,10 +297,10 @@ def test_integrate_merges_a_receipt_conflict_and_commits_the_merge(
 ) -> None:
     clone, _before = _receipt_sides(*_rig(seeds), tmp_path, beyond=False)
     monkeypatch.setattr(
-        "livery.workshop._sync.workspace_root", lambda start=None: clone
+        "livery.workshop._rebase.workspace_root", lambda start=None: clone
     )
     monkeypatch.chdir(clone)
-    integrate()
+    rebase(merge=True)
     out = capsys.readouterr().out
     assert "merged origin/main into feat/1-work" in out
     merged = json.loads((clone / ".workshop-rendered").read_text())
@@ -362,7 +363,7 @@ def test_foreign_commits_gate_the_rebase_and_teach_integrate(
     before = _git(clone, "rev-parse", "HEAD").strip()
     bring_current(clone, interactive=False)
     out = capsys.readouterr().out
-    assert "them@livery.local" in out and "fm integrate" in out
+    assert "them@livery.local" in out and "fm rebase --merge" in out
     assert _git(clone, "rev-parse", "HEAD").strip() == before
 
 
@@ -674,7 +675,7 @@ def test_integrate_merges_the_base_in_and_teaches_on_conflict(
 ) -> None:
     clone, origin = _rig(seeds)
     monkeypatch.setattr(
-        "livery.workshop._sync.workspace_root", lambda start=None: clone
+        "livery.workshop._rebase.workspace_root", lambda start=None: clone
     )
     monkeypatch.chdir(clone)
     _git(clone, "checkout", "-b", "feat/1-work")
@@ -682,11 +683,11 @@ def test_integrate_merges_the_base_in_and_teaches_on_conflict(
     _git(clone, "add", ".")
     _git(clone, "commit", "-m", "feat: mine")
     _advance_main(tmp_path, origin)
-    integrate()
+    rebase(merge=True)
     out = capsys.readouterr().out
     assert "merged origin/main into feat/1-work" in out
     assert (clone / "upstream.txt").is_file()
-    integrate()
+    rebase(merge=True)
     assert "already current" in capsys.readouterr().out
     # A conflicting advance stops with git's words and the recovery.
     other = _other(tmp_path, origin, email="ci@livery.local")
@@ -695,7 +696,7 @@ def test_integrate_merges_the_base_in_and_teaches_on_conflict(
     _git(other, "commit", "-m", "feat: their conflicting side")
     _git(other, "push", "origin", "main")
     with pytest.raises(_FAILURES) as caught:
-        integrate()
+        rebase(merge=True)
     assert "Resolve them" in str(caught.value)
 
 
@@ -773,12 +774,12 @@ def test_parked_content_survives_integrate_and_the_squash(
     _git(other, "add", ".")
     _git(other, "commit", "-m", "feat: main edits the top")
     _git(other, "push", "origin", "main")
-    # Integrate, then the squash-merge a landing performs.
+    # Merge, then the squash-merge a landing performs.
     monkeypatch.setattr(
-        "livery.workshop._sync.workspace_root", lambda start=None: clone
+        "livery.workshop._rebase.workspace_root", lambda start=None: clone
     )
     monkeypatch.chdir(clone)
-    integrate()
+    rebase(merge=True)
     assert "merged origin/main" in capsys.readouterr().out
     merged = note.read_text()
     assert "the parked ruling" in merged and "TOP EDITED" in merged
@@ -1157,7 +1158,7 @@ def test_integrate_sweeps_what_the_merge_left_behind(
 
     clone, origin = _rig(seeds)
     monkeypatch.setattr(
-        "livery.workshop._sync.workspace_root", lambda start=None: clone
+        "livery.workshop._rebase.workspace_root", lambda start=None: clone
     )
     # The merge deletes a member's manifest, so the lock match runs.
     monkeypatch.setattr(_uv, "run_uv", lambda *args, root: None)
@@ -1168,7 +1169,7 @@ def test_integrate_sweeps_what_the_merge_left_behind(
     (clone / "mine.txt").write_text("m\n")
     _git(clone, "add", "mine.txt")
     _git(clone, "commit", "-q", "-m", "feat: mine")
-    integrate()
+    rebase(merge=True)
     out = capsys.readouterr().out
     assert "merged origin/main into feat/1-work" in out
     assert (

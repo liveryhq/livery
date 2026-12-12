@@ -1,0 +1,34 @@
+# The typos extension: the Rust source-code spell checker, over the
+# files a run reaches. The step is typos's words: the workshop selects
+# the paths a run reaches and puts them where {paths} stands, puts the
+# words after -- on the step's verb where {arguments} stands, and
+# typos's exit code is the verdict. A file named to typos follows the
+# configured excludes under --force-exclude, as a file typos finds
+# itself does.
+
+[extension]
+description = "The Rust source-code spell checker typos, over the workspace's sources, tests, and documentation, configured by the root typos.toml; under --fix it rewrites unambiguous corrections."
+api-version = 1
+
+[phases.lint.typos]
+main = ["typos", "--force-exclude", "{arguments}", "{paths}"]
+# --write-changes rewrites only unambiguous spelling fixes, leaving
+# ambiguous ones to report, so --safe-fix uses the same command.
+fix = ["typos", "--force-exclude", "--write-changes", "{arguments}", "{paths}"]
+tools = ["typos"]
+
+[phases.lint.typos.inputs]
+reads = [
+    { category = "source" },
+    { category = "test" },
+    { category = "test-support" },
+    { category = "example" },
+    { category = "site" },
+    { category = "readme" },
+    { category = "prose" },
+    { category = "configuration" },
+]
+
+# The editor extension the rendered recommendations list names.
+[queries.editor-extensions]
+value = ["tekumara.typos-vscode"]

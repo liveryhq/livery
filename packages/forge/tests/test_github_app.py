@@ -14,15 +14,21 @@ from typing import Any
 import pytest
 
 from livery.forge import (
+    MANIFEST_PERMISSIONS,
     ROLE_PERMISSIONS,
     AppToken,
+    CreatedGitHubApp,
     ForgeError,
     GiteaForge,
     GithubAppAuth,
     GithubForge,
     GitlabForge,
     Unsupported,
+    build_app_manifest,
+    exchange_manifest_code,
+    manifest_form_url,
     parse_rsa_private_key_pem,
+    render_manifest_redirect_html,
     sign_app_jwt,
 )
 from livery.forge.testing import FakeForge
@@ -403,3 +409,174 @@ def test_cargo_registry_url_across_backends() -> None:
         fake.registry_url("cargo", "acme")
         == "https://fake.example/api/packages/acme/cargo"
     )
+
+
+def test_build_app_manifest_defaults_and_presets() -> None:
+    auto = build_app_manifest(
+        "acme-automation",
+        url="https://github.com/acme/demo",
+        redirect_url="http://127.0.0.1:4321/callback",
+    )
+    assert auto == {
+        "name": "acme-automation",
+        "url": "https://github.com/acme/demo",
+        "redirect_url": "http://127.0.0.1:4321/callback",
+        "public": False,
+        "default_permissions": {
+            "actions": "write",
+            "checks": "read",
+            "contents": "write",
+            "issues": "write",
+            "metadata": "read",
+            "pull_requests": "write",
+            "statuses": "read",
+            "workflows": "write",
+        },
+        "default_events": [],
+        "hook_attributes": {"active": False},
+    }
+
+    admin = build_app_manifest(
+        "acme-admin",
+        url="https://github.com/acme/demo",
+        redirect_url="http://127.0.0.1:4321/callback",
+        role="admin",
+        description="Govern settings",
+    )
+    assert admin["default_permissions"] == MANIFEST_PERMISSIONS["admin"]
+    assert admin["description"] == "Govern settings"
+
+    custom = build_app_manifest(
+        "custom-app",
+        url="https://example.com",
+        redirect_url="http://127.0.0.1:9/cb",
+        permissions={"contents": "read"},
+        events=("push", "pull_request"),
+        public=True,
+    )
+    assert custom["default_permissions"] == {"contents": "read"}
+    assert custom["default_events"] == ["push", "pull_request"]
+    assert custom["public"] is True
+
+    with pytest.raises(ForgeError, match="non-empty name"):
+        build_app_manifest("   ", url="https://x", redirect_url="http://127.0.0.1/cb")
+    with pytest.raises(ForgeError, match="non-empty url"):
+        build_app_manifest("app", url="", redirect_url="http://127.0.0.1/cb")
+    with pytest.raises(ForgeError, match="non-empty redirect_url"):
+        build_app_manifest("app", url="https://x", redirect_url="")
+
+
+def test_manifest_form_url_personal_org_and_ghe() -> None:
+    assert manifest_form_url() == "https://github.com/settings/apps/new"
+    assert (
+        manifest_form_url("acme", is_org=True)
+        == "https://github.com/organizations/acme/settings/apps/new"
+    )
+    assert (
+        manifest_form_url("acme corp", is_org=True, web_url="https://ghe.example.com/")
+        == "https://ghe.example.com/organizations/acme%20corp/settings/apps/new"
+    )
+    assert (
+        manifest_form_url(is_org=False, web_url="https://ghe.example.com/")
+        == "https://ghe.example.com/settings/apps/new"
+    )
+    with pytest.raises(ForgeError, match="non-empty owner"):
+        manifest_form_url("", is_org=True)
+
+
+def test_render_manifest_redirect_html_escapes_action_and_payload() -> None:
+    manifest = build_app_manifest(
+        'acme "bot" <script>&',
+        url="https://github.com/acme/demo",
+        redirect_url="http://127.0.0.1:9999/callback",
+    )
+    page = render_manifest_redirect_html(
+        'https://github.com/organizations/acme/settings/apps/new?foo=1&bar="2"',
+        manifest,
+        state="tok+1/2=",
+    )
+    assert 'method="post"' in page
+    assert (
+        'action="https://github.com/organizations/acme/settings/apps/new'
+        '?foo=1&amp;bar=&quot;2&quot;&amp;state=tok%2B1%2F2%3D"'
+    ) in page
+    # Raw unescaped tags/quotes from the manifest must never appear in HTML.
+    assert "<script>&" not in page
+    assert "&lt;script&gt;&amp;" in page
+    assert 'document.getElementById("manifest-form").submit()' in page
+
+    with pytest.raises(ForgeError, match="non-empty action_url"):
+        render_manifest_redirect_html("", manifest, state="abc")
+    with pytest.raises(ForgeError, match="non-empty state"):
+        render_manifest_redirect_html(
+            "https://github.com/settings/apps/new", manifest, state=""
+        )
+
+
+def test_exchange_manifest_code_success_and_error_paths() -> None:
+    _, _, _, pkcs1_pem, _ = _test_rsa_keypair()
+    recorded: list[tuple[str, str, dict[str, Any] | None, str]] = []
+    routes: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {
+        ("POST", "/app-manifests/one-time-code/conversions"): (
+            201,
+            {
+                "id": 4242,
+                "slug": "acme-automation",
+                "name": "Acme Automation",
+                "pem": pkcs1_pem,
+                "html_url": "https://github.com/apps/acme-automation",
+                "owner": {"login": "acme"},
+                "client_id": "Iv1.abc123",
+            },
+        ),
+    }
+    created = exchange_manifest_code(
+        "one-time-code", opener=_make_opener(routes, recorded)
+    )
+    assert created == CreatedGitHubApp(
+        app_id=4242,
+        slug="acme-automation",
+        name="Acme Automation",
+        pem=pkcs1_pem,
+        html_url="https://github.com/apps/acme-automation",
+        owner_login="acme",
+        client_id="Iv1.abc123",
+    )
+    assert created.install_url == (
+        "https://github.com/apps/acme-automation/installations/new"
+    )
+    assert recorded[0][0] == "POST"
+    assert recorded[0][1].endswith("/app-manifests/one-time-code/conversions")
+
+    # HTTP error propagates as ForgeError with status.
+    with pytest.raises(ForgeError, match="HTTP 404") as err_info:
+        exchange_manifest_code("expired-code", opener=_make_opener({}, []))
+    assert err_info.value.status == 404
+
+    # Invalid JSON raises ForgeError.
+    class _BadJsonOpener:
+        def open(self, request: urllib.request.Request, timeout: float = 30.0) -> Any:
+            del request, timeout
+
+            class _Resp:
+                status = 201
+
+                def __init__(self) -> None:
+                    self.headers: dict[str, str] = {}
+
+                def read(self) -> bytes:
+                    return b"not-valid-json{"
+
+            return _Resp()
+
+    with pytest.raises(ForgeError, match="invalid JSON"):
+        exchange_manifest_code("code-bad-json", opener=_BadJsonOpener())
+
+    # Empty code / missing PEM refused.
+    with pytest.raises(ForgeError, match="cannot be empty"):
+        exchange_manifest_code("  ")
+    no_pem_routes = {
+        ("POST", "/app-manifests/no-pem/conversions"): (201, {"id": 9, "pem": ""})
+    }
+    with pytest.raises(ForgeError, match="no private key PEM"):
+        exchange_manifest_code("no-pem", opener=_make_opener(no_pem_routes, []))

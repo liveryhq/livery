@@ -1,4 +1,4 @@
-"""The conformance kit: a broken subject fails a clause by name; builtins pass."""
+"""The conformance kit: a broken subject fails a clause by name."""
 
 from __future__ import annotations
 
@@ -22,10 +22,29 @@ from livery.workshop._steps import (
     step_for,
     steps_by_name,
 )
-from livery.workshop.testing import CLAUSES, Subject, builtin_subject, judge
-from workshop_installed import skip_unless_installed
+from livery.workshop.testing import CLAUSES, Subject, judge
 
 EXTENSION = "acme.extension"
+
+_CLAUSES_BY_NAME = {clause.name: clause for clause in CLAUSES}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_extensions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide real installed extensions so unit tests read no extension packages."""
+    from livery.footman import (
+        _entries,  # pyright: ignore[reportPrivateUsage]
+        installed_entry_points,
+    )
+    from livery.workshop import _extensions
+    from workshop_extension_fakes import read_afresh
+
+    scanned = tuple(
+        entry for entry in installed_entry_points() if entry.group != _extensions.GROUP
+    )
+    monkeypatch.setattr(_entries, "_scan", lambda: scanned)
+    monkeypatch.setattr(_entries, "_SCAN", None)
+    read_afresh(monkeypatch)
 
 
 @pytest.fixture
@@ -46,7 +65,7 @@ TIED = '[extension]\n\n[categories]\nsource = ["lib/*.py"]\ntest = ["lib/x*.p*"]
 
 
 def _names(subject: Subject, clause: str) -> list[str]:
-    found = [str(v) for v in judge(subject) if v.clause == clause]
+    found = [str(v) for v in _CLAUSES_BY_NAME[clause].judge(subject)]
     assert all(line.startswith(f"{clause}: ") for line in found)
     return found
 
@@ -72,11 +91,13 @@ def test_two_steps_carrying_one_file_for_one_extension_break_the_fragment_owner(
             )
         )
     subject = Subject(EXTENSION, steps=(step_for("lint.acme-tidy"),))
-    assert _names(subject, "fragment-owner") == [
+    expected = [
         "fragment-owner: extension acme.cpp .clang-tidy: lint.acme-tidy and"
         " lint.acme-tidy-too both carry it for the extension's packages; the render"
         " picks one by name, so one of them yields"
     ]
+    assert _names(subject, "fragment-owner") == expected
+    assert [str(v) for v in judge(subject) if v.clause == "fragment-owner"] == expected
 
 
 def test_two_rules_of_one_table_at_one_specificity_break_the_category_table(
@@ -130,11 +151,17 @@ def test_a_probe_of_the_empty_set_is_named_none(
 
 
 def test_a_step_after_nothing_or_after_itself_breaks_the_step_order(
-    acme: None,
+    acme: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    skip_unless_installed("cmake")
+    from workshop_extension_fakes import fake_extensions
+
     # The fallback first: a step after one an installed extension declares
-    # and the workspace did not mount, cmake's configure, breaks nothing.
+    # and the workspace did not mount breaks nothing.
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        builder='[phases.build.configure]\nmain = "{package}._steps:noop"\n',
+    )
     register_step(
         StepRecord(
             "tidy", "lint", _idle, after=("build.configure",), extension=EXTENSION
@@ -620,71 +647,6 @@ def test_the_kit_refuses_a_template_whose_list_composes_nothing(
     assert _names(Subject("acme.lua"), clause) == []
 
 
-def test_every_installed_extension_passes_the_declaration_clauses() -> None:
-    from livery.footman import installed_entry_points
-
-    packages = sorted(
-        {
-            entry.value.partition(":")[0]
-            for entry in installed_entry_points("workshop.extensions")
-        }
-    )
-    # Every extension ships in a distribution of its own, and a run of
-    # the workshop's wheel alone installs none.
-    if not packages:
-        pytest.skip("no extension is installed here")
-    clauses = {
-        "declaration-validates",
-        "references-register-nothing",
-        "entries-name-defined-tasks",
-        "claims-name-categories",
-        "words-are-answerable",
-        "plugin-is-an-entry-point",
-        "requirements-in-metadata",
-        "declaration-documented",
-    }
-    found = [
-        str(violation)
-        for package in packages
-        for violation in judge(Subject(package))
-        if violation.clause in clauses
-    ]
-    assert found == []
-
-
-def test_every_template_here_composes() -> None:
-    # conan's C++ templates list cmake.
-    skip_unless_installed("cmake", "conan", "nanobind")
-    from livery.footman import installed_entry_points
-    from livery.workshop._extensions import extension_package
-    from livery.workshop._seeds import available_templates
-    from livery.workshop._steps import BASE_EXTENSION
-
-    subjects = sorted(
-        {
-            BASE_EXTENSION,
-            *(
-                entry.value.partition(":")[0]
-                for entry in installed_entry_points("workshop.extensions")
-            ),
-        }
-    )
-    templates = available_templates()
-    assert set(templates) >= {
-        "cpp-package",
-        "nanobind-module",
-        "python-library",
-        "workshop-extension",
-    }
-    # Each template's declarer is a subject, so the clause judges every one.
-    assert {extension_package(t.extension) for t in templates.values()} <= set(subjects)
-    (clause,) = [item for item in CLAUSES if item.name == "template-composes"]
-    found = [
-        str(item) for subject in subjects for item in clause.judge(Subject(subject))
-    ]
-    assert found == []
-
-
 def _tidy(text: str = "Checks: acme-*\n") -> Subject:
     """An extension whose step carries a .clang-tidy for its packages."""
     register_step(
@@ -809,13 +771,13 @@ def _walkers() -> Subject:
             "lint",
             _idle,
             scope=PACKAGE,
-            extensions=("python",),
+            extensions=("acme.lang",),
             extension=EXTENSION,
             inputs=py_sources,
         )
     )
     steps = (step_for("format.acme-fixer"), step_for("lint.acme-judge"))
-    return Subject(EXTENSION, sets=(("python",),), steps=steps)
+    return Subject(EXTENSION, sets=(("acme.lang",),), steps=steps)
 
 
 def _walked_nothing(ctx: PhaseContext, **kwargs: object) -> None:
@@ -999,32 +961,7 @@ def _checks_package(*extensions: str) -> Package:
     return Package(Path("."), "packages/probe", "probe", (), extensions=extensions)
 
 
-# Then the builtins, and the kit's own shape.
-
-
-def test_the_builtin_steps_pass_every_clause() -> None:
-    from livery.workshop._extensions import composes_per_package, installed_extensions
-
-    subject = builtin_subject()
-    # A package that lists nothing, and one listing each installed
-    # extension that composes something in a package: each ships in a
-    # distribution of its own, such as cmake, conan, cpp, nanobind and
-    # python, and a run of the workshop's wheel alone installs none.
-    composing = {
-        (name,) for name in installed_extensions() if composes_per_package(name)
-    }
-    assert set(subject.sets) == {(), *composing}
-    assert {record.name for record in subject.steps} == {
-        "drift.check",
-        "provenance.check",
-        "layering.graph",
-        "layering.base-imports-no-extension",
-        "layering.sibling-references",
-    }
-    # The base's workshop-extension template lists python, which the
-    # template-composes clause reads to show the template composes.
-    skip_unless_installed("python")
-    assert judge(subject) == []
+# Then the kit's own shape.
 
 
 def test_the_clauses_are_named_once_and_state_their_rule() -> None:

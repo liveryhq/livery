@@ -39,8 +39,19 @@ def _gitlab_rules_for_events(
     workflow: str,
     *,
     always: bool = False,
+    queue_batch_branches: bool = False,
+    exclude_main_push: bool = False,
 ) -> str:
     lines = ["  rules:\n", "    - if: $CI_COMMIT_TAG\n      when: never\n"]
+    if exclude_main_push:
+        # workflow.rules sets FORGE_WORKFLOW=ci.yml on main pushes, so a
+        # bare $FORGE_WORKFLOW == "ci.yml" dispatch rule would still match
+        # main pushes unless main pushes are excluded explicitly first.
+        lines.append(
+            '    - if: \'$CI_COMMIT_BRANCH == "main" &&'
+            ' $CI_PIPELINE_SOURCE == "push"\'\n'
+            "      when: never\n"
+        )
     added = 0
     for event in events:
         if event in ("workflow_run", "pull_request_target"):
@@ -63,6 +74,15 @@ def _gitlab_rules_for_events(
             lines.append(f"    - when: always\n      if: '{condition}'\n")
         else:
             lines.append(f"    - if: '{condition}'\n")
+        added += 1
+    if queue_batch_branches:
+        q_cond = (
+            '$CI_COMMIT_BRANCH =~ /^livery-queue\\// && $CI_PIPELINE_SOURCE == "push"'
+        )
+        if always:
+            lines.append(f"    - when: always\n      if: '{q_cond}'\n")
+        else:
+            lines.append(f"    - if: '{q_cond}'\n")
         added += 1
     if added == 0:
         lines.append(f"    - if: '$FORGE_WORKFLOW == \"{workflow}\"'\n")
@@ -108,6 +128,22 @@ workflow:
 stages: [check, release]
 
 """  # noqa: E501
+
+
+_QUEUE_BRANCH_WORKFLOW_RULE = """    - if: $CI_COMMIT_BRANCH =~ /^livery-queue\\//
+      variables:
+        FORGE_WORKFLOW: ci.yml
+"""
+
+
+def _document_preamble(*, queue_batch_branches: bool) -> str:
+    if not queue_batch_branches:
+        return _DOCUMENT_PREAMBLE
+    return _DOCUMENT_PREAMBLE.replace(
+        "\nstages: [check, release]\n",
+        _QUEUE_BRANCH_WORKFLOW_RULE + "\nstages: [check, release]\n",
+        1,
+    )
 
 
 class GitlabCIHost:
@@ -167,6 +203,27 @@ class GitlabCIHost:
                         f" ({', '.join(job.hosts)}) for job {job.name!r}"
                     )
 
+    def _workshop_config_script(self, spec: CIWorkspaceSpec) -> str:
+        if not spec.workshop_config_repo:
+            return ""
+        repo = spec.workshop_config_repo
+        return (
+            "    - 'export WORKSHOP_CONFIG_CACHE_DIR="
+            '"${WORKSHOP_CONFIG_CACHE_DIR:-/tmp/workshop-config-$CI_JOB_ID}"; '
+            '_qual=$(printf "%s" "$CI_SERVER_URL"'
+            ' | sed -E "s|^https?://||; s|/$||; s|[^A-Za-z0-9]|_|g"'
+            ' | tr "[:lower:]" "[:upper:]"); '
+            f'_dest="$WORKSHOP_CONFIG_CACHE_DIR/$_qual/{repo}"; '
+            'mkdir -p "$(dirname "$_dest")"; '
+            f'_url="${{CI_SERVER_URL%/}}/{repo}.git"; '
+            'if [ -n "${CI_JOB_TOKEN:-}" ]; then '
+            '_url=$(printf "%s" "$_url"'
+            ' | sed -E "s|^(https?://)|\\1gitlab-ci-token:${CI_JOB_TOKEN}@|"); '
+            "fi; "
+            '[ -d "$_dest/.git" ] || '
+            'git -c credential.helper= clone --depth=1 "$_url" "$_dest" || true\'\n'
+        )
+
     def _render_isolated_line(self, job: CIJobSpec) -> str:
         if job.isolated_override_env and job.isolated_override_command:
             var = job.isolated_override_env
@@ -193,6 +250,8 @@ class GitlabCIHost:
             f"  stage: {job.gitlab_stage}\n",
             f"  image: {image}\n",
         ]
+        if spec.timeout_minutes is not None:
+            lines.append(f"  timeout: {spec.timeout_minutes}m\n")
         concurrency = job.concurrency or trigger.concurrency
         if concurrency is not None:
             lines.append(f"  resource_group: {concurrency.group}\n")
@@ -252,11 +311,18 @@ class GitlabCIHost:
             lines.append("  variables:\n" + "".join(v + "\n" for v in variables))
 
         events = _trigger_events_with_inheritors(trigger, spec.triggers)
-        if skip_main_check and job.matrix == "legs":
+        exclude_main_push = skip_main_check and job.matrix == "legs"
+        if exclude_main_push:
             events = tuple(event for event in events if event != "push")
         lines.append(
             _gitlab_rules_for_events(
-                events, trigger.workflow, always=job.always and not job.host_only
+                events,
+                trigger.workflow,
+                always=job.always and not job.host_only,
+                queue_batch_branches=(
+                    spec.queue_batch_branches and trigger.trust == "untrusted"
+                ),
+                exclude_main_push=exclude_main_push,
             )
         )
         lines.append("  script:\n")
@@ -287,7 +353,26 @@ class GitlabCIHost:
                 '${CI_PROJECT_PATH}.git"\n'
             )
 
+        wc_script = self._workshop_config_script(spec)
+        if wc_script:
+            lines.append(wc_script)
         if job.isolated_command:
+            pin = spec.uv_pin
+            installer = (
+                f"https://astral.sh/uv/{pin}/install.sh"
+                if pin
+                else "https://astral.sh/uv/install.sh"
+            )
+            uv_dir = "${FOOTMAN_DATA_DIR:-$HOME/.local/share/footman}/uv/" + (
+                pin or "any"
+            )
+            lines.append(
+                "    - 'if ! command -v uv >/dev/null 2>&1; then "
+                f'_uv_dir="{uv_dir}"; '
+                f'[ -x "$_uv_dir/uv" ] || '
+                f'curl -LsSf {installer} | env UV_UNMANAGED_INSTALL="$_uv_dir" sh >&2; '
+                'export PATH="$_uv_dir:$PATH"; fi\'\n'
+            )
             lines.append(self._render_isolated_line(job))
             for host_step in job.host_steps:
                 if host_step.run:
@@ -350,7 +435,7 @@ class GitlabCIHost:
     def _render_document(self, spec: CIWorkspaceSpec) -> str:
         python = spec.python_versions[0]
         image = _gitlab_image(spec, python)
-        lines = [_DOCUMENT_PREAMBLE]
+        lines = [_document_preamble(queue_batch_branches=spec.queue_batch_branches)]
         for trigger in spec.triggers:
             for job in trigger.jobs:
                 lines.append(self._render_job(spec, trigger, job, image=image))

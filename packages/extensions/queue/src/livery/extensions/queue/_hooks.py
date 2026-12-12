@@ -75,16 +75,23 @@ def _queue_verdict(repo: Repository, root: Path, pr: PullRequest) -> Verdict | N
         required_context=cfg.required_context,
         base_branch=pr.base_branch,
         forge_kind=cfg.forge_kind,
+        root=root,
+        mode=cfg.mode,
     )
     entry = next((item for item in entries if item.pr_number == pr.number), None)
     if entry is None:
         return None
-    tier_suffix = ", urgent" if entry.urgent else ""
+    parts = [f"#{entry.position}"]
+    if entry.urgent:
+        parts.append("urgent")
+    if entry.batch_role:
+        parts.append(entry.batch_role)
     return Verdict(
-        state=f"queued (#{entry.position}{tier_suffix})",
+        state=f"queued ({', '.join(parts)})",
         exit_code=0,
         detail=f"PR #{pr.number} [{entry.state}] — {entry.detail}",
         pr_number=pr.number,
+        watch_sha=entry.watch_sha,
     )
 
 

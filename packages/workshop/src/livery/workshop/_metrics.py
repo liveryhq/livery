@@ -932,7 +932,10 @@ def drop_halves(
         f"{name}: {found.conclusion or found.status}"
         for name, found in jobs.items()
         if name != job
-        and any(name == writer or name.startswith(f"{writer} (") for writer in writers)
+        and any(
+            name == writer or name.startswith((f"{writer} (", f"{writer}: ["))
+            for writer in writers
+        )
         and not _green(found)
     )
     red = sorted(

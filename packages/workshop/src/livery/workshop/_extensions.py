@@ -307,51 +307,57 @@ def installed_declaration(name: str) -> Declaration | None:
     return _readable(name)
 
 
-def composes_per_package(extension: str) -> bool:
+def composes_per_package(
+    extension: str, *, within: Iterable[str] | None = None
+) -> bool:
     """Whether *extension* composes something in a package whose set holds it.
 
-    The proof reads the installed declarations alone. *extension*
-    composes when it, or an extension it requires transitively,
-    declares at its top level or in a ``[for.<target>]`` table a step
-    in a phase whose level is ``package``, an answer to a query whose
-    level is ``package``, or ``[categories]``; or when a step of any
-    installed extension, or a step's per-package fragment, names it in
-    ``extensions``. Workspace-level steps and answers, contract keys,
-    tools, shipped files, CI jobs, verbs, templates and ``requires``
-    itself compose nothing in a package. An extension whose code alone
-    reads a package's set is not seen: the declarations define what
-    composes, so a package's list refuses such an extension. An
-    installed declaration that cannot be read names nothing.
+    The proof reads the installed declarations alone (or only *within* plus
+    *extension*'s own requirement closure when *within* is given). *extension*
+    composes when it, or an extension it requires transitively, declares at
+    its top level or in a ``[for.<target>]`` table a step in a phase whose
+    level is ``package``, an answer to a query whose level is ``package``, or
+    ``[categories]``; or when a step of any extension in scope, or a step's
+    per-package fragment, names it in ``extensions``. Workspace-level steps
+    and answers, contract keys, tools, shipped files, CI jobs, verbs,
+    templates and ``requires`` itself compose nothing in a package. An
+    extension whose code alone reads a package's set is not seen: the
+    declarations define what composes, so a package's list refuses such an
+    extension. An installed declaration that cannot be read names nothing.
     """
-    from livery.workshop._phases import PACKAGE_LEVEL, declared_phases
-    from livery.workshop._queries import declared_queries
+    from livery.workshop._phases import PACKAGE_LEVEL, declared_phases, phase_spec
+    from livery.workshop._queries import declared_queries, query_spec
 
-    phases = declared_phases()
-    queries = declared_queries()
-    named = _named_by_steps()
-    for name in closure((extension,), installed_declaration):
-        if name in named:
-            return True
+    members = closure((extension,), installed_declaration)
+    scope = None if within is None else frozenset(within) | frozenset(members)
+    phases = declared_phases(scope)
+    queries = declared_queries(scope)
+    for name in members:
         found = installed_declaration(name)
         if found is None:
             continue
         # The read refused a step into a phase, and an answer to a query,
         # that no installed declaration declares, so each is known here.
         if any(
-            phases[record.phase].level == PACKAGE_LEVEL
+            (phases.get(record.phase) or phase_spec(record.phase)).level
+            == PACKAGE_LEVEL
             for record in _declared_steps(found)
         ):
             return True
         answered = [*found.queries]
         for held in found.target_queries.values():
             answered += held
-        if any(queries[query].level == PACKAGE_LEVEL for query in answered):
+        if any(
+            (queries.get(query) or query_spec(query)).level == PACKAGE_LEVEL
+            for query in answered
+        ):
             return True
         if found.categories or any(
             table.get("categories") for table in found.target_tables.values()
         ):
             return True
-    return False
+    named = _named_by_steps(within=scope)
+    return any(name in named for name in members)
 
 
 def _declared_steps(found: Declaration) -> list[StepRecord]:
@@ -384,14 +390,18 @@ def installed_record(name: str) -> StepRecord | None:
     return None
 
 
-def _named_by_steps() -> frozenset[str]:
+def _named_by_steps(*, within: Iterable[str] | None = None) -> frozenset[str]:
     """The extensions a step of an installed extension names in ``extensions``.
 
-    A step's own list and each of its per-package fragments' lists. An
-    installed declaration that cannot be read names nothing.
+    When *within* is given, only declarations whose names appear in *within*
+    are scanned. A step's own list and each of its per-package fragments'
+    lists. An installed declaration that cannot be read names nothing.
     """
+    candidates = (
+        installed_extensions() if within is None else tuple(sorted(set(within)))
+    )
     found: set[str] = set()
-    for name in installed_extensions():
+    for name in candidates:
         try:
             declared = _readable(name)
         except DeclarationError:
@@ -405,7 +415,7 @@ def _named_by_steps() -> frozenset[str]:
     return frozenset(found)
 
 
-def why_inert(extension: str) -> str:
+def why_inert(extension: str, *, within: Iterable[str] | None = None) -> str:
     """What *extension* does instead of composing a package; empty when it composes.
 
     The proof is `composes_per_package`'s. For an extension that
@@ -415,7 +425,7 @@ def why_inert(extension: str) -> str:
     no step. A refusal of the extension in a package's list, or in a
     template's, reads them after ``composes nothing in a package:``.
     """
-    if composes_per_package(extension):
+    if composes_per_package(extension, within=within):
         return ""
     found = installed_declaration(extension)
     steps = _declared_steps(found) if found is not None else []
@@ -755,7 +765,9 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     # declarer of a name kept: a birth from a name two extensions
     # declare refuses naming both.
     templates = dict(base_templates())
-    for extension, dist in extension_entries(start):
+    entries = extension_entries(start)
+    mount_scope = frozenset(name for name, _ in entries)
+    for extension, dist in entries:
         if extension in builtin:
             # The App mounted it as its own builtin: its plugin is never
             # mounted here a second time, and what its declaration adds
@@ -765,7 +777,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
                 templates = {**found.templates, **templates}
                 check_api_version(extension, found)
                 check_phase_declarers(extension, found)
-                check_reads(extension, found)
+                check_reads(extension, found, within=mount_scope)
                 if (
                     extension not in asleep
                     and register_declared(extension, found.additions, enabled=enabled)
@@ -803,7 +815,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
         templates = {**found.templates, **templates}
         check_api_version(extension, found)
         check_phase_declarers(extension, found)
-        check_reads(extension, found)
+        check_reads(extension, found, within=mount_scope)
         if (
             extension not in asleep
             and register_declared(extension, found.additions, enabled=enabled)
@@ -973,9 +985,17 @@ def check_phase_declarers(extension: str, found: Declaration) -> None:
     }
     for target, additions in found.targets.items():
         added |= {(record.phase, reached | {target}) for record in additions.steps}
-    specs = _phases.declared_phases()
+    base = _phases.base_phases()
+    scoped_specs: dict[str, _phases.PhaseSpec] | None = None
     for phase, allowed in sorted(added, key=lambda pair: (pair[0], sorted(pair[1]))):
-        declarer = specs[phase].extension if phase in specs else SELF
+        if phase in base:
+            declarer = base[phase].extension
+        else:
+            if scoped_specs is None:
+                scope = frozenset(reached | set(found.targets))
+                scoped_specs = _phases.declared_phases(scope)
+            spec = scoped_specs.get(phase) or _phases.declared_phases().get(phase)
+            declarer = spec.extension if spec is not None else SELF
         if declarer not in allowed:
             fail(
                 f"extension {extension!r} adds steps to the {phase} phase, which"
@@ -985,7 +1005,12 @@ def check_phase_declarers(extension: str, found: Declaration) -> None:
             )
 
 
-def check_reads(extension: str, found: Declaration) -> None:
+def check_reads(
+    extension: str,
+    found: Declaration,
+    *,
+    within: frozenset[str] | None = None,
+) -> None:
     """Refuse a step of *extension* that reads a key no installed extension provides.
 
     A step may read an engine key of its phase or an output key that some
@@ -1001,35 +1026,50 @@ def check_reads(extension: str, found: Declaration) -> None:
     from livery.workshop import _phases
     from livery.workshop._declaration import installed_provides
 
-    specs = _phases.declared_phases()
-    providable: dict[str, set[str]] = {
-        phase: set(keys) for phase, keys in installed_provides().items()
-    }
     records: list[StepRecord] = [
         *found.additions.steps,
         *(record for held in found.phases.values() for record in held),
         *(record for additions in found.targets.values() for record in additions.steps),
     ]
+    if not any(record.reads for record in records):
+        return
+    scope = None if within is None else within | frozenset({extension})
+    base = _phases.base_phases()
+    providable: dict[str, set[str]] = {
+        phase: set(keys) for phase, keys in installed_provides(within=scope).items()
+    }
     for record in records:
         if record.provides:
             providable.setdefault(record.phase, set()).update(
                 key for key, _kind in record.provides
             )
+    unscoped_checked = scope is None
     seen: set[tuple[str, str]] = set()
     for record in records:
         if not record.reads:
             continue
-        engine = specs[record.phase].keys if record.phase in specs else {}
+        spec = base.get(record.phase) or _phases.declared_phases(scope).get(
+            record.phase
+        )
+        if spec is None and scope is not None:
+            spec = _phases.declared_phases().get(record.phase)
+        engine = spec.keys if spec is not None else {}
         known = providable.get(record.phase, set())
         for key in record.reads:
             if (record.name, key) in seen:
                 continue
             seen.add((record.name, key))
             if key not in engine and key not in known:
-                fail(
-                    f"extension {extension!r}: {record.name} reads {key}, which no"
-                    f" extension provides in the {record.phase} phase"
-                )
+                if not unscoped_checked:
+                    for phase, keys in installed_provides().items():
+                        providable.setdefault(phase, set()).update(keys)
+                    known = providable.get(record.phase, set())
+                    unscoped_checked = True
+                if key not in known:
+                    fail(
+                        f"extension {extension!r}: {record.name} reads {key}, which no"
+                        f" extension provides in the {record.phase} phase"
+                    )
 
 
 def _graft_contributions(
@@ -1087,14 +1127,25 @@ def register_declared(
     """
     from dataclasses import replace
 
+    from livery.workshop._destinations import (
+        register_destination_kind,
+        register_destination_provider,
+    )
     from livery.workshop._points import (
         contribute_host,
         contribute_trigger,
         register_credentials,
         register_oidc,
     )
+    from livery.workshop._registries import register_registry_kind
     from livery.workshop._steps import register_step
 
+    for reg_spec in additions.registries:
+        register_registry_kind(reg_spec)
+    for kind_spec in additions.destination_kinds:
+        register_destination_kind(replace(kind_spec, extension=extension))
+    for prov_spec in additions.destination_providers:
+        register_destination_provider(replace(prov_spec, extension=extension))
     for record in additions.steps:
         if not record.enabled and record.name not in enabled:
             continue
@@ -1708,6 +1759,7 @@ def composition_problems(root: Path) -> list[str]:
 
     problems: list[str] = []
     inert: dict[str, str] = {}
+    scope = frozenset(installed_set(root))
     for contract, listed in _package_lists(root):
         if not _composable(listed):
             continue
@@ -1722,15 +1774,18 @@ def composition_problems(root: Path) -> list[str]:
                         f"{where}: {name} requires {needed}, which no installed"
                         f" distribution declares in {GROUP}; install it"
                     )
-        for phase in lifecycle_phases():
+        for phase in lifecycle_phases(within=scope):
             steps = phase_steps(phase, members, installed_declaration)
-            problems += [f"{where}: {line}" for line in phase_problems(phase, steps)]
+            problems += [
+                f"{where}: {line}"
+                for line in phase_problems(phase, steps, within=scope)
+            ]
         required = implied(members, installed_declaration)
         for name in dict.fromkeys(names):
             if name in required:
                 continue
             if name not in inert:
-                inert[name] = why_inert(name)
+                inert[name] = why_inert(name, within=scope)
             if inert[name]:
                 problems.append(
                     f"{where}: `extensions` lists {name}, which composes nothing in a"
@@ -1897,6 +1952,7 @@ def write_extensions(root: Path) -> list[str]:
     moved: dict[str, _Entry] = {}
     inert: dict[str, str] = {}
     written: list[str] = []
+    scope = frozenset(installed_set(root))
     for package_contract, listed in _package_lists(root):
         if not _composable(listed):
             continue
@@ -1908,7 +1964,7 @@ def write_extensions(root: Path) -> list[str]:
         leaving: list[str] = []
         for name in wanted if movable else ():
             if name not in inert:
-                inert[name] = why_inert(name)
+                inert[name] = why_inert(name, within=scope)
             if inert[name]:
                 leaving.append(name)
         kept = tuple(name for name in wanted if name not in leaving)
