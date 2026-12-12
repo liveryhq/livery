@@ -401,6 +401,9 @@ def test_test_routes_expand_units_and_union_across_cpu_gpu_coreml(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """expand_units filters per leg and combine_union merges disjoint routed parts."""
+    from extensions_coverage_workspace import skip_unless_installed
+
+    skip_unless_installed("pytest")
     from livery.extensions.coverage._parts import read_union
 
     work, store = _make_test_routes_repo(tmp_path)

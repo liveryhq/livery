@@ -147,6 +147,9 @@ def _fake_repo(run_id: str, sha: str, jobs: tuple[Job, ...]) -> Any:
 
 def test_classify_pr_changes_all_four_tiers(tmp_path: Path) -> None:
     """Every path category maps accurately to one of the 4 CI narrowing tiers."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("astro")
     work, _store = _init_narrowing_workspace(tmp_path)
     packages = _packages.discover_packages(work)
     by_path = {pkg.path: pkg for pkg in packages}
@@ -383,6 +386,9 @@ def test_platform_neutral_pr_narrows_to_first_runner_and_respects_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Platform-neutral PR plans ubuntu-latest alone and stamps all main legs."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("astro")
     work, store = _init_narrowing_workspace(tmp_path, with_queue=True)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _r: store)
     monkeypatch.setattr("livery.workshop._legs.state_store", lambda _r: store)

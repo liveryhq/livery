@@ -1217,8 +1217,15 @@ reads-as = "CUSTOM_ID_TOKEN"
         package, '[ci.jobs.merge.bad.concurrency]\ngroup = ""\n'
     )
 
-    # Governance refusal inside [for.<target>.governance].
+    # Governance refusal directly and inside [for.<target>.governance].
     assert "6-character hex 'color'" in _refusal(
         package,
-        '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
+        '[[governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
     )
+    from livery.workshop._extensions import installed_declaration
+
+    if installed_declaration("queue") is not None:
+        assert "6-character hex 'color'" in _refusal(
+            package,
+            '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
+        )

@@ -380,6 +380,8 @@ def test_persist_partial_legs_saves_passing_branch_records_without_clobbering(
     """ci.fold.partial persists passing legs to PR branch record, never main/forks."""
     import json
 
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
     from livery.extensions.coverage import _format as coverage_format
     from livery.extensions.coverage import _leg as coverage_leg
     from livery.extensions.coverage import _record as coverage_record
@@ -623,6 +625,7 @@ def test_recorded_load_facts_false_skips_facts_reads_and_validates_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """load_facts=False skips facts blob reads while still rejecting missing facts."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     from livery.extensions.coverage import _format as coverage_format
     from livery.extensions.coverage import _leg as coverage_leg
     from livery.extensions.coverage import _record as coverage_record

@@ -275,7 +275,7 @@ def test_verify_release_dists_refuses_missing_wrong_ref_and_tampered_file(
 
 
 def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks_py(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bare = tmp_path / "origin.git"
     root = tmp_path / "ws"
@@ -297,7 +297,7 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
     pkg = root / "packages" / "core"
     pkg.mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "livery-core"\n'
+        'extensions = ["python"]\nname = "livery-core"\n\n[coverage]\nfloor = 80\n'
     )
     (pkg / "pyproject.toml").write_text(
         '[project]\nname = "livery-core"\nversion = "0.1.0"\n'
@@ -355,6 +355,8 @@ def test_isolated_publish_release_verifies_uploads_probes_and_tags_without_tasks
         served.add("0.2.0")
         return True
 
+    # Simulate Tier-1 isolated publish runner: zero workspace extensions installed.
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _g=None: ())
     receipts = isolated_publish_release(
         root,
         ref=release_sha,
@@ -377,6 +379,9 @@ def test_isolated_govern_reconciles_queue_label_without_installing_or_importing_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Isolated govern reconciles queue's ci:queued label without queue installed."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("queue")
     from livery.forge.testing import FakeForge
     from livery.workshop._governance import (
         GOVERNANCE_MANIFEST,

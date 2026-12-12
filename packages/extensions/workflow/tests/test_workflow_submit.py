@@ -1213,6 +1213,9 @@ def test_submit_urgent_refusals_and_queue_forwarding(
     verbs: tuple[FakeForge, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("queue")
     from livery.forge import Label, RepoConfig
 
     fake, root = verbs
@@ -1260,6 +1263,9 @@ def test_release_train_arms_urgent_when_queue_is_listed(
     rig: tuple[FakeForge, Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("queue")
     from livery.extensions.workflow._release_driver import ReleaseDriver
     from livery.extensions.workflow._workflow_engine import Submission, run_workflow
     from livery.extensions.workflow._workflow_state import WorkflowKind

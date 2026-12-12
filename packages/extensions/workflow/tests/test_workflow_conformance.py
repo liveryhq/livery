@@ -354,6 +354,9 @@ def test_direct_push_trunk_and_tag_triggered_release_from_neutral_core_blocks(
 
 def test_workflow_issues_and_queue_compose_cleanly(tmp_path: Path) -> None:
     """Mounting ``issues`` + ``queue`` brings in ``workflow`` first and all seams."""
+    from workshop_installed import skip_unless_installed
+
+    skip_unless_installed("issues", "queue")
     root = tmp_path / "full-ws"
     root.mkdir()
     (root / "workshop.toml").write_text(
