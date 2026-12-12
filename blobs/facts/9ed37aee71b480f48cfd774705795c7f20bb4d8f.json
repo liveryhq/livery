@@ -1,0 +1,1 @@
+{"branches":[[17,19,0,"line 17 didn't jump to line 19 because the condition on line 17 was never true"],[17,52,1,"line 17 didn't jump to line 52 because the condition on line 17 was always true"]],"regions":[["function","ci_e2e",21,"38-49"],["function","ci_scale",54,"68-69"]],"spans":[[21,37],[39,49],[54,67]],"statements":"3,5,7-13,15,17,19-21,39,52-54,69"}
