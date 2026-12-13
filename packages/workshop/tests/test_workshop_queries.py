@@ -969,3 +969,55 @@ def test_the_base_s_queries_are_read_from_its_contract_file() -> None:
     # The base's are among every declared query, as the base declares them.
     declared = _queries.declared_queries()
     assert all(declared[name] == spec for name, spec in found.items())
+
+
+def test_workspace_answers_evaluates_queries_lazily_on_demand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """workspace_answers only evaluates queries that a caller or template reads."""
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        site=(
+            WORKSPACE
+            + '[queries."acme.asked"]\nlevel = "workspace"\ncombine = "nearest"\n'
+            + '[queries."acme.unasked"]\nlevel = "workspace"\ncombine = "nearest"\n'
+        ),
+        provider=(
+            WORKSPACE
+            + "[queries]\n"
+            + '"acme.asked" = "{package}._steps:asked"\n'
+            + '"acme.unasked" = "{package}._steps:unasked"\n'
+        ),
+    )
+    steps_py = tmp_path / "site" / "acme" / "provider" / "_steps.py"
+    steps_py.write_text(
+        "COUNT = []\n"
+        "def asked(root):\n"
+        "    COUNT.append('asked')\n"
+        "    return 'ok'\n"
+        "def unasked(root):\n"
+        "    raise AssertionError('unasked workspace query was evaluated')\n",
+        encoding="utf-8",
+    )
+    root_contract(tmp_path, '["acme.site", "acme.provider"]')
+    read = workspace_answers(tmp_path)
+    assert "acme.asked" in read and "acme.unasked" in read
+    assert "public-modules" not in read
+    assert "acme.asked" in list(read) and len(read) >= 2
+    assert read["acme.asked"] == "ok"
+    assert read["acme.asked"] == "ok"
+    import importlib
+
+    mod = importlib.import_module("acme.provider._steps")
+    assert mod.COUNT == ["asked"]
+    with pytest.raises(KeyError):
+        _ = read["public-modules"]
+    materialized = _queries.materialize_for_template(
+        {"queries": read}, "{{ queries['acme.asked'] }}"
+    )
+    assert materialized["queries"] == {"acme.asked": "ok"}
+    assert (
+        _queries.materialize_for_template({"queries": read}, "plain text")["queries"]
+        == {}
+    )

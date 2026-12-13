@@ -826,7 +826,12 @@ def test_queries_composition_and_categories_skip_source_ast(
         assert isinstance(
             _queries.answer(ws, _queries.Query("python.dev-group")), tuple
         )
-        assert "python.dev-group" in _queries.workspace_answers(ws)
+        ws_queries = _queries.workspace_answers(ws)
+        assert "python.dev-group" in ws_queries
+        assert isinstance(ws_queries["python.dev-group"], tuple)
+        assert "no-such-query" not in ws_queries
+        with pytest.raises(KeyError):
+            _ = ws_queries["no-such-query"]
         assert _extensions.composes_per_package("python", within=scope) is True
         assert _extensions.composes_per_package("queue", within=scope) is False
         assert _extensions._named_by_steps(within=scope)
