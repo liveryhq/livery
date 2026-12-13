@@ -88,9 +88,19 @@ def test_negation_table_matches_what_the_tools_say():
 def test_wrappers_table_matches_what_the_tools_declare():
     # The runtime table is hand-written; this mirrors `fm toolroom.audit`,
     # so drift fails fast in the local `fm check` gate. Skipped in CI (marker
-    # above): CI's tool versions differ from the curated table.
+    # above) and in isolated wheel validation: external tool versions differ
+    # from the curated table.
+    from pathlib import Path
+
     from livery.toolroom.registry import _drivers
     from livery.toolroom.tools import _WRAPPERS
+
+    if (
+        not Path(_drivers.__file__)
+        .resolve()
+        .is_relative_to(Path(__file__).resolve().parents[1])
+    ):
+        pytest.skip("curated host-tool wrapper check runs only from a source checkout")
 
     for driver in _drivers.DRIVERS:
         if driver.base or not _drivers.installed(driver):
