@@ -384,6 +384,9 @@ def _extract_recorded_items(
 
     for raw in found.rows:
         row = UnitRow.from_dict(raw.data)
+        item_path = _normalize(row.target)
+        if root is not None and not (root / item_path).exists():
+            continue
         candidates: list[tuple[ReadSetEntry, ItemReadSet]] = []
         for entry in row.entries:
             if not entry.read_set or entry.counts.get(GREEN, 0) <= 0:

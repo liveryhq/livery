@@ -19,15 +19,18 @@ def skip_unless_installed(*extensions: str) -> None:
     The reason names each missing extension and the distribution that
     ships it, so a run that skips says what to install.
     """
-    from livery.workshop._extensions import distribution_of, installed_declaration
+    from livery.workshop import _extensions
 
-    missing = [
-        name
-        for name in dict.fromkeys(extensions)
-        if installed_declaration(name) is None
-    ]
+    is_present = (
+        _extensions.ships_declaration
+        if _extensions.installed_declaration is _extensions._INSTALLED_DECLARATION  # pyright: ignore[reportPrivateUsage]
+        else lambda name: _extensions.installed_declaration(name) is not None
+    )
+    missing = [name for name in dict.fromkeys(extensions) if not is_present(name)]
     if missing:
-        named = ", ".join(f"{name} ({distribution_of(name)})" for name in missing)
+        named = ", ".join(
+            f"{name} ({_extensions.distribution_of(name)})" for name in missing
+        )
         pytest.skip(f"not installed here: {named}")
 
 

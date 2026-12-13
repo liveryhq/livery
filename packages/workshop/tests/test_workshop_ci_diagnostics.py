@@ -1211,3 +1211,55 @@ def test_narrowing_falls_back_to_newest_green_when_none_match_or_root_none(
     data = json.loads("\n".join(json_lines))
     assert len(data["widest_tests"]) == 1
     assert data["widest_tests"][0]["dirs_read"] == 2
+
+
+def test_narrowing_skips_deleted_items_when_root_is_provided(tmp_path: Path) -> None:
+    """Recorded rows for deleted or moved test files are omitted against *root*."""
+    live_test = tmp_path / "packages" / "alpha" / "tests" / "test_live.py"
+    live_test.parent.mkdir(parents=True)
+    live_test.write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    live_rel = "packages/alpha/tests/test_live.py"
+    gone_rel = "packages/alpha/tests/test_deleted.py"
+    rs_live = _proved.ItemReadSet(files={live_rel: _sha(live_test)})
+    rs_gone = _proved.ItemReadSet(files={gone_rel: "0" * 64})
+    live_fp = rs_live.fingerprint()
+    gone_fp = rs_gone.fingerprint()
+
+    def _row(rel: str, fp: str) -> dict[str, object]:
+        return _proved.UnitRow(
+            unit=f"test.pytest@{rel}",
+            step="test.pytest",
+            target=rel,
+            platform=_platform(),
+            entries=(
+                _proved.ReadSetEntry(
+                    fingerprint=fp,
+                    verdict=_proved.GREEN,
+                    counts={_proved.GREEN: 1},
+                    when="2026-12-10T00:00:00+00:00",
+                    read_set=fp,
+                ),
+            ),
+        ).to_dict()
+
+    found = git.Rows(
+        rows=(
+            git.Row(name="live.json", data=_row(live_rel, live_fp)),
+            git.Row(name="gone.json", data=_row(gone_rel, gone_fp)),
+        ),
+        blobs={
+            _proved.read_set_blob_name(live_fp): json.dumps(rs_live.to_dict()),
+            _proved.read_set_blob_name(gone_fp): json.dumps(rs_gone.to_dict()),
+        },
+    )
+
+    with_root = _narrowing_report._extract_recorded_items(
+        found, packages=(), durations={}, root=tmp_path
+    )
+    assert [item.item for item in with_root] == [live_rel]
+
+    without_root = _narrowing_report._extract_recorded_items(
+        found, packages=(), durations={}, root=None
+    )
+    assert sorted(item.item for item in without_root) == sorted([live_rel, gone_rel])

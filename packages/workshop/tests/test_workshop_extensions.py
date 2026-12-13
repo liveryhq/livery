@@ -622,3 +622,69 @@ def test_requires_and_phase_helpers_skip_extension_source_and_unrelated_declarat
                 extension="docs",
             )
         )
+
+
+def test_dormant_mount_wakers_and_owned_query_stay_scoped(tmp_path: Path) -> None:
+    """Mounting a dormant extension and owned queries skip unrelated declarations."""
+    import os
+    import sys
+
+    from livery.footman import _registry as registry
+    from livery.workshop import _declaration, _extensions, _queries
+
+    skip_unless_installed("coverage", "pytest", "ty")
+
+    root = tmp_path / "dormant-ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n', encoding="utf-8"
+    )
+
+    _declaration._FOR_TARGETS_CACHE.clear()
+    _declaration._CACHE.clear()
+    _queries.declared_queries.cache_clear()
+
+    opened_tomls: set[str] = set()
+    opened_ext_pys: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if text.endswith("/extension.toml"):
+                opened_tomls.add(text)
+            elif "/livery/extensions/" in text and text.endswith(".py"):
+                opened_ext_pys.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        # Mounting a dormant extension alone never scans unlisted wakers.
+        with registry.capture():
+            mount_extensions(root)
+        # An owned query resolves from its owner without scanning all extensions.
+        extra: _queries.Query[tuple[object, ...]] = _queries.Query(
+            "python.test.extra-reads", owner="pytest"
+        )
+        assert _queries.answer(root, extra) == ()
+        # Only coverage, pytest, and their direct [for.*]/query targets (docs, python)
+        # may be opened; unrelated extensions like ty, ssh, or conan must never open.
+        unrelated_before_wakers = [
+            path
+            for path in sorted(opened_tomls)
+            if not any(
+                f"/{name}/extension.toml" in path
+                for name in ("coverage", "docs", "pytest", "python")
+            )
+        ]
+        assert unrelated_before_wakers == []
+
+        # _wakers checks TOML [for.*] tables without opening extension .py sources.
+        opened_ext_pys.clear()
+        wakers = _extensions._wakers("coverage")
+        assert "pytest" in wakers
+        assert opened_ext_pys == set(), f"opened extension .py files: {opened_ext_pys}"
+    finally:
+        active = False

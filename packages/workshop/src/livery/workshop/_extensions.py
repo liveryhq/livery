@@ -820,7 +820,7 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     active = resolved_targets(start)
     enabled = enabled_steps(start)
     contributes = _contributing(active)
-    asleep = frozenset(_dormant(tuple(active), contributes))
+    asleep = _dormant_names(tuple(active), contributes)
     # The base is present before this walk; every extension joins once
     # its mount ran.
     present = [SELF]
@@ -1476,6 +1476,20 @@ def dormancy(start: Path | None = None) -> dict[str, str]:
     return _dormant(tuple(active), _contributing(active))
 
 
+def _dormant_names(
+    names: tuple[str, ...], contributes: dict[str, tuple[str, ...]]
+) -> frozenset[str]:
+    """The listed *names* that are dormant, without scanning unlisted wakers."""
+    woken = {target for targets in contributes.values() for target in targets}
+    scope = frozenset(names)
+    found: set[str] = set()
+    for name in names:
+        declared = _readable(name, within=scope)
+        if declared is not None and declared.dormant_until and name not in woken:
+            found.add(name)
+    return frozenset(found)
+
+
 def _dormant(
     names: tuple[str, ...], contributes: dict[str, tuple[str, ...]]
 ) -> dict[str, str]:
@@ -1499,9 +1513,19 @@ def _wakers(target: str) -> list[str]:
     Sorted. An installed declaration that cannot be read is left out:
     an extension the workspace does not list is not its to judge.
     """
+    from livery.workshop._declaration import for_targets
+
     found: list[str] = []
+    entries = _declared()
     for name in installed_extensions():
         if name == target:
+            continue
+        if declaration is _DECLARATION:
+            entry = entries.get(name)
+            if entry is not None and target in for_targets(
+                name, entry.value.partition(":")[0]
+            ):
+                found.append(name)
             continue
         try:
             declared = _readable(name)

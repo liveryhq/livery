@@ -181,8 +181,12 @@ _DEFAULT_DECLARED_PHASES = declared_phases
 
 def _declared_phases_in(within: frozenset[str] | None) -> dict[str, PhaseSpec]:
     """Call ``declared_phases`` scoped to *within*, respecting 0-arg test patches."""
-    if declared_phases is _DEFAULT_DECLARED_PHASES:
-        return _DEFAULT_DECLARED_PHASES(within)
+    if (
+        declared_phases is _DEFAULT_DECLARED_PHASES
+        or getattr(declared_phases, "__wrapped__", None)
+        is _DEFAULT_DECLARED_PHASES.__wrapped__
+    ):
+        return declared_phases(within)
     return declared_phases()
 
 
