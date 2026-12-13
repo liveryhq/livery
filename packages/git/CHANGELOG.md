@@ -28,6 +28,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Remove O(N^2) intermediate Tree.id hashing in root_commit_from_entries by @willemkokke
 - Spool check traces through run-legs for batched push in gate by @willemkokke
 - Avoid redundant coverage top-ups and under-sharded legs by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
