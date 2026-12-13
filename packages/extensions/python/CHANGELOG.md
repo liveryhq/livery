@@ -25,6 +25,7 @@
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
 - Declare base python bootstrap registry and fix isolated wheel test guards by @willemkokke
 - Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
