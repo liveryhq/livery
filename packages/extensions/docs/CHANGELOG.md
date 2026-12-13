@@ -33,6 +33,7 @@
 - Capitalise unlabelled docs nav labels by @willemkokke
 - Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
 - Guard pages extension test in docs isolated wheel suite by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 

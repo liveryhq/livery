@@ -19,6 +19,10 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
 - Add cmake-package preset, C++-first python-cmake-library, and scikit-build-core compile-commands by @willemkokke
 
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
 ### Changed
 
 - Move tool graphs and docs build state under .workshop and clean root caches by @willemkokke

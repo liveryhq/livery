@@ -16,3 +16,5 @@ All notable changes to livery-extensions-issues are documented here.
 ### Fixed
 
 - Mark start serial for chdir and pass worktree root to launch_shell by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+

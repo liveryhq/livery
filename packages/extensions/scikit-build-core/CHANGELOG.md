@@ -15,3 +15,5 @@ minor version may include breaking changes.
 ### Fixed
 
 - Declare cmake test dependency for scikit-build-core preset tests by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+

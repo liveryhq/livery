@@ -44,6 +44,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
 - Eliminate spurious dir and extension.toml narrowing reads by @willemkokke
 - Scrub TRIGGER_VARIABLE in test guard and unhardcode workshop module count by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 

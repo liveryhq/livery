@@ -20,6 +20,10 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Migrate deploy extensions onto destinations seam by @willemkokke
 - Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
 
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
 ### Changed
 
 - Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke

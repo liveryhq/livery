@@ -15,6 +15,10 @@
 - Rename release trailer Mined-At to Changelog-At with legacy read fallback ([#2075](https://github.com/liveryhq/livery/pull/2075)) by @willemkokke
 - Add verified release-asset manifests and multi-target release waves by @willemkokke
 
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
 ### Changed
 
 - Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke

@@ -33,3 +33,5 @@ All notable changes to livery-extensions-queue are documented here.
 - Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
 - Fix batched queue push token, full fetch, fast-path, and pre-check order by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+

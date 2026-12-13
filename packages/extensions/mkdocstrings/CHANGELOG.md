@@ -20,6 +20,10 @@
 - Add scikit-build-core extension and python-cmake-library preset by @willemkokke
 - Add SSH static-site deploy destination extension by @willemkokke
 
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
 ### Changed
 
 - Refresh entry docs, cut over to docs.livery.sh, and add website plan by @willemkokke

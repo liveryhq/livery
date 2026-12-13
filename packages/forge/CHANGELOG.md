@@ -39,6 +39,7 @@
 - Settle stale GitHub job status in forge and ci.verdict by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
 - Fix isolated wheel validation failures by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ## [0.9.0] - 2026-12-03
 

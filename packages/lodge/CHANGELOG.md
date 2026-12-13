@@ -16,7 +16,9 @@ All notable changes to this package will be documented in this file.
 
 - Whitelist GitLab monitoring probes and fall back to /users/sign_in by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
 - Eliminate lodge test narrowing inefficiencies ([#2118](https://github.com/liveryhq/livery/pull/2118)) by @willemkokke
+
