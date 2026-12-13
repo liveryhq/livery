@@ -9,6 +9,47 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.0] - 2026-12-13
+
+### Added
+
+- Record item-level shadow selection in measures series by @willemkokke
+- Support declared test reads, runner configs, and transitive dist invalidation by @willemkokke
+- Repeat changed test items with distinct hash seeds and flag flaky units by @willemkokke
+- Add per-package test selection switch and scheduled escape audit by @willemkokke
+- Size CI shards to selected test items (Phase C7) by @willemkokke
+- Store and union per-item coverage parts for test selection by @willemkokke
+- Enable per-item test selection on forge and workshop by @willemkokke
+- Add [ci] auto-balance, rebalance shards, and schedule ci.balance weekly by @willemkokke
+- Enable per-item test selection across remaining packages by @willemkokke
+- Replace check-to-gate RUNS refs with ephemeral leg artifacts by @willemkokke
+- Rename nightly to scheduled, ci.schedule to ci.tasks, and points to triggers by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+- Lead with attachment hint, narrow pytest path targets, and add --pr worktree selector by @willemkokke
+- Add worker cap, cgroup quota, BLAS pinning, and selection=off CI path by @willemkokke
+- Add scikit-build-core extension and python-cmake-library preset by @willemkokke
+- Add closure-scoped fallback for unrecorded proved pytest items by @willemkokke
+- Add sub-package ci.test-routes per-test-file runner routing by @willemkokke
+
+### Fixed
+
+- Cut observer hook overhead and consolidate per-item Perfetto tracks by @willemkokke
+- Pass os.environ to git diff in _changed_test_items by @willemkokke
+- Refresh published snapshots and carry main item coverage parts by @willemkokke
+- Skip already-proved units and unrecorded items on main by @willemkokke
+- Eliminate provenance O(N) re-reads, fix shard balance, and batch ci.legs by @willemkokke
+- Ignore importlib.metadata probes and skip existing git blobs by @willemkokke
+- Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
+- Eliminate spurious dir and extension.toml narrowing reads by @willemkokke
+- Scrub TRIGGER_VARIABLE in test guard and unhardcode workshop module count by @willemkokke
+
+### Changed
+
+- Cut 100% read-set fan-out in footman, workshop plugins, and FileFinder probes by @willemkokke
+- Split test_git_store and test_pytest_observer into focused files by @willemkokke
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
