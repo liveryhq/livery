@@ -1685,6 +1685,7 @@ dependencies = [
 
 [package.optional-dependencies]
 test = [
+    { name = "livery-extensions-cmake" },
     { name = "livery-extensions-pytest" },
     { name = "livery-extensions-workflow" },
     { name = "livery-forge" },
@@ -1693,6 +1694,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
+    { name = "livery-extensions-cmake", marker = "extra == 'test'", editable = "packages/extensions/cmake" },
     { name = "livery-extensions-cpp", editable = "packages/extensions/cpp" },
     { name = "livery-extensions-pytest", marker = "extra == 'test'", editable = "packages/extensions/pytest" },
     { name = "livery-extensions-python", editable = "packages/extensions/python" },
