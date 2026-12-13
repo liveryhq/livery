@@ -1522,6 +1522,29 @@ def test_the_collect_and_the_drop_fail_open_when_the_forge_refuses_the_question(
     assert read_files(state_store(work), plan_ref) is not None
 
 
+def test_metrics_tasks_fail_open_without_forge_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Metrics tasks exit 0 loudly on tokenless jobs like release/build."""
+    from livery.forge import ForgeError
+    from livery.workshop import _ci_tasks
+
+    def _no_creds() -> tuple[object, Path]:
+        raise ForgeError("no GitHub credential")
+
+    monkeypatch.setattr(_ci_tasks, "_resolved", _no_creds)
+
+    _ci_tasks.ci_metrics_record(trigger="release", job="build")
+    _ci_tasks.ci_metrics_collect(trigger="release")
+    _ci_tasks.ci_metrics_drop(trigger="release", job="build")
+
+    out = capsys.readouterr().out
+    assert "metrics record: skipped (no GitHub credential)" in out
+    assert "metrics collect: skipped (no GitHub credential)" in out
+    assert "metrics drop: skipped (no GitHub credential)" in out
+
+
 # --- a platform's shards in the rendering ------------------------------------
 
 

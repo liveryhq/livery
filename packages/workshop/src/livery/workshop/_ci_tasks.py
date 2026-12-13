@@ -42,7 +42,7 @@ from typing import Annotated
 
 import livery.footman as footman
 from livery import git
-from livery.footman import doc, fail, group, pre_tasks, suggest
+from livery.footman import Failed, doc, fail, group, pre_tasks, suggest
 from livery.forge import (
     Annotation,
     ForgeError,
@@ -95,6 +95,15 @@ def _resolved() -> tuple[Repository, Path]:
     from livery.workshop._forge_lane import this_repository
 
     return this_repository(root), root
+
+
+def _try_resolved(subject: str) -> tuple[Repository, Path] | None:
+    """Resolve ``(repo, root)`` for fail-open metrics tasks, printing on refusal."""
+    try:
+        return _resolved()
+    except (ForgeError, Failed) as error:
+        print(f"  {subject}: skipped ({error})")
+        return None
 
 
 def _resolved_admin() -> tuple[Repository, Path]:
@@ -1853,7 +1862,10 @@ def ci_metrics_collect(
     legs. Fails open loudly: every reason is printed and the exit
     stays 0.
     """
-    repo, root = _resolved()
+    found = _try_resolved("metrics collect")
+    if found is None:
+        return
+    repo, root = found
     metrics_collect_flow(root, repo, verdict=verdict, trigger=trigger)
 
 
@@ -1896,7 +1908,10 @@ def ci_metrics_drop(
     trigger's collecting jobs is the one that drops. Fails open loudly:
     every reason is printed and the exit stays 0.
     """
-    repo, root = _resolved()
+    found = _try_resolved("metrics drop")
+    if found is None:
+        return
+    repo, root = found
     drop_flow(root, repo, point=trigger, job=job)
 
 
@@ -1961,7 +1976,10 @@ def ci_metrics_record(
     the refs once every job of the trigger has completed green. Fails open
     loudly: every reason is printed and the exit stays 0.
     """
-    repo, root = _resolved()
+    found = _try_resolved("metrics record")
+    if found is None:
+        return
+    repo, root = found
     record_flow(root, repo, point=trigger, job=job)
 
 
