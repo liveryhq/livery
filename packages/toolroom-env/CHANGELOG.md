@@ -30,6 +30,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Fix live Gitea queue/CI quirks and record Phase 3 rehearsal by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
 - Respect workspace depends floors for untagged derive_version and anchor renamed toolroom baselines by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
