@@ -31,6 +31,7 @@
 - Avoid redundant coverage top-ups and under-sharded legs by @willemkokke
 - Prevent mid-run proved drift across sharded coverage top-ups and pin root test units by @willemkokke
 - Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
