@@ -18,6 +18,7 @@ breaking changes.
 ### Fixed
 
 - Wire footman and toolroom playgrounds into docs and tighten website copy by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
