@@ -521,6 +521,36 @@ def test_isolated_govern_reconciles_queue_label_without_installing_or_importing_
     assert proc.returncode == 0, proc.stderr
 
 
+def test_cut_tag_succeeds_without_git_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated publish cuts annotated receipt tags even with no git user config."""
+    from livery.workshop._publish import cut_tag
+
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    root = tmp_path / "ws"
+    sha = _init_repo(root)
+    _git(root, "remote", "add", "origin", str(origin))
+    _git(root, "push", "origin", "main")
+    # Strip repo and env git identity as on a fresh isolated CI runner.
+    _git(root, "config", "--unset", "user.name")
+    _git(root, "config", "--unset", "user.email")
+    for var in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty-gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    cut_tag(root, "packages/core/v0.1.0", sha)
+    tags = _git(origin, "tag").splitlines()
+    assert "packages/core/v0.1.0" in tags
+
+
 def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
     tmp_path: Path,
 ) -> None:

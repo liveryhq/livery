@@ -331,6 +331,10 @@ class GitlabCIHost:
         for cred in job.credentials:
             if cred.env_var != cred.secret_name:
                 add_var(cred.env_var, f"${cred.secret_name}")
+        if job.isolated_command and job.pushes:
+            ident = spec.prog or "fm"
+            add_var("GIT_COMMITTER_NAME", f'"{ident}"')
+            add_var("GIT_COMMITTER_EMAIL", f'"{ident}@{ident}.invalid"')
         if variables:
             lines.append("  variables:\n" + "".join(v + "\n" for v in variables))
 

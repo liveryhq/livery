@@ -587,7 +587,12 @@ class _ActionsHostBase:
         )
 
     def _credential_env_lines(
-        self, trigger: CITriggerSpec, job: CIJobSpec, *, isolated: bool
+        self,
+        trigger: CITriggerSpec,
+        job: CIJobSpec,
+        *,
+        isolated: bool,
+        prog: str = "fm",
     ) -> list[str]:
         lines: list[str] = []
         seen_vars: set[str] = set()
@@ -635,6 +640,10 @@ class _ActionsHostBase:
                 add_env("TARGET_REF", f"${{{{ inputs.{trigger.ref_input} }}}}")
             if job.isolated_override_env:
                 add_env(job.isolated_override_env, "${{ inputs.workshop }}")
+            if job.pushes:
+                ident = prog or "fm"
+                add_env("GIT_COMMITTER_NAME", ident)
+                add_env("GIT_COMMITTER_EMAIL", f"{ident}@{ident}.invalid")
         return lines
 
     def _env_block(self, lines: Sequence[str]) -> str:
@@ -1060,7 +1069,11 @@ class _ActionsHostBase:
         if job.isolated_command:
             lines.append(f"      - name: {job.step or job.name.capitalize()}\n")
             lines.append(
-                self._env_block(self._credential_env_lines(trigger, job, isolated=True))
+                self._env_block(
+                    self._credential_env_lines(
+                        trigger, job, isolated=True, prog=spec.prog
+                    )
+                )
             )
             lines.append(self._isolated_run_line(spec, job))
             for host_step in job.host_steps:
