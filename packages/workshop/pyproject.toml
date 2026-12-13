@@ -18,25 +18,25 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-forge>=0.9.0",
+    "livery-forge>=0.10.0",
     # The floors on deps the dev toolchain also carries align with
     # the lock: the release train's floor leg shares one venv with
     # the locked toolchain, so a floor below the toolchain's pin is
     # a claim the leg cannot test (its movement guard refuses the
     # silent un-starving). 0.52.2 is the first livery-footman: the
     # workshop imports livery.footman directly, never the shim.
-    "livery-footman>=0.62.0",
+    "livery-footman>=0.63.0",
     # 0.7.0 is the first livery-toolroom with the livery.toolroom
     # namespace, whose tools module the workshop imports; the release
     # act's lowest-direct leg installs the floor and proves it.
-    "livery-toolroom>=0.12.1",
+    "livery-toolroom>=0.13.0",
     # Every git call the workshop makes goes through livery.git.
-    "livery-git>=0.4.0",
+    "livery-git>=0.5.0",
     # The tool records, the catalogue and the lock: what `fm tools.*`
     # resolves against.
     "livery-toolroom-env>=0.5.1",
     # Content-addressed digest grammar and allowlist for release manifests.
-    "livery-strongroom>=0.5.1",
+    "livery-strongroom>=0.6.0",
     # The fragment engine's renderer: one compiled template per
     # fragment content, over the subset the engine declares.
     "minijinja>=2.24",
