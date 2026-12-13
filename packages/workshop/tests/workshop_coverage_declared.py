@@ -23,11 +23,11 @@ from workshop_installed import skip_unless_installed
 @pytest.fixture
 def coverage_jobs() -> Iterator[None]:
     """Add coverage's jobs from its declaration file, for the test alone."""
-    from livery.workshop._extensions import declaration, register_jobs
+    from livery.workshop._declaration import job_declarations
+    from livery.workshop._extensions import extension_package, register_jobs
 
     skip_unless_installed("coverage")
-    found = declaration("coverage")
-    assert found is not None
+    jobs = job_declarations("coverage", extension_package("coverage"))
     with jobs_restored():
-        register_jobs("coverage", found.additions.jobs)
+        register_jobs("coverage", jobs)
         yield

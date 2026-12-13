@@ -340,6 +340,20 @@ def _requires_lookup() -> Callable[[str], Declaration | RequiresDecl | None]:
     return installed_declaration
 
 
+def _installed_meta(name: str) -> Any:
+    """Lightweight pure-TOML metadata lookup without opening extension ``.py`` files."""
+    if name == SELF or not ships_declaration(name):
+        return None
+    if installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION:
+        from livery.workshop._declaration import declaration_meta
+
+        entry = _declared().get(name)
+        if entry is None:
+            return None
+        return declaration_meta(name, entry.value.partition(":")[0])
+    return installed_declaration(name)
+
+
 def _scoped_lookup(
     within: Iterable[str],
 ) -> Callable[[str], Declaration | None]:
@@ -652,6 +666,20 @@ def extension_content(extension: str) -> Path | None:
     """
     if extension == SELF:
         content = base_directory() / "content"
+        return content if content.is_dir() else None
+    if declaration is _DECLARATION:
+        entry = _declared().get(extension)
+        if entry is None:
+            return None
+        package = entry.value.partition(":")[0]
+        path = declaration_file(package)
+        if path is None:
+            raise DeclarationError(
+                f"extension {extension!r}: its entry point names {package}, which ships"
+                f" no {FILE}; install a release of the extension written for this"
+                " workshop"
+            )
+        content = path.resolve().parent / "content"
         return content if content.is_dir() else None
     found = declaration(extension)
     if found is None:
@@ -1320,11 +1348,10 @@ def extension_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     file, which the tool requirements read at a site of its own.
     """
     active = resolved_targets(start)
-    scope = frozenset(active)
     applies = _contributing(active)
     found: dict[str, tuple[str, ...]] = {}
     for extension in active:
-        declared = _readable(extension, within=scope)
+        declared = _installed_meta(extension)
         if declared is None:
             found[extension] = ()
             continue
@@ -1377,14 +1404,34 @@ def resolved_targets(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     ``without`` names: cooperation is greedy, and an opt-out names what
     is off (``left_out``).
     """
+    from livery.workshop._declaration import for_targets
+
     names = extension_names(start)
-    declared = declared_targets(start)
     off = left_out(start)
+    entries = _declared()
+    declared_for: dict[str, frozenset[str]] = {}
+    for owner in names:
+        if (
+            declaration is _DECLARATION
+            and installed_declaration is _INSTALLED_DECLARATION
+        ):
+            entry = entries.get(owner)
+            declared_for[owner] = (
+                for_targets(owner, entry.value.partition(":")[0])
+                if entry is not None
+                else frozenset()
+            )
+        else:
+            found = _readable(owner, within=frozenset(names))
+            declared_for[owner] = (
+                frozenset(found.targets) if found is not None else frozenset()
+            )
     return {
         owner: tuple(
             name
             for name in names
-            if name in declared.get(owner, {}) and name not in off.get(owner, ())
+            if name in declared_for.get(owner, frozenset())
+            and name not in off.get(owner, ())
         )
         for owner in names
     }
@@ -1443,16 +1490,29 @@ def _contributing(active: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ..
     composition order, so a caller that already has it reads no
     contract again.
     """
+    from livery.workshop._declaration import for_targets
+
     scope = frozenset(active)
+    entries = _declared()
     found: dict[str, tuple[str, ...]] = {}
     for owner, resolved in active.items():
-        declared = _readable(owner, within=scope)
-        if declared is None:
-            continue
+        if (
+            declaration is _DECLARATION
+            and installed_declaration is _INSTALLED_DECLARATION
+        ):
+            entry = entries.get(owner)
+            if entry is None:
+                continue
+            target_keys = for_targets(owner, entry.value.partition(":")[0])
+        else:
+            declared = _readable(owner, within=scope)
+            if declared is None:
+                continue
+            target_keys = frozenset(declared.target_tables)
         targets = tuple(
             target
             for target in resolved
-            if target != owner and target in active and target in declared.target_tables
+            if target != owner and target in active and target in target_keys
         )
         if targets:
             found[owner] = targets
@@ -1481,10 +1541,9 @@ def _dormant_names(
 ) -> frozenset[str]:
     """The listed *names* that are dormant, without scanning unlisted wakers."""
     woken = {target for targets in contributes.values() for target in targets}
-    scope = frozenset(names)
     found: set[str] = set()
     for name in names:
-        declared = _readable(name, within=scope)
+        declared = _installed_meta(name)
         if declared is not None and declared.dormant_until and name not in woken:
             found.add(name)
     return frozenset(found)
@@ -1495,10 +1554,9 @@ def _dormant(
 ) -> dict[str, str]:
     """`dormancy` over the listed *names*, given what each contributes to."""
     woken = {target for targets in contributes.values() for target in targets}
-    scope = frozenset(names)
     found: dict[str, str] = {}
     for name in names:
-        declared = _readable(name, within=scope)
+        declared = _installed_meta(name)
         if declared is None or not declared.dormant_until or name in woken:
             continue
         wakers = _wakers(name)
@@ -2012,8 +2070,24 @@ def entry_problems(root: Path) -> list[str]:
     entry is the extension's name alone, with no options.
     """
     problems: list[str] = []
+
+    def _missing(name: str) -> bool:
+        if declaration is _DECLARATION:
+            entry = _declared().get(name)
+            if entry is None:
+                return True
+            package = entry.value.partition(":")[0]
+            if declaration_file(package) is None:
+                raise DeclarationError(
+                    f"extension {name!r}: its entry point names {package}, which ships"
+                    f" no {FILE}; install a release of the extension written for this"
+                    " workshop"
+                )
+            return False
+        return declaration(name) is None
+
     for name in workspace_names(root):
-        if declaration(name) is None:
+        if _missing(name):
             problems.append(
                 f"[workspace] extensions lists {name}, which no installed"
                 f" distribution declares in {GROUP}"
@@ -2027,7 +2101,7 @@ def entry_problems(root: Path) -> list[str]:
                     " extension's name alone, and takes no options"
                 )
                 continue
-            if declaration(name) is None:
+            if _missing(name):
                 problems.append(
                     f"{where}: `extensions` lists {name}, which no installed"
                     f" distribution declares in {GROUP}"

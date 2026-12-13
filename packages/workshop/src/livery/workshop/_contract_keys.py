@@ -315,7 +315,8 @@ def judge(
         scope = (
             initial_scope if initial_scope is not None else _data_scope(contract, data)
         )
-        found = problems(composed(contract, listed, within=scope), data)
+        top_keys = frozenset(k for k in data if isinstance(k, str))
+        found = problems(composed(contract, listed, within=scope | top_keys), data)
         if not any(" has no key " in line for line in found):
             return found
     return problems(composed(contract, listed), data)

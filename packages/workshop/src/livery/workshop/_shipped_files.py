@@ -38,12 +38,14 @@ from typing import Any, cast
 import livery.footman as footman
 from livery.footman import fail
 from livery.workshop._extensions import (
+    _DECLARATION,  # pyright: ignore[reportPrivateUsage]
     SELF,
+    _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    _requires_lookup,  # pyright: ignore[reportPrivateUsage]
     composes_per_package,
     contributing,
     declaration,
     extension_content,
-    installed_declaration,
     root_set,
     stack_names,
 )
@@ -88,18 +90,17 @@ def ownership_overrides(order: list[str]) -> dict[str, frozenset[str]]:
     """
     from livery.workshop._composition import closure
 
+    lookup = _requires_lookup()
     result: dict[str, frozenset[str]] = {}
     for extension in order:
         if extension == SELF:
             result[extension] = frozenset()
             continue
-        found = declaration(extension)
+        found = lookup(extension)
         if found is None:
             result[extension] = frozenset({SELF})
             continue
-        result[extension] = frozenset(
-            {SELF, *closure(found.requires, installed_declaration)}
-        )
+        result[extension] = frozenset({SELF, *closure(found.requires, lookup)})
     return result
 
 
@@ -109,7 +110,11 @@ def _fragment_overlays(
     """Declarative ``(once, when)`` overlays from ``[fragments."<target>"]`` tables."""
     if extension == SELF:
         return {}
-    found = declaration(extension)
+    found = (
+        _installed_meta(extension)
+        if declaration is _DECLARATION
+        else declaration(extension)
+    )
     if found is None:
         return {}
     overlays: dict[str, tuple[bool, str]] = {}
@@ -238,11 +243,12 @@ def shipped(root: Path) -> tuple[list[Fragment], list[str]]:
 
 def _requires_map(order: Sequence[str]) -> dict[str, tuple[str, ...]]:
     """Each extension in *order* to the extensions it declares it requires."""
+    lookup = _requires_lookup()
     found: dict[str, tuple[str, ...]] = {}
     for extension in order:
         if extension == SELF:
             continue
-        decl = declaration(extension)
+        decl = lookup(extension)
         if decl is not None and decl.requires:
             found[extension] = decl.requires
     return found
@@ -718,7 +724,15 @@ def computed_outputs(
     outputs_by_path: dict[str, Output] = {}
     contributes = contributing(root)
     for extension in order:
-        found = None if extension == SELF else declaration(extension)
+        found = (
+            None
+            if extension == SELF
+            else (
+                _installed_meta(extension)
+                if declaration is _DECLARATION
+                else declaration(extension)
+            )
+        )
         if found is None:
             continue
         renders = [*found.fragments]

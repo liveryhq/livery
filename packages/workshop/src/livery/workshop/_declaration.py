@@ -583,6 +583,123 @@ def for_targets(extension: str, package: str) -> frozenset[str]:
     return found
 
 
+@dataclass(frozen=True)
+class DeclMeta:
+    """Pure-TOML metadata of an extension declaration (no source-file AST scans)."""
+
+    path: Path
+    requires: tuple[str, ...]
+    dormant_until: str
+    platform_neutral: bool
+    tools: tuple[str, ...]
+    target_tools: Mapping[str, tuple[str, ...]]
+    for_targets: frozenset[str]
+    categories: tuple[tuple[str, tuple[str, ...]], ...]
+    env: tuple[DeclaredVariable, ...]
+    fragments: tuple[DeclaredOutput, ...]
+    target_fragments: Mapping[str, tuple[DeclaredOutput, ...]]
+
+
+_META_CACHE: dict[tuple[str, str, Path, str], DeclMeta] = {}
+
+
+def declaration_meta(extension: str, package: str) -> DeclMeta | None:
+    """Read TOML metadata of *extension* without opening referenced ``.py`` files."""
+    from livery.workshop._contract_keys import judge
+
+    path = declaration_file(package)
+    if path is None:
+        return None
+    text = path.read_text("utf-8")
+    key = (extension, package, path, text)
+    found = _META_CACHE.get(key)
+    if found is not None:
+        return found
+    data = _parsed(path, text)
+    problems = judge(data, contract="extension", where=str(path), listed=None)
+    if problems:
+        raise DeclarationError(
+            f"{path}:\n" + "\n".join(f"  {line}" for line in problems)
+        )
+    reader = _Reader(extension, package, path, verify_symbols=False)
+    identity = data.get("extension", {})
+    raw_for = data.get("for", {})
+    found = DeclMeta(
+        path=path,
+        requires=tuple(str(name) for name in identity.get("requires", ())),
+        dormant_until=str(identity.get("dormant-until", "")),
+        platform_neutral=bool(data.get("ci", {}).get("platform-neutral", False)),
+        tools=tuple(str(item) for item in data.get("toolroom", {}).get("requires", ())),
+        target_tools={
+            str(target): tuple(str(item) for item in held["toolroom"]["requires"])
+            for target, held in raw_for.items()
+            if isinstance(held, dict) and held.get("toolroom", {}).get("requires")
+        },
+        for_targets=frozenset(str(target) for target in raw_for),
+        categories=tuple(
+            (str(category), tuple(str(pattern) for pattern in patterns))
+            for category, patterns in data.get("categories", {}).items()
+        ),
+        env=reader.variables(data),
+        fragments=tuple(
+            reader.output(str(target), table)
+            for target, table in data.get("fragments", {}).items()
+        ),
+        target_fragments={
+            str(target): tuple(
+                reader.output(str(written), table, ("for", str(target)))
+                for written, table in held["fragments"].items()
+            )
+            for target, held in raw_for.items()
+            if isinstance(held, dict) and held.get("fragments")
+        },
+    )
+    _META_CACHE[key] = found
+    return found
+
+
+_JOBS_CACHE: dict[tuple[str, str, Path, str], tuple[JobContribution, ...]] = {}
+
+
+def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...]:
+    """Read ``[ci.jobs.*]`` contributions without opening referenced ``.py`` files."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    text = path.read_text("utf-8")
+    key = (extension, package, path, text)
+    found = _JOBS_CACHE.get(key)
+    if found is not None:
+        return found
+    data = _parsed(path, text)
+    reader = _Reader(extension, package, path, verify_symbols=False)
+    from livery.workshop._categories import known_categories
+
+    own_categories = {str(name) for name in data.get("categories", ())}
+    for sub in data.get("for", {}).values():
+        if isinstance(sub, dict):
+            own_categories.update(str(name) for name in sub.get("categories", ()))
+    reader.categories = set(known_categories()) | own_categories
+    triggers = reader.ci_triggers(data, ())
+    extra_triggers = {item.point.name: item.point for item in triggers}
+    jobs: list[JobContribution] = []
+    for point, named in data.get("ci", {}).get("jobs", {}).items():
+        for name, entry in named.items():
+            jobs.append(
+                reader.job(
+                    str(point),
+                    str(name),
+                    entry,
+                    ("ci", "jobs"),
+                    earlier=tuple(jobs),
+                    extra_triggers=extra_triggers,
+                )
+            )
+    result = tuple(jobs)
+    _JOBS_CACHE[key] = result
+    return result
+
+
 def read(
     extension: str,
     package: str,
@@ -769,10 +886,18 @@ def _read(
 class _Reader:
     """Build what one declaration file declares, refusing what does not resolve."""
 
-    def __init__(self, extension: str, package: str, path: Path) -> None:
+    def __init__(
+        self,
+        extension: str,
+        package: str,
+        path: Path,
+        *,
+        verify_symbols: bool = True,
+    ) -> None:
         self.extension = extension
         self.package = package
         self.path = path
+        self.verify_symbols = verify_symbols
         #: The declared phases a table of this file may name: every
         #: installed declaration's and this file's own.
         self.specs: dict[str, PhaseSpec] = {}
@@ -1178,7 +1303,7 @@ class _Reader:
             )
         target_point = known_points[point]
         lineage = (point, target_point.inherits)
-        joins = point_has_job(point, name) or any(
+        joins = point_has_job(point, name, exclude_extension=self.extension) or any(
             item.point in lineage and item.job.name == name for item in earlier
         )
         if "judges" in entry and (why := judges_refusal(point, name)):
@@ -2006,14 +2131,16 @@ class _Reader:
             raise self.refuse(
                 where, f"names {module}, which {self.package} does not contain"
             )
-        defined = top_level_names(source)
-        if name not in defined:
-            near = difflib.get_close_matches(name, sorted(defined), n=1)
-            hint = f"; did you mean {near[0]!r}?" if near else ""
-            raise self.refuse(
-                where,
-                f"names {name}, which {module} does not define at its top level{hint}",
-            )
+        if self.verify_symbols:
+            defined = top_level_names(source)
+            if name not in defined:
+                near = difflib.get_close_matches(name, sorted(defined), n=1)
+                hint = f"; did you mean {near[0]!r}?" if near else ""
+                raise self.refuse(
+                    where,
+                    f"names {name}, which {module} does not define at its top"
+                    f" level{hint}",
+                )
         return Reference(module, name)
 
     def source(self, module: str) -> Path | None:
@@ -2131,7 +2258,12 @@ def _declares_query(entry: object) -> bool:
 
 
 def query_specs_of(
-    data: dict[str, Any], path: Path, *, extension: str, package: str
+    data: dict[str, Any],
+    path: Path,
+    *,
+    extension: str,
+    package: str,
+    verify_symbols: bool = True,
 ) -> dict[str, QuerySpec]:
     """The queries *data*'s ``[queries.<name>]`` tables declare, judged, by name.
 
@@ -2149,7 +2281,7 @@ def query_specs_of(
     """
     from livery.workshop._queries import LEVELS, PACKAGE_LEVEL, RULES, UNION, QuerySpec
 
-    reader = _Reader(extension, package, path)
+    reader = _Reader(extension, package, path, verify_symbols=verify_symbols)
     found: dict[str, QuerySpec] = {}
     queries = data.get("queries")
     if not isinstance(queries, dict):
@@ -2508,7 +2640,12 @@ def _when_specs(
 
 
 def template_specs_of(
-    data: dict[str, Any], path: Path, *, extension: str, package: str = ""
+    data: dict[str, Any],
+    path: Path,
+    *,
+    extension: str,
+    package: str = "",
+    verify_symbols: bool = True,
 ) -> dict[str, DeclaredTemplate]:
     """The presets and templates *data* declares, judged, by name.
 
@@ -2525,7 +2662,9 @@ def template_specs_of(
             value of the wrong type, or an option or a fixed answer off
             its shape.
     """
-    reader = _Reader(extension, package or extension, path)
+    reader = _Reader(
+        extension, package or extension, path, verify_symbols=verify_symbols
+    )
     found: dict[str, DeclaredTemplate] = {}
     for section, is_preset in (("presets", True), ("templates", False)):
         templates = data.get(section)
@@ -2625,7 +2764,9 @@ def template_declarations(extension: str, package: str) -> tuple[DeclaredTemplat
         return ()
     data = _parsed(path, path.read_text("utf-8"))
     return tuple(
-        template_specs_of(data, path, extension=extension, package=package).values()
+        template_specs_of(
+            data, path, extension=extension, package=package, verify_symbols=False
+        ).values()
     )
 
 

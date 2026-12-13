@@ -37,12 +37,21 @@ def docs_jobs() -> Iterator[None]:
 
     None while the extension is not installed.
     """
-    from livery.workshop._extensions import declaration, register_jobs
+    from livery.workshop._declaration import job_declarations
+    from livery.workshop._extensions import (
+        extension_package,
+        register_jobs,
+        ships_declaration,
+    )
 
-    found = declaration("docs")
+    jobs = (
+        job_declarations("docs", extension_package("docs"))
+        if ships_declaration("docs")
+        else ()
+    )
     with jobs_restored():
-        if found is not None:
-            register_jobs("docs", found.additions.jobs)
+        if jobs:
+            register_jobs("docs", jobs)
         yield
 
 
@@ -52,10 +61,19 @@ def pages_jobs() -> Iterator[None]:
 
     None while the extension is not installed.
     """
-    from livery.workshop._extensions import declaration, register_jobs
+    from livery.workshop._declaration import job_declarations
+    from livery.workshop._extensions import (
+        extension_package,
+        register_jobs,
+        ships_declaration,
+    )
 
-    found = declaration("pages")
+    jobs = (
+        job_declarations("pages", extension_package("pages"))
+        if ships_declaration("pages")
+        else ()
+    )
     with jobs_restored():
-        if found is not None:
-            register_jobs("pages", found.additions.jobs)
+        if jobs:
+            register_jobs("pages", jobs)
         yield
