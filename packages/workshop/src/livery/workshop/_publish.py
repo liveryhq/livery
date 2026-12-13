@@ -305,12 +305,42 @@ def floor_probe(
             )
 
 
+_TAG_LOCK = threading.Lock()
+
+
 def cut_tag(root: Path, tag: str, ref: str) -> None:
     """Cut and push the receipt, annotated, by name, idempotent."""
-    existing = git.tags(root)
-    if tag not in existing:
-        git.run(root, "tag", "-a", tag, ref, "-m", tag)
-    git.run(root, "push", "origin", tag)
+    with _TAG_LOCK:
+        existing = git.tags(root)
+        if tag not in existing:
+            has_ident = bool(
+                (
+                    os.environ.get("GIT_COMMITTER_NAME")
+                    or git.config_get(root, "user.name")
+                )
+                and (
+                    os.environ.get("GIT_COMMITTER_EMAIL")
+                    or git.config_get(root, "user.email")
+                )
+            )
+            if has_ident:
+                git.run(root, "tag", "-a", tag, ref, "-m", tag)
+            else:
+                name, email = git.tool_identity(footman.prog())
+                git.run(
+                    root,
+                    "-c",
+                    f"user.name={name}",
+                    "-c",
+                    f"user.email={email}",
+                    "tag",
+                    "-a",
+                    tag,
+                    ref,
+                    "-m",
+                    tag,
+                )
+        git.run(root, "push", "origin", tag)
 
 
 #: The words PyPI answers a new project's first upload with once one

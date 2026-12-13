@@ -40,4 +40,6 @@ jobs:
       - name: Queue
         env:
           FORGE_TOKEN: ${{ secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
+          GIT_COMMITTER_NAME: fm
+          GIT_COMMITTER_EMAIL: fm@fm.invalid
         run: uv run --isolated --no-project --with ./packages/footman --with ./packages/forge --with ./packages/toolroom --with ./packages/git --with ./packages/strongroom --with ./packages/toolroom-env --with ./packages/workshop --with ./packages/extensions/queue -- python -I -m livery.extensions.queue._entry
