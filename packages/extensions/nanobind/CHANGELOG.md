@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Isolate govern and split release build from isolated publish by @willemkokke
+- Rename nightly to scheduled, ci.schedule to ci.tasks, and points to triggers by @willemkokke
+- Replace step/file replaces/deletes with typed outputs by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Rename release trailer Mined-At to Changelog-At with legacy read fallback ([#2075](https://github.com/liveryhq/livery/pull/2075)) by @willemkokke
+- Add verified release-asset manifests and multi-target release waves by @willemkokke
+
+### Changed
+
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
