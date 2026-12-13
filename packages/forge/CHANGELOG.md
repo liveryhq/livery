@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.10.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection on forge and workshop by @willemkokke
+- Guard privileged paths in CODEOWNERS and wire .repo.env to vars by @willemkokke
+- Dismiss stale reviews on branch protection by @willemkokke
+- Scope CI secrets to protected environments and verify release ref ancestry by @willemkokke
+- Add Forge.fork_repo and live Gitea/GitLab fork-PR conformance by @willemkokke
+- Add fork-aware pull requests and fm submit by @willemkokke
+- Add PR queue primitives and local merge queue extension by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Split forge CI-host backends and add lean CI model with static isolation by @willemkokke
+- Isolated CI merge queue, [ci] main-check, and loud narrowing check ([#2061](https://github.com/liveryhq/livery/pull/2061)) by @willemkokke
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add urgent queue priority, label-time FIFO, and bypass-queue recovery merge ([#2076](https://github.com/liveryhq/livery/pull/2076)) by @willemkokke
+- Add GitHub App Manifest setup and --local-toolroom-index for ci.e2e by @willemkokke
+- Batched merge queue Phase 1 — forge/git primitives and livery-queue/** isolation by @willemkokke
+- Add time-bounded fm ci.degrade runner outage valve by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Add lodge DX verbs and fix live dogfooding issues by @willemkokke
+- Add live queue-speculative scenario and harden multi-PR batch landing by @willemkokke
+- Add [ci] timeout-minutes across all CI hosts by @willemkokke
+- Make registry kinds extension-declared and protocol-open by @willemkokke
+- Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
+- Add platform-runners mapping, optional-runners, and per-package runner routing by @willemkokke
+
+### Fixed
+
+- Enforce strict up-to-date branch protection and behind-base queue check by @willemkokke
+- Omit labeled trigger when all runners run and reuse proved-owner item coverage by @willemkokke
+- Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+- Fix live Gitea queue/CI quirks and record Phase 3 rehearsal by @willemkokke
+- Fix batched queue push token, full fetch, fast-path, and pre-check order by @willemkokke
+- Fix GitLab batched and speculative queue quirks by @willemkokke
+- Settle stale GitHub job status in forge and ci.verdict by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Fix isolated wheel validation failures by @willemkokke
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

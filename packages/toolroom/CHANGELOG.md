@@ -5,6 +5,25 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.13.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add rumdl and typos toolroom records and extensions by @willemkokke
+
+### Fixed
+
+- Wire footman and toolroom playgrounds into docs and tighten website copy by @willemkokke
+
+### Changed
+
+- Refresh entry docs, cut over to docs.livery.sh, and add website plan by @willemkokke
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+
 ## [0.12.1] - 2026-12-03
 
 ### Fixed

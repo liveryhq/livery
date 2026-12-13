@@ -1,3 +1,35 @@
 # Changelog
 
 All notable changes to livery-extensions-queue are documented here.
+
+## [0.0.1] - 2026-12-13
+
+### Added
+
+- Add PR queue primitives and local merge queue extension by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Add static governance, submit arming, status verdict, and balance proposal seams by @willemkokke
+- Isolated CI merge queue, [ci] main-check, and loud narrowing check ([#2061](https://github.com/liveryhq/livery/pull/2061)) by @willemkokke
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add urgent queue priority, label-time FIFO, and bypass-queue recovery merge ([#2076](https://github.com/liveryhq/livery/pull/2076)) by @willemkokke
+- Retry flagged flaky units once in merge queue ([#2077](https://github.com/liveryhq/livery/pull/2077)) by @willemkokke
+- Always-on gate narrowing verify, retire bot fallback, hourly queue cron, expand queue docs by @willemkokke
+- Pin sharded leg scopes in plan/<run_id> and align queue.add/drop to --pr by @willemkokke
+- Add GitHub App Manifest setup and --local-toolroom-index for ci.e2e by @willemkokke
+- Add time-bounded fm ci.degrade runner outage valve by @willemkokke
+- Implement batched merge queue Phase 3 engine, synthesis, landing, preemption, and bisect by @willemkokke
+- Add queue-batched e2e scenario, docs, and dogfood batched mode by @willemkokke
+- Add speculative parallel trains (mode = speculative) by @willemkokke
+- Skip cross-PR conflicting PRs instead of cutting batch prefix by @willemkokke
+- Annotate batch squash commits with position and neutralize tip skip-ci by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Add lodge DX verbs and fix live dogfooding issues by @willemkokke
+- Add live queue-speculative scenario and harden multi-PR batch landing by @willemkokke
+
+### Fixed
+
+- Enforce strict up-to-date branch protection and behind-base queue check by @willemkokke
+- Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+- Fix batched queue push token, full fetch, fast-path, and pre-check order by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke

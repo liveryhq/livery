@@ -5,6 +5,32 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.63.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Add task-level override=True with inherited() call-through by @willemkokke
+- Freeze split index format, immutability, rename, and Ed25519 signing by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Enforce global fm -C handoff in agent docs and PreToolUse hook by @willemkokke
+- Extract optional work-tracking into packages/extensions/issues by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Lead with attachment hint, narrow pytest path targets, and add --pr worktree selector by @willemkokke
+
+### Fixed
+
+- Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
+- Wire footman and toolroom playgrounds into docs and tighten website copy by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+
+### Changed
+
+- Cut 100% read-set fan-out in footman, workshop plugins, and FileFinder probes by @willemkokke
+- Refresh entry docs, cut over to docs.livery.sh, and add website plan by @willemkokke
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+
 ## [0.62.0] - 2026-12-03
 
 ### Added

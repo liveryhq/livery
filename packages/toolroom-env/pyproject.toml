@@ -25,13 +25,13 @@ classifiers = [
 # refs and views; footman only where a verb runs, through a test extra
 # and the plugin entry that a later phase adds.
 dependencies = [
-    "livery-strongroom>=0.5.1",
-    "livery-toolroom>=0.12.1",
+    "livery-strongroom>=0.6.0",
+    "livery-toolroom>=0.13.0",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.62.0",
+    "livery-footman>=0.63.0",
 ]
 
 [project.urls]

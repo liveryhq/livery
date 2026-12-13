@@ -9,15 +9,33 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.5.1] - 2026-12-03
+## [0.5.1] - 2026-12-13
+
+### Added
+
+- Move [toolroom] table, TOML lock, and embedded graphs into livery-toolroom-env by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Add standalone toolroom CLI to livery-toolroom-env by @willemkokke
+- Freeze split index format, immutability, rename, and Ed25519 signing by @willemkokke
+- Add registry vendor verification, upstream polling, surface parsers, and audit by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add client-side exclude-newer cooldown for locking by @willemkokke
+- Add FIDO2 sk-ssh-ed25519 root verification, multi-root anchors, keygen/delegate, and Tier-1 publish entry by @willemkokke
+- Anchor tools.livery.sh root key and wire Tier-1 R2 publish by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
 
 ### Fixed
 
-- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
-- A Python tool whose venv no longer runs on the interpreter it was made with is installed again by @willemkokke
-- Wrap Windows npm .cmd shims and copy .exe console scripts in graph installs by @willemkokke
-- Reinstall stale Windows npm bins and resolve .py console scripts to .exe by @willemkokke
-- Refresh stale catalogue pointers on index moves and retry transient HTTP reads by @willemkokke
+- Fix live Gitea queue/CI quirks and record Phase 3 rehearsal by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Respect workspace depends floors for untagged derive_version and anchor renamed toolroom baselines by @willemkokke
+
+### Changed
+
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+- Add language-neutral spec, golden vectors, and conformance suite for toolroom-env by @willemkokke
+- Record phase audits and fix audit drift by @willemkokke
 
 ## [0.5.0] - 2026-10-17
 

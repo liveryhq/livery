@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- Store unit coverage parts on proved-parts refs under row keys (Phase B6) by @willemkokke
+- Store and union per-item coverage parts for test selection by @willemkokke
+- Enable per-item test selection across remaining packages by @willemkokke
+- Add hybrid proved-tree early-out for main, batch read-set lookup and ref drops by @willemkokke
+- Replace check-to-gate RUNS refs with ephemeral leg artifacts by @willemkokke
+- Add read-only fork-PR mode across check and gate by @willemkokke
+- Add Forge.fork_repo and live Gitea/GitLab fork-PR conformance by @willemkokke
+- Rename nightly to scheduled, ci.schedule to ci.tasks, and points to triggers by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Isolated CI merge queue, [ci] main-check, and loud narrowing check ([#2061](https://github.com/liveryhq/livery/pull/2061)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add language-agnostic fm coverage.report verb by @willemkokke
+- Add time-bounded fm ci.degrade runner outage valve by @willemkokke
+- Batched merge queue Phase 2 — cross-branch proof reuse and batch-aware proved/trees by @willemkokke
+- Add platform-runners mapping, optional-runners, and per-package runner routing by @willemkokke
+- Add sub-package ci.test-routes per-test-file runner routing by @willemkokke
+
+### Fixed
+
+- Refresh published snapshots and carry main item coverage parts by @willemkokke
+- Skip already-proved units and unrecorded items on main by @willemkokke
+- Prune orphan proved reads and expired parts, batch fold drops, and fix coverage top-up by @willemkokke
+- Omit labeled trigger when all runners run and reuse proved-owner item coverage by @willemkokke
+- Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+- Avoid redundant coverage top-ups and under-sharded legs by @willemkokke
+- Prevent mid-run proved drift across sharded coverage top-ups and pin root test units by @willemkokke
+- Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+
+### Changed
+
+- Delete legacy gate record, verified series, stamp, and leg_plan (Phase B5) by @willemkokke
+- Skip facts loading on closure lookups and unchanged partial writes by @willemkokke
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

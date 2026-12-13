@@ -9,23 +9,38 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.5.0] - 2026-12-03
+## [0.5.0] - 2026-12-13
 
 ### Added
 
-- Each package's pytest plugin guards its own state, and the workshop's isolation plugin goes by @willemkokke
-- Scope single-tool extractor bumps to Driver.extractor by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Freeze split index format, immutability, rename, and Ed25519 signing by @willemkokke
+- Add registry vendor verification, upstream polling, surface parsers, and audit by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Add mise and aqua download-only converter and third-party licenses by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add FIDO2 sk-ssh-ed25519 root verification, multi-root anchors, keygen/delegate, and Tier-1 publish entry by @willemkokke
+- Anchor tools.livery.sh root key and wire Tier-1 R2 publish by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+- Add GitHub App Manifest setup and --local-toolroom-index for ci.e2e by @willemkokke
+- Add rumdl and typos toolroom records and extensions by @willemkokke
+- Migrate deploy extensions onto destinations seam by @willemkokke
+- Harden converter and import top 10 mise download tools by @willemkokke
+- Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
+- Generate tools-publish.yml via toolroom-registry extension by @willemkokke
 
 ### Fixed
 
-- The repository moves to the liveryhq organization, and its site and tool index to livery.willem.net ([#1861](https://github.com/liveryhq/livery/pull/1861)) by @willemkokke
-- Filter commit-SHA prereleases and fall back to gh auth token locally by @willemkokke
-- Route GH_TOKEN fallback through _overlay and pass explicit cwd/env to gh by @willemkokke
-- Add Driver.probe_flag for ninja and skip surface extraction for manual-surface tools in verify-host by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Respect workspace depends floors for untagged derive_version and anchor renamed toolroom baselines by @willemkokke
+- Fix isolated wheel validation failures by @willemkokke
+- Fix serial test isolation and cwd assumptions in workflow and toolroom-registry by @willemkokke
 
 ### Changed
 
-- Bring toolroom and toolroom-bench docstrings and tests to house rules by @willemkokke
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+- Record phase audits and fix audit drift by @willemkokke
+- Eliminate lodge test narrowing inefficiencies ([#2118](https://github.com/liveryhq/livery/pull/2118)) by @willemkokke
 
 ## [0.4.0] - 2026-10-17
 

@@ -9,8 +9,22 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.0.0]
+## [0.0.0] - 2026-12-13
 
 ### Added
 
-- Package born from the workshop template.
+- Add pure-stdlib Cloudflare R2 destination extension by @willemkokke
+- Add Workers Static Assets and Pages Direct Upload destinations by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Migrate deploy extensions onto destinations seam by @willemkokke
+- Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
+- Add concurrent R2 uploads, keep-alive pooling, and transient retries by @willemkokke
+
+### Fixed
+
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+
+### Changed
+
+- Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke
+

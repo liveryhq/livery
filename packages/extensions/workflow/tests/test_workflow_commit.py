@@ -305,7 +305,9 @@ def test_commit_amend_updates_head_and_refuses_merged_commit(
 
     # Refusal 4: HEAD already landed in a squash-merged PR on the forge refuses.
     landed_sha = _git(root, "rev-parse", "HEAD").strip()
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _r: SimpleNamespace())
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.this_repository", lambda _r: SimpleNamespace()
+    )
     monkeypatch.setattr(
         "livery.extensions.workflow._submit.merged_pull_request",
         lambda _repo, _root, _branch: SimpleNamespace(

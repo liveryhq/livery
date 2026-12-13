@@ -9,8 +9,18 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.0.0]
+## [0.0.0] - 2026-12-13
 
 ### Added
 
-- Package born from the workshop template.
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Batched merge queue Phase 1 — forge/git primitives and livery-queue/** isolation by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Migrate deploy extensions onto destinations seam by @willemkokke
+- Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
+
+### Changed
+
+- Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke
+

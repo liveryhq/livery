@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-pages"
-version = "0.0.1"
+version = "0.0.0"
 description = "Pages site-hosting destination extension for the livery workshop: deploys built sites to GitHub Pages and GitLab Pages, refusing on Gitea."
 readme = "README.md"
 license = "MIT"
@@ -19,9 +19,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.62.0",
-    "livery-forge>=0.9.0",
-    "livery-workshop>=0.12.0",
+    "livery-footman>=0.63.0",
+    "livery-forge>=0.10.0",
+    "livery-workshop>=0.13.0",
 ]
 
 [project.urls]

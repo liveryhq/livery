@@ -1,3 +1,22 @@
 # Changelog
 
 All notable changes to this package will be documented in this file.
+
+## [0.0.1] - 2026-12-13
+
+### Added
+
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Add lodge DX verbs and fix live dogfooding issues by @willemkokke
+- Make registry kinds extension-declared and protocol-open by @willemkokke
+- Add local deploy folder sink wiring and static preview server by @willemkokke
+- Add platform-runners mapping, optional-runners, and per-package runner routing by @willemkokke
+
+### Fixed
+
+- Whitelist GitLab monitoring probes and fall back to /users/sign_in by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+
+### Changed
+
+- Eliminate lodge test narrowing inefficiencies ([#2118](https://github.com/liveryhq/livery/pull/2118)) by @willemkokke

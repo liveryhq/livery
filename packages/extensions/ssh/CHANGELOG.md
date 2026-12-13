@@ -9,8 +9,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.0.0]
+## [0.0.0] - 2026-12-13
 
 ### Added
 
-- Package born from the workshop template.
+- Add SSH static-site deploy destination extension by @willemkokke
+
+### Fixed
+
+- Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+- Guard isolated wheel tests in ssh and workflow by @willemkokke
+
