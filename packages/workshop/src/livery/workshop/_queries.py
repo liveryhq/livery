@@ -38,8 +38,13 @@ if TYPE_CHECKING:
     from livery.git import Keyed, Series
     from livery.workshop._balance import Proposal
     from livery.workshop._ci_context import RunContext
-    from livery.workshop._composition import Lookup
-    from livery.workshop._declaration import Declaration, DeclaredValue, Reference
+    from livery.workshop._composition import Lookup, RequiresLookup
+    from livery.workshop._declaration import (
+        Declaration,
+        DeclaredValue,
+        QueryAnswers,
+        Reference,
+    )
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package, SourceReferences
     from livery.workshop._verdict import Verdict
@@ -126,7 +131,7 @@ class QuerySpec:
     extension: str = BASE
 
 
-def _union(answers: Mapping[str, Any], lookup: Lookup) -> tuple[Any, ...]:
+def _union(answers: Mapping[str, Any], lookup: RequiresLookup) -> tuple[Any, ...]:
     """Every item any answer holds, once each, in the order first met."""
     del lookup
     found: dict[Any, None] = {}
@@ -139,7 +144,7 @@ def _union(answers: Mapping[str, Any], lookup: Lookup) -> tuple[Any, ...]:
     return tuple(found)
 
 
-def _agreed(answers: Mapping[str, Any], lookup: Lookup) -> Any:
+def _agreed(answers: Mapping[str, Any], lookup: RequiresLookup) -> Any:
     """The one value every answer that is not empty holds; empty when none does."""
     del lookup
     named = {name: value for name, value in answers.items() if value}
@@ -149,7 +154,7 @@ def _agreed(answers: Mapping[str, Any], lookup: Lookup) -> Any:
     return next(iter(named.values()), "")
 
 
-def _nearest(answers: Mapping[str, Any], lookup: Lookup) -> Any:
+def _nearest(answers: Mapping[str, Any], lookup: RequiresLookup) -> Any:
     """The answer of the one extension no other answering one requires.
 
     Its answer is the nearest: it builds on the others. None when no
@@ -208,7 +213,11 @@ def owned(answers: Mapping[str, Any], lookup: Lookup) -> tuple[str, ...]:
 
 
 #: Each rule by its name in a declaration.
-RULES: Mapping[str, Combine] = {UNION: _union, NEAREST: _nearest, AGREED: _agreed}
+RULES: Mapping[str, Callable[[Mapping[str, Any], RequiresLookup], Any]] = {
+    UNION: _union,
+    NEAREST: _nearest,
+    AGREED: _agreed,
+}
 
 
 class RequirementWriter(Protocol):
@@ -690,21 +699,50 @@ def declared_queries(
     return found
 
 
+def _declared_queries_light(
+    within: frozenset[str] | None = None,
+) -> dict[str, QuerySpec]:
+    """Declared queries without AST-parsing ``combine`` modules."""
+    from livery.footman import installed_entry_points
+    from livery.workshop._declaration import DeclarationError, query_declarations_light
+
+    found = dict(base_queries())
+    for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
+        for spec in query_declarations_light(entry.name, entry.value.partition(":")[0]):
+            held = found.get(spec.name)
+            if held is not None and held.extension != spec.extension:
+                both = " and ".join(sorted((held.extension, spec.extension)))
+                raise DeclarationError(
+                    f"the {spec.name} query is declared by both {both}; one"
+                    " extension declares a query"
+                )
+            found[spec.name] = spec
+    return found
+
+
 _DEFAULT_DECLARED_QUERIES = declared_queries
 
 
-def _declared_queries_in(within: frozenset[str] | None) -> dict[str, QuerySpec]:
+def _declared_queries_in(
+    within: frozenset[str] | None, *, verify_symbols: bool = True
+) -> dict[str, QuerySpec]:
     """Call ``declared_queries`` scoped to *within*, respecting 0-arg test patches."""
     if (
         declared_queries is _DEFAULT_DECLARED_QUERIES
         or getattr(declared_queries, "__wrapped__", None)
         is _DEFAULT_DECLARED_QUERIES.__wrapped__
     ):
+        if not verify_symbols:
+            return _declared_queries_light(within)
         return declared_queries(within)
     return declared_queries()
 
 
-def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
+def query_spec(
+    name: str, *, within: frozenset[str] | None = None, verify_symbols: bool = False
+) -> QuerySpec:
     """The declared query *name*; refuses naming the declared ones.
 
     Raises:
@@ -714,16 +752,18 @@ def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
     if name in base:
         return base[name]
     if within is not None:
-        scoped = _declared_queries_in(within)
+        scoped = _declared_queries_in(within, verify_symbols=verify_symbols)
         if name in scoped:
             return scoped[name]
     if "." in name:
         owner = name.partition(".")[0]
         if owner:
-            hinted = _declared_queries_in(frozenset({owner}))
+            hinted = _declared_queries_in(
+                frozenset({owner}), verify_symbols=verify_symbols
+            )
             if name in hinted:
                 return hinted[name]
-    specs = declared_queries()
+    specs = _declared_queries_in(None, verify_symbols=verify_symbols)
     found = specs.get(name)
     if found is None:
         raise QueryError(
@@ -757,10 +797,15 @@ def _walk(subject: Package | Path, spec: QuerySpec, lookup: Lookup) -> tuple[str
             " declares at the workspace level; ask it with the workspace root"
         )
     from livery.workshop._composition import OrderCycle, closure, order
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_declaration,
+    )
 
-    members = closure(subject.extensions, lookup)
+    req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
+    members = closure(subject.extensions, req_lookup)
     try:
-        return order(members, lookup)
+        return order(members, req_lookup)
     except OrderCycle:
         return tuple(sorted(members))
 
@@ -781,7 +826,10 @@ def _contributed(subject: Package | Path, extension: str) -> frozenset[str]:
 
 
 def answered_at(
-    subject: Package | Path, extension: str, declared: Declaration, query: str
+    subject: Package | Path,
+    extension: str,
+    declared: Declaration | QueryAnswers,
+    query: str,
 ) -> list[tuple[tuple[str, ...], Reference | DeclaredValue]]:
     """Where *extension* answers *query* about *subject* now, each place and answer.
 
@@ -896,10 +944,14 @@ def answers(
             values, naming the extension, or when an extension answers a
             query of another rule in two places, naming both.
     """
-    if lookup is None:
-        from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _installed_query_answers,  # pyright: ignore[reportPrivateUsage]
+        installed_declaration,
+    )
 
+    if lookup is None:
         lookup = installed_declaration
+    use_lightweight = lookup is installed_declaration
     scope = _subject_scope(subject, lookup)
     if query.owner:
         scope = (
@@ -912,7 +964,11 @@ def answers(
     )
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
-        declared = lookup(name)
+        declared = (
+            _installed_query_answers(name, query.name, spec)
+            if use_lightweight
+            else lookup(name)
+        )
         if declared is None:
             continue
         held = answered_at(subject, name, declared, query.name)
@@ -939,9 +995,12 @@ def answer(
             message names the query and the extensions, and a package's
             path for a package-level query.
     """
-    if lookup is None:
-        from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_declaration,
+    )
 
+    if lookup is None:
         lookup = installed_declaration
     scope = _subject_scope(subject, lookup)
     if query.owner:
@@ -956,12 +1015,14 @@ def answer(
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:
         return cast("T", spec.default)
-    combine: Combine = (
-        RULES[spec.combine] if isinstance(spec.combine, str) else spec.combine
-    )
     where = "" if isinstance(subject, Path) else f"{subject.path}: "
     try:
-        return cast("T", combine(found, lookup))
+        if isinstance(spec.combine, str):
+            combine_lookup = (
+                _requires_lookup() if lookup is installed_declaration else lookup
+            )
+            return cast("T", RULES[spec.combine](found, combine_lookup))
+        return cast("T", spec.combine(found, lookup))
     except (QueryError, ValueError) as error:
         raise QueryError(f"{where}{query.name}: {error}") from None
 
@@ -977,6 +1038,6 @@ def workspace_answers(root: Path, *, lookup: Lookup | None = None) -> dict[str, 
     scope = frozenset(extension_names(root))
     return {
         name: answer(root, Query(name), lookup=lookup)
-        for name, spec in declared_queries(scope).items()
+        for name, spec in _declared_queries_in(scope, verify_symbols=False).items()
         if spec.level == WORKSPACE_LEVEL
     }

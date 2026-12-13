@@ -775,3 +775,85 @@ def test_runtime_declaration_reads_skip_symbol_ast_scans_and_judge_scopes_top_ke
         _declaration.DeclarationError, match="does not define at its top level"
     ):
         _extensions.declaration("acme.bad")
+
+
+def test_queries_composition_and_categories_skip_source_ast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Query answers, composition, and categories never open extension .py files."""
+    import os
+    import sys
+
+    from livery.workshop import (
+        _categories,
+        _composition,
+        _declaration,
+        _extensions,
+        _queries,
+    )
+    from workshop_extension_fakes import fake_extensions
+
+    skip_unless_installed("docs", "python", "queue")
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python", "queue"]\n',
+        encoding="utf-8",
+    )
+
+    _declaration._CACHE.clear()
+    _declaration._QUERY_ANSWERS_CACHE.clear()
+    _declaration._COMPOSITION_META_CACHE.clear()
+    _declaration._QUERY_DECLS_LIGHT_CACHE.clear()
+    _queries.declared_queries.cache_clear()
+
+    opened_ext_pys: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if "/livery/extensions/" in text and text.endswith(".py"):
+                opened_ext_pys.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        scope = ("docs", "python", "queue")
+        assert isinstance(
+            _queries.answer(ws, _queries.Query("python.dev-group")), tuple
+        )
+        assert "python.dev-group" in _queries.workspace_answers(ws)
+        assert _extensions.composes_per_package("python", within=scope) is True
+        assert _extensions.composes_per_package("queue", within=scope) is False
+        assert _extensions._named_by_steps(within=scope)
+        assert _extensions.why_inert("queue", within=scope) != ""
+        assert "python" in _composition.closure(
+            ("python", "docs"), _extensions.installed_declaration
+        )
+        assert _categories.category_rules(("python",))
+        assert opened_ext_pys == set(), f"opened extension .py files: {opened_ext_pys}"
+    finally:
+        active = False
+
+    # Strict declared_queries() still verifies combine symbols at top level.
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        badq=(
+            '[extension]\ndescription = "badq"\napi-version = 1\n'
+            '[queries."acme.bad"]\ncombine = "{package}._steps:missing_combine"\n'
+        ),
+    )
+    _queries.declared_queries.cache_clear()
+    assert (
+        _queries.query_spec("acme.bad", within=frozenset({"acme.badq"})).name
+        == "acme.bad"
+    )
+    with pytest.raises(
+        _declaration.DeclarationError, match="does not define at its top level"
+    ):
+        _queries.declared_queries(frozenset({"acme.badq"}))

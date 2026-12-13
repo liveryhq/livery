@@ -354,6 +354,32 @@ def _installed_meta(name: str) -> Any:
     return installed_declaration(name)
 
 
+def _installed_query_answers(name: str, query_name: str, spec: Any) -> Any:
+    """Single-query answer lookup without opening extension ``.py`` files."""
+    if name == SELF or not ships_declaration(name):
+        return None
+    if installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION:
+        from livery.workshop._declaration import query_answers_for
+
+        entry = _declared().get(name)
+        if entry is None:
+            return None
+        return query_answers_for(name, entry.value.partition(":")[0], query_name, spec)
+    return installed_declaration(name)
+
+
+def _installed_composition_meta(name: str) -> Any:
+    """Pure-TOML composition metadata without opening extension ``.py`` files."""
+    if name == SELF or not ships_declaration(name):
+        return None
+    from livery.workshop._declaration import composition_meta
+
+    entry = _declared().get(name)
+    if entry is None:
+        return None
+    return composition_meta(name, entry.value.partition(":")[0])
+
+
 def _scoped_lookup(
     within: Iterable[str],
 ) -> Callable[[str], Declaration | None]:
@@ -383,13 +409,45 @@ def composes_per_package(
     extension. An installed declaration that cannot be read names nothing.
     """
     from livery.workshop._phases import PACKAGE_LEVEL, declared_phases, phase_spec
-    from livery.workshop._queries import declared_queries, query_spec
+    from livery.workshop._queries import (
+        _declared_queries_in,  # pyright: ignore[reportPrivateUsage]
+        query_spec,
+    )
 
     members = closure((extension,), _requires_lookup())
     scope = None if within is None else frozenset(within) | frozenset(members)
     phases = declared_phases(scope)
-    queries = declared_queries(scope)
+    queries = _declared_queries_in(scope, verify_symbols=False)
+    use_meta = (
+        installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION
+    )
     for name in members:
+        if use_meta:
+            meta = _installed_composition_meta(name)
+            if meta is None:
+                continue
+            extra_scope = None if scope is None else scope | meta.for_targets
+            if any(
+                (phases.get(phase) or phase_spec(phase, within=extra_scope)).level
+                == PACKAGE_LEVEL
+                for phase in meta.top_step_phases
+            ):
+                return True
+            for phase, isolated_is_true, _, _ in meta.for_steps:
+                if isolated_is_true:
+                    continue
+                pspec = phases.get(phase) or phase_spec(phase, within=extra_scope)
+                if pspec.level == PACKAGE_LEVEL and pspec.gated:
+                    return True
+            if any(
+                (queries.get(query) or query_spec(query, within=extra_scope)).level
+                == PACKAGE_LEVEL
+                for query in meta.answered_queries
+            ):
+                return True
+            if meta.has_categories:
+                return True
+            continue
         found = installed_declaration(name, within=scope)
         if found is None:
             continue
@@ -471,10 +529,48 @@ def _named_by_steps(*, within: Iterable[str] | None = None) -> frozenset[str]:
     are scanned. A step's own list and each of its per-package fragments'
     lists. An installed declaration that cannot be read names nothing.
     """
+    from livery.workshop._phases import (
+        PACKAGE_LEVEL,
+        WORKSPACE_LEVEL,
+        declared_phases,
+        phase_spec,
+    )
+
     scope = None if within is None else frozenset(within)
     candidates = installed_extensions() if scope is None else tuple(sorted(scope))
     found: set[str] = set()
+    use_meta = (
+        installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION
+    )
+    phases = declared_phases(scope) if use_meta else {}
     for name in candidates:
+        if use_meta:
+            try:
+                meta = _installed_composition_meta(name)
+            except DeclarationError:
+                continue
+            if meta is None:
+                continue
+            found.update(meta.top_step_extensions)
+            found.update(meta.top_fragment_extensions)
+            extra_scope = None if scope is None else scope | meta.for_targets
+            if any(
+                (phases.get(phase) or phase_spec(phase, within=extra_scope)).level
+                == PACKAGE_LEVEL
+                for phase in meta.top_step_phases
+            ):
+                found.add(name)
+            for phase, isolated_is_true, step_exts, frag_exts in meta.for_steps:
+                if isolated_is_true:
+                    continue
+                pspec = phases.get(phase) or phase_spec(phase, within=extra_scope)
+                if pspec.level == WORKSPACE_LEVEL or pspec.gated:
+                    if pspec.level == PACKAGE_LEVEL:
+                        found.add(name)
+                    else:
+                        found.update(step_exts)
+                    found.update(frag_exts)
+            continue
         try:
             declared = _readable(name, within=scope)
         except DeclarationError:
@@ -501,9 +597,36 @@ def why_inert(extension: str, *, within: Iterable[str] | None = None) -> str:
     if composes_per_package(extension, within=within):
         return ""
     scope = None if within is None else frozenset(within) | {extension}
+    if installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION:
+        from livery.workshop._phases import (
+            WORKSPACE_LEVEL,
+            declared_phases,
+            phase_spec,
+        )
+
+        meta = _installed_composition_meta(extension)
+        if meta is None:
+            return "it declares no step"
+        named: dict[str, None] = dict.fromkeys(meta.top_step_extensions)
+        step_count = meta.top_step_count
+        if meta.for_steps:
+            phases = declared_phases(scope)
+            extra_scope = None if scope is None else scope | meta.for_targets
+            for phase, isolated_is_true, step_exts, _ in meta.for_steps:
+                if isolated_is_true:
+                    continue
+                pspec = phases.get(phase) or phase_spec(phase, within=extra_scope)
+                if pspec.level == WORKSPACE_LEVEL or pspec.gated:
+                    step_count += 1
+                    named.update(dict.fromkeys(step_exts))
+        if named:
+            return f"its steps judge every package that holds {_either(list(named))}"
+        if step_count:
+            return "its steps judge the workspace as a whole"
+        return "it declares no step"
     found = installed_declaration(extension, within=scope)
     steps = _declared_steps(found) if found is not None else []
-    named: dict[str, None] = {}
+    named = {}
     for record in steps:
         named.update(dict.fromkeys(record.extensions))
     if named:
@@ -1778,13 +1901,14 @@ def _root_list(root: Path) -> _RootList | str | None:
     """
     from livery.workshop._composition import implied, order
 
+    req_lookup = _requires_lookup()
     written: tuple[Entry, ...] = tuple(_listed(root))
     names: list[str] = []
     for entry in written:
         name = _spelling(entry)
         if isinstance(entry, dict) and not _judged_table(entry):
             return None
-        if listing(name).name != name or installed_declaration(name) is None:
+        if listing(name).name != name or req_lookup(name) is None:
             return None
         names.append(name)
     members = closure(names, installed_declaration)
@@ -1904,8 +2028,9 @@ def _composable(listed: tuple[str, ...]) -> bool:
     [livery.workshop._extensions.entry_problems][]'s to name, and its
     composition is judged once that is fixed.
     """
+    req_lookup = _requires_lookup()
     return all(
-        listing(entry).name == entry and installed_declaration(entry) is not None
+        listing(entry).name == entry and req_lookup(entry) is not None
         for entry in listed
     )
 
@@ -1938,16 +2063,17 @@ def composition_problems(root: Path) -> list[str]:
     problems: list[str] = []
     inert: dict[str, str] = {}
     scope = frozenset(installed_set(root))
+    req_lookup = _requires_lookup()
     for contract, listed in _package_lists(root):
         if not _composable(listed):
             continue
         where = contract.parent.relative_to(root).as_posix()
         names = list(listed)
-        members = closure(names, installed_declaration)
+        members = closure(names, req_lookup)
         for name in members:
-            found = installed_declaration(name)
+            found = req_lookup(name)
             for needed in found.requires if found is not None else ():
-                if installed_declaration(needed) is None:
+                if req_lookup(needed) is None:
                     problems.append(
                         f"{where}: {name} requires {needed}, which no installed"
                         f" distribution declares in {GROUP}; install it"
