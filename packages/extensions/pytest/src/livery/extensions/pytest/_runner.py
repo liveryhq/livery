@@ -61,6 +61,7 @@ from livery.workshop import (
     shadow_select_items,
     unrecorded_fallback_fingerprint,
     unrecorded_fallback_mode,
+    workspace_suite,
 )
 
 if TYPE_CHECKING:
@@ -854,6 +855,12 @@ def run_items(
             packages = discover_packages(root)
         except (ValueError, OSError):
             packages = ()
+    try:
+        ws_suite = workspace_suite(root)
+    except (ValueError, OSError):
+        ws_suite = None
+    if ws_suite is not None:
+        packages = (*packages, ws_suite)
 
     fallback_mode = unrecorded_fallback_mode(root)
     selection: ItemSelection | None = None

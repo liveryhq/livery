@@ -30,11 +30,3 @@ baseline = "0.52.2"
 # The imported suite's measured mark rides in with the code; raise
 # it as the suite grows, lower it only deliberately.
 floor = 92
-
-[owners]
-users = ["willemkokke"]
-teams = []
-approvals = 0
-
-[tests]
-selection = "on"

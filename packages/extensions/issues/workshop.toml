@@ -40,12 +40,6 @@ floor = 95
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.issues"
 
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"
-
 [[depends]]
 path = "packages/toolroom"
 kind = "test"

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from pathlib import Path, PurePosixPath
 
-from livery.workshop._contract import load_contract
+from livery.workshop._contract import CONTRACT, load_contract
 from livery.workshop._pytest_common import (
     PACKAGES_DIR as PACKAGES_DIR,
 )
@@ -333,6 +333,21 @@ def member_of(relative: str, members: Iterable[str]) -> str:
 WORKSPACE_TESTS = "tests"
 
 
+def _root_tests_table(root: Path) -> dict[str, object]:
+    """Return the root ``workshop.toml`` ``[tests]`` table, or empty when absent."""
+    contract_file = root / CONTRACT
+    if not contract_file.is_file():
+        return {}
+    import tomllib
+
+    try:
+        contract = tomllib.loads(contract_file.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    tests_table = contract.get("tests") or {}
+    return tests_table if isinstance(tests_table, dict) else {}
+
+
 def workspace_suite(root: Path) -> Package | None:
     """The workspace's own tests, the ``tests`` directory at its root, as a unit.
 
@@ -346,11 +361,18 @@ def workspace_suite(root: Path) -> Package | None:
     directory = root / WORKSPACE_TESTS
     if not directory.is_dir():
         return None
+    tests_table = _root_tests_table(root)
+    test_reads = _validate_test_reads(WORKSPACE_TESTS, tests_table.get("reads"))
+    test_selection = _validate_test_selection(
+        WORKSPACE_TESTS, tests_table.get("selection")
+    )
     return Package(
         directory=directory,
         path=WORKSPACE_TESTS,
         name="workspace-tests",
         depends=(),
+        test_reads=test_reads,
+        test_selection=test_selection,
     )
 
 
@@ -458,10 +480,12 @@ def package_paths(packages: tuple[Package, ...]) -> tuple[str, ...]:
 TEST_SELECTION_MODES: tuple[str, ...] = ("off", "shadow", "on")
 
 
-def _validate_test_selection(member: str, value: object) -> str:
-    """Validate ``[tests] selection`` for *member*; defaults to ``shadow``."""
+def _validate_test_selection(
+    member: str, value: object, *, default: str = "shadow"
+) -> str:
+    """Validate ``[tests] selection`` for *member*; defaults to *default*."""
     if value is None:
-        return "shadow"
+        return default
     if not isinstance(value, str) or value not in TEST_SELECTION_MODES:
         allowed = ", ".join(TEST_SELECTION_MODES)
         raise ValueError(
@@ -594,6 +618,8 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
     named as such, with the ``fm sync`` that removes it. A package
     that lists no extension holds none, and needs no project file.
     """
+    root_tests = _root_tests_table(root)
+    root_selection = _validate_test_selection(".", root_tests.get("selection"))
     problems = []
     packages = []
     # A workspace born a moment ago has no members yet; zero packages
@@ -641,7 +667,9 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
         publish = bool(release.get("publish", True))
         tests_table = contract.get("tests") or {}
         test_reads = _validate_test_reads(member, tests_table.get("reads"))
-        test_selection = _validate_test_selection(member, tests_table.get("selection"))
+        test_selection = _validate_test_selection(
+            member, tests_table.get("selection"), default=root_selection
+        )
         ci_table = contract.get("ci") or {}
         raw_neutral = ci_table.get("platform-neutral")
         platform_neutral = raw_neutral if isinstance(raw_neutral, bool) else None

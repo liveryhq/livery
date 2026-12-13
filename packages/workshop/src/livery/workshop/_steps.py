@@ -253,7 +253,7 @@ _STEPS: dict[str, StepRecord] = {}
 FLAGS = ("trigger", "shard")
 
 
-def register_step(record: StepRecord) -> None:
+def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -> None:
     """Register *record*; a name already registered is replaced.
 
     The mount registers each step a listed extension declares.
@@ -274,7 +274,14 @@ def register_step(record: StepRecord) -> None:
                 f" each, not {part!r}; the step answers to <phase>.<step>"
             )
     base = _phases.base_phases()
-    declared = base if record.phase in base else _phases.declared_phases()
+    if record.phase in base:
+        declared = base
+    elif within is not None:
+        declared = _phases.declared_phases(within)
+        if record.phase not in declared:
+            declared = _phases.declared_phases()
+    else:
+        declared = _phases.declared_phases()
     if record.phase not in declared:
         fail(
             f"step {record.name!r}: {record.phase} is not a declared phase; the"
@@ -767,24 +774,28 @@ def members_for_step(ctx: PhaseContext, record: StepRecord) -> tuple[Package, ..
     return tuple(p for p in all_members if p.path not in ctx.test_only_packages)
 
 
-def _makes_verb(phase: str) -> bool:
+def _makes_verb(phase: str, *, within: frozenset[str] | None = None) -> bool:
     """Whether *phase* gets a verb: it declares one."""
     from livery.workshop import _phases
 
     spec = _phases.base_phases().get(phase)
+    if spec is None and within is not None:
+        spec = _phases.declared_phases(within).get(phase)
     if spec is None:
         spec = _phases.declared_phases().get(phase)
     return spec is None or spec.verb
 
 
-def verb_tree() -> dict[str, dict[str, StepRecord]]:
+def verb_tree(
+    *, within: frozenset[str] | None = None
+) -> dict[str, dict[str, StepRecord]]:
     """Each phase's steps by name, sorted: the verbs the registry generates.
 
     A phase that declares no verb is left out.
     """
     tree: dict[str, dict[str, StepRecord]] = {}
     for record in _STEPS.values():
-        if _makes_verb(record.phase):
+        if _makes_verb(record.phase, within=within):
             tree.setdefault(record.phase, {})[record.step] = record
     return {phase: dict(sorted(steps.items())) for phase, steps in sorted(tree.items())}
 
@@ -1013,7 +1024,9 @@ def _prune(target: Group, tree: Mapping[str, Mapping[str, StepRecord]]) -> None:
             del target.groups[phase]
 
 
-def generate_verbs(into: Group | None = None) -> None:
+def generate_verbs(
+    into: Group | None = None, *, within: frozenset[str] | None = None
+) -> None:
     """Make a verb per phase and a sub-task per step, from the registry.
 
     ``fm test`` runs every step of the test phase and ``fm test.pytest``
@@ -1025,7 +1038,7 @@ def generate_verbs(into: Group | None = None) -> None:
     removes a verb whose step is gone.
     """
     target = into if into is not None else root_group
-    tree = verb_tree()
+    tree = verb_tree(within=within)
     _prune(target, tree)
     for phase, steps in tree.items():
         if phase in target.tasks:

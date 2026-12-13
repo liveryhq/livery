@@ -388,9 +388,11 @@ def forge_config_stamp(
     return (pin_key, live, None)
 
 
-def _table_owner(top_key: str) -> str | None:
+def _table_owner(top_key: str, *, within: frozenset[str] | None = None) -> str | None:
     """Owner extension/base name for a root contract top-level key, or None."""
-    owned = declarations().get(("root", top_key))
+    owned = declarations(within).get(("root", top_key))
+    if owned is None and within is not None:
+        owned = declarations(None).get(("root", top_key))
     return owned.owner if owned is not None else None
 
 
@@ -405,14 +407,19 @@ def _filter_section_for_repo(
     if not section:
         return {}
     if judge_keys:
-        problems = judge(section, contract="root", where=where, listed=None)
+        judge_scope: frozenset[str] | None = None
+        if listed is not None:
+            scoped = declarations(listed)
+            if all(("root", key) in scoped for key in section):
+                judge_scope = listed
+        problems = judge(section, contract="root", where=where, listed=judge_scope)
         if problems:
             fail(f"{where}:\n" + "\n".join(f"  {line}" for line in problems))
     if listed is None:
         return copy.deepcopy(section)
     filtered: dict[str, Any] = {}
     for key, value in section.items():
-        owner = _table_owner(key)
+        owner = _table_owner(key, within=listed)
         if owner is not None and owner not in ALWAYS and owner not in listed:
             continue
         filtered[key] = copy.deepcopy(value)

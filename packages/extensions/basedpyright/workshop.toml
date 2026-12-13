@@ -19,11 +19,6 @@ path = "packages/toolroom"
 kind = "runtime"
 floor = "0.13.0"
 
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
 [[depends]]
 path = "packages/footman"
 kind = "test"
@@ -49,6 +44,3 @@ floor = "0.1.0"
 path = "packages/extensions/python"
 kind = "test"
 floor = "0.2.0"
-
-[tests]
-selection = "on"

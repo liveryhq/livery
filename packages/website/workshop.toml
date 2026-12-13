@@ -6,6 +6,3 @@ description = "The livery.sh landing page: an Astro static site reading live pac
 
 [docs]
 api = false
-
-[owners]
-users = ["willemkokke"]

@@ -22,11 +22,3 @@ floor = "0.6.0"
 [release]
 # Continues the line from livery-toolroom-store (v0.5.1) after its rename.
 baseline = "0.5.1"
-
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
-[tests]
-selection = "on"

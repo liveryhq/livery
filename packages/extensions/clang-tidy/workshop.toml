@@ -24,11 +24,6 @@ path = "packages/footman"
 kind = "runtime"
 floor = "0.63.0"
 
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.clang-tidy"
@@ -49,6 +44,3 @@ floor = "0.1.0"
 path = "packages/extensions/cpp"
 kind = "test"
 floor = "0.1.0"
-
-[tests]
-selection = "on"

@@ -17,8 +17,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path
-from typing import TYPE_CHECKING
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
 
 import livery.footman as footman
 from livery.extensions.coverage import _marks
@@ -80,23 +80,44 @@ class FloorPolicy:
     default: bool = False
 
 
+def _root_coverage(package: Package) -> dict[str, Any]:
+    """Return root ``workshop.toml`` ``[coverage]`` table for *package*, or empty."""
+    parts = [p for p in PurePosixPath(package.path).parts if p not in ("", ".")]
+    if not parts or len(parts) > len(package.directory.parents):
+        return {}
+    root = package.directory.parents[len(parts) - 1]
+    if root == package.directory or not (root / "workshop.toml").is_file():
+        return {}
+    raw = read_contract(root).get("coverage")
+    return raw if isinstance(raw, dict) else {}
+
+
 def coverage_policy(package: Package) -> FloorPolicy | None:
     """The package's ``[coverage]`` policy, or ``None`` when it has none.
 
     The floor is a percentage, or the mode ``"auto-ratchet"``; anything
-    else refuses by name. A package with tests that names no floor is
-    judged at the default floor, 100, and one without tests that names
-    none has no policy. ``required = false`` leaves the package unjudged
-    on purpose, and a floor beside it refuses. ``epsilon`` is a number of
-    percentage points, 0.5 when absent; a negative one refuses.
+    else refuses by name. A package with tests that names no floor
+    inherits root ``[coverage] floor`` (default 100), and one without
+    tests that names none has no policy. ``required = false`` leaves the
+    package unjudged on purpose, and a floor beside it refuses.
+    ``epsilon`` is a number of percentage points, inheriting root
+    ``[coverage] epsilon`` (0.5 when absent); a negative one refuses.
     """
     table = read_contract(package.directory).get("coverage") or {}
+    root_table = _root_coverage(package)
     raw = table.get("floor")
+    raw_epsilon = table.get("epsilon")
+    root_epsilon = root_table.get("epsilon")
     # The contract's judge holds the epsilon to a number and required
     # to a boolean.
-    epsilon = float(table.get("epsilon", DEFAULT_EPSILON))
+    epsilon = float(
+        raw_epsilon
+        if raw_epsilon is not None
+        else (root_epsilon if root_epsilon is not None else DEFAULT_EPSILON)
+    )
     if epsilon < 0:
-        fail(f"{package.path}: [coverage] epsilon must not be negative")
+        where = package.path if raw_epsilon is not None else "workshop.toml"
+        fail(f"{where}: [coverage] epsilon must not be negative")
     if not table.get("required", True):
         if raw is not None:
             fail(
@@ -108,7 +129,17 @@ def coverage_policy(package: Package) -> FloorPolicy | None:
     if raw is None:
         if not suites_of((package,)):
             return None
-        return FloorPolicy(DEFAULT_FLOOR, False, epsilon, default=True)
+        root_floor = root_table.get("floor")
+        if root_floor is None:
+            return FloorPolicy(DEFAULT_FLOOR, False, epsilon, default=True)
+        if root_floor == AUTO_RATCHET:
+            return FloorPolicy(None, True, epsilon, default=True)
+        if isinstance(root_floor, str):
+            fail(
+                "workshop.toml: [coverage] floor is a percentage or"
+                f' "{AUTO_RATCHET}"; found {root_floor!r}'
+            )
+        return FloorPolicy(float(root_floor), False, epsilon, default=True)
     if raw == AUTO_RATCHET:
         return FloorPolicy(None, True, epsilon)
     if isinstance(raw, str):

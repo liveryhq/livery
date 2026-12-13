@@ -36,7 +36,7 @@ from livery.workshop._declaration import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
     from importlib.metadata import Distribution, EntryPoint
 
     from livery.toolroom.env import Spec
@@ -115,7 +115,9 @@ def normal_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def declaration(extension: str) -> Declaration | None:
+def declaration(
+    extension: str, *, within: frozenset[str] | None = None
+) -> Declaration | None:
     """*extension*'s declaration file, read and judged; None when none is installed.
 
     Read without importing anything of the extension: footman's
@@ -132,7 +134,7 @@ def declaration(extension: str) -> Declaration | None:
     if entry is None:
         return None
     package = entry.value.partition(":")[0]
-    found = read(extension, package)
+    found = read(extension, package, within=within)
     if found is None:
         raise DeclarationError(
             f"extension {extension!r}: its entry point names {package}, which ships"
@@ -142,7 +144,12 @@ def declaration(extension: str) -> Declaration | None:
     return found
 
 
-def _readable(extension: str) -> Declaration | None:
+_DECLARATION = declaration
+
+
+def _readable(
+    extension: str, *, within: frozenset[str] | None = None
+) -> Declaration | None:
     """*extension*'s declaration where one can be read; None for the base or none.
 
     An extension no installed distribution declares has none, and so
@@ -151,6 +158,8 @@ def _readable(extension: str) -> Declaration | None:
     """
     if extension == SELF or not ships_declaration(extension):
         return None
+    if declaration is _DECLARATION:
+        return _DECLARATION(extension, within=within)
     return declaration(extension)
 
 
@@ -298,13 +307,28 @@ def workspace_names(start: Path | None = None) -> tuple[str, ...]:
     return tuple(name for name, _ in workspace_entries(start))
 
 
-def installed_declaration(name: str) -> Declaration | None:
+def installed_declaration(
+    name: str, *, within: frozenset[str] | None = None
+) -> Declaration | None:
     """*name*'s declaration where one is installed; None otherwise.
 
     The lookup [livery.workshop._composition][] reads the installed
     extensions through.
     """
-    return _readable(name)
+    return _readable(name, within=within)
+
+
+_INSTALLED_DECLARATION = installed_declaration
+
+
+def _scoped_lookup(
+    within: Iterable[str],
+) -> Callable[[str], Declaration | None]:
+    """An `installed_declaration` lookup scoped to *within*."""
+    scope = frozenset(within)
+    if installed_declaration is _INSTALLED_DECLARATION:
+        return lambda name: _INSTALLED_DECLARATION(name, within=scope)
+    return installed_declaration
 
 
 def composes_per_package(
@@ -328,12 +352,17 @@ def composes_per_package(
     from livery.workshop._phases import PACKAGE_LEVEL, declared_phases, phase_spec
     from livery.workshop._queries import declared_queries, query_spec
 
-    members = closure((extension,), installed_declaration)
+    seed_lookup = (
+        installed_declaration
+        if within is None
+        else _scoped_lookup((*within, extension))
+    )
+    members = closure((extension,), seed_lookup)
     scope = None if within is None else frozenset(within) | frozenset(members)
     phases = declared_phases(scope)
     queries = declared_queries(scope)
     for name in members:
-        found = installed_declaration(name)
+        found = installed_declaration(name, within=scope)
         if found is None:
             continue
         # The read refused a step into a phase, and an answer to a query,
@@ -397,13 +426,12 @@ def _named_by_steps(*, within: Iterable[str] | None = None) -> frozenset[str]:
     are scanned. A step's own list and each of its per-package fragments'
     lists. An installed declaration that cannot be read names nothing.
     """
-    candidates = (
-        installed_extensions() if within is None else tuple(sorted(set(within)))
-    )
+    scope = None if within is None else frozenset(within)
+    candidates = installed_extensions() if scope is None else tuple(sorted(scope))
     found: set[str] = set()
     for name in candidates:
         try:
-            declared = _readable(name)
+            declared = _readable(name, within=scope)
         except DeclarationError:
             continue
         if declared is None:
@@ -427,7 +455,8 @@ def why_inert(extension: str, *, within: Iterable[str] | None = None) -> str:
     """
     if composes_per_package(extension, within=within):
         return ""
-    found = installed_declaration(extension)
+    scope = None if within is None else frozenset(within) | {extension}
+    found = installed_declaration(extension, within=scope)
     steps = _declared_steps(found) if found is not None else []
     named: dict[str, None] = {}
     for record in steps:
@@ -455,8 +484,9 @@ def root_set(start: Path | None = None) -> tuple[str, ...]:
     declared order with no start falls back to alphabetical, and
     ``layering.graph`` names the cycle. Empty outside a workspace.
     """
-    names = closure(workspace_names(start), installed_declaration)
-    return order_or_sorted(names, installed_declaration)
+    listed = workspace_names(start)
+    names = closure(listed, _scoped_lookup(listed))
+    return order_or_sorted(names, _scoped_lookup(names))
 
 
 def installed_set(start: Path | None = None) -> tuple[str, ...]:
@@ -478,8 +508,8 @@ def installed_set(start: Path | None = None) -> tuple[str, ...]:
     listed = list(workspace_names(root))
     for _contract, names in _package_lists(root):
         listed += [listing(name).name for name in names]
-    found = closure(listed, installed_declaration)
-    return order_or_sorted(found, installed_declaration)
+    found = closure(listed, _scoped_lookup(listed))
+    return order_or_sorted(found, _scoped_lookup(found))
 
 
 def where_listed(start: Path | None = None) -> dict[str, str]:
@@ -505,8 +535,9 @@ def where_listed(start: Path | None = None) -> dict[str, str]:
     for name, places in packages.items():
         spoken = _spoken(list(places))
         found.setdefault(name, f"listed in the `extensions` of {spoken}")
+    lookup = _scoped_lookup(listed)
     for name in listed:
-        for needed in closure((name,), installed_declaration):
+        for needed in closure((name,), lookup):
             found.setdefault(needed, f"required by {name}")
     return found
 
@@ -750,6 +781,8 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     builtin = set(builtins())
     mounted = []
     stale: list[str] = []
+    entries = extension_entries(start)
+    mount_scope = frozenset(name for name, _ in entries)
     declared = declared_targets(start)
     active = resolved_targets(start)
     enabled = enabled_steps(start)
@@ -759,20 +792,20 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
     # its mount ran.
     present = [SELF]
     grafted: set[tuple[str, str]] = set()
-    _graft_contributions(present, declared, active, grafted, enabled, asleep)
+    _graft_contributions(
+        present, declared, active, grafted, enabled, asleep, within=mount_scope
+    )
     named: dict[str, str] | None = None
     # The templates each declaration read below declares, the first
     # declarer of a name kept: a birth from a name two extensions
     # declare refuses naming both.
     templates = dict(base_templates())
-    entries = extension_entries(start)
-    mount_scope = frozenset(name for name, _ in entries)
     for extension, dist in entries:
         if extension in builtin:
             # The App mounted it as its own builtin: its plugin is never
             # mounted here a second time, and what its declaration adds
             # registers all the same.
-            found = _readable(extension)
+            found = _readable(extension, within=mount_scope)
             if found is not None:
                 templates = {**found.templates, **templates}
                 check_api_version(extension, found)
@@ -780,11 +813,18 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
                 check_reads(extension, found, within=mount_scope)
                 if (
                     extension not in asleep
-                    and register_declared(extension, found.additions, enabled=enabled)
+                    and register_declared(
+                        extension,
+                        found.additions,
+                        enabled=enabled,
+                        within=mount_scope,
+                    )
                 ) or _answers_queries(found):
                     mounted.append(extension)
             present.append(extension)
-            _graft_contributions(present, declared, active, grafted, enabled, asleep)
+            _graft_contributions(
+                present, declared, active, grafted, enabled, asleep, within=mount_scope
+            )
             continue
         package = extension_package(extension)
         if extension in _declared() and declaration_file(package) is None:
@@ -799,7 +839,11 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
                 " installs the one this workspace builds"
             )
             continue
-        found = declaration(extension)
+        found = (
+            _DECLARATION(extension, within=mount_scope)
+            if declaration is _DECLARATION
+            else declaration(extension)
+        )
         if found is None:
             undeclared.append(extension)
             if named is None:
@@ -818,7 +862,9 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
         check_reads(extension, found, within=mount_scope)
         if (
             extension not in asleep
-            and register_declared(extension, found.additions, enabled=enabled)
+            and register_declared(
+                extension, found.additions, enabled=enabled, within=mount_scope
+            )
         ) or _answers_queries(found):
             mounted.append(extension)
         name = found.plugin
@@ -835,13 +881,15 @@ def mount_extensions(start: Path | None = None) -> tuple[str, ...]:
                 if extension not in mounted:
                     mounted.append(extension)
         present.append(extension)
-        _graft_contributions(present, declared, active, grafted, enabled, asleep)
+        _graft_contributions(
+            present, declared, active, grafted, enabled, asleep, within=mount_scope
+        )
     # An extension's steps registered as it mounted; their verbs join the
     # ones the workshop generated as it loaded.
     from livery.workshop._steps import generate_verbs
     from livery.workshop._templates import generate_template_verbs
 
-    generate_verbs()
+    generate_verbs(within=mount_scope)
     generate_template_verbs(dict(sorted(templates.items())))
     UNDECLARED = tuple(undeclared)
     STALE = tuple(stale)
@@ -1079,6 +1127,7 @@ def _graft_contributions(
     grafted: set[tuple[str, str]],
     enabled: frozenset[str] = frozenset(),
     asleep: frozenset[str] = frozenset(),
+    within: frozenset[str] | None = None,
 ) -> None:
     """Register every ``[for.<target>]`` table whose owner and target are both present.
 
@@ -1099,7 +1148,7 @@ def _graft_contributions(
             additions = declared.get(owner, {}).get(target)
             if additions is None:
                 continue
-            register_declared(owner, additions, enabled=enabled)
+            register_declared(owner, additions, enabled=enabled, within=within)
             grafted.add((owner, target))
 
 
@@ -1114,7 +1163,11 @@ def _answers_queries(found: Declaration) -> bool:
 
 
 def register_declared(
-    extension: str, additions: Additions, *, enabled: frozenset[str] = frozenset()
+    extension: str,
+    additions: Additions,
+    *,
+    enabled: frozenset[str] = frozenset(),
+    within: frozenset[str] | None = None,
 ) -> bool:
     """Register what *additions* declares for *extension*; whether it declares a step.
 
@@ -1149,7 +1202,7 @@ def register_declared(
     for record in additions.steps:
         if not record.enabled and record.name not in enabled:
             continue
-        register_step(replace(record, extension=extension))
+        register_step(replace(record, extension=extension), within=within)
     for trigger in additions.triggers:
         contribute_trigger(trigger.point, extension=extension)
     if additions.credentials:
@@ -1212,9 +1265,11 @@ def extension_dependencies(start: Path | None = None) -> dict[str, tuple[str, ..
     distribution declares has none to read: the mount teaches the
     install.
     """
+    names = extension_names(start)
+    scope = frozenset(names)
     found: dict[str, tuple[str, ...]] = {}
-    for extension in extension_names(start):
-        declared = _readable(extension)
+    for extension in names:
+        declared = _readable(extension, within=scope)
         found[extension] = declared.requires if declared is not None else ()
     return found
 
@@ -1232,10 +1287,11 @@ def extension_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     file, which the tool requirements read at a site of its own.
     """
     active = resolved_targets(start)
+    scope = frozenset(active)
     applies = _contributing(active)
     found: dict[str, tuple[str, ...]] = {}
     for extension in active:
-        declared = _readable(extension)
+        declared = _readable(extension, within=scope)
         if declared is None:
             found[extension] = ()
             continue
@@ -1259,9 +1315,11 @@ def notes_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
     """
     from livery.workshop._release_notes import RELEASE_NOTES
 
+    names = extension_names(start)
+    scope = frozenset(names)
     found: dict[str, tuple[str, ...]] = {}
-    for extension in extension_names(start):
-        declared = _readable(extension)
+    for extension in names:
+        declared = _readable(extension, within=scope)
         if declared is not None and RELEASE_NOTES.name in declared.queries:
             found[extension] = declared.tools
     return found
@@ -1269,9 +1327,11 @@ def notes_tools(start: Path | None = None) -> dict[str, tuple[str, ...]]:
 
 def declared_targets(start: Path | None = None) -> dict[str, dict[str, Additions]]:
     """Each listed extension's ``[for.<target>]`` tables, owner to target to tables."""
+    names = extension_names(start)
+    scope = frozenset(names)
     found: dict[str, dict[str, Additions]] = {}
-    for extension in extension_names(start):
-        declared = _readable(extension)
+    for extension in names:
+        declared = _readable(extension, within=scope)
         found[extension] = dict(declared.targets) if declared is not None else {}
     return found
 
@@ -1316,10 +1376,11 @@ def contributions_for(
     names = extension_names(start)
     if target not in names:
         return {}
+    scope = frozenset(names)
     contributes = contributing(start)
     found: dict[str, dict[str, Any]] = {}
     for owner in names:
-        declared = _readable(owner)
+        declared = _readable(owner, within=scope)
         if declared is None or owner == target:
             continue
         if target in declared.requires:
@@ -1349,9 +1410,10 @@ def _contributing(active: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ..
     composition order, so a caller that already has it reads no
     contract again.
     """
+    scope = frozenset(active)
     found: dict[str, tuple[str, ...]] = {}
     for owner, resolved in active.items():
-        declared = _readable(owner)
+        declared = _readable(owner, within=scope)
         if declared is None:
             continue
         targets = tuple(
@@ -1386,9 +1448,10 @@ def _dormant(
 ) -> dict[str, str]:
     """`dormancy` over the listed *names*, given what each contributes to."""
     woken = {target for targets in contributes.values() for target in targets}
+    scope = frozenset(names)
     found: dict[str, str] = {}
     for name in names:
-        declared = _readable(name)
+        declared = _readable(name, within=scope)
         if declared is None or not declared.dormant_until or name in woken:
             continue
         wakers = _wakers(name)

@@ -409,6 +409,10 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
     def _qualified(users: tuple[str, ...], teams: tuple[str, ...]) -> tuple[str, ...]:
         return users + tuple(f"{owner}/{team}" for team in teams)
 
+    root_users, root_teams, root_approvals = owners_of(contract)
+    guard = _qualified(root_users, root_teams) if (root_users or root_teams) else ()
+    priv_paths = privileged_paths(root) if guard else ()
+    priv_set = set(priv_paths)
     entries: list[CodeownersEntry] = []
     if (root / "packages").is_dir():
         for package in discover_packages(root):
@@ -416,17 +420,23 @@ def governance_entries(root: Path) -> tuple[CodeownersEntry, ...]:
             users, teams, approvals = owners_of(load_contract(contract_file))
             if not (users or teams):
                 continue
+            pkg_path = f"/{package.path}/"
+            pkg_owners = _qualified(users, teams)
+            if (
+                pkg_path in priv_set
+                and pkg_owners == guard
+                and approvals == root_approvals
+            ):
+                continue
             entries.append(
                 CodeownersEntry(
-                    path=f"/{package.path}/",
-                    owners=_qualified(users, teams),
+                    path=pkg_path,
+                    owners=pkg_owners,
                     min_approvals=approvals,
                 )
             )
-    root_users, root_teams, root_approvals = owners_of(contract)
-    if root_users or root_teams:
-        guard = _qualified(root_users, root_teams)
-        for path in privileged_paths(root):
+    if guard:
+        for path in priv_paths:
             entries.append(
                 CodeownersEntry(
                     path=path,

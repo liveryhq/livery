@@ -31,22 +31,9 @@ path = "packages/toolroom-env"
 kind = "runtime"
 floor = "0.5.1"
 
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.python"
-
-# Who reviews this package; the codeowners file renders from
-# these declarations.
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"
 
 [[depends]]
 path = "packages/strongroom"

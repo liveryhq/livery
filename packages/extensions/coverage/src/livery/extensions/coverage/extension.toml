@@ -18,20 +18,34 @@ plugin = "livery.extensions.coverage"
 # doctor say "nothing listed measures" and name what would.
 dormant-until = "measures"
 
+# Workspace-wide coverage policy defaults: packages inherit floor and
+# epsilon when they do not declare their own.
+[contract.root.coverage]
+types = ["table"]
+doc = "default coverage policy inherited by packages that do not set their own"
+
+[contract.root.coverage.floor]
+types = ["number", "str"]
+doc = "default coverage floor for packages with tests: a percentage, or auto-ratchet for the mark CI runs record; 100 when absent"
+
+[contract.root.coverage.epsilon]
+types = ["number"]
+doc = "default tolerance in percentage points below the floor; 0.5 when absent"
+
 # A package's coverage policy: the floor its coverage keeps, how far a
 # run may fall below it, and whether anything judges it. A package with
-# tests that names no floor is judged at 100.
+# tests that names no floor inherits root [coverage] floor (100 when absent).
 [contract.package.coverage]
 types = ["table"]
 doc = "the package's coverage policy"
 
 [contract.package.coverage.floor]
 types = ["number", "str"]
-doc = "the coverage the package keeps: a percentage, or auto-ratchet for the mark its CI runs record; 100 when absent and the package has tests"
+doc = "the coverage the package keeps: a percentage, or auto-ratchet for the mark its CI runs record; inherits root [coverage] floor (100 when absent) when absent and the package has tests"
 
 [contract.package.coverage.epsilon]
 types = ["number"]
-doc = "how far, in percentage points, coverage may fall below the floor; 0.5 when absent"
+doc = "how far, in percentage points, coverage may fall below the floor; inherits root [coverage] epsilon (0.5 when absent) when absent"
 
 [contract.package.coverage.required]
 types = ["bool"]

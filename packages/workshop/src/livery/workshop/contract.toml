@@ -407,6 +407,15 @@ doc = "signing scheme for release manifests attached to store = 'releases' targe
 types = ["table"]
 doc = "workspace-wide test selection and recording defaults"
 
+[contract.root.tests.reads]
+types = ["strs"]
+doc = "workspace-root-relative file paths and globs read by root tests/ outside the Python hook"
+
+[contract.root.tests.selection]
+types = ["str"]
+values = ["off", "shadow", "on"]
+doc = "default per-item test selection mode for root workspace tests/ and packages that do not set their own: off, shadow (default, runs all items and records what would have skipped), or on (skips proved items outside scheduled audit runs)"
+
 [contract.root.tests.unrecorded-fallback]
 types = ["str"]
 values = ["closure", "tree", "never"]
@@ -654,7 +663,7 @@ doc = "package-relative (or // workspace-root-relative) file paths and globs rea
 [contract.package.tests.selection]
 types = ["str"]
 values = ["off", "shadow", "on"]
-doc = "per-item test selection mode for this package: off, shadow (default, runs all items and records what would have skipped), or on (skips proved items outside scheduled audit runs)"
+doc = "per-item test selection mode for this package: off, shadow, or on; inherits root [tests] selection (shadow when absent) when absent"
 
 # extension.toml beside an extension's package.
 

@@ -483,3 +483,148 @@ def test_metered_run_writes_per_item_coverage_and_ran_items_and_respects_no_sele
             == []
         )
     assert seen_select == [False, False]
+
+
+def test_root_workspace_tests_selection_on_and_escape_handling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Root [tests] selection = 'on' skips proved tests/ items and honours escapes."""
+    from livery.workshop import workspace_suite
+    from livery.workshop._proved import (
+        active_escaped_packages,
+        detect_item_escapes,
+        record_escapes,
+    )
+
+    for marker in ("CI", "GITHUB_ACTIONS", "GITEA_ACTIONS", "GITLAB_CI"):
+        monkeypatch.delenv(marker, raising=False)
+    repo = _clone_workspace(tmp_path)
+    (repo / "tests").mkdir()
+    helper = repo / "tests" / "helper_data.txt"
+    helper.write_text("v1\n", encoding="utf-8")
+    item_reads = "tests/test_root_reads.py"
+    item_other = "tests/test_root_other.py"
+    (repo / item_reads).write_text(
+        "from pathlib import Path\n\n"
+        "def test_reads():\n"
+        f"    assert Path({str(helper)!r}).read_text().strip() in ('v1', 'v2')\n",
+        encoding="utf-8",
+    )
+    (repo / item_other).write_text(
+        "def test_other():\n    assert 1 + 1 == 2\n", encoding="utf-8"
+    )
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "add root tests")
+
+    # Fallback first: without [tests] selection, root defaults to shadow.
+    suite_shadow = workspace_suite(repo)
+    assert suite_shadow is not None
+    assert suite_shadow.path == "tests"
+    assert suite_shadow.test_selection == "shadow"
+    sel_all = ItemSelection(
+        selected=(),
+        skipped=(item_reads, item_other),
+        reasons={item_reads: "proved", item_other: "proved"},
+    )
+    to_run_shadow, skipped_shadow = _runner._filter_selected_items(
+        (item_reads, item_other),
+        packages=(suite_shadow,),
+        selection=sel_all,
+        escaped_pkgs=frozenset(),
+    )
+    assert skipped_shadow == ()
+    assert to_run_shadow == (item_reads, item_other)
+
+    # With [tests] selection = "on", root workshop.toml selects changed items.
+    (repo / "workshop.toml").write_text(
+        '[workspace]\n\n[tests]\nselection = "on"\n', encoding="utf-8"
+    )
+    _git(repo, "add", "workshop.toml")
+    _git(repo, "commit", "-q", "-m", "enable root selection")
+    suite_on = workspace_suite(repo)
+    assert suite_on is not None
+    assert suite_on.test_selection == "on"
+
+    store = _desk_store(repo)
+    monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda root: store)
+    started: list[str] = []
+    out1 = _runner.run_items(
+        repo,
+        [item_reads, item_other],
+        max_workers=1,
+        record=True,
+        local=True,
+        select=True,
+        store=store,
+        on_start=started.append,
+    )
+    assert len(out1) == 2 and all(o.verdict == "green" for o in out1)
+    assert set(started) == {item_reads, item_other}
+    capsys.readouterr()
+
+    helper.write_text("v2\n", encoding="utf-8")
+    started.clear()
+    out2 = _runner.run_items(
+        repo,
+        [item_reads, item_other],
+        max_workers=1,
+        record=True,
+        local=True,
+        select=True,
+        store=store,
+        on_start=started.append,
+    )
+    assert started == [item_reads]
+    assert len(out2) == 1 and out2[0].verdict == "green"
+    assert "skipping 1 proved item(s)" in capsys.readouterr().out
+
+    # Root escape pins against root workshop.toml and clears once it changes.
+    run = RunContext(
+        "github",
+        "9101",
+        "schedule",
+        "refs/heads/main",
+        head_sha=_git(repo, "rev-parse", "HEAD"),
+        leg="check-ubuntu-latest-3.14",
+        attempt="1",
+    )
+    ci_store = _ci_store(repo)
+    escapes = detect_item_escapes(
+        repo,
+        step="test.pytest",
+        selection=sel_all,
+        red_items=(item_other,),
+        packages=(suite_on,),
+        run=run,
+        store=ci_store,
+    )
+    assert len(escapes) == 1
+    assert escapes[0].package == "tests"
+    assert escapes[0].contract_digest
+    assert record_escapes(repo, escapes, local=True, store=store) == ""
+    active_before, why = active_escaped_packages(repo, store=store)
+    assert why == ""
+    assert "tests" in active_before
+
+    to_run_esc, skipped_esc = _runner._filter_selected_items(
+        (item_reads, item_other),
+        packages=(suite_on,),
+        selection=sel_all,
+        escaped_pkgs=active_before,
+    )
+    assert skipped_esc == ()
+    assert to_run_esc == (item_reads, item_other)
+
+    # Updating root workshop.toml clears the root escape automatically.
+    (repo / "workshop.toml").write_text(
+        '[workspace]\n\n[tests]\nselection = "on"\nreads = ["tests/helper_data.txt"]\n',
+        encoding="utf-8",
+    )
+    active_after, why2 = active_escaped_packages(repo, store=store)
+    assert why2 == ""
+    assert "tests" not in active_after
+    suite_updated = workspace_suite(repo)
+    assert suite_updated is not None
+    assert suite_updated.test_reads == ("tests/helper_data.txt",)

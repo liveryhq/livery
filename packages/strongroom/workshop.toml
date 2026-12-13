@@ -8,11 +8,3 @@
 extensions = ["python"]
 name = "livery-strongroom"
 description = "Content-addressed storage: one address space, every tenant."
-
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
-[tests]
-selection = "on"

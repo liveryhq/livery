@@ -190,7 +190,7 @@ def test_the_schema_file_is_what_the_judge_validates_against(tmp_path: Path) -> 
     listed = frozenset({BASE, "docs"})
     for contract, name in FILES.items():
         written = json.loads(files[f"{DIRECTORY}/{name}"])
-        assert written == composed(contract, listed), name
+        assert written == composed(contract, listed, within=listed), name
 
 
 def test_the_sync_writes_each_schema_for_this_checkout_alone(

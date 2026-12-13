@@ -244,7 +244,7 @@ def installed_templates(start: Path | None = None) -> dict[str, DeclaredTemplate
     held = {SELF, *installed_set(start)}
     return {
         name: template
-        for name, template in available_templates().items()
+        for name, template in available_templates(within=held).items()
         if template.extension in held
     }
 
@@ -468,9 +468,12 @@ def resolved_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
     """
     from livery.workshop._extensions import installed_extensions, installed_set
 
+    held = installed_set(root)
+    scoped = available_templates(within=held)
+    if not _first_unknown(name, scoped):
+        return template_chain(name, scoped, offered=scoped)
     available = available_templates()
     unknown = _first_unknown(name, available)
-    held = installed_set(root)
     present = set(installed_extensions())
     waiting = [extension for extension in held if extension not in present]
     if unknown and waiting:
@@ -529,7 +532,7 @@ def birth_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
     """
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
-        installed_declaration,
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
         installed_extensions,
         installed_set,
     )
@@ -548,7 +551,7 @@ def birth_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
         )
     missing = [
         extension
-        for extension in closure(needs, installed_declaration)
+        for extension in closure(needs, _scoped_lookup((*held, *needs)))
         if extension not in present
     ]
     if missing:
@@ -611,7 +614,9 @@ def _sync(extensions: Sequence[str]) -> str:
     return f"run `{prog()} sync`, which installs {them}, then create the package again"
 
 
-def _judged(chain: Sequence[DeclaredTemplate]) -> tuple[str, ...]:
+def _judged(
+    chain: Sequence[DeclaredTemplate], *, within: Iterable[str] | None = None
+) -> tuple[str, ...]:
     """The canonical list of the born template, the last of *chain*, once judged.
 
     Each template of the chain lists only extensions that compose
@@ -628,7 +633,11 @@ def _judged(chain: Sequence[DeclaredTemplate]) -> tuple[str, ...]:
     """
     from livery.workshop._composition import OrderCycle, canonical, closure, implied
     from livery.workshop._declaration import DeclarationError
-    from livery.workshop._extensions import installed_declaration, why_inert
+    from livery.workshop._extensions import (
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_declaration,
+        why_inert,
+    )
 
     for template in chain:
         files = template_files(template)
@@ -638,16 +647,20 @@ def _judged(chain: Sequence[DeclaredTemplate]) -> tuple[str, ...]:
                 f" beside {template.path.name}, which declares it"
             )
     born = chain[-1]
+    scope = (
+        None if within is None else frozenset(within) | frozenset(chain_needs(chain))
+    )
+    lookup = installed_declaration if scope is None else _scoped_lookup(scope)
     try:
-        listed = canonical(born.extensions, installed_declaration)
+        listed = canonical(born.extensions, lookup)
     except (DeclarationError, OrderCycle) as error:
         fail(f"the template {born.name}: {error}")
     # The birth's judges read every declaration the chain names already.
     for template in chain:
-        members = closure(template.extensions, installed_declaration)
-        required = implied(members, installed_declaration)
+        members = closure(template.extensions, lookup)
+        required = implied(members, lookup)
         for name in dict.fromkeys(template.extensions):
-            why = "" if name in required else why_inert(name)
+            why = "" if name in required else why_inert(name, within=scope)
             if why:
                 fail(
                     f"the template {template.name} lists {name}, which composes"
@@ -944,7 +957,6 @@ def create_package(
     from livery.workshop._extensions import (
         SELF,
         composes_per_package,
-        installed_declaration,
         installed_set,
         root_set,
     )
@@ -967,7 +979,8 @@ def create_package(
     )
 
     chain = birth_chain(root, template)
-    listed = _judged(chain)
+    scope = installed_set(root)
+    listed = _judged(chain, within=scope)
     variables = answered(chain, answers or {})
     for variable in variables:
         if variable in data or variable == "package_extensions":
@@ -1015,13 +1028,15 @@ def create_package(
 
     # Active owners for this package: base, workspace-level extensions,
     # and the extensions this package's contract lists (plus requirements).
-    scope = installed_set(root)
+    from livery.workshop._extensions import (
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+    )
+
     workspace_wide = [
         ext for ext in root_set(root) if not composes_per_package(ext, within=scope)
     ]
-    pkg_exts = list(
-        order_or_sorted(closure(listed, installed_declaration), installed_declaration)
-    )
+    pkg_lookup = _scoped_lookup((*scope, *listed))
+    pkg_exts = list(order_or_sorted(closure(listed, pkg_lookup), pkg_lookup))
     full["member_extensions"] = tuple(pkg_exts)
     owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))
     overrides = ownership_overrides(owners)

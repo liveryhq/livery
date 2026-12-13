@@ -28,9 +28,3 @@ floor = 95
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.pages"
-
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"
