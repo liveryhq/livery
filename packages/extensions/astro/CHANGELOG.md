@@ -24,6 +24,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 
 - Serialize build.astro after typecheck.astro and resolve node from toolroom receipt by @willemkokke
 - Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
