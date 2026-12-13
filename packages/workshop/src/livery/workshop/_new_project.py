@@ -308,10 +308,12 @@ def canonical_extensions(names: list[str] | tuple[str, ...]) -> list[str]:
             cycle.
     """
     from livery.workshop._composition import OrderCycle, canonical
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+    )
 
     try:
-        return list(canonical(names, installed_declaration))
+        return list(canonical(names, _requires_lookup()))
     except OrderCycle as error:
         fail(f"the extensions cannot be listed: {error}")
 

@@ -483,14 +483,12 @@ def test_an_entry_that_runs_once_runs_on_the_first_shard_alone(
     assert seen[-2][-2:] == ["ci.e2e", "--shard=1of1"]
 
 
-def test_the_nightly_carries_the_forge_token_where_the_repository_has_one() -> None:
+def test_the_nightly_carries_the_forge_token_where_the_repository_has_one(
+    tmp_path: Path,
+) -> None:
     # A pull request the refresh opens with the job token starts no
     # workflow; the secret, when present, is what makes it a real one.
-    from livery.workshop._ci_generate import generate
-
-    skip_unless_installed("docs")
-
-    files = generate(Path(__file__).resolve().parents[3])
+    files = _rendered(tmp_path, "github")
     scheduled = next(
         body
         for path, body in files.items()

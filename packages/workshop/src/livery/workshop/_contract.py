@@ -235,7 +235,7 @@ def load_contract(
     from livery.workshop._composition import closure
     from livery.workshop._contract_keys import judge, listed_extensions
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         installed_set,
         listing,
     )
@@ -245,11 +245,12 @@ def load_contract(
         return parse_contract(path.read_text("utf-8"), where=str(path))
     if _UNJUDGED[0]:
         return load_contract_unjudged(path, live=live or bool(_UNJUDGED[1]))
-    key = _contract_key(path, workspace, live=live)
+    text = path.read_text("utf-8")
+    key = (text, _contract_key(path, workspace, live=live))
     held = _CONTRACTS.get(key)
     if held is not None:
         return copy.deepcopy(held)
-    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    data = parse_contract(text, where=str(path))
     if workspace is not None:
         root = workspace / CONTRACT
         listed = None
@@ -260,7 +261,7 @@ def load_contract(
                 *listed_extensions(_root_tables(root)),
                 *(listing(entry).name for entry in entries),
             ]
-            listed = frozenset(closure(names, _scoped_lookup(names)))
+            listed = frozenset(closure(names, _requires_lookup()))
         problems = judge(data, contract="package", where=str(path), listed=listed)
     else:
         listed = listed_extensions(data) | set(installed_set(path.parent))

@@ -27,15 +27,24 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import Declaration
     from livery.workshop._packages import Package
 
+
+class _HasRequires(Protocol):
+    @property
+    def requires(self) -> tuple[str, ...]: ...
+
+
 #: How a name's declaration is found: None for an extension that no
 #: installed distribution declares.
 Lookup = Callable[[str], "Declaration | None"]
+
+#: Lightweight lookup needing only ``requires`` for composition.
+RequiresLookup = Callable[[str], _HasRequires | None]
 
 
 class OrderCycle(ValueError):
@@ -55,13 +64,13 @@ class OrderCycle(ValueError):
         )
 
 
-def requirements(name: str, lookup: Lookup) -> tuple[str, ...]:
+def requirements(name: str, lookup: RequiresLookup) -> tuple[str, ...]:
     """The extensions *name* declares it requires; none when nothing declares it."""
     declared = lookup(name)
     return declared.requires if declared is not None else ()
 
 
-def closure(names: Iterable[str], lookup: Lookup) -> tuple[str, ...]:
+def closure(names: Iterable[str], lookup: RequiresLookup) -> tuple[str, ...]:
     """*names* and every extension they require, transitively, first met first.
 
     A list's set. A name the lookup finds no declaration for stays in
@@ -109,20 +118,21 @@ def extension_set(package: Package) -> tuple[str, ...]:
     if not listed:
         return ()
     from livery.footman import installed_entry_points
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+    )
 
     scan = installed_entry_points()
     held = _SETS.get(listed)
     if held is not None and held[0] is scan:
         return held[1]
-    found = order_or_sorted(
-        closure(listed, installed_declaration), installed_declaration
-    )
+    lookup = _requires_lookup()
+    found = order_or_sorted(closure(listed, lookup), lookup)
     _SETS[listed] = (scan, found)
     return found
 
 
-def implied(names: Iterable[str], lookup: Lookup) -> frozenset[str]:
+def implied(names: Iterable[str], lookup: RequiresLookup) -> frozenset[str]:
     """Of the extensions *names* require, transitively, every one."""
     found: set[str] = set()
     for name in names:
@@ -142,13 +152,13 @@ def nearest_extensions(names: Iterable[str], lookup: object) -> tuple[str, ...]:
     ``layering.graph`` names the cycle.
     """
     named = tuple(dict.fromkeys(names))
-    required = implied(named, cast("Lookup", lookup))
+    required = implied(named, cast("RequiresLookup", lookup))
     return tuple(name for name in named if name not in required)
 
 
 def order(
     names: Iterable[str],
-    lookup: Lookup,
+    lookup: RequiresLookup,
     *,
     requires: bool = True,
     edges: Iterable[tuple[str, str]] = (),
@@ -199,7 +209,7 @@ def order(
     return tuple(done)
 
 
-def order_or_sorted(names: Iterable[str], lookup: Lookup) -> tuple[str, ...]:
+def order_or_sorted(names: Iterable[str], lookup: RequiresLookup) -> tuple[str, ...]:
     """*names* in composition order, alphabetical when the order has no start.
 
     For a reader that answers while a cycle in the declared order
@@ -231,7 +241,7 @@ def cycle_of(waiting: dict[str, set[str]]) -> tuple[str, ...]:
     return tuple(cycle[start:] + cycle[:start])
 
 
-def canonical(listed: Iterable[str], lookup: Lookup) -> tuple[str, ...]:
+def canonical(listed: Iterable[str], lookup: RequiresLookup) -> tuple[str, ...]:
     """The minimal list of *listed*'s set, in composition order.
 
     Raises:
@@ -242,7 +252,7 @@ def canonical(listed: Iterable[str], lookup: Lookup) -> tuple[str, ...]:
     return tuple(name for name in order(members, lookup) if name not in required)
 
 
-def combination(listed: Iterable[str], lookup: Lookup) -> str:
+def combination(listed: Iterable[str], lookup: RequiresLookup) -> str:
     """The name of *listed*'s set: its canonical list joined with ``+``.
 
     Raises:

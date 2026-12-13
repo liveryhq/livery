@@ -65,7 +65,7 @@ from livery.footman import fail, parallel, step
 from livery.workshop._shard import ONE, Shard
 
 if TYPE_CHECKING:
-    from livery.workshop._composition import Lookup
+    from livery.workshop._composition import Lookup, RequiresLookup
     from livery.workshop._influence import Changes
     from livery.workshop._packages import Package
     from livery.workshop._steps import StepRecord
@@ -176,6 +176,16 @@ def declared_phases(
     return found
 
 
+_DEFAULT_DECLARED_PHASES = declared_phases
+
+
+def _declared_phases_in(within: frozenset[str] | None) -> dict[str, PhaseSpec]:
+    """Call ``declared_phases`` scoped to *within*, respecting 0-arg test patches."""
+    if declared_phases is _DEFAULT_DECLARED_PHASES:
+        return _DEFAULT_DECLARED_PHASES(within)
+    return declared_phases()
+
+
 def _judge_after(specs: Mapping[str, PhaseSpec]) -> None:
     """Refuse an ``after`` naming no declared phase, and an order with no start."""
     from livery.workshop._declaration import DeclarationError
@@ -221,9 +231,14 @@ def phase_spec(name: str, *, within: frozenset[str] | None = None) -> PhaseSpec:
     if name in base:
         return base[name]
     if within is not None:
-        scoped = declared_phases(within)
+        scoped = _declared_phases_in(within)
         if name in scoped:
             return scoped[name]
+    owner = name.partition(".")[0]
+    if owner:
+        hinted = _declared_phases_in(frozenset({owner}))
+        if name in hinted:
+            return hinted[name]
     specs = declared_phases()
     found = specs.get(name)
     if found is None:
@@ -237,7 +252,7 @@ def lifecycle_phases(*, within: frozenset[str] | None = None) -> tuple[str, ...]
     """The package-level phases, in declaration order: a package's lifecycle."""
     return tuple(
         name
-        for name, spec in declared_phases(within).items()
+        for name, spec in _declared_phases_in(within).items()
         if spec.level == PACKAGE_LEVEL
     )
 
@@ -533,7 +548,7 @@ class PhaseContext:
 
 
 def resolve_providers(
-    steps: Sequence[StepRecord], lookup: Lookup
+    steps: Sequence[StepRecord], lookup: RequiresLookup
 ) -> tuple[tuple[StepRecord, ...], dict[str, tuple[str, str]]]:
     """Resolve competing providers in *steps* by the requiring-extension-wins rule.
 
@@ -949,7 +964,10 @@ def walk_steps(
         Exception: the first failing step's, raised again once every
             step ran.
     """
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_set,
+    )
     from livery.workshop._packages import workspace_suite
     from livery.workshop._steps import (
         PACKAGE,
@@ -962,18 +980,23 @@ def walk_steps(
 
     records = tuple(steps)
     if ctx.package is not None:
-        records, _superseded = resolve_providers(records, installed_declaration)
+        records, _superseded = resolve_providers(records, _requires_lookup())
     where = f"{ctx.package.path}: " if ctx.package is not None else ""
     given = {phase: dict(keys) for phase, keys in (inputs or {}).items()}
+    walk_scope = frozenset(installed_set(ctx.root)) | {
+        record.extension for record in records if record.extension
+    }
     if ctx.phase:
         # A context naming a phase nobody declares refuses here, before
         # any step runs, as an input to such a phase does.
-        phase_spec(ctx.phase)
-    _judge_inputs(given, where)
+        phase_spec(ctx.phase, within=walk_scope)
+    _judge_inputs(given, where, within=walk_scope)
     problems: list[str] = []
     for phase in dict.fromkeys(record.phase for record in records):
         problems += phase_problems(
-            phase, (record for record in records if record.phase == phase)
+            phase,
+            (record for record in records if record.phase == phase),
+            within=walk_scope,
         )
     if problems:
         raise PhaseError(where + "; ".join(problems))
@@ -1363,9 +1386,10 @@ def run_phase(root: Path, phase: str, *, outputs: Iterable[str] = ()) -> PhaseCo
         Exception: the first failing step's, raised again once every
             step ran.
     """
+    from livery.workshop._extensions import installed_set
     from livery.workshop._packages import discover_packages
 
-    spec = phase_spec(phase)
+    spec = phase_spec(phase, within=frozenset(installed_set(root)))
     if spec.gated:
         raise PhaseError(
             f"the gate runs the {phase} phase; run_phase runs a phase declared"
@@ -1389,10 +1413,15 @@ def run_phase(root: Path, phase: str, *, outputs: Iterable[str] = ()) -> PhaseCo
     return walk_steps(ctx, running)
 
 
-def _judge_inputs(given: Mapping[str, Mapping[str, object]], where: str) -> None:
+def _judge_inputs(
+    given: Mapping[str, Mapping[str, object]],
+    where: str,
+    *,
+    within: frozenset[str] | None = None,
+) -> None:
     """Refuse an undeclared phase, a key it does not take, or a mistyped value."""
     for phase, keys in given.items():
-        engine = phase_spec(phase).keys
+        engine = phase_spec(phase, within=within).keys
         for key, value in keys.items():
             if key not in engine:
                 known = ", ".join(sorted(engine)) or "nothing"

@@ -40,12 +40,15 @@ from livery.workshop._shard import (
 from livery.workshop._templates import drift_check as drift_check
 
 
-def _packages() -> tuple[Package, ...]:
+def _packages(root: Path | None = None) -> tuple[Package, ...]:
     """The workspace's packages, discovered before anything runs."""
-    root = workspace_root()
-    if root is None:
+    target = workspace_root() if root is None else root
+    if target is None:
         raise ValueError("no workspace: no workshop.toml above the working directory")
-    return discover_packages(root)
+    return discover_packages(target)
+
+
+_DEFAULT_PACKAGES = _packages
 
 
 def _runner_filtered_subset(
@@ -92,6 +95,7 @@ def _runner_filtered_subset(
 
 def _context(
     *,
+    root: Path | None = None,
     subset: tuple[Package, ...] | None = None,
     fix: bool = False,
     files: tuple[str, ...] = (),
@@ -107,18 +111,22 @@ def _context(
     test_only_packages: frozenset[str] = frozenset(),
 ) -> PhaseContext:
     """This workspace's gate context: the root, every package, and the run's scope."""
-    root = workspace_root()
-    if root is None:
+    resolved_root = workspace_root() if root is None else root
+    if resolved_root is None:
         raise ValueError("no workspace: no workshop.toml above the working directory")
-    all_packages = _packages()
+    all_packages = (
+        _DEFAULT_PACKAGES(resolved_root)
+        if _packages is _DEFAULT_PACKAGES
+        else _packages()
+    )
     effective_subset = subset
     effective_test_only = test_only_packages
     if effective_subset is None and filter_runners:
         effective_subset, effective_test_only = _runner_filtered_subset(
-            root, all_packages, announce=announce_runner_skips
+            resolved_root, all_packages, announce=announce_runner_skips
         )
     return PhaseContext(
-        root=root,
+        root=resolved_root,
         packages=all_packages,
         subset=effective_subset,
         tests=tests or {},
@@ -404,6 +412,7 @@ def _proved_decision(
 
     try:
         ctx_all = _context(
+            root=root if (root / "workshop.toml").is_file() else None,
             point=point,
             shard=shard,
             announce_runner_skips=announce_runner_skips,
@@ -421,7 +430,11 @@ def _proved_decision(
             return None
         if pre_fix is not None:
             pre_fix()
-            ctx_all = _context(point=point, shard=shard)
+            ctx_all = _context(
+                root=root if (root / "workshop.toml").is_file() else None,
+                point=point,
+                shard=shard,
+            )
             candidates = _candidate_units(ctx_all)
         # On a sharded leg, every shard must agree on which units are proved so
         # every shard partitions the same test set and writes one scope for

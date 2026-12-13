@@ -493,9 +493,9 @@ def test_scoped_schema_templates_registries_and_forge_config_stay_scoped(
     finally:
         active = False
 
-    # Direct [for.<target>] targets of listed extensions (e.g. python's [for.pytest])
-    # may be read for target phase/query specs; unrelated extensions must never open.
-    allowed = set(scope) | {"pytest"}
+    # Neither unrelated extensions nor unreferenced [for.<target>] targets
+    # (like pytest for python's [for.pytest]) should be opened when unlisted.
+    allowed = set(scope)
     unrelated = [
         path
         for path in sorted(opened)
@@ -510,3 +510,115 @@ def test_scoped_schema_templates_registries_and_forge_config_stay_scoped(
         listed=frozenset({_contract_keys.BASE, *scope}),
     )
     assert any("ty" in line for line in refusals)
+
+
+def test_requires_and_phase_helpers_skip_extension_source_and_unrelated_declarations(
+    tmp_path: Path,
+) -> None:
+    """Composition skips extension .py files and helpers stay scoped."""
+    import os
+    import sys
+
+    from livery.footman import Failed
+    from livery.workshop import (
+        _composition,
+        _declaration,
+        _phases,
+        _queries,
+        _steps,
+    )
+    from livery.workshop._extensions import installed_set, root_set
+    from livery.workshop._packages import Package
+
+    skip_unless_installed("docs", "python", "pytest", "ty")
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python"]\n', encoding="utf-8"
+    )
+    pkg = Package(
+        directory=root / "packages" / "demo",
+        path="packages/demo",
+        name="demo",
+        depends=(),
+        extensions=("python",),
+    )
+
+    _declaration._REQUIRES_CACHE.clear()
+    _declaration._CACHE.clear()
+    _composition._SETS.clear()
+    _phases.declared_phases.cache_clear()
+    _queries.declared_queries.cache_clear()
+
+    opened_tomls: set[str] = set()
+    opened_ext_pys: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if text.endswith("/extension.toml"):
+                opened_tomls.add(text)
+            elif "/livery/extensions/" in text and text.endswith(".py"):
+                opened_ext_pys.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        # Composition helpers read only extension.toml, never extension .py files.
+        scope = installed_set(root)
+        assert root_set(root) == scope
+        assert _composition.extension_set(pkg) == ("python",)
+        assert opened_ext_pys == set(), f"opened extension .py files: {opened_ext_pys}"
+
+        # Phase, query, and step helpers resolve via hints without full scans.
+        pkg_docs = Package(
+            directory=root / "packages" / "demo-docs",
+            path="packages/demo-docs",
+            name="demo-docs",
+            depends=(),
+            extensions=("docs",),
+        )
+        assert _phases.phase_spec("docs") is not None
+        assert _queries.query_spec("docs.theme") is not None
+        assert _steps.step_option("lint.doclinks", pkg_docs, "enabled") is True
+        assert _steps.step_enabled(root, "lint.doclinks") is True
+        _steps.register_step(
+            _steps.StepRecord(
+                step="probe",
+                phase="deploy",
+                run=lambda _ctx: None,
+                scope=_steps.WORKSPACE,
+                extension="docs",
+            )
+        )
+        _steps.unregister_step("deploy.probe")
+    finally:
+        active = False
+
+    allowed = set(scope)
+    unrelated = [
+        path
+        for path in sorted(opened_tomls)
+        if not any(f"/{name}/extension.toml" in path for name in allowed)
+    ]
+    assert unrelated == [], f"opened unrelated extension.toml files: {unrelated}"
+
+    # Refusal / missing-name paths still work cleanly after scoped lookup misses.
+    with pytest.raises(_phases.PhaseError, match="not a declared phase"):
+        _phases.phase_spec("no-such-phase")
+    with pytest.raises(_queries.QueryError, match="not a declared query"):
+        _queries.query_spec("no-such-query")
+    with pytest.raises(Failed, match="not a declared phase"):
+        _steps.register_step(
+            _steps.StepRecord(
+                step="probe",
+                phase="no-such-phase",
+                run=lambda _ctx: None,
+                scope=_steps.WORKSPACE,
+                extension="docs",
+            )
+        )

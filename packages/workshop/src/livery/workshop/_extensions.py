@@ -31,8 +31,10 @@ from livery.workshop._declaration import (
     Additions,
     Declaration,
     DeclarationError,
+    RequiresDecl,
     declaration_file,
     read,
+    requires_declaration,
 )
 
 if TYPE_CHECKING:
@@ -321,6 +323,23 @@ def installed_declaration(
 _INSTALLED_DECLARATION = installed_declaration
 
 
+def _installed_requires(name: str) -> RequiresDecl | None:
+    """Lightweight ``[extension] requires`` lookup without reading source files."""
+    if name == SELF or not ships_declaration(name):
+        return None
+    entry = _declared().get(name)
+    if entry is None:
+        return None
+    return requires_declaration(name, entry.value.partition(":")[0])
+
+
+def _requires_lookup() -> Callable[[str], Declaration | RequiresDecl | None]:
+    """Return lightweight requires lookup unless declaration hooks are patched."""
+    if installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION:
+        return _installed_requires
+    return installed_declaration
+
+
 def _scoped_lookup(
     within: Iterable[str],
 ) -> Callable[[str], Declaration | None]:
@@ -352,12 +371,7 @@ def composes_per_package(
     from livery.workshop._phases import PACKAGE_LEVEL, declared_phases, phase_spec
     from livery.workshop._queries import declared_queries, query_spec
 
-    seed_lookup = (
-        installed_declaration
-        if within is None
-        else _scoped_lookup((*within, extension))
-    )
-    members = closure((extension,), seed_lookup)
+    members = closure((extension,), _requires_lookup())
     scope = None if within is None else frozenset(within) | frozenset(members)
     phases = declared_phases(scope)
     queries = declared_queries(scope)
@@ -365,10 +379,13 @@ def composes_per_package(
         found = installed_declaration(name, within=scope)
         if found is None:
             continue
+        extra_scope = None if scope is None else scope | frozenset(found.targets)
         # The read refused a step into a phase, and an answer to a query,
         # that no installed declaration declares, so each is known here.
         if any(
-            (phases.get(record.phase) or phase_spec(record.phase)).level
+            (
+                phases.get(record.phase) or phase_spec(record.phase, within=extra_scope)
+            ).level
             == PACKAGE_LEVEL
             for record in _declared_steps(found)
         ):
@@ -377,7 +394,8 @@ def composes_per_package(
         for held in found.target_queries.values():
             answered += held
         if any(
-            (queries.get(query) or query_spec(query)).level == PACKAGE_LEVEL
+            (queries.get(query) or query_spec(query, within=extra_scope)).level
+            == PACKAGE_LEVEL
             for query in answered
         ):
             return True
@@ -397,18 +415,31 @@ def _declared_steps(found: Declaration) -> list[StepRecord]:
     return records
 
 
-def installed_record(name: str) -> StepRecord | None:
+def installed_record(
+    name: str, *, within: Iterable[str] | None = None
+) -> StepRecord | None:
     """The step *name* as an installed extension declares it; None when none does.
 
-    *name* is ``<phase>.<step>``. The installed extensions are read in
-    name order, each one's top-level tables and its ``[for.<target>]``
-    tables alike, and the first that declares the step answers, its
-    record naming it. A declaration that cannot be read declares
-    nothing here: the mount and ``layering.graph`` name it.
+    *name* is ``<phase>.<step>``. When *within* is given, extensions in
+    *within* (and an extension matching ``<step>``) are checked before
+    falling back to the remaining installed extensions in name order. A
+    declaration that cannot be read declares nothing here: the mount and
+    ``layering.graph`` name it.
     """
-    for extension in installed_extensions():
+    all_exts = installed_extensions()
+    priority: list[str] = []
+    if within is not None:
+        allowed = frozenset(within)
+        priority.extend(ext for ext in all_exts if ext in allowed)
+    step_name = name.partition(".")[2]
+    if step_name and step_name in all_exts and step_name not in priority:
+        priority.append(step_name)
+    seen = set(priority)
+    ordered = (*priority, *(ext for ext in all_exts if ext not in seen))
+    scope = frozenset(priority) if priority else None
+    for extension in ordered:
         try:
-            found = _readable(extension)
+            found = _readable(extension, within=scope if extension in seen else None)
         except DeclarationError:
             continue
         if found is None:
@@ -485,8 +516,9 @@ def root_set(start: Path | None = None) -> tuple[str, ...]:
     ``layering.graph`` names the cycle. Empty outside a workspace.
     """
     listed = workspace_names(start)
-    names = closure(listed, _scoped_lookup(listed))
-    return order_or_sorted(names, _scoped_lookup(names))
+    lookup = _requires_lookup()
+    names = closure(listed, lookup)
+    return order_or_sorted(names, lookup)
 
 
 def installed_set(start: Path | None = None) -> tuple[str, ...]:
@@ -508,8 +540,9 @@ def installed_set(start: Path | None = None) -> tuple[str, ...]:
     listed = list(workspace_names(root))
     for _contract, names in _package_lists(root):
         listed += [listing(name).name for name in names]
-    found = closure(listed, _scoped_lookup(listed))
-    return order_or_sorted(found, _scoped_lookup(found))
+    lookup = _requires_lookup()
+    found = closure(listed, lookup)
+    return order_or_sorted(found, lookup)
 
 
 def where_listed(start: Path | None = None) -> dict[str, str]:
@@ -535,7 +568,7 @@ def where_listed(start: Path | None = None) -> dict[str, str]:
     for name, places in packages.items():
         spoken = _spoken(list(places))
         found.setdefault(name, f"listed in the `extensions` of {spoken}")
-    lookup = _scoped_lookup(listed)
+    lookup = _requires_lookup()
     for name in listed:
         for needed in closure((name,), lookup):
             found.setdefault(needed, f"required by {name}")
@@ -1266,10 +1299,10 @@ def extension_dependencies(start: Path | None = None) -> dict[str, tuple[str, ..
     install.
     """
     names = extension_names(start)
-    scope = frozenset(names)
+    lookup = _requires_lookup()
     found: dict[str, tuple[str, ...]] = {}
     for extension in names:
-        declared = _readable(extension, within=scope)
+        declared = lookup(extension)
         found[extension] = declared.requires if declared is not None else ()
     return found
 

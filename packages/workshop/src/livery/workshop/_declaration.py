@@ -510,6 +510,47 @@ def _parse(path: Path, text: str) -> dict[str, Any]:
 _CACHE: dict[tuple[str, str, Path, str, frozenset[str]], Declaration] = {}
 
 
+@dataclass(frozen=True)
+class RequiresDecl:
+    """Minimal declaration holding only ``[extension] requires`` for composition."""
+
+    requires: tuple[str, ...]
+
+
+_REQUIRES_CACHE: dict[tuple[Path, str], RequiresDecl] = {}
+
+
+def requires_declaration(extension: str, package: str) -> RequiresDecl | None:
+    """Read only ``[extension] requires`` for *extension* without scanning source files.
+
+    Judges the file against the base extension schema (zero foreign
+    ``extension.toml`` or Python source reads) so malformed declarations fail
+    with the standard schema error, while avoiding ``top_level_names`` and
+    ``defined_tasks`` when a caller only computes extension closure or order.
+    """
+    from livery.workshop._contract_keys import judge
+
+    path = declaration_file(package)
+    if path is None:
+        return None
+    text = path.read_text("utf-8")
+    key = (path, text)
+    found = _REQUIRES_CACHE.get(key)
+    if found is not None:
+        return found
+    data = _parsed(path, text)
+    problems = judge(data, contract="extension", where=str(path), listed=None)
+    if problems:
+        raise DeclarationError(
+            f"{path}:\n" + "\n".join(f"  {line}" for line in problems)
+        )
+    identity = data.get("extension")
+    raw = identity.get("requires", ()) if isinstance(identity, dict) else ()
+    found = RequiresDecl(requires=tuple(str(n) for n in raw))
+    _REQUIRES_CACHE[key] = found
+    return found
+
+
 def read(
     extension: str,
     package: str,
@@ -574,12 +615,12 @@ def _read(
         (
             extension,
             *(str(name) for name in identity.get("requires", ())),
-            *readable,
         )
     )
     scoped_within = (within | direct_scope) if within is not None else direct_scope
     reader.own_phases = own
     reader.direct_scope = scoped_within
+    reader.target_scope = readable
     if own:
         reader.specs = _known_phases(own, path, within=scoped_within)
         reader.specs_stage = 1
@@ -709,6 +750,7 @@ class _Reader:
         self.own_phases: dict[str, PhaseSpec] = {}
         self.own_queries: dict[str, QuerySpec] = {}
         self.direct_scope: frozenset[str] = frozenset()
+        self.target_scope: frozenset[str] = frozenset()
         self.specs_stage: int = 0
         self.query_specs_stage: int = 0
         #: The category names an inputs entry in this file may name.
@@ -732,6 +774,18 @@ class _Reader:
             )
             self.specs_stage = 1
             found = self.specs.get(name)
+        if found is None and self.specs_stage < 2:
+            hint_scope = self.direct_scope | self.target_scope
+            if len(prefix) >= 2 and prefix[0] == "for":
+                hint_scope |= {prefix[1]}
+            owner = name.partition(".")[0]
+            if owner:
+                hint_scope |= {owner}
+            if hint_scope != self.direct_scope:
+                self.specs = _known_phases(
+                    self.own_phases, self.path, within=hint_scope
+                )
+                found = self.specs.get(name)
         if found is None and self.specs_stage < 2:
             self.specs = _known_phases(self.own_phases, self.path)
             self.specs_stage = 2
@@ -1769,6 +1823,17 @@ class _Reader:
             )
             self.query_specs_stage = 1
             spec = self.query_specs.get(name)
+        if spec is None and self.query_specs_stage < 2:
+            hint_scope = self.direct_scope | self.target_scope
+            if len(prefix) >= 2 and prefix[0] == "for":
+                hint_scope |= {prefix[1]}
+            if "." in name:
+                hint_scope |= {name.partition(".")[0]}
+            if hint_scope != self.direct_scope:
+                self.query_specs = _known_queries(
+                    self.own_queries, self.path, within=hint_scope
+                )
+                spec = self.query_specs.get(name)
         if spec is None and self.query_specs_stage < 2:
             self.query_specs = _known_queries(self.own_queries, self.path)
             self.query_specs_stage = 2

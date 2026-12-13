@@ -83,7 +83,9 @@ def rig_fixture(
 
     seeds("submit", _seed)
     monkeypatch.setattr(_reconcile, "_reexec", _stays)
-    return pushes.fake, tmp_path / "clone"
+    clone = tmp_path / "clone"
+    monkeypatch.chdir(clone)
+    return pushes.fake, clone
 
 
 def _repo(fake: FakeForge):
