@@ -245,11 +245,12 @@ def load_contract(
         return parse_contract(path.read_text("utf-8"), where=str(path))
     if _UNJUDGED[0]:
         return load_contract_unjudged(path, live=live or bool(_UNJUDGED[1]))
-    key = _contract_key(path, workspace, live=live)
+    text = path.read_text("utf-8")
+    key = (text, _contract_key(path, workspace, live=live))
     held = _CONTRACTS.get(key)
     if held is not None:
         return copy.deepcopy(held)
-    data = parse_contract(path.read_text("utf-8"), where=str(path))
+    data = parse_contract(text, where=str(path))
     if workspace is not None:
         root = workspace / CONTRACT
         listed = None

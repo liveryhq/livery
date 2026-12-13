@@ -489,3 +489,8 @@ def test_a_contract_is_parsed_once_until_it_or_a_sibling_changes(
     _contract.forget_contracts()
     _contract.load_contract(root)
     assert len(parsed) == 6
+    # A same-size rewrite within one filesystem mtime tick still re-parses.
+    member_mtime = member.stat().st_mtime_ns
+    member.write_text('extensions = ["python"]\nname = "n"\n', encoding="utf-8")
+    os.utime(member, ns=(member_mtime, member_mtime))
+    assert _contract.load_contract(member)["name"] == "n"
