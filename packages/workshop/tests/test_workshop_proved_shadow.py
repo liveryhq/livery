@@ -1641,3 +1641,39 @@ def test_unrecorded_item_in_root_tests_skips_only_on_identical_tree(
     assert _proved.item_read_set_matches(
         rs, root, item=item, unrecorded_fallback="closure", installed_dists=dists
     ) == (False, "unrecorded (closure changed)")
+
+
+def test_proved_decision_scopes_context_to_given_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_proved_decision passes *root* to _context when workshop.toml exists."""
+    from livery.workshop import _quality
+    from livery.workshop._shard import ONE
+
+    seen_roots: list[Path | None] = []
+
+    def _capture_context(**kwargs: object) -> object:
+        seen_roots.append(kwargs.get("root"))  # type: ignore[arg-type]
+        return object()
+
+    monkeypatch.setattr(_quality, "_context", _capture_context)
+    monkeypatch.setattr(_quality, "_candidate_units", lambda _ctx: [])
+
+    with_contract = tmp_path / "with-contract"
+    with_contract.mkdir()
+    (with_contract / "workshop.toml").write_text(
+        "[workspace]\nextensions = []\n", encoding="utf-8"
+    )
+    assert (
+        _quality._proved_decision(with_contract, run=None, point="gate", shard=ONE)
+        is None
+    )
+
+    without_contract = tmp_path / "without-contract"
+    without_contract.mkdir()
+    assert (
+        _quality._proved_decision(without_contract, run=None, point="gate", shard=ONE)
+        is None
+    )
+
+    assert seen_roots == [with_contract, None]

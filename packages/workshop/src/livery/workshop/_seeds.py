@@ -532,7 +532,7 @@ def birth_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
     """
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         installed_extensions,
         installed_set,
     )
@@ -551,7 +551,7 @@ def birth_chain(root: Path, name: str) -> tuple[DeclaredTemplate, ...]:
         )
     missing = [
         extension
-        for extension in closure(needs, _scoped_lookup((*held, *needs)))
+        for extension in closure(needs, _requires_lookup())
         if extension not in present
     ]
     if missing:
@@ -634,8 +634,7 @@ def _judged(
     from livery.workshop._composition import OrderCycle, canonical, closure, implied
     from livery.workshop._declaration import DeclarationError
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
-        installed_declaration,
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         why_inert,
     )
 
@@ -650,7 +649,7 @@ def _judged(
     scope = (
         None if within is None else frozenset(within) | frozenset(chain_needs(chain))
     )
-    lookup = installed_declaration if scope is None else _scoped_lookup(scope)
+    lookup = _requires_lookup()
     try:
         listed = canonical(born.extensions, lookup)
     except (DeclarationError, OrderCycle) as error:
@@ -1029,13 +1028,13 @@ def create_package(
     # Active owners for this package: base, workspace-level extensions,
     # and the extensions this package's contract lists (plus requirements).
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
     )
 
     workspace_wide = [
         ext for ext in root_set(root) if not composes_per_package(ext, within=scope)
     ]
-    pkg_lookup = _scoped_lookup((*scope, *listed))
+    pkg_lookup = _requires_lookup()
     pkg_exts = list(order_or_sorted(closure(listed, pkg_lookup), pkg_lookup))
     full["member_extensions"] = tuple(pkg_exts)
     owners = list(dict.fromkeys([SELF, *workspace_wide, *pkg_exts]))

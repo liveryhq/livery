@@ -13,7 +13,6 @@ from livery.footman import Failed
 from livery.forge import ForgeError
 from livery.forge.testing import FakeForge
 from livery.workshop._publish import MANIFEST
-from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, pushed, seed_copier  # noqa: F401
 
 _FAILURES = (SystemExit, Failed)
@@ -371,12 +370,15 @@ def test_an_older_squash_is_dispatched_at_itself_with_a_named_driver(
     )
 
 
-def test_the_rendered_release_workflow_carries_the_driver_pin() -> None:
+def test_the_rendered_release_workflow_carries_the_driver_pin(tmp_path: Path) -> None:
     from livery.workshop._ci_generate import generate
 
-    skip_unless_installed("docs")
-
-    rendered = generate(Path(__file__).resolve().parents[4])
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    rendered = generate(tmp_path)
     release = next(
         body
         for path, body in rendered.items()

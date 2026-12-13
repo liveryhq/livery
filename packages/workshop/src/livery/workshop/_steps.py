@@ -276,12 +276,23 @@ def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -
     base = _phases.base_phases()
     if record.phase in base:
         declared = base
-    elif within is not None:
-        declared = _phases.declared_phases(within)
+    else:
+        hint = (
+            within
+            if within is not None
+            else frozenset(
+                name
+                for name in (record.extension, *record.extensions, record.phase)
+                if name and name != BASE_EXTENSION
+            )
+        )
+        declared = (
+            _phases._declared_phases_in(hint)  # pyright: ignore[reportPrivateUsage]
+            if hint
+            else base
+        )
         if record.phase not in declared:
             declared = _phases.declared_phases()
-    else:
-        declared = _phases.declared_phases()
     if record.phase not in declared:
         fail(
             f"step {record.name!r}: {record.phase} is not a declared phase; the"
@@ -297,10 +308,12 @@ def register_step(record: StepRecord, *, within: frozenset[str] | None = None) -
         # Two extensions declaring one step: the requiring extension wins,
         # and unrelated extensions refuse naming both.
         from livery.workshop._composition import nearest_extensions
-        from livery.workshop._extensions import installed_declaration
+        from livery.workshop._extensions import (
+            _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        )
 
         winners = nearest_extensions(
-            (held.extension, record.extension), installed_declaration
+            (held.extension, record.extension), _requires_lookup()
         )
         if winners == (held.extension,):
             return
@@ -1763,7 +1776,7 @@ def scoped_suite(ctx: PhaseContext, name: str) -> Package | None:
     return None
 
 
-def declared_step(name: str) -> StepRecord:
+def declared_step(name: str, *, within: Iterable[str] | None = None) -> StepRecord:
     """The step *name*: its registered record, else the installed declaration's.
 
     A process that mounted nothing holds the base's own steps alone,
@@ -1779,7 +1792,7 @@ def declared_step(name: str) -> StepRecord:
         return record
     from livery.workshop._extensions import installed_record
 
-    found = installed_record(name)
+    found = installed_record(name, within=within)
     if found is None:
         fail(
             f"no installed extension declares the step {name!r}; install the"
@@ -1803,7 +1816,10 @@ def step_option(name: str, package: Package, option: str) -> object:
             or when the package sets a value of the wrong type, naming
             the table.
     """
-    return option_value(declared_step(name), package, option)
+    from livery.workshop._composition import extension_set
+
+    scope = frozenset(extension_set(package)) | {name.partition(".")[2]}
+    return option_value(declared_step(name, within=scope), package, option)
 
 
 def step_extensions(name: str) -> tuple[str, ...]:
@@ -1833,10 +1849,13 @@ def step_enabled(root: Path, name: str) -> bool:
     Raises:
         Failed: when no installed extension declares the step, naming it.
     """
-    if declared_step(name).enabled:
-        return True
-    from livery.workshop._extensions import enabled_steps
+    from livery.workshop._extensions import enabled_steps, installed_set
 
+    within = (
+        frozenset(installed_set(root)) if (root / "workshop.toml").is_file() else None
+    )
+    if declared_step(name, within=within).enabled:
+        return True
     return name in enabled_steps(root)
 
 

@@ -700,6 +700,12 @@ def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
         scoped = declared_queries(within)
         if name in scoped:
             return scoped[name]
+    if "." in name:
+        owner = name.partition(".")[0]
+        if owner:
+            hinted = declared_queries(frozenset({owner}))
+            if name in hinted:
+                return hinted[name]
     specs = declared_queries()
     found = specs.get(name)
     if found is None:

@@ -325,7 +325,7 @@ def _data_scope(contract: ContractKind, data: dict[str, Any]) -> frozenset[str]:
     """The base plus the closure of extensions named directly inside *data*."""
     from livery.workshop._composition import closure
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
         listing,
     )
 
@@ -335,16 +335,16 @@ def _data_scope(contract: ContractKind, data: dict[str, Any]) -> frozenset[str]:
         own = data.get("extensions")
         entries = [str(name) for name in own] if isinstance(own, list) else []
         seed = [BASE, *(listing(entry).name for entry in entries)]
-    return frozenset(closure(seed, _scoped_lookup(seed)))
+    return frozenset(closure(seed, _requires_lookup()))
 
 
 def _not_installed(listed: frozenset[str]) -> bool:
     """Whether *listed* holds an extension no installed distribution declares."""
     from livery.workshop._extensions import (
-        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
     )
 
-    lookup = _scoped_lookup(listed)
+    lookup = _requires_lookup()
     return any(name not in ALWAYS and lookup(name) is None for name in listed)
 
 
