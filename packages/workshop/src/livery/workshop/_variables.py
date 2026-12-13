@@ -93,11 +93,13 @@ def declared_variables(extensions: Iterable[str]) -> tuple[DeclaredVariable, ...
         Failed: when two of the extensions declare one variable, naming
             both, since the two values would race for it.
     """
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
 
     found: dict[str, DeclaredVariable] = {}
     for extension in extensions:
-        declared = installed_declaration(extension)
+        declared = _installed_meta(extension)
         if declared is None:
             continue
         for variable in declared.env:

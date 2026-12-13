@@ -218,7 +218,9 @@ _SCAN_CACHE: ContextVar[_WorkspaceScan | None] = ContextVar(
 
 def _scan_workspace(root: Path) -> _WorkspaceScan:
     """Compute the workspace-wide lookups `classify` reads, once for a batch."""
-    from livery.workshop._extensions import declaration
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
     from livery.workshop._fragment_engine import local_receipts
     from livery.workshop._fragments import package_files
     from livery.workshop._shipped_files import delivery_order, shipped
@@ -228,7 +230,7 @@ def _scan_workspace(root: Path) -> _WorkspaceScan:
     comp_frags = tuple(
         (extension, fragment.target, fragment.local)
         for extension in order
-        if extension != SELF and (decl := declaration(extension)) is not None
+        if extension != SELF and (decl := _installed_meta(extension)) is not None
         for fragment in decl.fragments
         if fragment.render is not None and not fragment.once
     )
@@ -301,13 +303,16 @@ def _computed(root: Path, relative: Path) -> Provenance | None:
         entries = scan.comp_frags
         cached_receipts: frozenset[str] | None = scan.receipts
     else:
-        from livery.workshop._extensions import declaration
+        from livery.workshop._extensions import (
+            _installed_meta,  # pyright: ignore[reportPrivateUsage]
+        )
         from livery.workshop._shipped_files import delivery_order
 
+        order = delivery_order(root)
         entries = tuple(
             (extension, fragment.target, fragment.local)
-            for extension in delivery_order(root)
-            if extension != SELF and (decl := declaration(extension)) is not None
+            for extension in order
+            if extension != SELF and (decl := _installed_meta(extension)) is not None
             for fragment in decl.fragments
         )
         cached_receipts = None
@@ -697,7 +702,9 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     ladder is still consulted through `channel_of`.
     """
     from livery.workshop._categories import channel_rules
-    from livery.workshop._extensions import declaration
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
     from livery.workshop._fragment_engine import PACKAGE_PREFIX, local_receipts
     from livery.workshop._fragments import package_files as rendered_package_files
     from livery.workshop._packages import member_depth
@@ -722,7 +729,7 @@ def classify_channels(root: Path, paths: tuple[str, ...]) -> dict[str, str]:
     comp_frags = tuple(
         fragment
         for extension in order
-        if extension != SELF and (decl := declaration(extension)) is not None
+        if extension != SELF and (decl := _installed_meta(extension)) is not None
         for fragment in decl.fragments
         if fragment.render is not None and not fragment.once
     )

@@ -24,11 +24,11 @@ from workshop_installed import skip_unless_installed
 @pytest.fixture
 def nanobind_jobs() -> Iterator[None]:
     """Add nanobind's jobs from its declaration file, for the test alone."""
-    from livery.workshop._extensions import declaration, register_jobs
+    from livery.workshop._declaration import job_declarations
+    from livery.workshop._extensions import extension_package, register_jobs
 
     skip_unless_installed("nanobind")
-    found = declaration("nanobind")
-    assert found is not None
+    jobs = job_declarations("nanobind", extension_package("nanobind"))
     with jobs_restored():
-        register_jobs("nanobind", found.additions.jobs)
+        register_jobs("nanobind", jobs)
         yield

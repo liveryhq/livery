@@ -400,13 +400,15 @@ def is_platform_neutral(package: Package) -> bool:
     if package.platform_neutral is not None:
         return package.platform_neutral
     from livery.workshop._composition import extension_set
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
 
     exts = extension_set(package)
     if not exts:
         return False
     for name in exts:
-        decl = installed_declaration(name)
+        decl = _installed_meta(name)
         if decl is None or not decl.platform_neutral:
             return False
     return True

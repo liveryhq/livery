@@ -262,9 +262,11 @@ def extension_rules(extension: str) -> tuple[CategoryRule, ...]:
 
     Empty for an extension nothing installed declares.
     """
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import (
+        _installed_meta,  # pyright: ignore[reportPrivateUsage]
+    )
 
-    declared = installed_declaration(extension)
+    declared = _installed_meta(extension)
     if declared is None:
         return ()
     return tuple(

@@ -688,3 +688,90 @@ def test_dormant_mount_wakers_and_owned_query_stay_scoped(tmp_path: Path) -> Non
         assert opened_ext_pys == set(), f"opened extension .py files: {opened_ext_pys}"
     finally:
         active = False
+
+
+def test_runtime_declaration_reads_skip_symbol_ast_scans_and_judge_scopes_top_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runtime reads skip extension .py scans; strict declaration() still verifies."""
+    import os
+    import sys
+
+    from livery.workshop import _contract_keys, _declaration, _extensions
+    from workshop_extension_fakes import fake_extensions
+
+    skip_unless_installed("coverage", "docs", "python", "ty")
+
+    _declaration._CACHE.clear()
+    _declaration._META_CACHE.clear()
+    _declaration._JOBS_CACHE.clear()
+    _contract_keys.declarations.cache_clear()
+
+    opened_tomls: set[str] = set()
+    opened_ext_pys: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if text.endswith("/extension.toml"):
+                opened_tomls.add(text)
+            elif "/livery/extensions/" in text and text.endswith(".py"):
+                opened_ext_pys.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        # Lightweight metadata/job/template readers never open extension .py sources.
+        assert _extensions._installed_meta("python") is not None
+        assert _extensions._installed_meta("docs") is not None
+        assert _declaration.job_declarations("docs", "livery.extensions.docs")
+        assert _declaration.template_declarations("python", "livery.extensions.python")
+        assert opened_ext_pys == set(), f"opened extension .py files: {opened_ext_pys}"
+
+        # Judging contracts with top-level extension tables stays scoped.
+        opened_tomls.clear()
+        assert (
+            _contract_keys.judge(
+                {"name": "demo", "extensions": ["python"], "coverage": {"floor": 90}},
+                contract="package",
+                where="packages/demo/workshop.toml",
+                listed=None,
+            )
+            == []
+        )
+        refusals = _contract_keys.judge(
+            {"docs": {}},
+            contract="root",
+            where="workshop.toml",
+            listed=frozenset({_contract_keys.BASE}),
+        )
+        assert any("docs" in line for line in refusals)
+        unrelated = [
+            path
+            for path in sorted(opened_tomls)
+            if not any(
+                f"/{name}/extension.toml" in path
+                for name in ("coverage", "docs", "python")
+            )
+        ]
+        assert unrelated == [], f"opened unrelated extension.toml files: {unrelated}"
+    finally:
+        active = False
+
+    # A cached metadata read never masks strict symbol checking in declaration().
+    fake_extensions(
+        tmp_path,
+        monkeypatch,
+        bad=(
+            '[extension]\ndescription = "bad"\napi-version = 1\n'
+            '[phases.lint.bad]\nmain = "{package}._steps:missing_symbol"\n'
+        ),
+    )
+    assert _extensions._installed_meta("acme.bad") is not None
+    with pytest.raises(
+        _declaration.DeclarationError, match="does not define at its top level"
+    ):
+        _extensions.declaration("acme.bad")

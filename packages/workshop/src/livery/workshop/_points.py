@@ -1046,7 +1046,7 @@ def host_contribution_for(
     return _HOST_CONTRIBUTIONS.get((extension, host, access))
 
 
-def point_has_job(point: str, name: str) -> bool:
+def point_has_job(point: str, name: str, *, exclude_extension: str = "") -> bool:
     """Whether *point* (builtin or contributed) has the job *name*."""
     by_name = _all_declared_points()
     if point not in by_name:
@@ -1057,7 +1057,11 @@ def point_has_job(point: str, name: str) -> bool:
     for name_ in lineage:
         if name in {job.name for job in by_name[name_].jobs}:
             return True
-        if any(item.job.name == name for item in contributed_jobs(name_)):
+        if any(
+            item.job.name == name
+            and (not exclude_extension or item.extension != exclude_extension)
+            for item in contributed_jobs(name_)
+        ):
             return True
     return False
 
