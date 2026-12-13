@@ -18,3 +18,5 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Fixed
 
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
