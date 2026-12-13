@@ -505,9 +505,11 @@ def test_the_ssh_seam_skips_unconfigured(
 
 
 def test_the_deploy_emitters_follow_the_seam(tmp_path: Path) -> None:
+    from extensions_docs_workspace import skip_unless_installed
     from livery.workshop._ci_generate import generate
     from livery.workshop._extensions import mount_extensions
 
+    skip_unless_installed("pages")
     root = _workspace(tmp_path)
     (root / "workshop.toml").write_text(
         '[workspace]\nextensions = ["docs", "pages"]\n'
