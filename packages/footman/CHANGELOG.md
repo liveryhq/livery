@@ -24,6 +24,7 @@ versions may include breaking changes.
 - Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
 - Wire footman and toolroom playgrounds into docs and tighten website copy by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
