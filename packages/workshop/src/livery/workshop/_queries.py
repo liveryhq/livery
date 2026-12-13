@@ -84,9 +84,12 @@ class Query(Generic[T_co]):
 
     Attributes:
         name: The key an extension answers it under: ``public-modules``.
+        owner: Optional extension name that declares this query when it does
+            not match the query's dotted prefix, keeping lookup scoped.
     """
 
     name: str
+    owner: str = ""
 
 
 @dataclass(frozen=True)
@@ -687,6 +690,20 @@ def declared_queries(
     return found
 
 
+_DEFAULT_DECLARED_QUERIES = declared_queries
+
+
+def _declared_queries_in(within: frozenset[str] | None) -> dict[str, QuerySpec]:
+    """Call ``declared_queries`` scoped to *within*, respecting 0-arg test patches."""
+    if (
+        declared_queries is _DEFAULT_DECLARED_QUERIES
+        or getattr(declared_queries, "__wrapped__", None)
+        is _DEFAULT_DECLARED_QUERIES.__wrapped__
+    ):
+        return declared_queries(within)
+    return declared_queries()
+
+
 def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
     """The declared query *name*; refuses naming the declared ones.
 
@@ -697,13 +714,13 @@ def query_spec(name: str, *, within: frozenset[str] | None = None) -> QuerySpec:
     if name in base:
         return base[name]
     if within is not None:
-        scoped = declared_queries(within)
+        scoped = _declared_queries_in(within)
         if name in scoped:
             return scoped[name]
     if "." in name:
         owner = name.partition(".")[0]
         if owner:
-            hinted = declared_queries(frozenset({owner}))
+            hinted = _declared_queries_in(frozenset({owner}))
             if name in hinted:
                 return hinted[name]
     specs = declared_queries()
@@ -850,8 +867,13 @@ def _subject_scope(subject: Package | Path, lookup: Lookup) -> frozenset[str]:
 
         return frozenset(extension_names(subject))
     from livery.workshop._composition import closure
+    from livery.workshop._extensions import (
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+        installed_declaration,
+    )
 
-    return frozenset(closure(subject.extensions, lookup))
+    req_lookup = _requires_lookup() if lookup is installed_declaration else lookup
+    return frozenset(closure(subject.extensions, req_lookup))
 
 
 def answers(
@@ -878,10 +900,15 @@ def answers(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
+    scope = _subject_scope(subject, lookup)
+    if query.owner:
+        scope = (
+            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
+        )
     spec = (
         base_queries()[query.name]
         if query.name in base_queries()
-        else query_spec(query.name, within=_subject_scope(subject, lookup))
+        else query_spec(query.name, within=scope)
     )
     found: dict[str, T] = {}
     for name in _walk(subject, spec, lookup):
@@ -916,10 +943,15 @@ def answer(
         from livery.workshop._extensions import installed_declaration
 
         lookup = installed_declaration
+    scope = _subject_scope(subject, lookup)
+    if query.owner:
+        scope = (
+            (scope | {query.owner}) if scope is not None else frozenset({query.owner})
+        )
     spec = (
         base_queries()[query.name]
         if query.name in base_queries()
-        else query_spec(query.name, within=_subject_scope(subject, lookup))
+        else query_spec(query.name, within=scope)
     )
     found = answers(subject, query, lookup=lookup)
     if not found and spec.default is not None:

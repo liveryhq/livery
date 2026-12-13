@@ -589,7 +589,7 @@ def declared_test_reads(
 
 #: Query for extension-contributed per-package extra test read-set patterns.
 EXTRA_TEST_READS: Query[tuple[Callable[[Path, Package], tuple[str, ...]], ...]] = Query(
-    "python.test.extra-reads"
+    "python.test.extra-reads", owner="pytest"
 )
 
 

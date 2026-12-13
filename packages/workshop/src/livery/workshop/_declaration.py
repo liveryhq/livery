@@ -551,6 +551,38 @@ def requires_declaration(extension: str, package: str) -> RequiresDecl | None:
     return found
 
 
+_FOR_TARGETS_CACHE: dict[tuple[Path, str], frozenset[str]] = {}
+
+
+def for_targets(extension: str, package: str) -> frozenset[str]:
+    """The target names of ``[for.<target>]`` tables in *extension*'s declaration.
+
+    Reads only the TOML table keys without judging references or opening Python
+    source files; returns an empty set when the declaration is absent or invalid.
+    """
+    del extension
+    path = declaration_file(package)
+    if path is None:
+        return frozenset()
+    text = path.read_text("utf-8")
+    key = (path, text)
+    found = _FOR_TARGETS_CACHE.get(key)
+    if found is not None:
+        return found
+    try:
+        data = _parsed(path, text)
+    except DeclarationError:
+        return frozenset()
+    raw_for = data.get("for")
+    found = (
+        frozenset(str(target) for target in raw_for)
+        if isinstance(raw_for, dict)
+        else frozenset()
+    )
+    _FOR_TARGETS_CACHE[key] = found
+    return found
+
+
 def read(
     extension: str,
     package: str,

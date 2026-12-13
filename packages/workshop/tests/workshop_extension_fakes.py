@@ -83,12 +83,11 @@ def _fake(
         for name in modules
     )
     named = {entry.name for entry in fakes}
-    if not real_composing:
-        named |= _real_composing()
     scanned = tuple(
         entry
         for entry in installed_entry_points()
-        if entry.group != _extensions.GROUP or entry.name not in named
+        if entry.group != _extensions.GROUP
+        or (real_composing and entry.name not in named)
     )
     # The scan itself, so a rescan, which an install asks for, finds them too.
     monkeypatch.setattr(_entries, "_scan", lambda: (*scanned, *fakes))
@@ -109,15 +108,6 @@ def read_afresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_phases, "declared_phases", functools.cache(phases))
     queries = _queries.declared_queries.__wrapped__
     monkeypatch.setattr(_queries, "declared_queries", functools.cache(queries))
-
-
-def _real_composing() -> set[str]:
-    """The installed extensions that compose something in a package."""
-    return {
-        name
-        for name in _extensions.installed_extensions()
-        if _extensions.composes_per_package(name)
-    }
 
 
 def withheld(monkeypatch: pytest.MonkeyPatch, *extensions: str) -> Callable[[], None]:
