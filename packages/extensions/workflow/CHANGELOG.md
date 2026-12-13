@@ -23,3 +23,5 @@ All notable changes to this package will be documented in this file.
 - Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
 - Guard isolated wheel tests in ssh and workflow by @willemkokke
 - Fix serial test isolation and cwd assumptions in workflow and toolroom-registry by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
