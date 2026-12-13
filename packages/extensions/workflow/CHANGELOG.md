@@ -1,3 +1,25 @@
 # Changelog
 
 All notable changes to this package will be documented in this file.
+
+## [0.0.1] - 2026-12-13
+
+### Added
+
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Rename release trailer Mined-At to Changelog-At with legacy read fallback ([#2075](https://github.com/liveryhq/livery/pull/2075)) by @willemkokke
+- Add urgent queue priority, label-time FIFO, and bypass-queue recovery merge ([#2076](https://github.com/liveryhq/livery/pull/2076)) by @willemkokke
+- Implement batched merge queue Phase 3 engine, synthesis, landing, preemption, and bisect by @willemkokke
+- Add lodge DX verbs and fix live dogfooding issues by @willemkokke
+- Add remote PR start, configurable worktree home, and status board by @willemkokke
+- Consolidate rebase modes, add commit --amend, and polish submit by @willemkokke
+- Add verified release-asset manifests and multi-target release waves by @willemkokke
+
+### Fixed
+
+- Mark start serial for chdir and pass worktree root to launch_shell by @willemkokke
+- Pass --pr flag to queue.add, submit.arm, and submit.merge by @willemkokke
+- Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+- Guard isolated wheel tests in ssh and workflow by @willemkokke
+- Fix serial test isolation and cwd assumptions in workflow and toolroom-registry by @willemkokke
