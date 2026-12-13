@@ -286,6 +286,7 @@ def test_the_gate_skips_a_tree_this_machines_check_proved(
     from livery.workshop import _proved, _quality
 
     fake, root = rig
+    monkeypatch.chdir(root)
     monkeypatch.setattr("livery.footman.data_dir", lambda: root.parent / "home")
     calls: list[dict[str, object]] = []
     monkeypatch.setattr("livery.workshop._quality.check", _recording_check(calls))
