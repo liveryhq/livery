@@ -402,12 +402,16 @@ def _isolated_args(job: Job) -> tuple[str, ...]:
 
 
 def _publishes_index_for(root: Path | None, job: Job) -> bool:
-    """Whether *job* publishes to an HTTP package index (False for releases-only)."""
+    """Whether *job* needs a stored index token (False for releases-only or OIDC)."""
     if not job.publishes_index:
         return False
     if root is None or not (root / "workshop.toml").is_file():
         return True
-    from livery.workshop._registries import RESERVED_REGISTRY_KEYS
+    from livery.workshop._packages import RUNTIME_LANGUAGE
+    from livery.workshop._registries import (
+        RESERVED_REGISTRY_KEYS,
+        _kind_trusted_publishing,
+    )
 
     contract = load_contract(root / "workshop.toml")
     registries = contract.get("registries") or {}
@@ -426,6 +430,20 @@ def _publishes_index_for(root: Path | None, job: Job) -> bool:
             for item in entries
         )
         if all_releases:
+            return False
+    if registries.get("oidc") is not False:
+        runtime_entries = registries.get(RUNTIME_LANGUAGE)
+        if isinstance(runtime_entries, list) and runtime_entries:
+            if all(
+                isinstance(item, Mapping)
+                and (
+                    bool(item.get("oidc"))
+                    or str(item.get("store", "")).strip() == "releases"
+                )
+                for item in runtime_entries
+            ):
+                return False
+        elif _kind_trusted_publishing(contract, RUNTIME_LANGUAGE):
             return False
     return True
 
