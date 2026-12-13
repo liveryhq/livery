@@ -1747,7 +1747,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-typos"
-version = "0.1.0"
+version = "0.0.0"
 source = { editable = "packages/extensions/typos" }
 dependencies = [
     { name = "livery-toolroom" },
