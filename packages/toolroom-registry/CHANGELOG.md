@@ -35,6 +35,7 @@ while it is pre-1.0 a minor version may include breaking changes.
 - Respect workspace depends floors for untagged derive_version and anchor renamed toolroom baselines by @willemkokke
 - Fix isolated wheel validation failures by @willemkokke
 - Fix serial test isolation and cwd assumptions in workflow and toolroom-registry by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
 ### Changed
 
