@@ -8,6 +8,10 @@
 - Unify seeds and templates into written-once fragments and presets by @willemkokke
 - Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
 
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
 ## [0.0.1] - 2026-12-03
 
 ### Fixed
