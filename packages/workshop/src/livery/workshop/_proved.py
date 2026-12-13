@@ -3711,9 +3711,12 @@ def detect_item_escapes(
                     proved_run = entry.run
         changed = _changed_since_sha(root, proved_sha)
         pkg_path = _owner_package_path(item, packages)
-        contract_digest = (
-            _file_digest(root, f"{pkg_path}/workshop.toml") if pkg_path != "." else ""
+        contract_rel = (
+            "workshop.toml"
+            if pkg_path in (".", "tests")
+            else f"{pkg_path}/workshop.toml"
         )
+        contract_digest = _file_digest(root, contract_rel)
         found.append(
             Escape(
                 unit=u_id,
@@ -3802,11 +3805,16 @@ def active_escaped_packages(
         return frozenset(), why
     blocked: set[str] = set()
     for esc in escapes:
-        if esc.resolved or esc.package in ("", "."):
+        if esc.resolved or not esc.package:
             continue
+        contract_rel = (
+            "workshop.toml"
+            if esc.package in (".", "tests")
+            else f"{esc.package}/workshop.toml"
+        )
         contract_still_same = (
             not esc.contract_digest
-            or _file_digest(root, f"{esc.package}/workshop.toml") == esc.contract_digest
+            or _file_digest(root, contract_rel) == esc.contract_digest
         )
         item_still_same = (
             not esc.item_digest or _file_digest(root, esc.item) == esc.item_digest

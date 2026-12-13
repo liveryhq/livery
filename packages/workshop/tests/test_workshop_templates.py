@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from livery.workshop._identity import project_facts
 from livery.workshop._templates import (
     apply_project,
     project_drift,
@@ -24,6 +23,19 @@ from workshop_installed import skip_unless_installed
 from workshop_seeds import Seeds, _seed_home, seed_copier  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def _sample_project_facts() -> dict[str, object]:
+    """Static project facts so template tests do not scan the monorepo root."""
+    return {
+        "project_name": "livery",
+        "project_description": "The livery monorepo (virtual root).",
+        "author_name": "Acme Author",
+        "author_email": "author@acme.example",
+        "copyright_year": "2026",
+        "namespace_package": "livery",
+        "packages": [],
+    }
 
 
 def _template_instance(tmp_path: Path) -> Path:
@@ -133,7 +145,7 @@ def _composed(tmp_path: Path, name: str, extensions: tuple[str, ...] = ()) -> st
 
 def _render_kind(tmp_path: Path, forge_kind: str, **extra: object) -> Path:
     destination = tmp_path / forge_kind
-    answers = project_facts(ROOT)
+    answers = _sample_project_facts()
     answers.update({"kind": "project", "forge_kind": forge_kind}, **extra)
     answers.update(extra)
     seed_into(destination, "project", answers)
@@ -153,9 +165,6 @@ def test_each_forge_kind_generates_a_ci_definition_that_lints(
 
     skip_unless_installed("docs")
 
-    answers = project_facts(ROOT)
-
-    del answers
     github = _render_kind(tmp_path, "github")
     assert not (github / ".github").exists()  # nothing templated remains
     assert not (github / ".gitea").exists()
@@ -192,7 +201,7 @@ def test_each_forge_kind_generates_a_ci_definition_that_lints(
 def test_a_package_renders_namespace_clean(tmp_path: Path) -> None:
     skip_unless_installed("docs")
     destination = tmp_path / "scratch"
-    answers = project_facts(ROOT)
+    answers = _sample_project_facts()
     seed_into(
         destination,
         "python-library",
@@ -596,7 +605,7 @@ def test_the_rendered_prose_spells_the_brand(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("docs")
-    answers = project_facts(ROOT)
+    answers = _sample_project_facts()
     destination = tmp_path / "branded"
     seed_into(destination, "project", {**answers, "runner_prog": "hse"})
     # The composed tasks.py takes the brand from the running process.
@@ -610,7 +619,7 @@ def test_the_rendered_answers_never_store_the_brand(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     skip_unless_installed("docs")
-    answers = project_facts(ROOT)
+    answers = _sample_project_facts()
     destination = tmp_path / "branded"
     seed_into(destination, "project", {**answers, "runner_prog": "hse"})
     # The brand belongs to the process: a birth stores no answers at
@@ -655,7 +664,7 @@ def _build_instance(base: Path) -> None:
     import subprocess
 
     instance = base / "instance"
-    answers = project_facts(ROOT)
+    answers = _sample_project_facts()
     seed_into(instance, "project", {**answers, "runner_prog": "fm"})
     # The contract stands in for the birth verb's.
     (instance / "workshop.toml").write_text(
@@ -888,7 +897,7 @@ def test_the_registry_injections_read_the_contract_or_stay_empty(
     (root / "workshop.toml").write_text("[workspace]\nextensions = []\n")
     assert registry_injections(root) == empty
     (root / "workshop.toml").write_text(
-        '[workspace]\nextensions = []\n[[registries.conan]]\nurl = "x"\n'
+        '[workspace]\nextensions = ["conan"]\n[[registries.conan]]\nurl = "x"\n'
     )
     assert registry_injections(root) == empty
     # The [[registries.python]] array form declares ordered read indexes.

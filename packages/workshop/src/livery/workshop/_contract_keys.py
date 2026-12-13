@@ -308,22 +308,44 @@ def judge(
     from livery.workshop._schema import composed, problems
 
     del where
+    initial_scope = listed
     if listed is not None and _not_installed(listed):
         listed = None
-    if contract != "extension" and listed is not None:
-        found = problems(composed(contract, listed, within=listed), data)
+    if contract != "extension":
+        scope = (
+            initial_scope if initial_scope is not None else _data_scope(contract, data)
+        )
+        found = problems(composed(contract, listed, within=scope), data)
         if not any(" has no key " in line for line in found):
             return found
     return problems(composed(contract, listed), data)
 
 
+def _data_scope(contract: ContractKind, data: dict[str, Any]) -> frozenset[str]:
+    """The base plus the closure of extensions named directly inside *data*."""
+    from livery.workshop._composition import closure
+    from livery.workshop._extensions import (
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
+        listing,
+    )
+
+    if contract == "root":
+        seed = list(listed_extensions(data))
+    else:
+        own = data.get("extensions")
+        entries = [str(name) for name in own] if isinstance(own, list) else []
+        seed = [BASE, *(listing(entry).name for entry in entries)]
+    return frozenset(closure(seed, _scoped_lookup(seed)))
+
+
 def _not_installed(listed: frozenset[str]) -> bool:
     """Whether *listed* holds an extension no installed distribution declares."""
-    from livery.workshop._extensions import installed_declaration
-
-    return any(
-        name not in ALWAYS and installed_declaration(name) is None for name in listed
+    from livery.workshop._extensions import (
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
     )
+
+    lookup = _scoped_lookup(listed)
+    return any(name not in ALWAYS and lookup(name) is None for name in listed)
 
 
 def listed_extensions(root_data: dict[str, Any]) -> frozenset[str]:

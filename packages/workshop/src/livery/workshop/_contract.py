@@ -230,7 +230,7 @@ def load_contract(
     from livery.workshop._composition import closure
     from livery.workshop._contract_keys import judge, listed_extensions
     from livery.workshop._extensions import (
-        installed_declaration,
+        _scoped_lookup,  # pyright: ignore[reportPrivateUsage]
         installed_set,
         listing,
     )
@@ -255,7 +255,7 @@ def load_contract(
                 *listed_extensions(_root_tables(root)),
                 *(listing(entry).name for entry in entries),
             ]
-            listed = frozenset(closure(names, installed_declaration))
+            listed = frozenset(closure(names, _scoped_lookup(names)))
         problems = judge(data, contract="package", where=str(path), listed=listed)
     else:
         listed = listed_extensions(data) | set(installed_set(path.parent))

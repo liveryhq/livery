@@ -54,6 +54,7 @@ def seed_into(destination: Path, template: str, data: Mapping[str, Any]) -> Path
     """
     from livery.workshop._identity import default_description
     from livery.workshop._seeds import (
+        available_templates,
         chain_needs,
         create_package,
         derived,
@@ -66,7 +67,12 @@ def seed_into(destination: Path, template: str, data: Mapping[str, Any]) -> Path
         default_description(full["package_name"], full["project_name"]),
     )
     full.update(derived(full))
-    listed = ", ".join(f'"{name}"' for name in chain_needs(template_chain(template)))
+    templates = available_templates(
+        within=("nanobind", "python", "cpp", "cmake", "conan")
+    )
+    listed = ", ".join(
+        f'"{name}"' for name in chain_needs(template_chain(template, templates))
+    )
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         (root / "workshop.toml").write_text(

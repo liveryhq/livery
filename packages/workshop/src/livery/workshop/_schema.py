@@ -300,7 +300,7 @@ def schema_files(root: Path) -> dict[str, bytes]:
     )
     return {
         f"{DIRECTORY}/{name}": (
-            json.dumps(composed(contract, listed), indent=2) + "\n"
+            json.dumps(composed(contract, listed, within=listed), indent=2) + "\n"
         ).encode("utf-8")
         for contract, name in FILES.items()
     }

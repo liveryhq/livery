@@ -71,6 +71,8 @@ def seed_into(destination: Path, seeded: str, data: Mapping[str, Any]) -> Path:
     from livery.workshop._identity import default_description
     from livery.workshop._seeds import (
         PROJECT,
+        _first_unknown,  # pyright: ignore[reportPrivateUsage]
+        available_templates,
         chain_needs,
         create,
         create_package,
@@ -85,7 +87,13 @@ def seed_into(destination: Path, seeded: str, data: Mapping[str, Any]) -> Path:
             default_description(full["package_name"], full["project_name"]),
         )
         full.update(derived(full))
-    needs = () if seeded == PROJECT else chain_needs(template_chain(seeded))
+    if seeded == PROJECT:
+        needs: tuple[str, ...] = ()
+    else:
+        hint = (seeded.partition("-")[0], "python")
+        scoped = available_templates(within=hint)
+        known = scoped if not _first_unknown(seeded, scoped) else available_templates()
+        needs = chain_needs(template_chain(seeded, known))
     listed = ", ".join(f'"{name}"' for name in needs)
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)

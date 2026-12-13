@@ -64,12 +64,6 @@ floor = 70
 [docs]
 name = "workshop.e2e"
 
-[owners]
-users = ["willemkokke"]
-
 [release]
 # Internal workshop self-testing tooling, never published to PyPI.
 publish = false
-
-[tests]
-selection = "on"

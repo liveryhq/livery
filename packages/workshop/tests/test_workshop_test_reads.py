@@ -77,3 +77,43 @@ def test_valid_tests_reads_parse_onto_package(tmp_path: Path) -> None:
         "data/**",
         "//workshop.toml",
     )
+
+
+def test_root_tests_selection_inherits_to_packages_and_allows_overrides(
+    tmp_path: Path,
+) -> None:
+    """Packages inherit root [tests] selection and may override it individually."""
+    # Refusal first: invalid root [tests] selection fails discovery.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\n\n[tests]\nselection = "bad"\n'
+    )
+    pkg_a = tmp_path / "packages" / "alpha"
+    pkg_a.mkdir(parents=True)
+    (pkg_a / "workshop.toml").write_text('extensions = []\nname = "acme-alpha"\n')
+    with pytest.raises(ValueError, match=r"\.: \[tests\] selection 'bad'"):
+        discover_packages(tmp_path)
+
+    # Without root [tests] selection, packages default to shadow.
+    (tmp_path / "workshop.toml").write_text("[workspace]\n")
+    assert discover_packages(tmp_path)[0].test_selection == "shadow"
+
+    # With root [tests] selection = "on", packages inherit "on" unless overridden.
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\n\n[tests]\nselection = "on"\n'
+    )
+    pkg_b = tmp_path / "packages" / "beta"
+    pkg_b.mkdir(parents=True)
+    (pkg_b / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-beta"\n\n[tests]\nselection = "shadow"\n'
+    )
+    pkg_c = tmp_path / "packages" / "gamma"
+    pkg_c.mkdir(parents=True)
+    (pkg_c / "workshop.toml").write_text(
+        'extensions = []\nname = "acme-gamma"\n\n[tests]\nselection = "off"\n'
+    )
+    by_name = {pkg.name: pkg.test_selection for pkg in discover_packages(tmp_path)}
+    assert by_name == {
+        "acme-alpha": "on",
+        "acme-beta": "shadow",
+        "acme-gamma": "off",
+    }

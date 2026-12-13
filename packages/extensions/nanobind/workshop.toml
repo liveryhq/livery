@@ -69,11 +69,3 @@ floor = 99.5
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.nanobind"
-
-# Who reviews this package; the codeowners file renders from
-# these declarations.
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"

@@ -18,12 +18,9 @@ from extensions_nanobind_steps import python_steps_fixture  # noqa: F401
 from extensions_nanobind_workspace import seed_into, skip_unless_installed
 from livery.extensions.nanobind import _build, _ci, _container
 from livery.extensions.python import _backend as _python
-from livery.workshop._identity import project_facts
 from livery.workshop._packages import Package
 
 _FAILURES = (BaseException,)
-
-ROOT = Path(__file__).resolve().parents[4]
 
 
 def _toolchain_gap() -> str:
@@ -94,7 +91,6 @@ def _package(
 
 def _render_named(tmp_path: Path, package_name: str) -> Path:
     """The nanobind seeds written for *package_name*, native configs composed."""
-    answers = project_facts(ROOT)
     destination = tmp_path / "packages" / "native"
     seed_into(
         destination,
@@ -103,9 +99,9 @@ def _render_named(tmp_path: Path, package_name: str) -> Path:
             "package_name": package_name,
             "package_description": "A native extension.",
             "namespace_package": "acme",
-            "author_name": answers["author_name"],
-            "author_email": answers["author_email"],
-            "copyright_year": answers["copyright_year"],
+            "author_name": "Acme Author",
+            "author_email": "author@acme.example",
+            "copyright_year": "2026",
             "project_name": "acme",
         },
     )
@@ -139,7 +135,6 @@ def test_no_rendered_python_line_is_over_the_column_limit_whatever_the_name(
 def _render_chain(tmp_path: Path) -> Package:
     """A nanobind package's seeds, python's then the leaf's."""
     destination = tmp_path / "packages" / "ext"
-    answers = project_facts(ROOT)
     seed_into(
         destination,
         "nanobind-module",
@@ -147,9 +142,9 @@ def _render_chain(tmp_path: Path) -> Package:
             "package_name": "acme-ext",
             "package_description": "acme-ext: a compiled extension.",
             "namespace_package": "acme",
-            "author_name": answers["author_name"],
-            "author_email": answers["author_email"],
-            "copyright_year": answers["copyright_year"],
+            "author_name": "Acme Author",
+            "author_email": "author@acme.example",
+            "copyright_year": "2026",
             "project_name": "acme",
         },
     )
@@ -174,9 +169,11 @@ def test_a_pure_wheel_from_a_nanobind_build_refuses(tmp_path: Path) -> None:
 
 
 def test_the_template_chain_runs_from_python_s() -> None:
-    from livery.workshop._seeds import template_chain
+    from livery.workshop._seeds import available_templates, template_chain
 
-    chain = template_chain("nanobind-module")
+    chain = template_chain(
+        "nanobind-module", available_templates(within=("nanobind", "python"))
+    )
     assert [template.name for template in chain] == [
         "python-library",
         "nanobind-module",
@@ -485,7 +482,6 @@ def test_the_chain_seeds_parent_files_under_the_leaf(tmp_path: Path) -> None:
 def _render_library(tmp_path: Path) -> Package:
     """A rendered cpp-conan library beside the extension, named acme-geometry."""
     destination = tmp_path / "packages" / "geometry"
-    answers = project_facts(ROOT)
     seed_into(
         destination,
         "cpp-package",
@@ -493,9 +489,9 @@ def _render_library(tmp_path: Path) -> Package:
             "package_name": "acme-geometry",
             "package_description": "acme-geometry: a native library.",
             "namespace_package": "acme",
-            "author_name": answers["author_name"],
-            "author_email": answers["author_email"],
-            "copyright_year": answers["copyright_year"],
+            "author_name": "Acme Author",
+            "author_email": "author@acme.example",
+            "copyright_year": "2026",
             "project_name": "acme",
         },
     )

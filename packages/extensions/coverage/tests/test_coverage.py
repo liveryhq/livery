@@ -201,6 +201,71 @@ def test_the_floor_policy_comes_from_the_contract_and_refuses_nonsense(
             coverage_floors.coverage_policy(_package(tmp_path, name, extra))
 
 
+def test_root_coverage_policy_inherits_to_packages_and_allows_overrides(
+    tmp_path: Path,
+) -> None:
+    """Packages inherit root [coverage] floor and epsilon unless they override."""
+    # Refusals first: invalid root floor and negative root epsilon fail cleanly.
+    root_bad_floor = tmp_path / "bad_floor"
+    root_bad_floor.mkdir()
+    (root_bad_floor / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n\n[coverage]\nfloor = "high"\n'
+    )
+    pkg_bad = _package(root_bad_floor, "alpha")
+    (pkg_bad.directory / "tests").mkdir()
+    with pytest.raises(_FAILURES, match="workshop\\.toml: \\[coverage\\] floor"):
+        coverage_floors.coverage_policy(pkg_bad)
+
+    root_bad_eps = tmp_path / "bad_eps"
+    root_bad_eps.mkdir()
+    (root_bad_eps / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n\n[coverage]\nepsilon = -0.5\n'
+    )
+    pkg_eps = _package(root_bad_eps, "alpha")
+    (pkg_eps.directory / "tests").mkdir()
+    with pytest.raises(_FAILURES, match="workshop\\.toml: \\[coverage\\] epsilon"):
+        coverage_floors.coverage_policy(pkg_eps)
+
+    # Numeric root floor and epsilon cascade to tested packages; untested stay None;
+    # required = false stays unjudged without colliding with root floor.
+    root = tmp_path / "numeric"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n\n'
+        "[coverage]\nfloor = 85\nepsilon = 1.0\n"
+    )
+    inherited = _package(root, "inherited")
+    (inherited.directory / "tests").mkdir()
+    assert coverage_floors.coverage_policy(inherited) == coverage_floors.FloorPolicy(
+        85.0, False, 1.0, default=True
+    )
+    untested = _package(root, "untested")
+    assert coverage_floors.coverage_policy(untested) is None
+    overridden = _package(
+        root, "overridden", "[coverage]\nfloor = 92\nepsilon = 0.25\n"
+    )
+    assert coverage_floors.coverage_policy(overridden) == coverage_floors.FloorPolicy(
+        92.0, False, 0.25, default=False
+    )
+    unjudged = _package(root, "unjudged", "[coverage]\nrequired = false\n")
+    (unjudged.directory / "tests").mkdir()
+    assert coverage_floors.coverage_policy(unjudged) == coverage_floors.FloorPolicy(
+        None, False, 1.0, required=False
+    )
+
+    # Root auto-ratchet cascades cleanly too.
+    root_ratchet = tmp_path / "ratchet"
+    root_ratchet.mkdir()
+    (root_ratchet / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["coverage"]\n\n[coverage]\nfloor = "auto-ratchet"\n'
+    )
+    ratcheted = _package(root_ratchet, "pkg")
+    (ratcheted.directory / "tests").mkdir()
+    assert coverage_floors.coverage_policy(ratcheted) == coverage_floors.FloorPolicy(
+        None, True, 0.5, default=True
+    )
+
+
 def test_enforcement_grants_the_epsilon_and_no_more(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

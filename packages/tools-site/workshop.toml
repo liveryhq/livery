@@ -6,6 +6,3 @@ description = "The tools.livery.sh reproducible tool index UI: an Astro static s
 
 [docs]
 api = false
-
-[owners]
-users = ["willemkokke"]

@@ -510,7 +510,12 @@ def _parse(path: Path, text: str) -> dict[str, Any]:
 _CACHE: dict[tuple[str, str, Path, str, frozenset[str]], Declaration] = {}
 
 
-def read(extension: str, package: str) -> Declaration | None:
+def read(
+    extension: str,
+    package: str,
+    *,
+    within: frozenset[str] | None = None,
+) -> Declaration | None:
     """*extension*'s declaration, from the file beside *package*; None without one.
 
     A ``[for.<target>]`` table is read while an installed distribution
@@ -537,13 +542,19 @@ def read(extension: str, package: str) -> Declaration | None:
     key = (extension, package, path, text, readable)
     found = _CACHE.get(key)
     if found is None:
-        found = _read(extension, package, path, text, readable)
+        found = _read(extension, package, path, text, readable, within=within)
         _CACHE[key] = found
     return found
 
 
 def _read(
-    extension: str, package: str, path: Path, text: str, readable: frozenset[str]
+    extension: str,
+    package: str,
+    path: Path,
+    text: str,
+    readable: frozenset[str],
+    *,
+    within: frozenset[str] | None = None,
 ) -> Declaration:
     from livery.workshop._contract_keys import judge
 
@@ -566,19 +577,20 @@ def _read(
             *readable,
         )
     )
+    scoped_within = (within | direct_scope) if within is not None else direct_scope
     reader.own_phases = own
-    reader.direct_scope = direct_scope
+    reader.direct_scope = scoped_within
     if own:
-        reader.specs = _known_phases(own, path)
-        reader.specs_stage = 2
+        reader.specs = _known_phases(own, path, within=scoped_within)
+        reader.specs_stage = 1
     else:
         reader.specs = dict(_phases.base_phases())
         reader.specs_stage = 0
     own_queries = query_specs_of(data, path, extension=extension, package=package)
     reader.own_queries = own_queries
     if own_queries:
-        reader.query_specs = _known_queries(own_queries, path)
-        reader.query_specs_stage = 2
+        reader.query_specs = _known_queries(own_queries, path, within=scoped_within)
+        reader.query_specs_stage = 1
     else:
         reader.query_specs = dict(_queries.base_queries())
         reader.query_specs_stage = 0

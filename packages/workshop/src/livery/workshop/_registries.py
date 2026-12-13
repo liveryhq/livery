@@ -111,7 +111,9 @@ def _base_specs() -> dict[str, RegistryKindSpec]:
     return {spec.kind: spec for spec in registry_specs_of(base_contract(), BASE_FILE)}
 
 
-def _extension_specs() -> dict[str, RegistryKindSpec]:
+def _extension_specs(
+    within: frozenset[str] | None = None,
+) -> dict[str, RegistryKindSpec]:
     """Read ``[registries.<kind>]`` specs from installed extensions (pure TOML)."""
     from livery.footman import installed_entry_points
     from livery.workshop._declaration import registry_specs
@@ -119,6 +121,8 @@ def _extension_specs() -> dict[str, RegistryKindSpec]:
     found = _base_specs()
     owners: dict[str, str] = dict.fromkeys(found, "workshop")
     for entry in installed_entry_points("workshop.extensions"):
+        if within is not None and entry.name not in within:
+            continue
         for spec in registry_specs(entry.value):
             existing = found.get(spec.kind)
             if existing is not None and existing != spec:
@@ -136,11 +140,20 @@ def runtime_registry_specs() -> tuple[RegistryKindSpec, ...]:
     return tuple(_RUNTIME_SPECS.values())
 
 
-def all_registry_specs() -> dict[str, RegistryKindSpec]:
+def all_registry_specs(
+    within: frozenset[str] | None = None,
+) -> dict[str, RegistryKindSpec]:
     """All known registry kind specs (base + installed extensions + runtime)."""
-    merged = _extension_specs()
+    merged = _extension_specs(within)
     merged.update(_RUNTIME_SPECS)
     return merged
+
+
+def _workspace_registry_scope(root: Path) -> frozenset[str]:
+    """Active extension names in *root* for scoping registry-spec reads."""
+    from livery.workshop._extensions import extension_names
+
+    return frozenset(extension_names(root))
 
 
 def register_registry_kind(spec: RegistryKindSpec) -> None:
@@ -591,8 +604,11 @@ def _forge_target(
 
 def resolve_registries(root: Path, kind: str) -> tuple[RegistryTarget, ...]:
     """Resolve all ordered destinations for *kind* through the unified ladder."""
-    specs = all_registry_specs()
+    specs = all_registry_specs(_workspace_registry_scope(root))
     spec = specs.get(kind)
+    if spec is None:
+        specs = all_registry_specs()
+        spec = specs.get(kind)
     if spec is None:
         known = ", ".join(sorted(specs))
         fail(f"{kind!r} is not an artifact registry kind: {known}")
@@ -734,7 +750,20 @@ def trusted_publishing_audiences(
                 OidcAudience(audience=aud, reads_as=reads_as, extension=ext)
             )
 
-    for kind, spec in all_registry_specs().items():
+    specs = all_registry_specs(_workspace_registry_scope(root))
+    needs_unscoped = (
+        isinstance(registries, Mapping)
+        and any(key != "oidc" and key not in specs for key in registries)
+    ) or any(
+        key not in specs
+        and isinstance(table, Mapping)
+        and bool(table.get("trusted-publishing", False))
+        for key, table in contract.items()
+    )
+    if needs_unscoped:
+        specs = all_registry_specs()
+
+    for kind, spec in specs.items():
         if _kind_trusted_publishing(contract, kind):
             _add(
                 spec.oidc_audience,

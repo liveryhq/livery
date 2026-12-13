@@ -31,11 +31,3 @@ baseline = "0.6.2"
 # CI union measures; raise it as the suite grows, lower it only
 # deliberately.
 floor = 95
-
-[owners]
-users = ["willemkokke"]
-teams = []
-approvals = 0
-
-[tests]
-selection = "on"

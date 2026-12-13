@@ -66,7 +66,9 @@ def ensure_example_registries(*kinds: str) -> None:
             env_vars=("CONTAINER_REGISTRY",),
         ),
     }
-    present = all_registry_specs()
+    owners = {"conan": "conan", "container": "docs"}
+    within = frozenset(owners[kind] for kind in kinds if kind in owners)
+    present = all_registry_specs(within=within if within else None)
     for kind in kinds:
         if kind not in present and kind in examples:
             register_registry_kind(examples[kind])

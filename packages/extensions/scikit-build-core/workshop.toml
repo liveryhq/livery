@@ -60,9 +60,3 @@ floor = 99.5
 
 [docs]
 name = "workshop.extensions.scikit-build-core"
-
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"

@@ -45,12 +45,6 @@ floor = 85
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.workflow"
 
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"
-
 [[depends]]
 path = "packages/toolroom-env"
 kind = "test"

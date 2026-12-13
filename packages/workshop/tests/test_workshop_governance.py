@@ -84,6 +84,47 @@ def test_entries_guard_the_governance_files_and_qualify_teams(tmp_path: Path) ->
     assert guard.section == "governance"
 
 
+def test_identical_privileged_package_owner_is_deduplicated_while_distinct_stays(
+    tmp_path: Path,
+) -> None:
+    """Privileged package entries matching root [owners] appear once in governance."""
+    root = tmp_path / "selfhost"
+    for name in ("workshop", "forge"):
+        (root / "packages" / name).mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 2\n'
+    )
+    # Identical owners + approvals -> deduplicated to the # governance entry alone.
+    (root / "packages" / "workshop" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-workshop"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 2\n\n'
+        '[[depends]]\npath = "packages/forge"\nkind = "runtime"\nfloor = "0.1.0"\n'
+    )
+    (root / "packages" / "workshop" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-workshop"\nversion = "0.1.0"\n'
+        'dependencies = ["livery-forge>=0.1.0"]\n'
+    )
+    # Distinct owners on a privileged dependency -> both package and governance stay.
+    (root / "packages" / "forge" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "livery-forge"\n\n'
+        '[owners]\nusers = ["bob"]\napprovals = 1\n'
+    )
+    (root / "packages" / "forge" / "pyproject.toml").write_text(
+        '[project]\nname = "livery-forge"\nversion = "0.1.0"\n'
+    )
+    entries = governance_entries(root)
+    workshop_entries = [e for e in entries if e.path == "/packages/workshop/"]
+    assert len(workshop_entries) == 1
+    assert workshop_entries[0].section == "governance"
+    assert workshop_entries[0].owners == ("alice",)
+    forge_entries = [e for e in entries if e.path == "/packages/forge/"]
+    assert [(e.section, e.owners, e.min_approvals) for e in forge_entries] == [
+        ("", ("bob",), 1),
+        ("governance", ("alice",), 2),
+    ]
+
+
 def test_privileged_paths_omits_package_contracts_and_consumer_packages(
     tmp_path: Path,
 ) -> None:

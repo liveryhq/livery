@@ -35,9 +35,3 @@ floor = 80
 
 [docs]
 name = "lodge"
-
-[owners]
-users = ["willemkokke"]
-
-[tests]
-selection = "on"

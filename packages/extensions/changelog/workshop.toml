@@ -29,11 +29,6 @@ path = "packages/forge"
 kind = "runtime"
 floor = "0.9.0"
 
-[coverage]
-# The coverage high-water mark the gate enforces; raise it as the
-# suite grows, lower it only deliberately.
-floor = 100
-
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
 name = "workshop.extensions.changelog"
@@ -54,6 +49,3 @@ floor = "0.0.1"
 path = "packages/extensions/python"
 kind = "test"
 floor = "0.1.0"
-
-[tests]
-selection = "on"

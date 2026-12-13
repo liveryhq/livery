@@ -15,11 +15,3 @@ dev-extras = ["github-secrets"]
 # branches together; raise it as the suite grows, lower it only
 # deliberately.
 floor = 87
-
-[tests]
-selection = "on"
-
-# Who reviews this package; the codeowners file renders from
-# these declarations.
-[owners]
-users = ["willemkokke"]

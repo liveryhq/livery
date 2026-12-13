@@ -414,3 +414,99 @@ def test_scoped_metadata_scans_do_not_open_unrelated_extension_declarations(
     unrelated = [path for path in sorted(opened) if "/queue/extension.toml" not in path]
     assert unrelated == [], f"opened unrelated extension.toml files: {unrelated}"
     assert composes_per_package("queue") is False
+
+
+def test_scoped_schema_templates_registries_and_forge_config_stay_scoped(
+    tmp_path: Path,
+) -> None:
+    """Schema files, templates, registries, forge config, and mount stay scoped."""
+    import os
+    import sys
+
+    from livery.footman import _registry as registry
+    from livery.workshop import (
+        _contract_keys,
+        _declaration,
+        _forge_config,
+        _phases,
+        _queries,
+        _registries,
+        _schema,
+        _seeds,
+    )
+    from livery.workshop._extensions import contributing, installed_set
+
+    skip_unless_installed("docs", "python", "ssh", "ty")
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "python", "ssh"]\n', encoding="utf-8"
+    )
+
+    _phases.declared_phases.cache_clear()
+    _queries.declared_queries.cache_clear()
+    _contract_keys.declarations.cache_clear()
+    _declaration._CACHE.clear()
+
+    opened: set[str] = set()
+    active = True
+
+    def hook(event: str, args: tuple[object, ...]) -> None:
+        if not active or event != "open" or not args:
+            return
+        raw = args[0]
+        if isinstance(raw, (str, bytes, os.PathLike)):
+            text = os.fsdecode(raw).replace("\\", "/")
+            if text.endswith("/extension.toml"):
+                opened.add(text)
+
+    sys.addaudithook(hook)
+    try:
+        scope = installed_set(root)
+        allowed = set(scope)
+        _schema.schema_files(root)
+        contributing(root)
+        _seeds.installed_templates(root)
+        assert [t.name for t in _seeds.resolved_chain(root, "python-library")] == [
+            "python-library"
+        ]
+        _registries.resolve_registries(root, "python")
+        _registries.trusted_publishing_audiences(root)
+        _forge_config.merge_forge_config(
+            {"workspace": {"extensions": ["docs", "python", "ssh"]}},
+            _forge_config.ActiveForgeConfig(
+                forge_url="https://example.invalid",
+                qualifier="example.invalid",
+                owner="acme",
+                repo_url="https://example.invalid/acme/workshop-config",
+                sha="a" * 40,
+                pinned=True,
+                source=root / "workshop-config.toml",
+                defaults={"docs": {"title": "Docs"}},
+                enforced={},
+            ),
+            listed=frozenset(scope),
+        )
+        with registry.capture():
+            mount_extensions(root)
+    finally:
+        active = False
+
+    # Direct [for.<target>] targets of listed extensions (e.g. python's [for.pytest])
+    # may be read for target phase/query specs; unrelated extensions must never open.
+    allowed = set(scope) | {"pytest"}
+    unrelated = [
+        path
+        for path in sorted(opened)
+        if not any(f"/{name}/extension.toml" in path for name in allowed)
+    ]
+    assert unrelated == [], f"opened unrelated extension.toml files: {unrelated}"
+    # Unknown-key refusal still falls back to identify unlisted extensions.
+    refusals = _contract_keys.judge(
+        {"ty": {}},
+        contract="root",
+        where=str(root / "workshop.toml"),
+        listed=frozenset({_contract_keys.BASE, *scope}),
+    )
+    assert any("ty" in line for line in refusals)
