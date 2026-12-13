@@ -19,13 +19,14 @@ duplicate-tolerant publish making that safe.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -351,6 +352,158 @@ def cut_tag(root: Path, tag: str, ref: str) -> None:
 NEW_PROJECT_LIMIT = "Too many new projects created"
 
 
+def _downstream_fanout(ordered: tuple[Package, ...]) -> dict[str, int]:
+    """Transitive dependent count within *ordered* for every package path."""
+    from livery.workshop._graph import dependents_closure
+
+    return {
+        package.path: len(dependents_closure(ordered, {package.path})) - 1
+        for package in ordered
+    }
+
+
+def _prioritize_wave(ordered: tuple[Package, ...]) -> tuple[Package, ...]:
+    """Topologically valid order placing higher downstream fan-out members first."""
+    fanout = _downstream_fanout(ordered)
+    index = {package.path: idx for idx, package in enumerate(ordered)}
+    depths: dict[str, int] = {}
+    for package in ordered:
+        depths[package.path] = max(
+            (depths[edge.path] + 1 for edge in package.depends if edge.path in depths),
+            default=0,
+        )
+    return tuple(
+        sorted(
+            ordered,
+            key=lambda package: (
+                depths[package.path],
+                -fanout[package.path],
+                index[package.path],
+            ),
+        )
+    )
+
+
+class _NewProjectGate:
+    """Priority-ordered single-slot gate for new projects' first uploads.
+
+    Serializes brand-new projects so a registry's new-project creation
+    limit stops at the first refusal, and always grants the slot to the
+    highest-priority remaining new project (most transitive dependents
+    first, tie-broken by topological order) so hub packages upload ahead
+    of leaves. Because dependency edges strictly increase downstream
+    fan-out in a DAG, every dependency outranks its dependents and no
+    deadlock can occur.
+    """
+
+    def __init__(self, order: Sequence[str]) -> None:
+        self._rank: dict[str, int] = {path: idx for idx, path in enumerate(order)}
+        self._pending: set[str] = set(order)
+        self._active = False
+        self._cond = threading.Condition()
+
+    @contextlib.contextmanager
+    def slot(self, path: str) -> Generator[None]:
+        """Wait until *path* is the highest-priority remaining new project."""
+        with self._cond:
+            my_rank = self._rank[path]
+            while self._active or any(
+                self._rank[other] < my_rank for other in self._pending
+            ):
+                self._cond.wait()
+            self._active = True
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active = False
+                self._pending.discard(path)
+                self._cond.notify_all()
+
+    def discard(self, path: str) -> None:
+        """Remove *path* from pending when it fails or skips before uploading."""
+        with self._cond:
+            if path in self._pending:
+                self._pending.remove(path)
+                self._cond.notify_all()
+
+
+def _order_new_projects(
+    ordered: tuple[Package, ...],
+    registry_for: Callable[[Package], Registry],
+) -> tuple[list[str], _NewProjectGate]:
+    """New projects sorted by descending downstream fan-out, and their gate."""
+    fanout = _downstream_fanout(ordered)
+    index = {package.path: idx for idx, package in enumerate(ordered)}
+    new_packages = sorted(
+        (
+            package
+            for package in ordered
+            if package.publish and not registry_for(package).versions(package.name)
+        ),
+        key=lambda package: (-fanout[package.path], index[package.path]),
+    )
+    return (
+        [package.name for package in new_packages],
+        _NewProjectGate([package.path for package in new_packages]),
+    )
+
+
+def _run_first_upload(
+    package_name: str,
+    upload: Callable[[], bool],
+    *,
+    refused_new: list[str],
+    new_projects: Sequence[str],
+    receipts_named: Callable[[], set[str]],
+) -> bool:
+    """Upload a new project's first version, or name the limit that stops it."""
+    if refused_new:
+        raise SystemExit(
+            f"{package_name}: not uploaded: the registry already refused a"
+            f" new project in this wave ({refused_new[0]})"
+        )
+    try:
+        return upload()
+    except BaseException as exc:
+        if NEW_PROJECT_LIMIT not in str(exc):
+            raise
+        refused_new.append(package_name)
+        waiting = [name for name in new_projects if name not in receipts_named()]
+        raise SystemExit(
+            f"{package_name}: the registry refuses more new projects for now"
+            f" ({NEW_PROJECT_LIMIT}): it limits how many one account creates"
+            f" in a period. New projects still to create: {', '.join(waiting)}."
+            f" Re-dispatch later with `{footman.prog()} workflow.release.dispatch`;"
+            " the wave walks past what it already published."
+        ) from exc
+
+
+def _run_wave(
+    ordered: tuple[Package, ...],
+    run_member: Callable[[Package], None],
+    receipts: dict[str, Receipt],
+    failures: dict[str, BaseException],
+) -> tuple[Receipt, ...]:
+    """Run *run_member* over *ordered* in priority order and summarize failures."""
+    submit_order = _prioritize_wave(ordered)
+    with ThreadPoolExecutor(max_workers=max(len(ordered), 1)) as pool:
+        futures = [pool.submit(run_member, p) for p in submit_order]
+        for future in futures:
+            exc = future.exception()
+            if exc is not None and not isinstance(exc, (Failed, SystemExit)):
+                raise exc
+    if failures:
+        detail = "; ".join(f"{path}: {failures[path]}" for path in sorted(failures))
+        tagged = ", ".join(sorted(receipts)) or "none"
+        fail(
+            f"the wave stopped: {detail}\n  receipts already cut: {tagged}."
+            " Fix the cause and re-run the publish; everything tagged is"
+            " walked past."
+        )
+    return tuple(receipts[p.path] for p in ordered)
+
+
 def publish_release(
     root: Path,
     registry_for: Callable[[Package], Registry],
@@ -434,12 +587,10 @@ def publish_release(
     lock = threading.Lock()
     # A registry may limit how many new projects one account creates in
     # a period, as PyPI does. The members whose project the registry
-    # does not know yet upload one at a time, so a refusal stops at the
-    # first of them, and the ones after it do not try.
-    new_projects = [
-        p.name for p in ordered if p.publish and not registry_for(p).versions(p.name)
-    ]
-    first_upload = threading.Lock()
+    # does not know yet upload one at a time in descending downstream
+    # fan-out order, so hubs go ahead of leaves and a refusal stops at
+    # the first of them.
+    new_projects, first_upload = _order_new_projects(ordered, registry_for)
     refused_new: list[str] = []
 
     def _build_member(package: Package) -> None:
@@ -457,34 +608,6 @@ def publish_release(
                 " job collected; re-run the release so that job builds it before"
                 " the wave"
             )
-
-    def _first_upload(package: Package, version: str, target: RegistryTarget) -> bool:
-        """Upload a new project's first version, or name the limit that stops it."""
-        if refused_new:
-            raise SystemExit(
-                f"{package.name}: not uploaded: the registry already refused a"
-                f" new project in this wave ({refused_new[0]})"
-            )
-        try:
-            return _lifecycle.publish(
-                package,
-                root,
-                version=version,
-                target=target,
-                prebuilt=package.path in built,
-            )
-        except BaseException as exc:
-            if NEW_PROJECT_LIMIT not in str(exc):
-                raise
-            refused_new.append(package.name)
-            waiting = [name for name in new_projects if name not in receipts_named()]
-            raise SystemExit(
-                f"{package.name}: the registry refuses more new projects for now"
-                f" ({NEW_PROJECT_LIMIT}): it limits how many one account creates"
-                f" in a period. New projects still to create: {', '.join(waiting)}."
-                f" Re-dispatch later with `{footman.prog()} workflow.release.dispatch`;"
-                " the wave walks past what it already published."
-            ) from exc
 
     def receipts_named() -> set[str]:
         with lock:
@@ -560,12 +683,10 @@ def publish_release(
                     # is why a tag alone no longer ends the member:
                     # a re-run finishes the upload.
                     cut_tag(root, tag, resolved_ref)
-                published = False
-                for target in member_targets:
-                    if package.name in new_projects:
-                        with first_upload:
-                            uploaded = _first_upload(package, version, target)
-                    else:
+
+                def _publish_all() -> bool:
+                    did_publish = False
+                    for target in member_targets:
                         uploaded = _lifecycle.publish(
                             package,
                             root,
@@ -573,7 +694,20 @@ def publish_release(
                             target=target,
                             prebuilt=package.path in built,
                         )
-                    published = published or uploaded
+                        did_publish = did_publish or uploaded
+                    return did_publish
+
+                if package.name in new_projects:
+                    with first_upload.slot(package.path):
+                        published = _run_first_upload(
+                            package.name,
+                            _publish_all,
+                            refused_new=refused_new,
+                            new_projects=new_projects,
+                            receipts_named=receipts_named,
+                        )
+                else:
+                    published = _publish_all()
             probe_until_served(
                 registry_for(package),
                 package.name,
@@ -592,23 +726,10 @@ def publish_release(
                 failures[package.path] = exc
             raise
         finally:
+            first_upload.discard(package.path)
             done[package.path].set()
 
-    with ThreadPoolExecutor(max_workers=max(len(ordered), 1)) as pool:
-        futures = [pool.submit(_run_member, p) for p in ordered]
-        for future in futures:
-            exc = future.exception()
-            if exc is not None and not isinstance(exc, SystemExit):
-                raise exc
-    if failures:
-        detail = "; ".join(f"{path}: {failures[path]}" for path in sorted(failures))
-        tagged = ", ".join(sorted(receipts)) or "none"
-        fail(
-            f"the wave stopped: {detail}\n  receipts already cut: {tagged}."
-            " Fix the cause and re-run the publish; everything tagged is"
-            " walked past."
-        )
-    return tuple(receipts[p.path] for p in ordered)
+    return _run_wave(ordered, _run_member, receipts, failures)
 
 
 #: Relative path under the workspace root where the unprivileged release
@@ -910,11 +1031,12 @@ def isolated_publish_release(
     receipts: dict[str, Receipt] = {}
     failures: dict[str, BaseException] = {}
     lock = threading.Lock()
-    new_projects = [
-        p.name for p in ordered if p.publish and not probe_for(p).versions(p.name)
-    ]
-    first_upload = threading.Lock()
+    new_projects, first_upload = _order_new_projects(ordered, probe_for)
     refused_new: list[str] = []
+
+    def receipts_named() -> set[str]:
+        with lock:
+            return {receipt.package.name for receipt in receipts.values()}
 
     def _run_member(package: Package) -> None:
         version = manifest[package.name]
@@ -956,20 +1078,14 @@ def isolated_publish_release(
                 ):
                     cut_tag(root, tag, resolved_ref)
                 if package.name in new_projects:
-                    with first_upload:
-                        if refused_new:
-                            raise SystemExit(
-                                f"{package.name}: not uploaded: the registry already"
-                                " refused a new project in this wave"
-                                f" ({refused_new[0]})"
-                            )
-                        try:
-                            published = _upload_to_targets(package, version)
-                        except BaseException as exc:
-                            if NEW_PROJECT_LIMIT not in str(exc):
-                                raise
-                            refused_new.append(package.name)
-                            raise SystemExit(str(exc)) from exc
+                    with first_upload.slot(package.path):
+                        published = _run_first_upload(
+                            package.name,
+                            lambda: _upload_to_targets(package, version),
+                            refused_new=refused_new,
+                            new_projects=new_projects,
+                            receipts_named=receipts_named,
+                        )
                 else:
                     published = _upload_to_targets(package, version)
             probe_until_served(
@@ -990,23 +1106,10 @@ def isolated_publish_release(
                 failures[package.path] = exc
             raise
         finally:
+            first_upload.discard(package.path)
             done[package.path].set()
 
-    with ThreadPoolExecutor(max_workers=max(len(ordered), 1)) as pool:
-        futures = [pool.submit(_run_member, p) for p in ordered]
-        for future in futures:
-            exc = future.exception()
-            if exc is not None and not isinstance(exc, SystemExit):
-                raise exc
-    if failures:
-        detail = "; ".join(f"{path}: {failures[path]}" for path in sorted(failures))
-        tagged = ", ".join(sorted(receipts)) or "none"
-        fail(
-            f"the wave stopped: {detail}\n  receipts already cut: {tagged}."
-            " Fix the cause and re-run the publish; everything tagged is"
-            " walked past."
-        )
-    return tuple(receipts[p.path] for p in ordered)
+    return _run_wave(ordered, _run_member, receipts, failures)
 
 
 RELEASE_MANIFEST = MANIFEST

@@ -649,3 +649,148 @@ def test_isolated_helpers_cover_fallbacks_and_malformed_locks(
     )
     assert with_extra.count("./packages/demo") == 1
     assert "extra-dep" in with_extra
+
+
+def test_isolated_publish_orders_new_projects_by_fanout_and_collects_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated publish orders new projects by fan-out and collects all failures."""
+    import time
+
+    bare = tmp_path / "origin.git"
+    root = tmp_path / "ws"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "clone", str(bare), str(root)], check=True, capture_output=True
+    )
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "checkout", "-b", "main")
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+
+    def _add_pkg(member: str, *, dep: str = "") -> None:
+        pkg = root / "packages" / member
+        pkg.mkdir(parents=True)
+        depends = (
+            f'[[depends]]\npath = "packages/{dep}"\nkind = "build"\nfloor = "0.2.0"\n'
+            if dep
+            else ""
+        )
+        (pkg / "workshop.toml").write_text(
+            f'extensions = ["python"]\nname = "iso-{member}"\n{depends}',
+            encoding="utf-8",
+        )
+        (pkg / "pyproject.toml").write_text(
+            f'[project]\nname = "iso-{member}"\nversion = "0.2.0"\n',
+            encoding="utf-8",
+        )
+
+    _add_pkg("aaa_leaf")
+    _add_pkg("hub")
+    _add_pkg("child", dep="hub")
+    _add_pkg("sibling")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: base")
+    base_sha = _git(root, "rev-parse", "HEAD").strip()
+
+    members = ("aaa_leaf", "hub", "child", "sibling")
+    (root / MANIFEST).write_text(
+        json.dumps(
+            {
+                "members": [
+                    {"dir": m, "name": f"iso-{m}", "version": "0.2.0"} for m in members
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", f"release: v0.2.0\n\nChangelog-At: {base_sha}")
+    release_sha = _git(root, "rev-parse", "HEAD").strip()
+    _git(root, "push", "-u", "origin", "main")
+
+    dist_members: dict[str, dict[str, object]] = {}
+    for m in members:
+        dist_dir = root / "packages" / m / "dist"
+        dist_dir.mkdir(parents=True)
+        whl = dist_dir / f"iso_{m}-0.2.0-py3-none-any.whl"
+        data = f"wheel-{m}".encode()
+        whl.write_bytes(data)
+        dist_members[f"packages/{m}"] = {
+            "name": f"iso-{m}",
+            "version": "0.2.0",
+            "files": {whl.name: hashlib.sha256(data).hexdigest()},
+        }
+    (root / DIST_MANIFEST).write_text(
+        json.dumps({"ref": release_sha, "members": dist_members}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("livery.footman.installed_entry_points", lambda _g=None: ())
+
+    # Case 1: New-project rate limit hits hub (fanout 1) ahead of aaa_leaf (fanout 0);
+    # sibling is already known so it succeeds concurrently and keeps its receipt.
+    served: dict[str, set[str]] = {"iso-sibling": {"0.1.0"}}
+    attempted_new: list[str] = []
+
+    class _Reg:
+        def versions(self, name: str) -> tuple[str, ...]:
+            if name == "iso-hub" and not served.get(name):
+                time.sleep(0.03)
+            return tuple(sorted(served.get(name, set())))
+
+    from livery.workshop._packages import Package
+
+    def _rate_limited(package: Package, _url: str, _tok: str) -> bool:
+        if package.name == "iso-sibling":
+            served.setdefault(package.name, set()).add("0.2.0")
+            return True
+        attempted_new.append(package.name)
+        raise Failed("429 Too many new projects created")
+
+    with pytest.raises(Failed) as caught:
+        isolated_publish_release(
+            root,
+            ref=release_sha,
+            index_url="https://upload.example/pypi",
+            token="tok",
+            registry_for=lambda _p: _Reg(),
+            uploader=_rate_limited,
+            probe_poll=0.01,
+            probe_timeout=1.0,
+        )
+    msg = str(caught.value)
+    assert attempted_new == ["iso-hub"]
+    assert "iso-hub, iso-aaa_leaf, iso-child" in msg
+    assert "receipts already cut: packages/sibling" in msg
+
+    # Case 2: Multiple concurrent Failed errors (non-rate-limit) are ALL collected
+    # cleanly alongside the already-cut sibling receipt.
+    def _both_fail(package: Package, _url: str, _tok: str) -> bool:
+        if package.name in ("iso-hub", "iso-aaa_leaf"):
+            raise Failed(f"{package.name} upload rejected")
+        served.setdefault(package.name, set()).add("0.2.0")
+        return True
+
+    with pytest.raises(Failed) as caught2:
+        isolated_publish_release(
+            root,
+            ref=release_sha,
+            index_url="https://upload.example/pypi",
+            token="tok",
+            registry_for=lambda _p: _Reg(),
+            uploader=_both_fail,
+            probe_poll=0.01,
+            probe_timeout=1.0,
+        )
+    msg2 = str(caught2.value)
+    assert "the wave stopped:" in msg2
+    assert "packages/hub: iso-hub upload rejected" in msg2
+    assert "packages/aaa_leaf: iso-aaa_leaf upload rejected" in msg2
+    assert "packages/child:" in msg2
+    assert "receipts already cut: packages/sibling" in msg2

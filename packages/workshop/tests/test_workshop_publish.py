@@ -656,3 +656,118 @@ def test_an_opted_out_conan_member_is_built_and_tagged_and_asks_for_no_target(
         ["git", "tag", "--list", "packages/*"], cwd=root, capture_output=True, text=True
     ).stdout.split()
     assert "packages/native/v0.3.0" in tags
+
+
+def test_new_projects_upload_in_descending_downstream_fanout_order(
+    train, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """High-fan-out new projects always acquire the upload slot ahead of leaves."""
+    skip_unless_installed("python")
+    root, registry, _spans = train
+    # Add an alphabetically-first leaf so discovery order puts it ahead of base.
+    _member(root, "aaa_leaf")
+    sha = _squash(root, ("aaa_leaf", "base", "left", "right", "apex"))
+
+    # Make aaa_leaf finish building before base so it reaches the gate first.
+    def _staggered_build(package: Package, _root: Path, *, epoch: int = 0) -> Path:
+        if package.directory.name == "base":
+            time.sleep(0.08)
+        dist = package.directory / "dist"
+        dist.mkdir(exist_ok=True)
+        wheel = package.name.replace("-", "_")
+        (dist / f"{wheel}-0.3.0-py3-none-any.whl").touch()
+        return dist
+
+    upload_order: list[str] = []
+
+    def _record_upload(package: Package, _root: Path, **kwargs: object) -> bool:
+        upload_order.append(package.name)
+        registry.serve(package.name, "0.3.0")
+        return True
+
+    monkeypatch.setattr("livery.workshop._lifecycle.build_release", _staggered_build)
+    monkeypatch.setattr("livery.workshop._lifecycle.publish", _record_upload)
+    publish_release(
+        root, lambda _p: registry, ref=sha, probe_timeout=5, probe_poll=0.01
+    )
+    # base (fanout 3) -> left/right (fanout 1) -> aaa_leaf/apex (fanout 0).
+    assert upload_order[0] == "livery-base"
+    assert upload_order.index("livery-left") < upload_order.index("livery-aaa_leaf")
+    assert upload_order.index("livery-right") < upload_order.index("livery-aaa_leaf")
+
+
+def test_new_project_gate_unblocks_leaves_when_hub_fails_before_upload(
+    train, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hub failing during build releases the gate so unrelated leaves still finish."""
+    skip_unless_installed("python")
+    root, registry, _spans = train
+    _member(root, "aaa_leaf")
+    sha = _squash(root, ("aaa_leaf", "base", "left"))
+
+    def _hub_build_fails(package: Package, _root: Path, *, epoch: int = 0) -> Path:
+        if package.directory.name == "base":
+            time.sleep(0.05)
+            raise Failed("base build exploded")
+        dist = package.directory / "dist"
+        dist.mkdir(exist_ok=True)
+        wheel = package.name.replace("-", "_")
+        (dist / f"{wheel}-0.3.0-py3-none-any.whl").touch()
+        return dist
+
+    def _serve_upload(package: Package, _root: Path, **kwargs: object) -> bool:
+        registry.serve(package.name, "0.3.0")
+        return True
+
+    monkeypatch.setattr("livery.workshop._lifecycle.build_release", _hub_build_fails)
+    monkeypatch.setattr("livery.workshop._lifecycle.publish", _serve_upload)
+    with pytest.raises(Failed) as caught:
+        publish_release(
+            root, lambda _p: registry, ref=sha, probe_timeout=5, probe_poll=0.01
+        )
+    message = str(caught.value)
+    assert "the wave stopped:" in message
+    assert "packages/base: base build exploded" in message
+    assert "packages/left:" in message
+    assert "receipts already cut: packages/aaa_leaf" in message
+
+
+def test_wave_collects_all_failed_members_and_reraises_unexpected_errors(
+    train, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multiple Failed members summarize together; unexpected errors re-raise."""
+    skip_unless_installed("python")
+    root, registry, _spans = train
+    sha = _squash(root, ("base", "left", "right", "apex"))
+
+    def _both_legs_fail(package: Package, _root: Path, **kwargs: object) -> bool:
+        name = package.directory.name
+        if name in ("left", "right"):
+            raise Failed(f"{name} upload refused")
+        registry.serve(package.name, "0.3.0")
+        return True
+
+    monkeypatch.setattr("livery.workshop._lifecycle.publish", _both_legs_fail)
+    with pytest.raises(Failed) as caught:
+        publish_release(
+            root, lambda _p: registry, ref=sha, probe_timeout=5, probe_poll=0.01
+        )
+    message = str(caught.value)
+    assert "the wave stopped:" in message
+    assert "packages/left: left upload refused" in message
+    assert "packages/right: right upload refused" in message
+    assert "packages/apex:" in message
+    assert "receipts already cut: packages/base" in message
+
+    # An unexpected RuntimeError is not swallowed into the Failed summary.
+    def _unexpected_bug(package: Package, _root: Path, **kwargs: object) -> bool:
+        if package.directory.name == "left":
+            raise RuntimeError("unexpected uploader bug")
+        registry.serve(package.name, "0.3.0")
+        return True
+
+    monkeypatch.setattr("livery.workshop._lifecycle.publish", _unexpected_bug)
+    with pytest.raises(RuntimeError, match="unexpected uploader bug"):
+        publish_release(
+            root, lambda _p: registry, ref=sha, probe_timeout=5, probe_poll=0.01
+        )

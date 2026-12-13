@@ -1193,3 +1193,66 @@ def test_pull_request_types_omits_labeled_when_all_runners_run_on_pr(
     assert subset_triggers["pull_request"] == {
         "types": ["opened", "synchronize", "reopened", "labeled"]
     }
+
+
+def test_python_trusted_publishing_omits_uv_publish_token_in_release_workflow(
+    tmp_path: Path,
+) -> None:
+    """Python trusted publishing omits UV_PUBLISH_TOKEN while keeping id-token."""
+    skip_unless_installed("python")
+
+    def _py_ws(name: str, extra: str) -> Path:
+        base = tmp_path / name
+        base.mkdir()
+        root = _root(base, "github")
+        text = (
+            (root / "workshop.toml")
+            .read_text("utf-8")
+            .replace("extensions = []", 'extensions = ["python"]')
+        )
+        (root / "workshop.toml").write_text(text + extra, encoding="utf-8")
+        return root
+
+    # Case 1: [python] trusted-publishing = true -> no UV_PUBLISH_TOKEN / PYPI_TOKEN,
+    # id-token: write stays granted via trusted_publishing_audiences.
+    oidc_root = _py_ws("oidc", "\n[python]\ntrusted-publishing = true\n")
+    oidc_publish = _doc(generate(oidc_root)[".github/workflows/release.yml"])["jobs"][
+        "publish"
+    ]
+    assert oidc_publish["permissions"] == {"id-token": "write", "contents": "write"}
+    assert "PYPI_TOKEN" not in _secrets(oidc_publish)
+    assert "UV_PUBLISH_TOKEN" not in str(oidc_publish)
+
+    # Case 2: [registries] oidc = false re-enables UV_PUBLISH_TOKEN even with
+    # [python] trusted-publishing = true.
+    disabled_root = _py_ws(
+        "disabled",
+        "\n[registries]\noidc = false\n\n[python]\ntrusted-publishing = true\n",
+    )
+    disabled_publish = _doc(generate(disabled_root)[".github/workflows/release.yml"])[
+        "jobs"
+    ]["publish"]
+    assert "PYPI_TOKEN" in _secrets(disabled_publish)
+
+    # Case 3: [[registries.python]] with oidc = true omits UV_PUBLISH_TOKEN.
+    reg_oidc_root = _py_ws(
+        "reg-oidc",
+        '\n[[registries.python]]\nurl = "https://idx.example/simple"\n'
+        'publish = "https://idx.example/upload"\noidc = true\n',
+    )
+    reg_oidc_publish = _doc(generate(reg_oidc_root)[".github/workflows/release.yml"])[
+        "jobs"
+    ]["publish"]
+    assert reg_oidc_publish["permissions"] == {"id-token": "write", "contents": "write"}
+    assert "PYPI_TOKEN" not in _secrets(reg_oidc_publish)
+
+    # Case 4: [[registries.python]] with a non-OIDC entry keeps UV_PUBLISH_TOKEN.
+    reg_tok_root = _py_ws(
+        "reg-tok",
+        '\n[[registries.python]]\nurl = "https://idx.example/simple"\n'
+        'publish = "https://idx.example/upload"\n',
+    )
+    reg_tok_publish = _doc(generate(reg_tok_root)[".github/workflows/release.yml"])[
+        "jobs"
+    ]["publish"]
+    assert "PYPI_TOKEN" in _secrets(reg_tok_publish)
