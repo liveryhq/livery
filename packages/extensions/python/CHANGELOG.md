@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- Add per-package test selection switch and scheduled escape audit by @willemkokke
+- Enable per-item test selection across remaining packages by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Rename nightly to scheduled, ci.schedule to ci.tasks, and points to triggers by @willemkokke
+- Freeze split index format, immutability, rename, and Ed25519 signing by @willemkokke
+- Replace step/file replaces/deletes with typed outputs by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+- Add worker cap, cgroup quota, BLAS pinning, and selection=off CI path by @willemkokke
+- Make registry kinds extension-declared and protocol-open by @willemkokke
+- Add verified release-asset manifests and multi-target release waves by @willemkokke
+
+### Fixed
+
+- Support named uv index auth and basic credentials for private PyPI by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Declare base python bootstrap registry and fix isolated wheel test guards by @willemkokke
+- Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+
+### Changed
+
+- Split checkout-wide invariant tests to shrink narrowing blast radius by @willemkokke
+- Inject synthetic installed metadata in declared-imports unit tests by @willemkokke
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
