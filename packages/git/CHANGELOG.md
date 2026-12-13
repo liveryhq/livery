@@ -9,6 +9,32 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Add hybrid proved-tree early-out for main, batch read-set lookup and ref drops by @willemkokke
+- Add fork-aware pull requests and fm submit by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Batched merge queue Phase 1 — forge/git primitives and livery-queue/** isolation by @willemkokke
+
+### Fixed
+
+- Refresh published snapshots and carry main item coverage parts by @willemkokke
+- Ignore importlib.metadata probes and skip existing git blobs by @willemkokke
+- Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
+- Remove O(N^2) intermediate Tree.id hashing in root_commit_from_entries by @willemkokke
+- Spool check traces through run-legs for batched push in gate by @willemkokke
+- Avoid redundant coverage top-ups and under-sharded legs by @willemkokke
+
+### Changed
+
+- Make livery.git package imports lazy by @willemkokke
+- Split test_git_store and test_pytest_observer into focused files by @willemkokke
+- Scale macOS to 4 shards and split slow tests by @willemkokke
+
 ## [0.4.0] - 2026-12-03
 
 ### Added
