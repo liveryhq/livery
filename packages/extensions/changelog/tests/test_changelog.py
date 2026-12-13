@@ -536,3 +536,82 @@ def test_git_cliff_bumps_as_the_workshop_derives(
     assert result.code == 0, result.stderr
     bumped = result.stdout.strip().rsplit("/", 1)[-1].removeprefix("v")
     assert bumped == derive_version(root, package)
+
+
+def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.changelog import _cliff
+    from livery.toolroom.tools import Result
+
+    root, package = _cliff_workspace(tmp_path, "github")
+    monkeypatch.setenv("GITHUB_TOKEN", "tok")
+
+    def _scripted(results: list[Result]) -> list[int]:
+        calls: list[int] = []
+        queue = iter(results)
+
+        def _fake_run(*_args: Any, **_kwargs: Any) -> Result:
+            calls.append(1)
+            return next(queue)
+
+        monkeypatch.setattr("livery.toolroom.tools._host.run", _fake_run)
+        return calls
+
+    # 1. Transient TLS/network error succeeds on retry 2.
+    sleeps: list[float] = []
+    transient = Result(
+        1,
+        stderr="HttpClientMiddlewareError: unexpected-eof while reading response",
+    )
+    ok = Result(0, stdout="## [1.0.0]\n\n- Fixed\n")
+    calls = _scripted([transient, ok])
+    out = _cliff._run(
+        root,
+        package,
+        "--unreleased",
+        _retries=3,
+        _backoff=(0.25, 0.5),
+        _sleep=sleeps.append,
+    )
+    assert out == "## [1.0.0]\n\n- Fixed\n"
+    assert len(calls) == 2
+    assert sleeps == [0.25]
+    printed = capsys.readouterr().out
+    assert "git-cliff: transient error on thing, retrying (attempt 2/3)..." in printed
+
+    # 2. Transient error exhausting retries fails after all attempts.
+    sleeps.clear()
+    timeout_err = Result(1, stderr="request timed out (503 Service Unavailable)")
+    calls = _scripted([timeout_err, timeout_err, timeout_err])
+    with pytest.raises(_FAILURES, match="timed out"):
+        _cliff._run(
+            root,
+            package,
+            "--unreleased",
+            _retries=3,
+            _backoff=(0.25, 0.5),
+            _sleep=sleeps.append,
+        )
+    assert len(calls) == 3
+    assert sleeps == [0.25, 0.5]
+    printed = capsys.readouterr().out
+    assert "attempt 2/3" in printed and "attempt 3/3" in printed
+
+    # 3. Deterministic error (401/403/404/bad config) fails immediately on attempt 1.
+    sleeps.clear()
+    bad_cfg = Result(1, stderr="HTTP 404 Not Found")
+    calls = _scripted([bad_cfg, ok])
+    with pytest.raises(_FAILURES, match="404 Not Found"):
+        _cliff._run(
+            root,
+            package,
+            "--unreleased",
+            _retries=3,
+            _backoff=(0.25, 0.5),
+            _sleep=sleeps.append,
+        )
+    assert len(calls) == 1
+    assert sleeps == []

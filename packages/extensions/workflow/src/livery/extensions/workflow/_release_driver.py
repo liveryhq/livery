@@ -107,6 +107,38 @@ def resolve_set(root: Path, paths: tuple[str, ...]) -> tuple[Package, ...]:
     return order_topologically(tuple(chosen))
 
 
+def _is_releasable(package: Package) -> bool:
+    """Whether *package* is a publishable member carrying a versioned manifest."""
+    if not package.publish:
+        return False
+    return bool(workshop.answer(package, workshop.CURRENT_VERSION))
+
+
+def releasable_members(root: Path) -> tuple[Package, ...]:
+    """Every publishable, versioned workspace member, in dependency order."""
+    chosen = tuple(pkg for pkg in discover_packages(root) if _is_releasable(pkg))
+    return order_topologically(chosen)
+
+
+def unreleased_members(root: Path) -> tuple[Package, ...]:
+    """Releasable workspace members with unreleased commits, in dependency order.
+
+    Fetches origin's tags first so every receipt a wave cut is visible,
+    then inspects every publishable, versioned member and keeps those
+    whose derived version differs from their newest receipt tag.
+    """
+    from livery.extensions.workflow._release import _last_released
+
+    fresh_receipts(root)
+    unreleased: list[Package] = []
+    for package in releasable_members(root):
+        released = _last_released(root, package)
+        derived = derive_version(root, package, released=released)
+        if derived and derived != released:
+            unreleased.append(package)
+    return tuple(unreleased)
+
+
 def derive_plans(root: Path, members: tuple[Package, ...]) -> tuple[MemberPlan, ...]:
     """Each member's next version, every member refused when unchanged.
 
@@ -842,6 +874,20 @@ class ReleaseDriver:
         )
         return Submission(title=release_title(pairs), body=body)
 
+    def _merge_sha(self) -> str:
+        """The merge commit SHA of this release's merged pull request, or empty."""
+        from livery.workshop import pull_request_for
+
+        with contextlib.suppress(ForgeError, git.GitError):
+            pr = pull_request_for(self._repo, self._root, self.branch)
+            if pr is not None and pr.merged_sha:
+                return pr.merged_sha
+        with contextlib.suppress(ForgeError):
+            sha = self._repo.branch_sha(self.base)
+            if sha:
+                return sha
+        return git.sha_of(self._root, f"origin/{self.base}")
+
     def on_merged(self) -> None:
         """The merge point dispatches the wave; follow it to its verdict.
 
@@ -861,9 +907,11 @@ class ReleaseDriver:
             return
         transient = Transient(interval=_WAVE_POLL)
         before = {run.id for run in _wave_runs_answered(self._repo, transient)}
+        merge_sha = self._merge_sha()
         run_id = await_wave(
             self._repo,
             before=before,
+            merge_sha=merge_sha,
             timeout=self._wave_timeout,
             transient=transient,
         )
@@ -966,15 +1014,56 @@ def fresh_receipts(root: Path) -> None:
         )
 
 
-def local_release(root: Path, members: tuple[Package, ...]) -> None:
+def _validate_plans(
+    root: Path,
+    plans: tuple[MemberPlan, ...],
+    release_dirs: tuple[Path, ...],
+    *,
+    keep_going: bool,
+) -> None:
+    """Validate every member in *plans*; stop on first failure unless *keep_going*."""
+    if not keep_going:
+        for plan in plans:
+            validate_member(root, plan, release_dirs)
+        return
+    passed = 0
+    failures: list[tuple[MemberPlan, str]] = []
+    for plan in plans:
+        try:
+            validate_member(root, plan, release_dirs)
+        except (footman.Failed, SystemExit) as error:
+            detail = str(error).strip() or "validation failed"
+            failures.append((plan, detail))
+            print(f"  FAILED {plan.package.name} v{plan.version}: {detail}")
+        else:
+            passed += 1
+    total = len(plans)
+    if failures:
+        summary = "\n".join(
+            f"    {plan.package.name} v{plan.version}: {reason}"
+            for plan, reason in failures
+        )
+        print(f"  validated {passed}/{total} member(s); {len(failures)} failed")
+        fail(
+            f"validated {passed}/{total} member(s); {len(failures)} failed:\n{summary}"
+        )
+    print(f"  validated {passed}/{total} member(s); 0 failed")
+
+
+def local_release(
+    root: Path, members: tuple[Package, ...], *, keep_going: bool = False
+) -> None:
     """Everything that stays on this machine, then the stamps roll back.
 
     Derive, stamp (so the built wheels carry the would-be versions),
     build, run the isolated legs, print the would-be release, restore
     the tree; ``dist/`` and the report remain. Publishing consent is
-    never asked because nothing leaves the machine. The derivation
-    reads origin's receipts, fetched first, so it names the versions
-    the armed act would ([livery.extensions.workflow._release_driver.fresh_receipts][]).
+    never asked because nothing leaves the machine. When *keep_going*
+    is True, validates every member in the set instead of stopping on
+    the first failure and reports every failing member together. The
+    derivation reads origin's receipts, fetched first, so it names the
+    versions the armed act would
+    ([livery.extensions.workflow._release_driver.fresh_receipts][]).
     Before any of it, the act refuses while a file it would write has
     changes of its own, since the restore would discard them; a change
     anywhere else in the tree is left alone.
@@ -991,11 +1080,62 @@ def local_release(root: Path, members: tuple[Package, ...]) -> None:
             workshop.build_release(plan.package, root)
         verify_set(root, plans)
         release_dirs = _wheel_dists(plans)
-        for plan in plans:
-            validate_member(root, plan, release_dirs)
+        _validate_plans(root, plans, release_dirs, keep_going=keep_going)
         listed = ", ".join(f"{plan.package.name} v{plan.version}" for plan in plans)
         print(f"  would release: {listed}")
         print("  wheels in each member's dist/; the tree is restored")
+    finally:
+        rollback_prepare(root, members, floor_changes)
+
+
+def rehearse_flow(root: Path, members: tuple[Package, ...]) -> None:
+    """Rehearse isolated wheel builds and tests across *members*, then roll back.
+
+    Each member with unreleased commits is stamped at its derived version;
+    already-released members with no unreleased commits are built and
+    validated at their current version. Every member is validated with
+    ``keep_going=True`` so one broken package never hides others, and the
+    working tree is always restored in ``finally``.
+    """
+    import livery.toolroom.tools as tools
+    from livery.extensions.workflow._release import _last_released
+
+    if not members:
+        print("  nothing to rehearse: no matching packages")
+        return
+    _require_unchanged(root, members)
+    fresh_receipts(root)
+    plan_list: list[MemberPlan] = []
+    for package in members:
+        released = _last_released(root, package)
+        derived = derive_version(root, package, released=released)
+        version = (
+            derived if derived and derived != released else current_version(package)
+        )
+        plan_list.append(MemberPlan(package=package, version=version))
+    plans = tuple(plan_list)
+    print(f"  rehearsing {len(plans)} package(s); nothing leaves this machine")
+    floor_changes: list[str] = []
+    try:
+        floor_changes = bump_set_floors(root, plans)
+        stamped_any = bool(floor_changes)
+        for plan in plans:
+            if current_version(plan.package) != plan.version:
+                workshop.stamp_package(plan.package, root, plan.version)
+                stamped_any = True
+        lock = root / "uv.lock"
+        if stamped_any and lock.is_file():
+            result = tools.uv.opts(cwd=root, nofail=True, recorded=False)("lock")
+            if result.code != 0:
+                fail(
+                    "uv lock during release rehearsal failed:\n"
+                    f"{result.stdout}{result.stderr}"
+                )
+        for plan in plans:
+            workshop.build_release(plan.package, root)
+        release_dirs = _wheel_dists(plans)
+        _validate_plans(root, plans, release_dirs, keep_going=True)
+        print("  rehearsal passed; the tree is restored")
     finally:
         rollback_prepare(root, members, floor_changes)
 
@@ -1062,10 +1202,28 @@ def _wave_subject() -> str:
 _WAVE_SUBJECT = _wave_subject
 
 
+def _ci_failure_on_merge(repo: Repository, merge_sha: str) -> Run | None:
+    """A completed non-green merge ``ci.yml`` push run on *merge_sha*, or None."""
+    for run in repo.checks.runs(head_sha=merge_sha):
+        wf = run.workflow.rsplit("/", 1)[-1]
+        if wf == RELEASE_WORKFLOW:
+            continue
+        if wf != "ci.yml" and run.event != "push":
+            continue
+        if run.status == "completed" and run.conclusion not in (
+            "success",
+            "skipped",
+            "",
+        ):
+            return run
+    return None
+
+
 def await_wave(
     repo: Repository,
     *,
     before: set[int],
+    merge_sha: str = "",
     timeout: float = 1800.0,
     interval: float = _WAVE_POLL,
     transient: Transient | None = None,
@@ -1074,13 +1232,41 @@ def await_wave(
 
     Any state counts: a wave that already finished by the time the
     poll saw it is still the wave that ran, and a confirmation that
-    demanded a live run would miss a fast forge. An unreadable poll is
-    retried within *transient*'s budget.
+    demanded a live run would miss a fast forge. When *merge_sha* is
+    given and no wave run has appeared yet, inspects the merge commit's
+    ``ci.yml`` push run and fails fast if it completed red instead of
+    waiting out the full timeout. An unreadable poll is retried within
+    *transient*'s budget.
     """
 
     def new_run() -> int | Pending:
         new = [run for run in _wave_runs(repo) if run.id not in before]
-        return new[0].id if new else Pending()
+        if new:
+            return new[0].id
+        if merge_sha:
+            failed_ci = _ci_failure_on_merge(repo, merge_sha)
+            if failed_ci is not None:
+                failed_jobs: list[str] = []
+                try:
+                    failed_jobs = [
+                        job.name
+                        for job in repo.checks.jobs(failed_ci.id)
+                        if job.conclusion not in ("success", "skipped", "")
+                    ]
+                except ForgeError:
+                    failed_jobs = []
+                where = f" ({failed_ci.url})" if failed_ci.url else ""
+                jobs_note = (
+                    f"; failing job(s): {', '.join(failed_jobs)}" if failed_jobs else ""
+                )
+                fail(
+                    f"merged at {merge_sha[:12]}, but its ci.yml run"
+                    f" {failed_ci.id}{where} ended {failed_ci.conclusion}"
+                    f"{jobs_note}, so the release wave will not dispatch"
+                    " automatically. Fix the failure and run"
+                    f" `{footman.prog()} workflow.release.dispatch`."
+                )
+        return Pending()
 
     try:
         return follow(
@@ -1378,6 +1564,14 @@ def workflow_release(
     local: Annotated[
         bool, doc("derive, build, validate, report; nothing leaves the machine")
     ] = False,
+    keep_going: Annotated[
+        bool,
+        doc("with --local, validate every member and report all failures together"),
+    ] = False,
+    all_unreleased: Annotated[
+        bool,
+        doc("select every releasable workspace package with unreleased commits"),
+    ] = False,
     force_unverified_base: Annotated[
         bool, doc("release without waiting for the base's own CI")
     ] = False,
@@ -1394,7 +1588,9 @@ def workflow_release(
 ) -> None:
     """Release a set of packages: the branch decides the act.
 
-    Names the set positionally (``packages/forge`` or just ``forge``).
+    Names the set positionally (``packages/forge`` or just ``forge``),
+    or passes ``--all-unreleased`` to select every releasable workspace
+    member with unreleased commits.
     On a main-family branch this is the release train: one PR,
     receipts per member, re-running the recovery at every step;
     ``--armed`` follows the pull request to its squash and the wave
@@ -1404,7 +1600,9 @@ def workflow_release(
     branch at a dev version, published only to the configured custom
     index after a confirmation, no reserved branch, no PR, no tags.
     ``--local`` is everything that stays on this machine, on either
-    branch mode. ``--workshop`` applies only to the recovery of a
+    branch mode; ``--keep-going`` (with ``--local``) validates every
+    member in the set instead of stopping on the first failure.
+    ``--workshop`` applies only to the recovery of a
     died wave: the named release drives the wave in place of the
     squash's own workshop. ``--abandon`` gives up that recovery: when
     no released workshop can drive the died wave, a new release of
@@ -1416,12 +1614,22 @@ def workflow_release(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
-    if not paths:
+    if keep_going and not local:
+        fail("--keep-going applies only with --local")
+    if all_unreleased and paths:
+        fail("pass either package names or --all-unreleased, not both")
+    if not all_unreleased and not paths:
         fail(
             f"name the set: `{footman.prog()} workflow.release forge` (one package) or"
             f" `{footman.prog()} workflow.release forge workshop` (an atomic set)"
         )
-    members = resolve_set(root, tuple(paths))
+    if all_unreleased:
+        members = unreleased_members(root)
+        if not members:
+            print("  nothing to release: no package has unreleased commits")
+            return
+    else:
+        members = resolve_set(root, tuple(paths))
     branch = git.current_branch(root)
     if not branch:
         fail(
@@ -1433,7 +1641,7 @@ def workflow_release(
         dev_release(root, members, local=local)
         return
     if local:
-        local_release(root, members)
+        local_release(root, members, keep_going=keep_going)
         return
     print(f"  act: release train, from '{branch}'")
     pending = pending_release_wave_for(root, members)
@@ -1547,6 +1755,39 @@ def set_moved(repo: Repository, root: Path, name: str) -> bool:
         wf.name == name and wf.blocker.name == "STALE_SET"
         for wf in workflow_states(repo, root)
     )
+
+
+@release_group.task(name="rehearse")
+def workflow_release_rehearse(
+    *paths: str,
+    unreleased_only: Annotated[
+        bool, doc("rehearse only packages with unreleased commits")
+    ] = False,
+) -> None:
+    """Rehearse isolated wheel validation across workspace packages and roll back.
+
+    Builds and validates isolated wheels for every releasable workspace
+    member (or the named *paths*, or only members with unreleased commits
+    when ``--unreleased-only`` is set) with ``keep_going=True``, printing
+    a pass/fail summary and restoring the working tree afterwards.
+    """
+    from livery.workshop import workspace_root
+
+    root = workspace_root()
+    if root is None:
+        fail("no workspace: no workshop.toml above the working directory")
+    if paths and unreleased_only:
+        fail("pass either package names or --unreleased-only, not both")
+    if paths:
+        members = resolve_set(root, tuple(paths))
+    elif unreleased_only:
+        members = unreleased_members(root)
+        if not members:
+            print("  nothing to rehearse: no package has unreleased commits")
+            return
+    else:
+        members = releasable_members(root)
+    rehearse_flow(root, members)
 
 
 @release_group.task(name="dispatch")

@@ -434,3 +434,30 @@ def test_the_reconcile_spawns_the_runner_by_a_module_that_resolves(
     assert argv[1:2] == ["-m"]
     assert importlib.util.find_spec(argv[2]) is not None, argv
     assert argv[3:] == ["workflow.configure"]
+
+
+def test_workflow_secret_delete_delegates_to_remove_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.workflow import _workflow_tasks
+
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    monkeypatch.setattr(_workflow_tasks, "_root", lambda: tmp_path)
+    calls: list[tuple[Path, str, str, bool]] = []
+
+    def _fake_remove(
+        root: Path,
+        name: str,
+        *,
+        environment: str = "",
+        repo_scope: bool = False,
+    ) -> str:
+        calls.append((root, name, environment, repo_scope))
+        return f"{name}: deleted from repository scope"
+
+    monkeypatch.setattr(_workflow_tasks, "remove_secret", _fake_remove)
+    _workflow_tasks.workflow_secret_delete("PYPI_TOKEN", repo=True)
+    assert calls == [(tmp_path, "PYPI_TOKEN", "", True)]
+    assert "PYPI_TOKEN: deleted from repository scope" in capsys.readouterr().out

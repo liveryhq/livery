@@ -731,7 +731,9 @@ def test_an_armed_release_follows_its_pull_request_and_then_the_wave(
     )
     run = SimpleNamespace(id=7, status="completed", url="https://forge.test/run/7")
     monkeypatch.setattr(
-        _release_driver, "await_wave", lambda repo, *, before, timeout, transient: 7
+        _release_driver,
+        "await_wave",
+        lambda repo, *, before, timeout, transient, merge_sha="": 7,
     )
     monkeypatch.setattr(_release_driver, "_wave_runs", lambda repo: (run,))
     watched: list[tuple[str, int]] = []
@@ -1248,3 +1250,210 @@ def test_the_publish_verb_asks_each_member_s_probe_once_through_its_extensions(
     assert asked == ["packages/core", "packages/tool"]
     # The second ask of each member polls the probe the first one built.
     assert polled[0] is polled[2] and polled[1] is polled[3]
+
+
+def test_local_release_keep_going_validates_every_member_and_rolls_back(
+    workspace: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    skip_unless_installed("python")
+    _fake, root = workspace
+    # Add a third member so we have pass + two failures in one set.
+    member(root, "extra")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: add extra")
+    _git(root, "tag", "packages/extra/v0.2.0")
+    _grow(root, "core", "feat: core grows (#1)")
+    _grow(root, "tool", "feat: tool grows (#2)")
+    _grow(root, "extra", "feat: extra grows (#3)")
+    before = _files(root)
+
+    monkeypatch.setattr(
+        "livery.workshop._lifecycle.build_release", lambda package, root, **kw: None
+    )
+    visited: list[str] = []
+
+    def _validate(_root: Path, plan: MemberPlan, _dirs: tuple[Path, ...]) -> None:
+        visited.append(plan.package.name)
+        if plan.package.name == "livery-core":
+            raise Failed("core wheel import failed")
+        if plan.package.name == "livery-tool":
+            raise SystemExit("tool isolated test failed")
+
+    monkeypatch.setattr(
+        "livery.extensions.workflow._release_driver.validate_member", _validate
+    )
+    members = resolve_set(root, ("core", "tool", "extra"))
+    with pytest.raises(_FAILURES) as caught:
+        local_release(root, members, keep_going=True)
+    assert set(visited) == {"livery-core", "livery-tool", "livery-extra"}
+    message = str(caught.value)
+    assert "validated 1/3 member(s); 2 failed" in message
+    assert "livery-core v0.3.0: core wheel import failed" in message
+    assert "livery-tool v0.3.0: tool isolated test failed" in message
+    assert _files(root) == before
+    assert git.is_clean(root)
+
+    # When every member passes with keep_going=True, prints the 0-failed summary.
+    monkeypatch.setattr(
+        "livery.extensions.workflow._release_driver.validate_member",
+        lambda _root, _plan, _dirs: None,
+    )
+    capsys.readouterr()
+    local_release(root, members, keep_going=True)
+    out = capsys.readouterr().out
+    assert "validated 3/3 member(s); 0 failed" in out
+    assert _files(root) == before
+
+
+def test_all_unreleased_and_keep_going_cli_validation(
+    workspace: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.workflow import _release_driver
+
+    skip_unless_installed("python")
+    _fake, root = workspace
+    # Add an internal publish=false package and an unversioned site package;
+    # neither should be picked up by --all-unreleased or releasable_members.
+    member(root, "internal")
+    internal_contract = root / "packages" / "internal" / "workshop.toml"
+    internal_contract.write_text(
+        internal_contract.read_text() + "\n[release]\npublish = false\n"
+    )
+    site_dir = root / "packages" / "site"
+    site_dir.mkdir(parents=True)
+    (site_dir / "workshop.toml").write_text('extensions = []\nname = "livery-site"\n')
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: add internal and site")
+
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+
+    # --keep-going without --local refuses cleanly.
+    with pytest.raises(_FAILURES, match="--keep-going applies only with --local"):
+        _release_driver.workflow_release("core", keep_going=True)
+
+    # --all-unreleased combined with positional paths refuses cleanly.
+    with pytest.raises(_FAILURES, match="either package names or --all-unreleased"):
+        _release_driver.workflow_release("core", all_unreleased=True)
+
+    # Zero unreleased releasable packages returns cleanly with a clear message.
+    assert _release_driver.unreleased_members(root) == ()
+    capsys.readouterr()
+    _release_driver.workflow_release(all_unreleased=True, local=True)
+    assert "nothing to release: no package has unreleased commits" in (
+        capsys.readouterr().out
+    )
+
+    # Grow core only: --all-unreleased selects only core and forwards keep_going.
+    _grow(root, "core", "feat: core grows (#1)")
+    assert [p.member for p in _release_driver.unreleased_members(root)] == ["core"]
+    seen: list[tuple[tuple[str, ...], bool]] = []
+
+    def _fake_local(
+        _root: Path, members: tuple[Package, ...], *, keep_going: bool = False
+    ) -> None:
+        seen.append((tuple(p.member for p in members), keep_going))
+
+    monkeypatch.setattr(_release_driver, "local_release", _fake_local)
+    _release_driver.workflow_release(all_unreleased=True, local=True, keep_going=True)
+    assert seen == [(("core",), True)]
+
+
+def test_rehearse_flow_handles_unreleased_released_failures_and_cli(
+    workspace: tuple[FakeForge, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.workflow import _release_driver
+
+    skip_unless_installed("python")
+    _fake, root = workspace
+    # core has unreleased commits (derives 0.3.0); tool stays released at 0.2.0.
+    _grow(root, "core", "feat: core grows (#1)")
+    before = _files(root)
+
+    # Empty member list returns cleanly.
+    capsys.readouterr()
+    _release_driver.rehearse_flow(root, ())
+    assert "nothing to rehearse" in capsys.readouterr().out
+
+    # Both unreleased (0.3.0) and already-released (0.2.0) packages build & validate.
+    built: list[tuple[str, str]] = []
+    validated: list[tuple[str, str]] = []
+
+    def _build(package: Package, _root: Path, **kw: object) -> Path:
+        from livery.workshop import current_version
+
+        del kw
+        built.append((package.name, current_version(package)))
+        dist = package.directory / "dist"
+        dist.mkdir(exist_ok=True)
+        return dist
+
+    def _validate(_root: Path, plan: MemberPlan, _dirs: tuple[Path, ...]) -> None:
+        validated.append((plan.package.name, plan.version))
+
+    monkeypatch.setattr("livery.workshop._lifecycle.build_release", _build)
+    monkeypatch.setattr(_release_driver, "validate_member", _validate)
+
+    members = _release_driver.releasable_members(root)
+    assert [p.member for p in members] == ["core", "tool"]
+    capsys.readouterr()
+    _release_driver.rehearse_flow(root, members)
+    out = capsys.readouterr().out
+    assert built == [("livery-core", "0.3.0"), ("livery-tool", "0.2.0")]
+    assert validated == [("livery-core", "0.3.0"), ("livery-tool", "0.2.0")]
+    assert "validated 2/2 member(s); 0 failed" in out
+    assert "rehearsal passed; the tree is restored" in out
+    for pkg in members:
+        dist = pkg.directory / "dist"
+        if dist.is_dir():
+            dist.rmdir()
+    assert _files(root) == before
+    assert git.is_clean(root)
+
+    # Failures in rehearse_flow keep going across every member and roll back.
+    def _validate_red(_root: Path, plan: MemberPlan, _dirs: tuple[Path, ...]) -> None:
+        if plan.package.name == "livery-core":
+            raise Failed("broken wheel")
+
+    monkeypatch.setattr(_release_driver, "validate_member", _validate_red)
+    with pytest.raises(_FAILURES, match="validated 1/2 member\\(s\\); 1 failed"):
+        _release_driver.rehearse_flow(root, members)
+    for pkg in members:
+        dist = pkg.directory / "dist"
+        if dist.is_dir():
+            dist.rmdir()
+    assert _files(root) == before
+    assert git.is_clean(root)
+
+    # CLI task workflow_release_rehearse routing & refusals.
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: root
+    )
+    with pytest.raises(_FAILURES, match="either package names or --unreleased-only"):
+        _release_driver.workflow_release_rehearse("core", unreleased_only=True)
+
+    rehearsed: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        _release_driver,
+        "rehearse_flow",
+        lambda _root, pkgs: rehearsed.append(tuple(p.member for p in pkgs)),
+    )
+    _release_driver.workflow_release_rehearse()
+    _release_driver.workflow_release_rehearse("tool")
+    _release_driver.workflow_release_rehearse(unreleased_only=True)
+    assert rehearsed == [("core", "tool"), ("tool",), ("core",)]
+
+    # --unreleased-only when nothing is unreleased returns cleanly.
+    monkeypatch.setattr(_release_driver, "unreleased_members", lambda _root: ())
+    capsys.readouterr()
+    _release_driver.workflow_release_rehearse(unreleased_only=True)
+    assert "nothing to rehearse: no package has unreleased commits" in (
+        capsys.readouterr().out
+    )

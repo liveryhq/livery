@@ -1039,6 +1039,16 @@ class _GithubRepository:
             if isinstance(item, dict) and item.get("name")
         )
 
+    def delete_secret(self, name: str, *, environment: str = "") -> None:
+        """Delete CI secret *name* from *environment* or repository scope."""
+        encoded_name = quote(name, safe="")
+        if environment:
+            encoded_env = quote(environment, safe="")
+            path = f"{self._base}/environments/{encoded_env}/secrets/{encoded_name}"
+        else:
+            path = f"{self._base}/actions/secrets/{encoded_name}"
+        self._client.request(path, method="DELETE", none_on=(404,))
+
     def web_url(self) -> str:
         """The repository's home page; string building, nothing on the wire."""
         return f"{self._forge._web_root}/{self._owner}/{self._name}"

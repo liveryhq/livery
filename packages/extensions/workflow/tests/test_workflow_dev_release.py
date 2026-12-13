@@ -616,7 +616,7 @@ def test_the_branch_routes_the_act(
     routed: list[str] = []
     monkeypatch.setattr(
         "livery.extensions.workflow._release_driver.local_release",
-        lambda _root, _members: routed.append("train-local"),
+        lambda _root, _members, **_kw: routed.append("train-local"),
     )
 
     def _dev(_root: Path, _members: object, *, local: bool = False) -> None:

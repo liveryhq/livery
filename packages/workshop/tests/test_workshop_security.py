@@ -16,7 +16,7 @@ from livery.forge import (
 )
 from livery.forge.testing import FakeForge
 from livery.workshop._ci_generate import generate
-from livery.workshop._governance import codeowners_file, place_secret
+from livery.workshop._governance import codeowners_file, place_secret, remove_secret
 from livery.workshop._security import (
     format_tier_summary,
     live_security_findings,
@@ -350,6 +350,103 @@ def test_place_secret_gitlab_and_gitea_behavior(tmp_path: Path) -> None:
         place_secret(
             gt_root, "FORGE_ADMIN_TOKEN", "gt-secret", forge=gt_fake, repo=gt_repo
         )
+
+
+def test_remove_secret_github_gitlab_gitea_and_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.forge import ForgeError, RepoConfig
+
+    root = _make_workspace(
+        tmp_path,
+        kind="github",
+        env_overrides='[ci.environments]\ngovern = "sec-admin"\n',
+    )
+    fake = FakeForge()
+    fake.create_repo("acme", "demo", private=True, description="t")
+    repo = fake.repository("acme", "demo")
+    place_secret(root, "FORGE_ADMIN_TOKEN", "v1", forge=fake, repo=repo)
+    place_secret(root, "CUSTOM_TOKEN", "v2", environment="pypi", forge=fake, repo=repo)
+    repo.configure(RepoConfig(secrets={"PYPI_TOKEN": "legacy"}))
+
+    # Validation refusals.
+    with pytest.raises(Failed, match="must be non-empty"):
+        remove_secret(root, "   ", forge=fake, repo=repo)
+    with pytest.raises(Failed, match="either --environment or --repo"):
+        remove_secret(
+            root,
+            "PYPI_TOKEN",
+            environment="pypi",
+            repo_scope=True,
+            forge=fake,
+            repo=repo,
+        )
+    with pytest.raises(Failed, match="no default GitHub environment"):
+        remove_secret(root, "CUSTOM_TOKEN", forge=fake, repo=repo)
+
+    # Role-resolved environment deletion.
+    msg = remove_secret(root, "FORGE_ADMIN_TOKEN", forge=fake, repo=repo)
+    assert "sec-admin" in msg
+    assert repo.secret_names(environment="sec-admin") == ()
+
+    # Explicit environment deletion.
+    msg = remove_secret(root, "CUSTOM_TOKEN", environment="pypi", forge=fake, repo=repo)
+    assert "pypi" in msg
+    assert repo.secret_names(environment="pypi") == ()
+
+    # Repo-scoped deletion (legacy secret cleanup).
+    msg = remove_secret(root, "PYPI_TOKEN", repo_scope=True, forge=fake, repo=repo)
+    assert "repository scope" in msg
+    assert repo.secret_names() == ()
+
+    # Default admin_repository / admin_forge resolution when forge/repo omitted.
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _root: (repo, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _root: (fake, "FORGE_ADMIN_TOKEN"),
+    )
+    assert "repository scope" in remove_secret(root, "PYPI_TOKEN", repo_scope=True)
+
+    # ForgeError surfaced cleanly.
+    def _boom(name: str, *, environment: str = "") -> None:
+        del name, environment
+        raise ForgeError("forbidden", status=403)
+
+    monkeypatch.setattr(repo, "delete_secret", _boom)
+    with pytest.raises(Failed, match="failed to delete secret PYPI_TOKEN"):
+        remove_secret(root, "PYPI_TOKEN", repo_scope=True, forge=fake, repo=repo)
+
+    # GitLab: deletes project CI variables (both role-mapped and custom).
+    gl_root = _make_workspace(tmp_path, kind="gitlab")
+    gl_fake = FakeForge()
+    gl_fake.create_repo("acme", "demo", private=True, description="t")
+    gl_repo = gl_fake.repository("acme", "demo")
+    place_secret(gl_root, "FORGE_ADMIN_TOKEN", "v1", forge=gl_fake, repo=gl_repo)
+    place_secret(gl_root, "CUSTOM_VAR", "v2", forge=gl_fake, repo=gl_repo)
+    assert "project CI variables" in remove_secret(
+        gl_root, "FORGE_ADMIN_TOKEN", forge=gl_fake, repo=gl_repo
+    )
+    assert "project CI variables" in remove_secret(
+        gl_root, "CUSTOM_VAR", forge=gl_fake, repo=gl_repo
+    )
+    assert gl_repo.secret_names(environment="govern") == ()
+    assert gl_repo.secret_names(environment="protected") == ()
+
+    # Gitea: refuses environment scope without --repo; succeeds with --repo.
+    gt_root = _make_workspace(tmp_path, kind="gitea")
+    gt_fake = FakeForge(capabilities=tuple(ALL_CAPABILITIES - {"scoped_secrets"}))
+    gt_fake.create_repo("acme", "demo", private=True, description="t")
+    gt_repo = gt_fake.repository("acme", "demo")
+    gt_repo.configure(RepoConfig(secrets={"PYPI_TOKEN": "gt"}))
+    with pytest.raises(Failed, match="lacks branch-scoped CI secrets"):
+        remove_secret(gt_root, "PYPI_TOKEN", forge=gt_fake, repo=gt_repo)
+    assert "repository scope" in remove_secret(
+        gt_root, "PYPI_TOKEN", repo_scope=True, forge=gt_fake, repo=gt_repo
+    )
+    assert gt_repo.secret_names() == ()
 
 
 def test_this_repository_passes_offline_security_check() -> None:
