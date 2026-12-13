@@ -79,10 +79,12 @@ def _render(text: str, data: dict[str, Any]) -> str:
     # Lenient on an undefined name, so a render over partial data draws
     # the file the full data would, less the missing parts; the drift
     # gate reads the full data and judges the bytes.
+    from livery.workshop._queries import materialize_for_template
+
     environment = minijinja.Environment(
         keep_trailing_newline=True, undefined_behavior="lenient"
     )
-    plain = json.loads(json.dumps(data, default=str))
+    plain = json.loads(json.dumps(materialize_for_template(data, text), default=str))
     return environment.render_str(text, **plain)
 
 

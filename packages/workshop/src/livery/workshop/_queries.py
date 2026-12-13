@@ -28,7 +28,8 @@ own with ``Query("docs.members")``.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
@@ -1027,17 +1028,83 @@ def answer(
         raise QueryError(f"{where}{query.name}: {error}") from None
 
 
-def workspace_answers(root: Path, *, lookup: Lookup | None = None) -> dict[str, object]:
-    """Every workspace-level query's answer about *root*, by name.
+class _LazyWorkspaceAnswers(Mapping[str, object]):
+    """Lazy mapping of workspace-level query answers, evaluated per key on demand."""
+
+    def __init__(
+        self,
+        root: Path,
+        names: tuple[str, ...],
+        lookup: Lookup | None,
+    ) -> None:
+        self._root = root
+        self._names = names
+        self._known = frozenset(names)
+        self._lookup = lookup
+        self._cache: dict[str, object] = {}
+
+    def __getitem__(self, key: str) -> object:
+        if key not in self._known:
+            raise KeyError(key)
+        if key not in self._cache:
+            self._cache[key] = answer(self._root, Query(key), lookup=self._lookup)
+        return self._cache[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._known
+
+
+_QUERY_REF = re.compile(r"\bqueries\b")
+_QUERY_SUBSCRIPT = re.compile(r"\s*\[\s*(['\"])([^'\"]+)\1\s*\]")
+_QUERY_GET = re.compile(r"\s*\.\s*get\s*\(\s*(['\"])([^'\"]+)\1")
+_QUERY_ATTR = re.compile(r"\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()")
+
+
+def materialize_for_template(data: Mapping[str, Any], source: str) -> Mapping[str, Any]:
+    """Resolve only the ``queries`` entries referenced by *source*."""
+    raw = data.get("queries")
+    if not isinstance(raw, _LazyWorkspaceAnswers):
+        return data
+    if "queries" not in source:
+        return {**data, "queries": {}}
+    needed: list[str] = []
+    for match in _QUERY_REF.finditer(source):
+        tail = source[match.end() :]
+        if sub := _QUERY_SUBSCRIPT.match(tail):
+            needed.append(sub.group(2))
+        elif get := _QUERY_GET.match(tail):
+            needed.append(get.group(2))
+        elif attr := _QUERY_ATTR.match(tail):
+            needed.append(attr.group(1))
+        else:
+            return {**data, "queries": dict(raw)}
+    return {
+        **data,
+        "queries": {name: raw[name] for name in dict.fromkeys(needed) if name in raw},
+    }
+
+
+def workspace_answers(
+    root: Path, *, lookup: Lookup | None = None
+) -> Mapping[str, object]:
+    """Every workspace-level query's answer about *root*, evaluated on demand.
 
     A rendered template reads ``queries["python.dev-group"]`` through
-    it; a name no extension declares at the workspace level is absent.
+    it; a name no extension declares at the workspace level is absent,
+    and unasked queries are never evaluated or imported.
     """
     from livery.workshop._extensions import extension_names
 
     scope = frozenset(extension_names(root))
-    return {
-        name: answer(root, Query(name), lookup=lookup)
+    names = tuple(
+        name
         for name, spec in _declared_queries_in(scope, verify_symbols=False).items()
         if spec.level == WORKSPACE_LEVEL
-    }
+    )
+    return _LazyWorkspaceAnswers(root, names, lookup)

@@ -292,9 +292,12 @@ def _template_error(fragment: Fragment, error: Any) -> str:
 
 def _render(fragment: Fragment, data: Mapping[str, Any]) -> str:
     """*fragment*'s text under *data*, rendered once per content and data."""
+    from livery.workshop._queries import materialize_for_template
+
     global _ENVIRONMENT
     source = fragment.template(data)
-    plain = json.dumps(data, sort_keys=True, default=str)
+    materialized = materialize_for_template(data, source)
+    plain = json.dumps(materialized, sort_keys=True, default=str)
     key = (_digest(source.encode()), _digest(plain.encode()))
     if key in _CACHE:
         return _CACHE[key]
