@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+
 ## [0.0.1] - 2026-12-03
 
 ### Fixed

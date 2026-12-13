@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-nanobind"
-version = "0.1.0"
+version = "0.2.0"
 description = "A python package whose extension module is C++, bound through nanobind, as an extension of the livery workshop: its platform wheels and sdist built for a release, on the runners the package names."
 readme = "README.md"
 license = "MIT"
@@ -23,31 +23,31 @@ dependencies = [
     # resolves the extension module's C++ dependencies, and whose entry
     # module serves the conan workspace and the saved caches a wheels
     # leg reads.
-    "livery-extensions-conan>=0.0.1",
+    "livery-extensions-conan>=0.1.0",
     # The cpp extension nanobind requires, for the extension module's
     # C++ sources and the compilers the host provides.
-    "livery-extensions-cpp>=0.0.1",
+    "livery-extensions-cpp>=0.1.0",
     # The python extension nanobind requires: the package is a python
     # distribution, and python's entry module serves the embedded docs
     # and the isolated test a wheels leg reads.
-    "livery-extensions-python>=0.1.0",
-    "livery-footman>=0.62.0",
+    "livery-extensions-python>=0.2.0",
+    "livery-footman>=0.63.0",
     # Every git call goes through livery.git: the epoch of the release
     # a wheels leg builds.
-    "livery-git>=0.4.0",
+    "livery-git>=0.5.0",
     # The store's uv, through its toolroom handle, builds the sdist and
     # runs cibuildwheel, so the version is the one the checkout's lock
     # pins.
-    "livery-toolroom>=0.12.1",
+    "livery-toolroom>=0.13.0",
     # The base.
-    "livery-workshop>=0.12.0",
+    "livery-workshop>=0.13.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-forge>=0.9.0",
+    "livery-forge>=0.10.0",
     "livery-toolroom-env>=0.5.1",
     "livery-extensions-workflow>=0.0.1",
 ]

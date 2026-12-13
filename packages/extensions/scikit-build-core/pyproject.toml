@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-scikit-build-core"
-version = "0.1.0"
+version = "0.0.0"
 description = "Native Python extension modules built with scikit-build-core and CMake (without requiring Conan or nanobind): deferred toolroom installs, dependency-aware stale-binary rebuilds and test narrowing, host or cibuildwheel releases, and optional pure-Python fallbacks."
 readme = "README.md"
 license = "MIT"
@@ -19,20 +19,20 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-extensions-cpp>=0.0.1",
-    "livery-extensions-python>=0.1.0",
-    "livery-footman>=0.62.0",
-    "livery-git>=0.4.0",
-    "livery-toolroom>=0.12.1",
-    "livery-workshop>=0.12.0",
+    "livery-extensions-cpp>=0.1.0",
+    "livery-extensions-python>=0.2.0",
+    "livery-footman>=0.63.0",
+    "livery-git>=0.5.0",
+    "livery-toolroom>=0.13.0",
+    "livery-workshop>=0.13.0",
 ]
 
 [project.optional-dependencies]
 test = [
-    "livery-extensions-cmake>=0.1.0",
-    "livery-extensions-pytest>=0.1.0",
+    "livery-extensions-cmake>=0.2.0",
+    "livery-extensions-pytest>=0.3.0",
     "livery-extensions-workflow>=0.0.1",
-    "livery-forge>=0.9.0",
+    "livery-forge>=0.10.0",
     "livery-toolroom-env>=0.5.1",
 ]
 

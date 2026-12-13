@@ -12,22 +12,22 @@ description = "Changelogs for the livery workshop: git-cliff writes each package
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.12.0"
+floor = "0.13.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.12.1"
+floor = "0.13.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.62.0"
+floor = "0.63.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.9.0"
+floor = "0.10.0"
 
 [coverage]
 # The coverage high-water mark the gate enforces; raise it as the
@@ -41,19 +41,19 @@ name = "workshop.extensions.changelog"
 [[depends]]
 path = "packages/extensions/cmake"
 kind = "test"
-floor = "0.1.0"
+floor = "0.2.0"
 
 # The suite mounts a workspace whose packages list conan.
 [[depends]]
 path = "packages/extensions/conan"
 kind = "test"
-floor = "0.0.1"
+floor = "0.1.0"
 
 # The suite creates a member from python's template.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.1.0"
+floor = "0.2.0"
 
 [tests]
 selection = "on"

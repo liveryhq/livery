@@ -4,3 +4,14 @@ All notable changes to livery-extensions-scikit-build-core are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), the project
 adheres to [Semantic Versioning](https://semver.org/), and while it is pre-1.0 a
 minor version may include breaking changes.
+
+## [0.0.0] - 2026-12-13
+
+### Added
+
+- Add scikit-build-core extension and python-cmake-library preset by @willemkokke
+- Add cmake-package preset, C++-first python-cmake-library, and scikit-build-core compile-commands by @willemkokke
+
+### Fixed
+
+- Declare cmake test dependency for scikit-build-core preset tests by @willemkokke

@@ -1,5 +1,144 @@
 # Changelog
 
+## [0.13.0] - 2026-12-13
+
+### Added
+
+- Record item-level shadow selection in measures series by @willemkokke
+- Supply and fetch tools concurrently with runtime ordering by @willemkokke
+- Let the proved record decide local and CI gates by @willemkokke
+- Support declared test reads, runner configs, and transitive dist invalidation by @willemkokke
+- Move tool records under toolroom-bench, add release exclude, and layer local records over default index by @willemkokke
+- Repeat changed test items with distinct hash seeds and flag flaky units by @willemkokke
+- Add per-package test selection switch and scheduled escape audit by @willemkokke
+- Size CI shards to selected test items (Phase C7) by @willemkokke
+- Store unit coverage parts on proved-parts refs under row keys (Phase B6) by @willemkokke
+- Store and union per-item coverage parts for test selection by @willemkokke
+- Enable per-item test selection on forge and workshop by @willemkokke
+- Add [ci] auto-balance, rebalance shards, and schedule ci.balance weekly by @willemkokke
+- Enable per-item test selection across remaining packages by @willemkokke
+- Rerun failed shards without rerunning passing legs by @willemkokke
+- Guard privileged paths in CODEOWNERS and wire .repo.env to vars by @willemkokke
+- Dismiss stale reviews on branch protection by @willemkokke
+- Add hybrid proved-tree early-out for main, batch read-set lookup and ref drops by @willemkokke
+- Scope CI secrets to protected environments and verify release ref ancestry by @willemkokke
+- Isolate govern and split release build from isolated publish by @willemkokke
+- Add security.check, doctor security checks, and workflow.secret.set by @willemkokke
+- Replace check-to-gate RUNS refs with ephemeral leg artifacts by @willemkokke
+- Persist content-addressed Zensical cache per package by @willemkokke
+- Add read-only fork-PR mode across check and gate by @willemkokke
+- Add Forge.fork_repo and live Gitea/GitLab fork-PR conformance by @willemkokke
+- Add fork-aware pull requests and fm submit by @willemkokke
+- Add livery-extensions-astro workshop extension by @willemkokke
+- Add packages/website Astro landing page for livery.sh by @willemkokke
+- Move [toolroom] table, TOML lock, and embedded graphs into livery-toolroom-env by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Add standalone toolroom CLI to livery-toolroom-env by @willemkokke
+- Rename nightly to scheduled, ci.schedule to ci.tasks, and points to triggers by @willemkokke
+- Freeze split index format, immutability, rename, and Ed25519 signing by @willemkokke
+- Replace step/file replaces/deletes with typed outputs by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Add static governance, submit arming, status verdict, and balance proposal seams by @willemkokke
+- Enforce global fm -C handoff in agent docs and PreToolUse hook by @willemkokke
+- Split forge CI-host backends and add lean CI model with static isolation by @willemkokke
+- Extract optional work-tracking into packages/extensions/issues by @willemkokke
+- Isolated CI merge queue, [ci] main-check, and loud narrowing check ([#2061](https://github.com/liveryhq/livery/pull/2061)) by @willemkokke
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Rename release trailer Mined-At to Changelog-At with legacy read fallback ([#2075](https://github.com/liveryhq/livery/pull/2075)) by @willemkokke
+- Add urgent queue priority, label-time FIFO, and bypass-queue recovery merge ([#2076](https://github.com/liveryhq/livery/pull/2076)) by @willemkokke
+- Retry flagged flaky units once in merge queue ([#2077](https://github.com/liveryhq/livery/pull/2077)) by @willemkokke
+- Add client-side exclude-newer cooldown for locking by @willemkokke
+- Always-on gate narrowing verify, retire bot fallback, hourly queue cron, expand queue docs by @willemkokke
+- Pin sharded leg scopes in plan/<run_id> and align queue.add/drop to --pr by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+- Auto-heal generated-file conflicts in fm rebase by @willemkokke
+- Add fm ci.flaky and fm ci.narrowing diagnostics by @willemkokke
+- Add GitHub App Manifest setup and --local-toolroom-index for ci.e2e by @willemkokke
+- Batched merge queue Phase 1 — forge/git primitives and livery-queue/** isolation by @willemkokke
+- Lead with attachment hint, narrow pytest path targets, and add --pr worktree selector by @willemkokke
+- Add time-bounded fm ci.degrade runner outage valve by @willemkokke
+- Batched merge queue Phase 2 — cross-branch proof reuse and batch-aware proved/trees by @willemkokke
+- Implement batched merge queue Phase 3 engine, synthesis, landing, preemption, and bisect by @willemkokke
+- Add queue-batched e2e scenario, docs, and dogfood batched mode by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Add lodge DX verbs and fix live dogfooding issues by @willemkokke
+- Add live queue-speculative scenario and harden multi-PR batch landing by @willemkokke
+- Add [ci] timeout-minutes across all CI hosts by @willemkokke
+- Add rumdl and typos toolroom records and extensions by @willemkokke
+- Add cross-platform launchers extension and executable fragment support by @willemkokke
+- Make registry kinds extension-declared and protocol-open by @willemkokke
+- Add scikit-build-core extension and python-cmake-library preset by @willemkokke
+- Support per-runner [ci.runner-env] overrides in workshop.toml by @willemkokke
+- Add neutral destinations seam and fm deploy by @willemkokke
+- Migrate deploy extensions onto destinations seam by @willemkokke
+- Add cmake-package preset, C++-first python-cmake-library, and scikit-build-core compile-commands by @willemkokke
+- Add remote PR start, configurable worktree home, and status board by @willemkokke
+- Consolidate rebase modes, add commit --amend, and polish submit by @willemkokke
+- Add closure-scoped fallback for unrecorded proved pytest items by @willemkokke
+- Govern extension environments with stale cleanup, rename ci.trigger, add push-paths/retention-days and dynamic trigger completion by @willemkokke
+- Generate tools-publish.yml via toolroom-registry extension by @willemkokke
+- Add verified release-asset manifests and multi-target release waves by @willemkokke
+- Add SSHSIG release manifest signing and consumer verification policy by @willemkokke
+- Add opt-in keyless Sigstore OIDC signing and offline verification by @willemkokke
+- Add SSH static-site deploy destination extension by @willemkokke
+- Add platform-runners mapping, optional-runners, and per-package runner routing by @willemkokke
+- Add sub-package ci.test-routes per-test-file runner routing by @willemkokke
+
+### Fixed
+
+- Stage ssh site publish, retry propagating 404 index reads, and fail closed on unreadable stubs by @willemkokke
+- Replace Windows .cmd launchers for native binaries with a PE32+ trampoline by @willemkokke
+- Refresh published snapshots and carry main item coverage parts by @willemkokke
+- Skip already-proved units and unrecorded items on main by @willemkokke
+- Keep workspace tests in narrowed static step subsets by @willemkokke
+- Eliminate provenance O(N) re-reads, fix shard balance, and batch ci.legs by @willemkokke
+- Batch OID-preserving proved-tree promotion, defer footman scratch_dir, and guard runner temp cleanup by @willemkokke
+- Prune orphan proved reads and expired parts, batch fold drops, and fix coverage top-up by @willemkokke
+- Load contracts unjudged in isolated govern entry by @willemkokke
+- Spool check traces through run-legs for batched push in gate by @willemkokke
+- Spool selection measures from check legs for batched flush in gate by @willemkokke
+- Replace dead hero cast URLs with interactive Tab preview and run pages after skipped check by @willemkokke
+- Drop leading -C/--directory flags on post-chdir _reexec by @willemkokke
+- Mark start serial for chdir and pass worktree root to launch_shell by @willemkokke
+- Enforce strict up-to-date branch protection and behind-base queue check by @willemkokke
+- Omit labeled trigger when all runners run and reuse proved-owner item coverage by @willemkokke
+- Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+- Eliminate spurious dir and extension.toml narrowing reads by @willemkokke
+- Fix live Gitea queue/CI quirks and record Phase 3 rehearsal by @willemkokke
+- Promote batch extra_bases proved rows and parts to main by @willemkokke
+- Prefer HEAD-matching read-set entry in ci.narrowing by @willemkokke
+- Use admin ladder for live security checks and skip in non-admin CI by @willemkokke
+- Scrub TRIGGER_VARIABLE in test guard and unhardcode workshop module count by @willemkokke
+- Recognize GitLab parallel matrix job names in verdict, proved/trees, metrics, and points by @willemkokke
+- Fix GitLab batched and speculative queue quirks by @willemkokke
+- Settle stale GitHub job status in forge and ci.verdict by @willemkokke
+- Support named uv index auth and basic credentials for private PyPI by @willemkokke
+- Avoid redundant coverage top-ups and under-sharded legs by @willemkokke
+- Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
+- Prevent mid-run proved drift across sharded coverage top-ups and pin root test units by @willemkokke
+- Respect workspace depends floors for untagged derive_version and anchor renamed toolroom baselines by @willemkokke
+- Declare base python bootstrap registry and fix isolated wheel test guards by @willemkokke
+- Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
+
+### Changed
+
+- Unify uv pin to toolroom.lock and bootstrap with system uv by @willemkokke
+- Move tool graphs and docs build state under .workshop and clean root caches by @willemkokke
+- Delete legacy gate record, verified series, stamp, and leg_plan (Phase B5) by @willemkokke
+- Cut 100% read-set fan-out in footman, workshop plugins, and FileFinder probes by @willemkokke
+- Document admin-secret isolation, privilege boundaries, and security.check by @willemkokke
+- Scale macOS to 4 shards and split slow tests by @willemkokke
+- Document fork PR workflow and update security check by @willemkokke
+- Refresh entry docs, cut over to docs.livery.sh, and add website plan by @willemkokke
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+- Split ROOT-scanning workspace invariants out of test_workshop_sync by @willemkokke
+- Split ROOT-scanning invariants out of fragments, queries, and prose tests by @willemkokke
+- Narrow and speed up test_workshop_conformance by @willemkokke
+- Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke
+- Add verified release-asset docs and live lodge E2E proof by @willemkokke
+
 ## [0.12.0] - 2026-12-03
 
 ### Added

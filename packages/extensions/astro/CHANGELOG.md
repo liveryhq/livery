@@ -9,8 +9,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
-## [0.0.0]
+## [0.0.0] - 2026-12-13
 
 ### Added
 
-- Package born from the workshop template.
+- Add livery-extensions-astro workshop extension by @willemkokke
+- Add packages/website Astro landing page for livery.sh by @willemkokke
+- Extract Toolenv to .toolenv/ and move Python stubs to toolroom by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+
+### Fixed
+
+- Serialize build.astro after typecheck.astro and resolve node from toolroom receipt by @willemkokke
+- Detect cancelled shards under gate and add 4-tier PR CI narrowing by @willemkokke
+
+### Changed
+
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+

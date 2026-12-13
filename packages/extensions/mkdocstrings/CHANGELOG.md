@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- Enable per-item test selection across remaining packages by @willemkokke
+- Persist content-addressed Zensical cache per package by @willemkokke
+- Add livery-extensions-astro workshop extension by @willemkokke
+- Add PR queue primitives and local merge queue extension by @willemkokke
+- Unify seeds and templates into written-once fragments and presets by @willemkokke
+- Extract optional work-tracking into packages/extensions/issues by @willemkokke
+- Add forge identities, credential verbs, pages extension, and unified registries ([#2062](https://github.com/liveryhq/livery/pull/2062)) by @willemkokke
+- Extract ci.e2e loop and trunk+PR workflow extension ([#2064](https://github.com/liveryhq/livery/pull/2064)) by @willemkokke
+- Harden merge queue, pin expected_head, settle mergeability, and clean up Wave 3 debt ([#2069](https://github.com/liveryhq/livery/pull/2069)) by @willemkokke
+- Add pure-stdlib Cloudflare R2 destination extension by @willemkokke
+- Auto-discover 1Password SSH agent in index.delegate and add lint.path-sort guard by @willemkokke
+- Add disposable lodges, workshop-config, and Forge.admin by @willemkokke
+- Add cross-platform launchers extension and executable fragment support by @willemkokke
+- Add scikit-build-core extension and python-cmake-library preset by @willemkokke
+- Add SSH static-site deploy destination extension by @willemkokke
+
+### Changed
+
+- Refresh entry docs, cut over to docs.livery.sh, and add website plan by @willemkokke
+- Rename toolroom-store to toolroom-env and toolroom-bench to toolroom-registry by @willemkokke
+- Split checkout-wide invariant tests to shrink narrowing blast radius by @willemkokke
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
