@@ -14,3 +14,8 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Added
 
 - Add rumdl and typos toolroom records and extensions by @willemkokke
+
+### Fixed
+
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
+
