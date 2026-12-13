@@ -19,4 +19,5 @@ while it is pre-1.0 a minor version may include breaking changes.
 
 - Fix Tier-1 isolated publish and isolated wheel tests by @willemkokke
 - Guard isolated wheel tests in ssh and workflow by @willemkokke
+- Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
 
