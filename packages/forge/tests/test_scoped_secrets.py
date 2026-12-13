@@ -252,3 +252,110 @@ def test_gitea_refuses_scoped_secrets_before_acting_and_lists_repo_secrets() -> 
     assert found[0].name == "FORGE_ADMIN_TOKEN"
     assert found[0].protected is False
     opener.verify_exhausted()
+
+
+def test_github_delete_secret_repo_and_environment_and_404_idempotent() -> None:
+    base = "https://api.github.com"
+    repo_url = f"{base}/repos/acme/ws"
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange("DELETE", f"{repo_url}/actions/secrets/PYPI_TOKEN", 204, {}),
+            _exchange("DELETE", f"{repo_url}/actions/secrets/ABSENT", 404, {}),
+            _exchange(
+                "DELETE",
+                f"{repo_url}/environments/pypi/secrets/PYPI_TOKEN",
+                204,
+                {},
+            ),
+            _exchange(
+                "DELETE",
+                f"{repo_url}/environments/pypi/secrets/ABSENT",
+                404,
+                {},
+            ),
+        ]
+    )
+    opener = ReplayOpener(cassette, secrets=("dummy",))
+    forge = GithubForge(base, token="dummy", opener=opener)
+    repo = forge.repository("acme", "ws")
+    repo.delete_secret("PYPI_TOKEN")
+    repo.delete_secret("ABSENT")
+    repo.delete_secret("PYPI_TOKEN", environment="pypi")
+    repo.delete_secret("ABSENT", environment="pypi")
+    opener.verify_exhausted()
+
+
+def test_gitea_delete_secret_repo_idempotent_and_refuses_environment() -> None:
+    base = "http://gitea.local/api/v1"
+    repo_url = f"{base}/repos/acme/ws"
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange("DELETE", f"{repo_url}/actions/secrets/PYPI_TOKEN", 204, {}),
+            _exchange("DELETE", f"{repo_url}/actions/secrets/ABSENT", 404, {}),
+        ]
+    )
+    opener = ReplayOpener(cassette, secrets=("dummy",))
+    forge = GiteaForge(base, token="dummy", opener=opener)
+    repo = forge.repository("acme", "ws")
+    with pytest.raises(Unsupported, match="scoped_secrets"):
+        repo.delete_secret("PYPI_TOKEN", environment="pypi")
+    repo.delete_secret("PYPI_TOKEN")
+    repo.delete_secret("ABSENT")
+    opener.verify_exhausted()
+
+
+def test_gitlab_delete_secret_is_idempotent() -> None:
+    base = "http://gitlab.local/api/v4"
+    project = f"{base}/projects/acme%2Fws"
+    cassette = Cassette()
+    cassette.exchanges.extend(
+        [
+            _exchange("DELETE", f"{project}/variables/PYPI_TOKEN", 204, {}),
+            _exchange("DELETE", f"{project}/variables/ABSENT", 404, {}),
+        ]
+    )
+    opener = ReplayOpener(cassette, secrets=("dummy",))
+    forge = GitlabForge(base, token="dummy", opener=opener)
+    repo = forge.repository("acme", "ws")
+    repo.delete_secret("PYPI_TOKEN", environment="pypi")
+    repo.delete_secret("ABSENT")
+    opener.verify_exhausted()
+
+
+def test_fake_forge_delete_secret_covers_all_scopes_and_idempotence() -> None:
+    from typing import get_args
+
+    from livery.forge import Capability
+    from livery.forge.testing import FakeForge
+
+    fake = FakeForge()
+    fake.create_repo("acme", "ws")
+    repo = fake.repository("acme", "ws")
+    repo.configure(
+        RepoConfig(
+            secrets={"LEGACY": "v1"},
+            environments=(
+                EnvironmentConfig(name="pypi", protected_branches_only=True),
+            ),
+            environment_secrets={"pypi": {"PYPI_TOKEN": "v2"}},
+        )
+    )
+    repo.delete_secret("LEGACY")
+    repo.delete_secret("LEGACY")  # idempotent
+    assert repo.secret_names() == ()
+
+    repo.delete_secret("PYPI_TOKEN", environment="pypi")
+    repo.delete_secret("PYPI_TOKEN", environment="pypi")  # idempotent
+    repo.delete_secret("ABSENT", environment="missing-env")  # idempotent
+    assert repo.secret_names(environment="pypi") == ()
+
+    without_scoped = tuple(
+        cap for cap in get_args(Capability) if cap != "scoped_secrets"
+    )
+    no_scoped = FakeForge(capabilities=without_scoped)
+    no_scoped.create_repo("acme", "ws")
+    gitea_like = no_scoped.repository("acme", "ws")
+    with pytest.raises(Unsupported, match="scoped_secrets"):
+        gitea_like.delete_secret("PYPI_TOKEN", environment="pypi")

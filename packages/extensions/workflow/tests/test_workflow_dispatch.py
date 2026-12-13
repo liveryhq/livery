@@ -460,3 +460,109 @@ def test_await_wave_answers_a_wave_newer_than_the_merge_or_none(
     assert await_wave(repo, before=set(), timeout=1, interval=0.05) == run.id
     # A wave known before the merge is not this merge's.
     assert await_wave(repo, before={run.id}, timeout=0.2, interval=0.05) is None
+
+
+def test_await_wave_fails_fast_when_merge_ci_run_is_red(
+    rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.forge import Job
+
+    fake, root = rig
+    merge_sha = _stamp(root, fake, ("thing", "1.2.0"))
+    fake.set_outcome(OWNER, NAME, merge_sha, "failure")
+    fake.settle(OWNER, NAME, merge_sha)
+    repo = fake.repository(OWNER, NAME)
+    (ci_run,) = repo.checks.runs(head_sha=merge_sha)
+    assert ci_run.status == "completed" and ci_run.conclusion == "failure"
+
+    monkeypatch.setattr(
+        repo.checks,
+        "jobs",
+        lambda run_id: (
+            Job(id=1, name="gate", status="completed", conclusion="failure"),
+            Job(id=2, name="govern", status="completed", conclusion="failure"),
+            Job(id=3, name="lint", status="completed", conclusion="success"),
+        ),
+    )
+    with pytest.raises(_FAILURES) as caught:
+        await_wave(
+            repo,
+            before=set(),
+            merge_sha=merge_sha,
+            timeout=60.0,
+            interval=0.01,
+        )
+    message = str(caught.value)
+    assert f"merged at {merge_sha[:12]}" in message
+    assert f"ci.yml run {ci_run.id}" in message
+    assert ci_run.url in message
+    assert "ended failure" in message
+    assert "failing job(s): gate, govern" in message
+    assert "lint" not in message
+    assert "workflow.release.dispatch" in message
+
+
+def test_await_wave_waits_when_merge_ci_run_is_green(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    fake, root = rig
+    merge_sha = _stamp(root, fake, ("thing", "1.2.0"))
+    fake.settle(OWNER, NAME, merge_sha)
+    repo = fake.repository(OWNER, NAME)
+    (ci_run,) = repo.checks.runs(head_sha=merge_sha)
+    assert ci_run.status == "completed" and ci_run.conclusion == "success"
+
+    # Green merge ci.yml does not fail fast: keeps waiting until timeout.
+    assert (
+        await_wave(
+            repo,
+            before=set(),
+            merge_sha=merge_sha,
+            timeout=0.1,
+            interval=0.02,
+        )
+        is None
+    )
+    # Once release.yml appears, await_wave returns its id.
+    repo.checks.dispatch("release.yml", ref="main")
+    (wave,) = repo.checks.runs(event="workflow_dispatch")
+    assert (
+        await_wave(
+            repo,
+            before=set(),
+            merge_sha=merge_sha,
+            timeout=1.0,
+            interval=0.02,
+        )
+        == wave.id
+    )
+
+
+def test_await_wave_handles_forge_error_reading_failed_ci_jobs(
+    rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, root = rig
+    merge_sha = _stamp(root, fake, ("thing", "1.2.0"))
+    fake.set_outcome(OWNER, NAME, merge_sha, "failure")
+    fake.settle(OWNER, NAME, merge_sha)
+    repo = fake.repository(OWNER, NAME)
+    (ci_run,) = repo.checks.runs(head_sha=merge_sha)
+
+    def _boom(run_id: int) -> tuple[()]:
+        del run_id
+        raise ForgeError("jobs endpoint unavailable", status=503)
+
+    monkeypatch.setattr(repo.checks, "jobs", _boom)
+    with pytest.raises(_FAILURES) as caught:
+        await_wave(
+            repo,
+            before=set(),
+            merge_sha=merge_sha,
+            timeout=60.0,
+            interval=0.01,
+        )
+    message = str(caught.value)
+    assert f"ci.yml run {ci_run.id}" in message
+    assert "ended failure" in message
+    assert "failing job(s)" not in message
+    assert "workflow.release.dispatch" in message

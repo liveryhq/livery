@@ -328,6 +328,7 @@ if TYPE_CHECKING:
     from livery.workshop._governance import governance_paths as governance_paths
     from livery.workshop._governance import place_secret as place_secret
     from livery.workshop._governance import reconcile_schedules as reconcile_schedules
+    from livery.workshop._governance import remove_secret as remove_secret
     from livery.workshop._governance import (
         required_context_string as required_context_string,
     )
@@ -1003,6 +1004,7 @@ __all__ = [
     "release_pathspecs",
     "release_sign_mode",
     "release_tag",
+    "remove_secret",
     "render_member",
     "required_context_string",
     "resolve_destinations",
@@ -1389,6 +1391,7 @@ _EXPORTS: dict[str, str] = {
     "release_pathspecs": "livery.workshop._versions",
     "release_sign_mode": "livery.workshop._release_store",
     "release_tag": "livery.workshop._packages",
+    "remove_secret": "livery.workshop._governance",
     "render_member": "livery.workshop._templates",
     "required_context_string": "livery.workshop._governance",
     "resolve_destinations": "livery.workshop._destinations",

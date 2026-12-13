@@ -258,3 +258,12 @@ trigger = "scheduled"
 task = "ci.e2e"
 args = ["--scenario=release", "--from-main"]
 once = true
+
+# Weekly isolated-wheel rehearsal across all releasable workspace packages,
+# catching broken packaging or isolated-install regressions before a release
+# train runs.
+[[ci.tasks]]
+trigger = "scheduled"
+task = "workflow.release.rehearse"
+every = "1w"
+once = true

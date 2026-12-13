@@ -1569,3 +1569,81 @@ def place_secret(
         f"{cleaned}: stored in protected environment {target_env!r}"
         " (protected_branches_only=True)"
     )
+
+
+def remove_secret(
+    root: Path,
+    name: str,
+    *,
+    environment: str = "",
+    repo_scope: bool = False,
+    forge: Forge | None = None,
+    repo: Repository | None = None,
+) -> str:
+    """Delete CI secret *name* from its protected environment or repository scope.
+
+    When *repo_scope* is True, deletes *name* at repository/project scope
+    (useful for cleaning up legacy repository-scoped secrets). Otherwise
+    resolves the target environment from *environment* or the secret's
+    role in ``[ci.environments]`` (refusing on GitHub when neither an
+    explicit environment nor a default role exists and *repo_scope* is
+    False). Idempotent: deleting an absent secret succeeds quietly.
+
+    Returns:
+        A human-readable summary of where *name* was deleted from.
+    """
+    from livery.forge import ForgeError, Unsupported
+    from livery.workshop._security import SECRET_ROLES
+
+    cleaned = name.strip()
+    if not cleaned:
+        fail("secret name must be non-empty")
+    if repo_scope and environment.strip():
+        fail("pass either --environment or --repo, not both")
+
+    contract = load_contract(root / "workshop.toml")
+    kind = str((contract.get("forge") or {}).get("kind", ""))
+    envs = ci_environments(contract)
+    target_env = ""
+    if not repo_scope:
+        target_env = environment.strip()
+        if not target_env and cleaned in SECRET_ROLES:
+            target_env = envs[SECRET_ROLES[cleaned]]
+
+    if forge is None or repo is None:
+        from livery.workshop._forge_lane import admin_forge, admin_repository
+
+        resolved_repo, _var = admin_repository(root)
+        resolved_forge, _fvar = admin_forge(root)
+        repo = repo or resolved_repo
+        forge = forge or resolved_forge
+
+    if not repo_scope and kind == "github" and not target_env:
+        configured = [env.name for env in (contract_config(root).environments or ())]
+        known = ", ".join(sorted(dict.fromkeys((*envs.values(), *configured))))
+        fail(
+            f"{cleaned} has no default GitHub environment: pass"
+            f" --environment=<name> (configured environments: {known}) or"
+            " --repo to delete from repository scope"
+        )
+
+    if not repo_scope and target_env and not forge.supports("scoped_secrets"):
+        fail(
+            f"{kind or 'this forge'} lacks branch-scoped CI secrets"
+            " (capability: scoped_secrets); pass --repo to delete from"
+            " repository scope"
+        )
+
+    env_arg = (
+        "" if repo_scope else (target_env or ("protected" if kind == "gitlab" else ""))
+    )
+    try:
+        repo.delete_secret(cleaned, environment=env_arg)
+    except (Unsupported, ForgeError) as error:
+        fail(f"failed to delete secret {cleaned}:\n{error}")
+
+    if repo_scope:
+        return f"{cleaned}: deleted from repository scope"
+    if kind == "gitlab":
+        return f"{cleaned}: deleted from project CI variables"
+    return f"{cleaned}: deleted from environment {target_env!r}"

@@ -4,7 +4,9 @@
 same teardown mechanism ``fm abandon`` uses. The hidden
 ``workflow.configure`` asserts repository settings from the workspace
 contract, run at birth, as release aftercare, and after an abort.
-``workflow.secret.set`` writes CI secrets into their protected scopes.
+``workflow.secret.set`` writes CI secrets into their protected scopes,
+and ``workflow.secret.delete`` removes them from an environment or
+repository scope.
 The lifecycle drivers (``workflow.release``, ``workflow.update``)
 arrive with their own modules; this one owns what every kind shares.
 """
@@ -33,6 +35,7 @@ from livery.workshop import (
     governance_paths,
     place_secret,
     reconcile_schedules,
+    remove_secret,
     required_context_string,
     this_repository,
     workspace_root,
@@ -235,7 +238,7 @@ def _reconcile_configuration(root: Path, head_sha: str) -> None:
         )
 
 
-secret = workflow.group("secret", help="Place CI secrets in protected scopes")
+secret = workflow.group("secret", help="Manage CI secrets in protected scopes")
 
 
 @secret.task(name="set", interactive=True)
@@ -278,6 +281,27 @@ def workflow_secret_set(
     print(f"  {summary}")
 
 
+@secret.task(name="delete")
+def workflow_secret_delete(
+    name: Annotated[
+        str,
+        doc("CI secret name (e.g. FORGE_ADMIN_TOKEN, FORGE_TOKEN, PYPI_TOKEN)"),
+    ],
+    environment: Annotated[
+        str,
+        doc("explicit protected environment name (defaults by secret role)"),
+    ] = "",
+    repo: Annotated[
+        bool,
+        doc("delete from repository scope instead of a deployment environment"),
+    ] = False,
+) -> None:
+    """Delete a CI secret from its protected environment or repository scope."""
+    root = _root()
+    summary = remove_secret(root, name, environment=environment, repo_scope=repo)
+    print(f"  {summary}")
+
+
 __all__ = [
     "GOVERNED_PATHS",
     "SCHEDULE_PREFIX",
@@ -287,11 +311,13 @@ __all__ = [
     "contract_config",
     "place_secret",
     "reconcile_schedules",
+    "remove_secret",
     "render_workflows",
     "required_context_string",
     "secret",
     "workflow",
     "workflow_abort",
     "workflow_configure",
+    "workflow_secret_delete",
     "workflow_secret_set",
 ]

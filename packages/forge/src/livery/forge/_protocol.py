@@ -819,6 +819,18 @@ class Repository(Protocol):
         """
         ...
 
+    def delete_secret(self, name: str, *, environment: str = "") -> None:
+        """Delete CI secret *name* from *environment* or repository scope.
+
+        Idempotent: deleting a secret that does not exist (404) succeeds
+        quietly. With *environment* empty, deletes from repository or
+        project scope. With *environment* named, deletes from that
+        deployment environment (on GitLab, deletes the project CI variable
+        *name*; on Gitea, which lacks ``scoped_secrets``, raises
+        [livery.forge.Unsupported][]).
+        """
+        ...
+
     def web_url(self) -> str:
         """The repository's home page address.
 

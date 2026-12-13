@@ -1261,6 +1261,15 @@ class _GitlabRepository:
             return tuple(item for item in found if item.protected)
         return tuple(found)
 
+    def delete_secret(self, name: str, *, environment: str = "") -> None:
+        """Delete project CI variable *name*; idempotent when absent."""
+        del environment
+        self._client.request(
+            f"{self._base}/variables/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+
     def web_url(self) -> str:
         """The project's home page; string building, nothing on the wire."""
         return f"{self._forge._web_root}/{self._owner}/{self._name}"

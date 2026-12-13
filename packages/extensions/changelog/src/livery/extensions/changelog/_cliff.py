@@ -12,6 +12,7 @@ workshop derives it from the same commits.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import livery.footman as footman
@@ -103,20 +104,57 @@ def config_path(package: Package) -> Path:
     return path
 
 
-def _run(root: Path, package: Package, *args: str, offline: bool = False) -> str:
+#: Substrings identifying transient network, TLS, or forge 5xx/429 failures
+#: from git-cliff's HTTP client that warrant a short retry.
+_TRANSIENT_MARKERS: tuple[str, ...] = (
+    "httpclientmiddlewareerror",
+    "unexpected-eof",
+    "unexpected eof",
+    "timed out",
+    "timeout",
+    "connection reset",
+    "connection refused",
+    "broken pipe",
+    "502",
+    "503",
+    "504",
+    "429",
+)
+
+
+def _is_transient(detail: str) -> bool:
+    """Whether *detail* looks like a transient network, TLS, or forge 5xx/429 error."""
+    lower = detail.lower()
+    return any(marker in lower for marker in _TRANSIENT_MARKERS)
+
+
+def _run(
+    root: Path,
+    package: Package,
+    *args: str,
+    offline: bool = False,
+    _retries: int = 3,
+    _backoff: tuple[float, ...] = (1.0, 3.0),
+    _sleep: Callable[[float], None] | None = None,
+) -> str:
     """Run git-cliff for *package* under *root*; stdout, or fail.
 
     Runs offline when *offline* asks it to, and when no credential is
     in reach, which is what a private repository without its token
     looks like: git-cliff would otherwise stop on the forge's refusal,
-    and an entry without its authors beats no entry at all. The failure
-    is git-cliff's own words, and a refused author lookup says why the
-    forge refused it. The run goes through the tool's handle, so it
-    carries a receipt like every other tool the lock supplies. A
-    missing binary is named as the dependency it is, because the
-    message a bare ``FileNotFoundError`` carries says nothing a reader
-    can act on.
+    and an entry without its authors beats no entry at all. Transient
+    network, TLS, or forge 5xx/429 failures are retried up to
+    *_retries* attempts with *_backoff* delays; deterministic errors
+    fail on the first attempt. The failure is git-cliff's own words,
+    and a refused author lookup says why the forge refused it. The run
+    goes through the tool's handle, so it carries a receipt like every
+    other tool the lock supplies. A missing binary is named as the
+    dependency it is, because the message a bare ``FileNotFoundError``
+    carries says nothing a reader can act on.
     """
+    import time
+
+    pause = time.sleep if _sleep is None else _sleep
     command = ["--config", str(config_path(package)), *args]
     variable, token = ("", "") if offline else _credential(root)
     if offline:
@@ -127,21 +165,33 @@ def _run(root: Path, package: Package, *args: str, offline: bool = False) -> str
     child_env = {**os.environ}
     if token:
         child_env[variable] = token
-    try:
-        result = tools.git_cliff.opts(
-            cwd=root, env=child_env, nofail=True, recorded=False
-        )(*command)
-    except (FileNotFoundError, tools.ToolError):
-        fail(
-            "git-cliff is not installed: it writes the changelogs, and the"
-            f" lock supplies it. Run `{footman.prog()} sync`."
-        )
-    if result.code != 0:
+    total = max(1, _retries)
+    attempt = 1
+    while True:
+        try:
+            result = tools.git_cliff.opts(
+                cwd=root, env=child_env, nofail=True, recorded=False
+            )(*command)
+        except (FileNotFoundError, tools.ToolError):
+            fail(
+                "git-cliff is not installed: it writes the changelogs, and the"
+                f" lock supplies it. Run `{footman.prog()} sync`."
+            )
+        if result.code == 0:
+            return result.stdout
         detail = result.stderr.strip() or result.stdout.strip() or "(no output)"
+        if attempt < total and _is_transient(detail):
+            delay = _backoff[min(attempt - 1, len(_backoff) - 1)]
+            print(
+                f"  git-cliff: transient error on {package.member},"
+                f" retrying (attempt {attempt + 1}/{total})..."
+            )
+            pause(delay)
+            attempt += 1
+            continue
         if "metadata" in detail:
             detail += _refused_lookup(root)
         fail(f"git-cliff exited {result.code}:\n{detail}")
-    return result.stdout
 
 
 def _refused_lookup(root: Path) -> str:

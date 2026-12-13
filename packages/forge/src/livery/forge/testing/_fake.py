@@ -996,6 +996,21 @@ class _FakeRepository:
             for name in sorted(state.environment_secrets.get(environment, ()))
         )
 
+    def delete_secret(self, name: str, *, environment: str = "") -> None:
+        """Delete CI secret *name* from *environment* or repository scope."""
+        state = self._fake._require_repo(self._owner, self._name)
+        if environment:
+            if not self._fake.supports("scoped_secrets"):
+                raise Unsupported(
+                    "this forge cannot scope CI secrets to protected branches"
+                    " (capability: scoped_secrets)"
+                )
+            env_secrets = state.environment_secrets.get(environment)
+            if env_secrets is not None:
+                env_secrets.pop(name, None)
+            return
+        state.secrets.pop(name, None)
+
     def web_url(self) -> str:
         """The repository's home page under the ``fake://`` scheme."""
         return f"fake://{self._owner}/{self._name}"

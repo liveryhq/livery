@@ -929,6 +929,20 @@ class _GiteaRepository:
             if isinstance(row, dict) and row.get("name")
         )
 
+    def delete_secret(self, name: str, *, environment: str = "") -> None:
+        """Delete repository Actions secret *name*; refuses named environments."""
+        if environment:
+            raise Unsupported(
+                "Gitea Actions has repository and organisation secrets only,"
+                " with no branch-scoped environments"
+                " (capability: scoped_secrets)"
+            )
+        self._client.request(
+            f"{self._base}/actions/secrets/{quote(name, safe='')}",
+            method="DELETE",
+            none_on=(404,),
+        )
+
     def web_url(self) -> str:
         """The repository's home page; string building, nothing on the wire."""
         return f"{self._forge._web_root}/{self._owner}/{self._name}"
