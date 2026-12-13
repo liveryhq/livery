@@ -1356,9 +1356,11 @@ def _destination_merge_jobs_and_entries(
 ) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
     """Synthesize merge-point deploy jobs/entries from ``[[destinations.*]]``."""
     from livery.forge import ConcurrencySpec, CredentialSpec
-    from livery.workshop._contract import load_contract
+    from livery.workshop._contract import is_unjudged, load_contract
     from livery.workshop._destinations import resolve_destinations
 
+    if is_unjudged():
+        return (), ()
     contract_path = root / "workshop.toml"
     if not contract_path.is_file():
         return (), ()

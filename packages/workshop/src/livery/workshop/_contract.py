@@ -154,6 +154,11 @@ def forget_contracts() -> None:
 _UNJUDGED: list[int] = [0, 0]
 
 
+def is_unjudged() -> bool:
+    """Whether contracts are currently loaded inside an `unjudged` block."""
+    return _UNJUDGED[0] > 0
+
+
 @contextmanager
 def unjudged(*, live: bool = False) -> Generator[None]:
     """Load contracts inside the block without judging their keys.

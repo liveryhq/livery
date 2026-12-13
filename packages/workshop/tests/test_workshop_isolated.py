@@ -164,6 +164,47 @@ def test_isolated_govern_tolerates_uninstalled_extension_tables(
     assert seen[0]["uninstalled-ext"] == {"flag": True}
 
 
+def test_isolated_govern_tolerates_uninstalled_destination_kinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated govern passes with [[destinations.*]] when no extensions exist."""
+    from livery.forge.testing import FakeForge
+    from livery.workshop import _destinations, _governance
+
+    root = tmp_path / "ws"
+    _init_repo(root)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["pages"]\n\n'
+        '[forge]\nkind = "github"\nowner = "acme"\nrepo = "demo"\n\n'
+        '[owners]\nusers = ["alice"]\napprovals = 1\n\n'
+        '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n',
+        encoding="utf-8",
+    )
+    (root / _governance.GOVERNANCE_MANIFEST).write_text(
+        "[governance]\n\n"
+        "[[governance.environments]]\n"
+        'name = "github-pages"\n'
+        "managed = false\n",
+        encoding="utf-8",
+    )
+    forge = FakeForge()
+    repo = forge.create_repo("acme", "demo")
+    monkeypatch.setenv("FORGE_ADMIN_TOKEN", "admin-token")
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_repository",
+        lambda _root: (repo, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_lane.admin_forge",
+        lambda _root: (forge, "FORGE_ADMIN_TOKEN"),
+    )
+    monkeypatch.setattr(_governance, "unknown_owners", lambda *_a, **_kw: ())
+    # Simulate Tier 1 isolation: zero extension-declared destination kinds installed.
+    monkeypatch.setattr(_destinations, "all_destination_kinds", lambda **_kw: {})
+
+    run_govern(root, if_changed=False, in_ci=True)
+
+
 def test_isolated_govern_never_imports_tasks_py_or_folds_repo_env(
     tmp_path: Path,
 ) -> None:
