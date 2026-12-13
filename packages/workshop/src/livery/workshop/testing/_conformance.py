@@ -842,7 +842,12 @@ def _template_composes(subject: Subject) -> list[Violation]:
     from livery.footman import Failed
     from livery.workshop._composition import closure, implied
     from livery.workshop._declaration import DeclarationError
-    from livery.workshop._extensions import GROUP, installed_declaration, why_inert
+    from livery.workshop._extensions import (
+        GROUP,
+        installed_declaration,
+        ships_declaration,
+        why_inert,
+    )
     from livery.workshop._seeds import available_templates, chain_needs, template_chain
 
     own = _own_templates(subject)
@@ -863,7 +868,7 @@ def _template_composes(subject: Subject) -> list[Violation]:
             for entry in dict.fromkeys(template.extensions):
                 if entry in required:
                     continue
-                if installed_declaration(entry) is None:
+                if not ships_declaration(entry):
                     violations.append(
                         Violation(
                             TEMPLATE_COMPOSES,

@@ -700,6 +700,219 @@ def job_declarations(extension: str, package: str) -> tuple[JobContribution, ...
     return result
 
 
+@dataclass(frozen=True)
+class QueryAnswers:
+    """One extension's parsed answers for a single query (top-level and ``[for.*]``)."""
+
+    queries: Mapping[str, Reference | DeclaredValue]
+    target_queries: Mapping[str, Mapping[str, Reference | DeclaredValue]]
+
+
+_QUERY_ANSWERS_CACHE: dict[
+    tuple[str, str, Path, str, str, frozenset[str]], QueryAnswers
+] = {}
+
+
+def query_answers_for(
+    extension: str,
+    package: str,
+    query_name: str,
+    spec: QuerySpec,
+) -> QueryAnswers | None:
+    """Read *extension*'s answers to *query_name* without AST-parsing ``.py`` files."""
+    from livery.workshop._contract_keys import shown
+    from livery.workshop._extensions import ships_declaration
+
+    path = declaration_file(package)
+    if path is None:
+        return None
+    text = path.read_text("utf-8")
+    data = _parsed(path, text)
+    raw_for = data.get("for")
+    readable = (
+        frozenset(str(target) for target in raw_for if ships_declaration(str(target)))
+        if isinstance(raw_for, dict)
+        else frozenset()
+    )
+    key = (extension, package, path, text, query_name, readable)
+    found = _QUERY_ANSWERS_CACHE.get(key)
+    if found is not None:
+        return found
+
+    top_queries = data.get("queries")
+    has_top = (
+        isinstance(top_queries, dict)
+        and query_name in top_queries
+        and not _declares_query(top_queries[query_name])
+    )
+    for_hits: list[tuple[str, object]] = []
+    if isinstance(raw_for, dict):
+        for target, table in raw_for.items():
+            tname = str(target)
+            if tname not in readable or not isinstance(table, dict):
+                continue
+            sub_queries = table.get("queries")
+            if isinstance(sub_queries, dict) and query_name in sub_queries:
+                for_hits.append((tname, sub_queries[query_name]))
+
+    if not has_top and not for_hits:
+        empty = QueryAnswers(queries={}, target_queries={})
+        _QUERY_ANSWERS_CACHE[key] = empty
+        return empty
+
+    reader = _Reader(extension, package, path, verify_symbols=False)
+    reader.query_specs = {query_name: spec}
+    reader.query_specs_stage = 2
+    top_parsed: dict[str, Reference | DeclaredValue] = {}
+    if has_top and isinstance(top_queries, dict):
+        top_parsed[query_name] = reader.query(query_name, top_queries[query_name], ())
+    target_parsed: dict[str, dict[str, Reference | DeclaredValue]] = {}
+    for tname, raw_val in for_hits:
+        if _declares_query(raw_val):
+            raise reader.refuse(
+                ("for", tname, "queries", query_name),
+                "declares a query, and a [for] table only answers one; declare"
+                f" it at the top level, [{shown(('queries', query_name))}]",
+            )
+        target_parsed[tname] = {
+            query_name: reader.query(query_name, raw_val, ("for", tname))
+        }
+    result = QueryAnswers(queries=top_parsed, target_queries=target_parsed)
+    _QUERY_ANSWERS_CACHE[key] = result
+    return result
+
+
+@dataclass(frozen=True)
+class CompositionMeta:
+    """Pure-TOML composition summary of an extension (no source-file AST scans)."""
+
+    top_step_phases: frozenset[str]
+    top_step_extensions: tuple[str, ...]
+    top_fragment_extensions: frozenset[str]
+    top_step_count: int
+    for_steps: tuple[tuple[str, bool, tuple[str, ...], frozenset[str]], ...]
+    answered_queries: frozenset[str]
+    has_categories: bool
+    for_targets: frozenset[str]
+
+
+_COMPOSITION_META_CACHE: dict[
+    tuple[str, str, Path, str, frozenset[str]], CompositionMeta
+] = {}
+
+
+def _step_ext_names(entry: dict[str, Any]) -> tuple[tuple[str, ...], frozenset[str]]:
+    raw_exts = entry.get("extensions", ())
+    step_exts = (
+        tuple(str(name) for name in raw_exts) if isinstance(raw_exts, list) else ()
+    )
+    frag_exts: set[str] = set()
+    raw_frags = entry.get("fragments")
+    if isinstance(raw_frags, dict):
+        for value in raw_frags.values():
+            if isinstance(value, dict):
+                f_exts = value.get("extensions", ())
+                if isinstance(f_exts, list):
+                    frag_exts.update(str(name) for name in f_exts)
+    return step_exts, frozenset(frag_exts)
+
+
+def composition_meta(extension: str, package: str) -> CompositionMeta | None:
+    """Read composition metadata of *extension* without opening ``.py`` files."""
+    from livery.workshop._contract_keys import judge
+    from livery.workshop._extensions import ships_declaration
+
+    path = declaration_file(package)
+    if path is None:
+        return None
+    text = path.read_text("utf-8")
+    data = _parsed(path, text)
+    raw_for = data.get("for")
+    readable = (
+        frozenset(str(target) for target in raw_for if ships_declaration(str(target)))
+        if isinstance(raw_for, dict)
+        else frozenset()
+    )
+    key = (extension, package, path, text, readable)
+    found = _COMPOSITION_META_CACHE.get(key)
+    if found is not None:
+        return found
+    problems = judge(data, contract="extension", where=str(path), listed=None)
+    if problems:
+        raise DeclarationError(
+            f"{path}:\n" + "\n".join(f"  {line}" for line in problems)
+        )
+
+    top_step_phases: set[str] = set()
+    top_step_extensions: dict[str, None] = {}
+    top_fragment_extensions: set[str] = set()
+    top_step_count = 0
+    raw_phases = data.get("phases")
+    if isinstance(raw_phases, dict):
+        for phase, table in raw_phases.items():
+            if not isinstance(table, dict):
+                continue
+            named = _step_tables(table)
+            if not named:
+                continue
+            top_step_phases.add(str(phase))
+            for entry in named.values():
+                top_step_count += 1
+                step_exts, frag_exts = _step_ext_names(entry)
+                top_step_extensions.update(dict.fromkeys(step_exts))
+                top_fragment_extensions.update(frag_exts)
+
+    answered_queries: set[str] = set()
+    raw_queries = data.get("queries")
+    if isinstance(raw_queries, dict):
+        for qname, val in raw_queries.items():
+            if not _declares_query(val):
+                answered_queries.add(str(qname))
+
+    has_categories = bool(data.get("categories"))
+    for_steps: list[tuple[str, bool, tuple[str, ...], frozenset[str]]] = []
+    if isinstance(raw_for, dict):
+        for target, sub in raw_for.items():
+            tname = str(target)
+            if tname not in readable or not isinstance(sub, dict):
+                continue
+            if sub.get("categories"):
+                has_categories = True
+            sub_queries = sub.get("queries")
+            if isinstance(sub_queries, dict):
+                for qname, val in sub_queries.items():
+                    if not _declares_query(val):
+                        answered_queries.add(str(qname))
+            sub_phases = sub.get("phases")
+            if isinstance(sub_phases, dict):
+                for phase, table in sub_phases.items():
+                    if not isinstance(table, dict):
+                        continue
+                    for entry in _step_tables(table).values():
+                        step_exts, frag_exts = _step_ext_names(entry)
+                        for_steps.append(
+                            (
+                                str(phase),
+                                entry.get("isolated") is True,
+                                step_exts,
+                                frag_exts,
+                            )
+                        )
+
+    result = CompositionMeta(
+        top_step_phases=frozenset(top_step_phases),
+        top_step_extensions=tuple(top_step_extensions),
+        top_fragment_extensions=frozenset(top_fragment_extensions),
+        top_step_count=top_step_count,
+        for_steps=tuple(for_steps),
+        answered_queries=frozenset(answered_queries),
+        has_categories=has_categories,
+        for_targets=readable,
+    )
+    _COMPOSITION_META_CACHE[key] = result
+    return result
+
+
 def read(
     extension: str,
     package: str,
@@ -2331,6 +2544,33 @@ def query_specs_of(
     return found
 
 
+_QUERY_DECLS_LIGHT_CACHE: dict[tuple[str, str, Path, str], tuple[QuerySpec, ...]] = {}
+
+
+def query_declarations_light(extension: str, package: str) -> tuple[QuerySpec, ...]:
+    """The queries *package* declares, without AST-parsing ``combine`` modules."""
+    path = declaration_file(package)
+    if path is None:
+        return ()
+    text = path.read_text("utf-8")
+    key = (extension, package, path, text)
+    found = _QUERY_DECLS_LIGHT_CACHE.get(key)
+    if found is not None:
+        return found
+    data = _parsed(path, text)
+    result = tuple(
+        query_specs_of(
+            data,
+            path,
+            extension=extension,
+            package=package,
+            verify_symbols=False,
+        ).values()
+    )
+    _QUERY_DECLS_LIGHT_CACHE[key] = result
+    return result
+
+
 def query_declarations(extension: str, package: str) -> tuple[QuerySpec, ...]:
     """The queries the declaration beside *package* declares, for *extension*.
 
@@ -2785,7 +3025,11 @@ def _known_queries(
     from livery.workshop import _queries
     from livery.workshop._contract_keys import shown
 
-    known = dict(_queries.declared_queries(within))
+    known = dict(
+        _queries._declared_queries_in(  # pyright: ignore[reportPrivateUsage]
+            within, verify_symbols=False
+        )
+    )
     for name, spec in own.items():
         held = known.get(name)
         if held is not None and held.extension != spec.extension:

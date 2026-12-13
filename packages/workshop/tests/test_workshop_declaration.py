@@ -1222,9 +1222,9 @@ reads-as = "CUSTOM_ID_TOKEN"
         package,
         '[[governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',
     )
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import ships_declaration
 
-    if installed_declaration("queue") is not None:
+    if ships_declaration("queue"):
         assert "6-character hex 'color'" in _refusal(
             package,
             '[[for.queue.governance.labels]]\nname = "ci:queued"\ncolor = "bad"\n',

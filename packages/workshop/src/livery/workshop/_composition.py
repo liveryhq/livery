@@ -66,6 +66,13 @@ class OrderCycle(ValueError):
 
 def requirements(name: str, lookup: RequiresLookup) -> tuple[str, ...]:
     """The extensions *name* declares it requires; none when nothing declares it."""
+    from livery.workshop._extensions import (
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _requires_lookup,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    if lookup is _INSTALLED_DECLARATION:
+        lookup = _requires_lookup()
     declared = lookup(name)
     return declared.requires if declared is not None else ()
 

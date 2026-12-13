@@ -36,7 +36,7 @@ def skip_unless_installed(*extensions: str) -> None:
     missing = [
         name
         for name in dict.fromkeys(extensions)
-        if _extensions.installed_declaration(name) is None
+        if not _extensions.ships_declaration(name)
     ]
     if missing:
         named = ", ".join(

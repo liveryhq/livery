@@ -1320,10 +1320,10 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
     deploy_job = ci_doc["jobs"]["deploy-ssh"]
     assert deploy_job["environment"] == "internal-docs"
     assert "gate" in deploy_job["needs"]
-    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._extensions import ships_declaration
 
     steps = deploy_job["steps"]
-    if installed_declaration("docs") is not None:
+    if ships_declaration("docs"):
         assert "docs" in deploy_job["needs"]
         assert any(
             "download-artifact" in str(step.get("uses", ""))
@@ -1354,7 +1354,7 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
     assert "deploy-ssh" not in ci_local_doc["jobs"]
     local_job = ci_local_doc["jobs"]["deploy-local"]
     assert "gate" in local_job["needs"]
-    if installed_declaration("docs") is not None:
+    if ships_declaration("docs"):
         assert "docs" in local_job["needs"]
         assert any(
             "download-artifact" in str(step.get("uses", ""))
