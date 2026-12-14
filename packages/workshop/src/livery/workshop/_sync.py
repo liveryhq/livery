@@ -663,17 +663,17 @@ def sync(
     holds what a person's checkout holds; ``--frozen`` takes them as
     they are, which is how the per-command hook brings a checkout
     current before every command, running this verb's work frozen and
-    offline ([livery.workshop._reconcile.apply][]). Judging the tracked
+    offline (`livery.workshop._reconcile.apply`). Judging the tracked
     files stays the drift check's.
 
     A frozen sync reads the receipts first
-    ([livery.workshop._reconcile.current][]). When the environment, the
+    (`livery.workshop._reconcile.current`). When the environment, the
     tools and the delivered files all match them, its local steps have
     nothing to do and are skipped, and nothing is printed, so the hook
     costs a current checkout those reads and nothing else. A plain sync
     renders and installs again regardless, since a fragment edit is in
     no receipt; the tools' supply alone reads its receipts in every
-    mode ([livery.workshop._tool_tasks.sync_tools][]).
+    mode (`livery.workshop._tool_tasks.sync_tools`).
 
     A checkout the first act moved holds code this process has not
     loaded, so the rest of the sync is handed to a fresh process on

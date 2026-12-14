@@ -337,17 +337,17 @@ class PhaseContext:
             that is not split. A step that declares ``shard`` among
             its flags runs its share of it, and the walk runs every
             other step on the first shard alone
-            ([livery.workshop._steps.on_this_shard][]).
+            (`livery.workshop._steps.on_this_shard`).
         catalogue: Every file the run may read, by unit, each with its
             category, listed once per walk by
-            [livery.workshop._steps.catalogue][]; None when there is
+            `livery.workshop._steps.catalogue`; None when there is
             no listing, and then every step that applies runs.
         package: The package a package step runs over, else None.
         selection: The test files selected for that package, relative
             to it, else empty.
         changes: What changed since the tree the run measures from,
             which selects what each workspace step with declared
-            inputs judges ([livery.workshop._influence.select][]); None
+            inputs judges (`livery.workshop._influence.select`); None
             when the run knows nothing of it, and then each judges
             everything.
         arguments: The words after ``--``, the same for every step of

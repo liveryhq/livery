@@ -2010,7 +2010,7 @@ class Refreshed:
     ingest: dict[str, list[str]] = field(default_factory=dict)
     """Per announced tool, the ingest verification's lines: the verdict,
     each finding and each host's structural diff, for every event version
-    that has a host ([livery.toolroom.registry._ingest][]). Empty for a tool
+    that has a host (`livery.toolroom.registry._ingest`). Empty for a tool
     whose versions have no host, since there is nothing to stage."""
 
     ingest_ok: bool = True

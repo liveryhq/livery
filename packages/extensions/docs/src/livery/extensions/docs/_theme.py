@@ -34,6 +34,7 @@ THEME_DEFAULT: dict[str, object] = {
         "navigation.indexes",
         "navigation.instant",
         "navigation.instant.prefetch",
+        "navigation.prune",
         "navigation.sections",
         "navigation.tabs",
         "navigation.tabs.sticky",

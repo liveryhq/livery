@@ -711,9 +711,9 @@ def discover_packages(root: Path) -> tuple[Package, ...]:
 def verify_workspace(root: Path) -> tuple[Package, ...]:
     """The layering lint: check every workspace invariant, or raise.
 
-    The graph's invariants ([livery.workshop._packages.verify_graph][]) and
+    The graph's invariants (`livery.workshop._packages.verify_graph`) and
     the base's rules over every python source
-    ([livery.workshop._packages.import_problems][]) together, in one refusal.
+    (`livery.workshop._packages.import_problems`) together, in one refusal.
     Returns the discovered packages when everything holds. Raises
     ValueError listing every violation verbatim otherwise:
 

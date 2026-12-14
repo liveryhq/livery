@@ -638,7 +638,7 @@ def start_here(
     """Start *branch* in this checkout from ``origin/<base>``, or re-enter it.
 
     The in-place half of ``start``, which the balancer's submit calls
-    too ([livery.workshop._balance.submit][]). A local *branch* that is
+    too (`livery.workshop._balance.submit`). A local *branch* that is
     not finished work is switched to as it stands; one whose pull
     request merged goes, and the start begins fresh. ``origin/<base>``
     is read as the last fetch left it, so `fetch_base` comes first.

@@ -661,7 +661,7 @@ def check(
     refuses naming it.
 
     On a machine and inside CI, the gate reads the proved record
-    ([livery.workshop._proved][]): each unit whose inputs match an
+    (`livery.workshop._proved`): each unit whose inputs match an
     existing green row for this platform is skipped, and every unproved
     unit runs and records its verdict. ``--full`` runs everything
     whatever the record says. On a push to ``main``, matched branch rows
@@ -931,7 +931,7 @@ def run_phase_over(
 ) -> None:
     """Run the steps of *phase* over *packages* whole; nothing recorded as proved.
 
-    The gate's walk ([livery.workshop._quality.walk][]) narrowed to the
+    The gate's walk (`livery.workshop._quality.walk`) narrowed to the
     steps the extensions register for *phase*, and the steps they run
     after, over the named packages alone, with the gate's inputs. A
     package no step of the phase judges is skipped by the walk, and a

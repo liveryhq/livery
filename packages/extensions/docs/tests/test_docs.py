@@ -1201,6 +1201,7 @@ def test_a_theme_answer_changes_the_fonts_and_keeps_the_rest(
     assert theme["font"] == {"text": "Lato", "code": "Fira Code"}
     assert theme["language"] == "en" and len(theme["palette"]) == 3
     assert "navigation.tabs" in theme["features"]
+    assert "navigation.prune" in theme["features"]
     assert theme["custom_dir"] == "overrides"
     # The scoped preview follows, and taking the extension off the list
     # restores the base's.
