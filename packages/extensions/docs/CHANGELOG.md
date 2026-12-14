@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1] - 2026-12-14
+
+### Fixed
+
+- Skip source AST scans for queries, composition, and install checks by @willemkokke
+- Enable navigation.prune and omit private API pages under public docs.members by @willemkokke
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
