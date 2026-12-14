@@ -294,6 +294,23 @@ def _render_host_step(step: HostStepSpec) -> str:
     return "".join(lines)
 
 
+def _job_can_run_on_windows(spec: CIWorkspaceSpec, job: CIJobSpec) -> bool:
+    """Whether *job* can land on a Windows runner (by name or label map)."""
+    if job.matrix == "legs":
+        candidates: tuple[str, ...] = (*spec.runners, *spec.optional_runners)
+    elif job.matrix in ("runners", "declared"):
+        candidates = job.runners
+    else:
+        candidates = (spec.runners[0],)
+    for label in candidates:
+        if "windows" in label.lower():
+            return True
+        mapped = spec.runner_labels.get(label)
+        if mapped is not None and any("windows" in item.lower() for item in mapped):
+            return True
+    return False
+
+
 class _ActionsHostBase:
     """Shared Actions workflow renderer for GitHub Actions and Gitea Actions."""
 
@@ -397,6 +414,36 @@ class _ActionsHostBase:
 
     def _job_cache_step(self, job: CIJobSpec) -> str:
         return self.cache_step(job.name, job.cache_dir)
+
+    def _windows_bash_step(self, spec: CIWorkspaceSpec, job: CIJobSpec) -> str:
+        r"""Prepend Git Bash to ``GITHUB_PATH`` on Windows runners when absent.
+
+        Stock Git for Windows puts ``Git\cmd`` (not ``Git\bin``) on the
+        system ``PATH``, so self-hosted Windows runners fail ``shell: bash``
+        and ``bash setup.sh github`` unless ``Git\bin`` is added first.
+        """
+        if not _job_can_run_on_windows(spec, job):
+            return ""
+        return (
+            "      - name: Ensure bash on PATH (Windows)\n"
+            "        if: runner.os == 'Windows'\n"
+            "        run: |\n"
+            "          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {\n"
+            "            $git = (Get-Command git"
+            " -ErrorAction SilentlyContinue).Source\n"
+            "            if ($git) {\n"
+            "              $root = Split-Path (Split-Path $git)\n"
+            "              foreach ($sub in 'bin', 'usr\\bin') {\n"
+            "                $dir = Join-Path $root $sub\n"
+            "                if (Test-Path (Join-Path $dir 'bash.exe')) {\n"
+            "                  [System.IO.File]::AppendAllLines("
+            "$env:GITHUB_PATH, [string[]]@($dir))\n"
+            "                  break\n"
+            "                }\n"
+            "              }\n"
+            "            }\n"
+            "          }\n"
+        )
 
     def _enter_step(self, spec: CIWorkspaceSpec, *, matrix_python: bool = False) -> str:
         lines: list[str] = []
@@ -1060,6 +1107,7 @@ class _ActionsHostBase:
             return "".join(lines)
 
         lines.append(self._checkout_step(spec, trigger, job))
+        lines.append(self._windows_bash_step(spec, job))
         lines.append(self._workshop_config_step(spec, job))
         lines.append(self._verify_ref_step(trigger))
         lines.append(self._setup_uv_step(spec))

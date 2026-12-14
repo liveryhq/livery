@@ -259,8 +259,15 @@ def workflow_secret_set(
         bool,
         doc("read the secret value from the local environment variable <NAME>"),
     ] = False,
+    repo: Annotated[
+        bool,
+        doc(
+            "store at repository scope (for forges lacking branch-scoped"
+            " secrets such as Gitea)"
+        ),
+    ] = False,
 ) -> None:
-    """Place a CI secret directly into its protected scope, never repo scope."""
+    """Place a CI secret into its protected scope (or repo scope with ``--repo``)."""
     import getpass
     import os
 
@@ -277,7 +284,9 @@ def workflow_secret_set(
                 " interactively to enter the secret safely"
             )
         secret_value = getpass.getpass(f"Value for {name}: ")
-    summary = place_secret(root, name, secret_value, environment=environment)
+    summary = place_secret(
+        root, name, secret_value, environment=environment, repo_scope=repo
+    )
     print(f"  {summary}")
 
 

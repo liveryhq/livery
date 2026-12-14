@@ -1496,16 +1496,18 @@ def place_secret(
     value: str,
     *,
     environment: str = "",
+    repo_scope: bool = False,
     forge: Forge | None = None,
     repo: Repository | None = None,
 ) -> str:
-    """Write CI secret *name* into its protected scope on the forge.
+    """Write CI secret *name* into its protected or repository scope on the forge.
 
     On GitHub, ensures the target deployment environment exists with
     ``protected_branches_only=True`` and stores *value* in that
-    environment (never at repository scope). On GitLab, stores *value*
-    as a ``protected: true`` project CI variable. On forges lacking
-    ``scoped_secrets`` (such as Gitea), refuses plainly with guidance.
+    environment unless *repo_scope* is explicitly True. On GitLab,
+    stores *value* as a ``protected: true`` project CI variable unless
+    *repo_scope* is True. On forges lacking ``scoped_secrets`` (such as
+    Gitea), refuses plainly with guidance unless *repo_scope* is passed.
 
     Returns:
         A human-readable summary of where *name* was placed (never
@@ -1520,6 +1522,8 @@ def place_secret(
         fail("secret name must be non-empty")
     if not value:
         fail(f"refusing to write an empty value for {cleaned}")
+    if repo_scope and environment.strip():
+        fail("pass either --environment or --repo, not both")
 
     contract = load_contract(root / "workshop.toml")
     kind = str((contract.get("forge") or {}).get("kind", ""))
@@ -1536,11 +1540,19 @@ def place_secret(
         repo = repo or resolved_repo
         forge = forge or resolved_forge
 
+    if repo_scope:
+        try:
+            repo.configure(RepoConfig(secrets={cleaned: value}))
+        except (Unsupported, ForgeError) as error:
+            fail(f"failed to store secret {cleaned}:\n{error}")
+        return f"{cleaned}: stored at repository scope"
+
     if not forge.supports("scoped_secrets"):
         fail(
             f"{kind or 'this forge'} lacks branch-scoped CI secrets"
-            " (capability: scoped_secrets). Require fork-only contributions"
-            " or keep FORGE_ADMIN_TOKEN off CI and run"
+            " (capability: scoped_secrets). Require fork-only contributions,"
+            " pass --repo to store at repository scope explicitly, or keep"
+            " FORGE_ADMIN_TOKEN off CI and run"
             f" `{footman.prog()} workflow.configure` from a maintainer's desk."
         )
 

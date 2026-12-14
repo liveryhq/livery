@@ -46,6 +46,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ensure bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+            $git = (Get-Command git -ErrorAction SilentlyContinue).Source
+            if ($git) {
+              $root = Split-Path (Split-Path $git)
+              foreach ($sub in 'bin', 'usr\bin') {
+                $dir = Join-Path $root $sub
+                if (Test-Path (Join-Path $dir 'bash.exe')) {
+                  [System.IO.File]::AppendAllLines($env:GITHUB_PATH, [string[]]@($dir))
+                  break
+                }
+              }
+            }
+          }
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.13.12"
