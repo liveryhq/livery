@@ -9,7 +9,7 @@ description = "Trunk-based + pull-request + release-train workflow extension for
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.14.1"
 
 [[depends]]
 path = "packages/forge"
