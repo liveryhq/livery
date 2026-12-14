@@ -290,8 +290,15 @@ def test_tier1_isolated_govern_publish_and_metrics_smoke(tmp_path: Path) -> None
     ]
 
     proc = _run_isolated(uv, with_args, script_args, offline=True)
-    if proc.returncode != 0 and (
-        "offline" in proc.stderr.lower() or "no solution found" in proc.stderr.lower()
+    stderr_lower = proc.stderr.lower()
+    if proc.returncode != 0 and any(
+        phrase in stderr_lower
+        for phrase in (
+            "offline",
+            "no solution found",
+            "network connectivity is disabled",
+            "wasn't found in the cache",
+        )
     ):
         proc = _run_isolated(uv, with_args, script_args, offline=False)
 
