@@ -20,15 +20,15 @@ classifiers = [
 ]
 dependencies = [
     "livery-footman>=0.63.0",
-    "livery-forge>=0.10.0",
+    "livery-forge>=0.12.0",
     "livery-git>=0.5.0",
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.15.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-extensions-workflow>=0.0.1"]
+test = ["livery-extensions-workflow>=0.2.0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"
