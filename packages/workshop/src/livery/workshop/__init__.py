@@ -694,7 +694,7 @@ if TYPE_CHECKING:
     from livery.workshop._versions import latest_released as latest_released
     from livery.workshop._versions import release_pathspecs as release_pathspecs
 
-__version__ = "0.14.1"
+__version__ = "0.14.2"
 
 __all__ = [
     "AGENT",
