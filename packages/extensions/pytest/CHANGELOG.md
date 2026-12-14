@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.3.1] - 2026-12-14
+
+### Fixed
+
+- Skip waker scans on mount, scope owned queries, and omit deleted narrowing rows by @willemkokke
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
