@@ -49,6 +49,10 @@ from acme.extensions.tool._leg import helper
 from acme.thing._impl import Widget
 
 __all__ = ["Widget", "helper"]
+
+
+def _hidden() -> None:
+    """Private helper in a public module, out of the reference's sight."""
 '''
 
 LEG = '''"""The tool's leg: a module of an extension that ships in the thing's wheel."""
@@ -205,6 +209,7 @@ def test_a_module_docstring_naming_an_underscore_function_on_an_api_page_is_refu
     "reference",
     [
         "acme.extensions.tool._leg.top_up",  # a module the reference has no page of
+        "acme.thing._hidden",  # an underscore function in a public module
         "acme.thing._impl",  # a private module under the default public policy
         "acme.thing._impl.VALUE",  # unexported attribute of a private module
         "acme.thing._impl.Gadget",  # a missing attribute
