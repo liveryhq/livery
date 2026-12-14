@@ -43,6 +43,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+      - name: Ensure bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if (-not (Get-Command bash -ErrorAction SilentlyContinue)) {
+            $git = (Get-Command git -ErrorAction SilentlyContinue).Source
+            if ($git) {
+              $root = Split-Path (Split-Path $git)
+              foreach ($sub in 'bin', 'usr\bin') {
+                $dir = Join-Path $root $sub
+                if (Test-Path (Join-Path $dir 'bash.exe')) {
+                  [System.IO.File]::AppendAllLines($env:GITHUB_PATH, [string[]]@($dir))
+                  break
+                }
+              }
+            }
+          }
       - name: Enter the workspace
         env:
           UV_PYTHON: ${{ matrix.python }}

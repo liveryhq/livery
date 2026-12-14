@@ -461,3 +461,32 @@ def test_workflow_secret_delete_delegates_to_remove_secret(
     _workflow_tasks.workflow_secret_delete("PYPI_TOKEN", repo=True)
     assert calls == [(tmp_path, "PYPI_TOKEN", "", True)]
     assert "PYPI_TOKEN: deleted from repository scope" in capsys.readouterr().out
+
+
+def test_workflow_secret_set_passes_repo_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from livery.extensions.workflow import _workflow_tasks
+
+    (tmp_path / "workshop.toml").write_text("[workspace]\nextensions = []\n")
+    monkeypatch.setattr(_workflow_tasks, "_root", lambda: tmp_path)
+    calls: list[tuple[Path, str, str, str, bool]] = []
+
+    def _fake_place(
+        root: Path,
+        name: str,
+        value: str,
+        *,
+        environment: str = "",
+        repo_scope: bool = False,
+    ) -> str:
+        calls.append((root, name, value, environment, repo_scope))
+        return f"{name}: stored at repository scope"
+
+    monkeypatch.setattr(_workflow_tasks, "place_secret", _fake_place)
+    monkeypatch.setenv("FORGE_TOKEN", "secret-val")
+    _workflow_tasks.workflow_secret_set("FORGE_TOKEN", from_env=True, repo=True)
+    assert calls == [(tmp_path, "FORGE_TOKEN", "secret-val", "", True)]
+    assert "FORGE_TOKEN: stored at repository scope" in capsys.readouterr().out

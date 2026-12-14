@@ -327,7 +327,9 @@ def test_place_secret_github_places_in_protected_environment(tmp_path: Path) -> 
     assert repo.secret_names() == ()
 
 
-def test_place_secret_gitlab_and_gitea_behavior(tmp_path: Path) -> None:
+def test_place_secret_gitlab_and_gitea_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gl_root = _make_workspace(tmp_path, kind="gitlab")
     gl_fake = FakeForge()
     gl_fake.create_repo("acme", "demo", private=True, description="t")
@@ -349,6 +351,46 @@ def test_place_secret_gitlab_and_gitea_behavior(tmp_path: Path) -> None:
     with pytest.raises(Failed, match="lacks branch-scoped CI secrets"):
         place_secret(
             gt_root, "FORGE_ADMIN_TOKEN", "gt-secret", forge=gt_fake, repo=gt_repo
+        )
+
+    # Explicit repo_scope=True stores at repository scope on Gitea.
+    with pytest.raises(Failed, match="either --environment or --repo"):
+        place_secret(
+            gt_root,
+            "FORGE_TOKEN",
+            "gt-secret",
+            environment="automation",
+            repo_scope=True,
+            forge=gt_fake,
+            repo=gt_repo,
+        )
+    repo_msg = place_secret(
+        gt_root,
+        "FORGE_TOKEN",
+        "gt-secret",
+        repo_scope=True,
+        forge=gt_fake,
+        repo=gt_repo,
+    )
+    assert "repository scope" in repo_msg
+    assert "gt-secret" not in repo_msg
+    assert any(s.name == "FORGE_TOKEN" for s in gt_repo.secret_names())
+
+    from livery.forge import ForgeError
+
+    def _boom_configure(_cfg: RepoConfig) -> None:
+        raise ForgeError("denied")
+
+    gt_repo_err = gt_fake.repository("acme", "demo")
+    monkeypatch.setattr(gt_repo_err, "configure", _boom_configure)
+    with pytest.raises(Failed, match="failed to store secret FORGE_TOKEN"):
+        place_secret(
+            gt_root,
+            "FORGE_TOKEN",
+            "gt-secret",
+            repo_scope=True,
+            forge=gt_fake,
+            repo=gt_repo_err,
         )
 
 

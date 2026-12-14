@@ -728,5 +728,87 @@ def test_actions_posix_helper_steps_emit_bash_shell() -> None:
     gh_pub = yaml.safe_load(
         ci_host("github-actions").render(pub_spec)[".github/workflows/release.yml"]
     )
-    pub_runs = [s for s in gh_pub["jobs"]["publish"]["steps"] if "run" in s]
-    assert len(pub_runs) == 1 and pub_runs[0]["shell"] == "bash"
+    pub_by_name = {s.get("name"): s for s in gh_pub["jobs"]["publish"]["steps"]}
+    assert pub_by_name["Publish"]["shell"] == "bash"
+    assert (
+        pub_by_name["Ensure bash on PATH (Windows)"]["if"] == "runner.os == 'Windows'"
+    )
+
+
+def test_actions_windows_bash_path_step() -> None:
+    """Windows-capable jobs prepend Git Bash to GITHUB_PATH; Linux-only jobs omit it."""
+    linux_only = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        triggers=(
+            CITriggerSpec(
+                name="ci",
+                workflow="ci.yml",
+                events=("push",),
+                jobs=(CIJobSpec(name="check", trigger="ci", matrix="legs"),),
+            ),
+        ),
+    )
+    doc = yaml.safe_load(
+        ci_host("gitea-actions").render(linux_only)[".gitea/workflows/ci.yml"]
+    )
+    names = [s.get("name") for s in doc["jobs"]["check"]["steps"]]
+    assert "Ensure bash on PATH (Windows)" not in names
+
+    # Matrix="runners" with a Windows runner and remapped label both emit the step.
+    mapped = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        runner_labels={
+            "win-gpu": ("self-hosted", "windows-x64"),
+            "lin-gpu": ("self-hosted-linux",),
+        },
+        triggers=(
+            CITriggerSpec(
+                name="release",
+                workflow="release.yml",
+                events=("workflow_dispatch",),
+                ref_input="ref",
+                jobs=(
+                    CIJobSpec(
+                        name="wheels",
+                        trigger="release",
+                        matrix="runners",
+                        runners=("lin-gpu", "win-gpu"),
+                    ),
+                ),
+            ),
+        ),
+    )
+    rel_doc = yaml.safe_load(
+        ci_host("gitea-actions").render(mapped)[".gitea/workflows/release.yml"]
+    )
+    step_names = [s.get("name") for s in rel_doc["jobs"]["wheels"]["steps"]]
+    assert step_names.index("Ensure bash on PATH (Windows)") < step_names.index(
+        "Verify ref is on default branch"
+    )
+    assert step_names.index("Ensure bash on PATH (Windows)") < step_names.index(
+        "Enter the workspace"
+    )
+
+    # Single-element runner_labels mapping to Windows also triggers the step.
+    str_mapped = CIWorkspaceSpec(
+        prog="fm",
+        runners=("custom-win",),
+        runner_labels={"custom-win": ("self-hosted-windows",)},
+        triggers=(
+            CITriggerSpec(
+                name="ci",
+                workflow="ci.yml",
+                events=("push",),
+                jobs=(CIJobSpec(name="check", trigger="ci"),),
+            ),
+        ),
+    )
+    str_doc = yaml.safe_load(
+        ci_host("github-actions").render(str_mapped)[".github/workflows/ci.yml"]
+    )
+    assert any(
+        s.get("name") == "Ensure bash on PATH (Windows)"
+        for s in str_doc["jobs"]["check"]["steps"]
+    )
