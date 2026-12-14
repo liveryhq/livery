@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.14.0] - 2026-12-14
+
+### Added
+
+- Add release driver ergonomics, git-cliff retries, secret delete, and weekly rehearsal by @willemkokke
+
+### Fixed
+
+- Set git committer identity for isolated publish receipt tags by @willemkokke
+- Avoid source scans during composition and scope phase, query, and test reads by @willemkokke
+- Skip waker scans on mount, scope owned queries, and omit deleted narrowing rows by @willemkokke
+- Read pure-TOML extension metadata without AST scans and scope contract top keys by @willemkokke
+- Skip source AST scans for queries, composition, and install checks by @willemkokke
+- Harden publish wave fan-out ordering, OIDC token omission, and Tier-1 smoke tests by @willemkokke
+- Evaluate workspace_answers lazily on demand for templates by @willemkokke
+- Enable navigation.prune and omit private API pages under public docs.members by @willemkokke
+- Ensure Git Bash on Windows CI PATH and add --repo to workflow.secret.set by @willemkokke
+
 ## [0.13.0] - 2026-12-13
 
 ### Added
