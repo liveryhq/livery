@@ -108,7 +108,7 @@ if TYPE_CHECKING:
         workflow_states as workflow_states,
     )
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 __all__ = [
     "KINDS",

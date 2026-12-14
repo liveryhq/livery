@@ -1113,7 +1113,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-changelog"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "packages/extensions/changelog" }
 dependencies = [
     { name = "livery-footman" },
@@ -1244,7 +1244,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-conan"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/conan" }
 dependencies = [
     { name = "livery-extensions-cpp" },
@@ -1276,7 +1276,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-coverage"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
@@ -1310,7 +1310,7 @@ provides-extras = ["dev", "test"]
 
 [[package]]
 name = "livery-extensions-cpp"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/cpp" }
 dependencies = [
     { name = "livery-workshop" },
@@ -1330,7 +1330,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-docs"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/extensions/docs" }
 dependencies = [
     { name = "livery-footman" },
@@ -1420,7 +1420,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-mkdocstrings"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/extensions/mkdocstrings" }
 dependencies = [
     { name = "livery-extensions-docs" },
@@ -1463,7 +1463,7 @@ requires-dist = [
 
 [[package]]
 name = "livery-extensions-nanobind"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/extensions/nanobind" }
 dependencies = [
     { name = "livery-extensions-conan" },
@@ -1538,7 +1538,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-pytest"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/extensions/pytest" }
 dependencies = [
     { name = "livery-workshop" },
@@ -1572,7 +1572,7 @@ provides-extras = ["coverage", "test"]
 
 [[package]]
 name = "livery-extensions-python"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/extensions/python" }
 dependencies = [
     { name = "livery-footman" },
@@ -1710,7 +1710,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-ssh"
-version = "0.0.0"
+version = "0.0.1"
 source = { editable = "packages/extensions/ssh" }
 dependencies = [
     { name = "livery-footman" },
@@ -1769,7 +1769,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-workflow"
-version = "0.0.1"
+version = "0.1.0"
 source = { editable = "packages/extensions/workflow" }
 dependencies = [
     { name = "livery-footman" },
@@ -1837,7 +1837,7 @@ provides-extras = ["uv", "test"]
 
 [[package]]
 name = "livery-forge"
-version = "0.10.0"
+version = "0.11.0"
 source = { editable = "packages/forge" }
 
 [package.optional-dependencies]
@@ -1948,7 +1948,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-toolroom-registry"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "packages/toolroom-registry" }
 dependencies = [
     { name = "livery-footman" },
@@ -1976,7 +1976,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.13.0"
+version = "0.14.0"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-footman" },

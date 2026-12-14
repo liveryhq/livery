@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.0] - 2026-12-14
+
+### Added
+
+- Add release driver ergonomics, git-cliff retries, secret delete, and weekly rehearsal by @willemkokke
+
+### Fixed
+
+- Set git committer identity for isolated publish receipt tags by @willemkokke
+- Ensure Git Bash on Windows CI PATH and add --repo to workflow.secret.set by @willemkokke
+
 ## [0.10.0] - 2026-12-13
 
 ### Added

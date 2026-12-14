@@ -12,7 +12,7 @@ description = "pytest as a check of the livery workshop: each python package's s
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.14.0"
 
 [[depends]]
 path = "packages/footman"
@@ -36,15 +36,15 @@ floor = "0.2.0"
 [[depends]]
 path = "packages/extensions/docs"
 kind = "test"
-floor = "0.2.0"
+floor = "0.2.1"
 
 [[depends]]
 path = "packages/extensions/coverage"
 kind = "test"
-floor = "0.2.0"
+floor = "0.2.1"
 
 # The suite runs the suites and the examples through python's runners.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.2.0"
+floor = "0.2.1"

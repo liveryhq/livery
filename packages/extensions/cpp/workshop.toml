@@ -9,7 +9,7 @@ description = "C and C++ as languages, as an extension of the livery workshop: w
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.14.0"
 
 # The suite reads footman's refusals and mounts into its task tree.
 [[depends]]

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-14
+
+### Fixed
+
+- Skip source AST scans for queries, composition, and install checks by @willemkokke
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
