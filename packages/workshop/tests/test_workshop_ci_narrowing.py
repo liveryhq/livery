@@ -283,7 +283,7 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
     assert stamped is not None
     assert set(stamped.legs) == set(_legs.main_expected_legs(work))
 
-    # Merge to main: push passes verify_queue_main_narrowing and fold_run cleanly!
+    # Merge to main: push promotes the proved tree and folds cleanly!
     git.run(work, "checkout", "-q", "main")
     git.run(work, "merge", "-q", "--ff-only", "docs/add-note")
     main_sha = git.head_sha(work)
@@ -297,15 +297,10 @@ def test_notes_only_pr_end_to_end_to_main_queue_narrowing(
         head_sha=main_sha,
     )
     monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: main_run)
-    verified = _legs.verify_queue_main_narrowing(
-        work,
-        active_run=main_run,
-        expected_legs=_legs.main_expected_legs(work),
-        policy="never",
-        store=store,
-    )
-    assert verified.tree == pr_tree
     _fold.fold_run(work, main_run)
+    verified, plan_why = _shard.read_verified_plan(work, "802", store=store)
+    assert plan_why == ""
+    assert verified is not None and verified.tree == pr_tree
 
 
 def test_docs_only_pr_skips_check_requires_docs_and_stamps_tree(

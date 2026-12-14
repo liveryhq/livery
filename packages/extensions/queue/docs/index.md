@@ -223,30 +223,36 @@ run before landing each PR as its own linear squash on `main`.
   serial landing on every forge and are never pushed onto `livery-queue/*`
   branches, preventing any upstream secret or cache exposure.
 
-## `[ci] main-check` and always-on `gate` narrowing verification
+## `[ci] main-check` and state-store-safe promotion
 
 Enabling `queue` defaults `[ci] main-check` to `"never"` (overridable in
 `workshop.toml` to `"if-unproved"` or `"always"`):
 
 - **`"never"` (default with `queue`):** skips the `legs` and `check` jobs on
   `push` to `main` (avoiding redundant runner boot and test execution for trees
-  the serial queue already proved green on up-to-date PR heads). `gate` still
-  runs on `main` (`if: always()`), runs `<0.1s` narrowing verification in
-  `ci.fold` against `refs/workshop/proved/trees`, and promotes the proved test
-  and coverage records directly to `main`.
-- **`"if-unproved"`:** runs `legs` on `push` to `main`, verifies narrowing, and
-  skips `check` when HEAD's exact tree is already proved across all required
-  legs.
-- **`"always"`:** runs `legs` and `check` on every push to `main` while still
-  verifying narrowing when `queue` is enabled.
+  the serial or batched queue already proved green on up-to-date PR heads).
+  `gate` still runs on `main` (`if: always()`), reads `refs/workshop/proved/trees`
+  in `ci.fold`, and promotes the proved test and coverage records directly to
+  `main`.
+- **`"if-unproved"`:** runs `legs` on `push` to `main` and skips `check` when
+  HEAD's exact tree is already proved across all required legs; if the tree is
+  not proved (for example on a brand-new repository's initial birth push or
+  after wiping the state store), `check` runs in full and repopulates
+  `proved/trees`.
+- **`"always"`:** runs `legs` and `check` on every push to `main`.
 
-Whenever `queue` is enabled — including under default `main-check = "never"` —
-`gate` (`ci.fold`) verifies on every push to `main` that HEAD's git tree SHA is
-recorded in `refs/workshop/proved/trees` across every configured `main` leg. If
-an unproved commit lands (for example after a `--bypass-queue` merge or a broken
-branch-protection rule), `gate` fails loudly naming the commit, tree SHA, and
-missing legs. Non-queue workspaces never run this narrowing assertion, and
-manual `workflow_dispatch` runs on `main` always run the full gate.
+When birthing a new repository with `queue` enabled, `fm new.project` seeds
+`[ci] main-check = "if-unproved"` so the initial unprotected birth push to
+`main` runs `check` and passes green. Once branch protection is turned on,
+setup PR #1 (`chore/setup-check`) removes that override and re-renders `ci.yml`
+so merging it transitions the workspace to `queue`'s default `"never"`.
+
+Every `[ci] main-check` policy treats `refs/workshop/*` strictly as an
+acceleration cache: deleting 100% of the state store never breaks CI. Under
+`"if-unproved"` and `"always"`, missing `proved/trees` simply runs `check` in
+full; under `"never"`, `gate` logs that the tree was not promoted and exits
+cleanly so the next pull request or manual `workflow_dispatch` repopulates the
+store.
 
 ## Operations
 

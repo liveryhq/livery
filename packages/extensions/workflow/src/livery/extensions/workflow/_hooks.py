@@ -52,9 +52,16 @@ def _send_pr_change(root: Path, request: ChangeRequest) -> ChangeResult:
         )
         if tip == main_sha:
             git.run(root, "switch", "-q", request.branch)
-            git.run(root, "commit", "-q", "--allow-empty", "-m", title)
-            git.run(root, "push", "-q", push_to, request.branch)
-            git.run(root, "switch", "-q", "main")
+            try:
+                if request.apply is not None:
+                    request.apply(root)
+                    git.run(root, "add", "-A")
+                git.run(root, "commit", "-q", "--allow-empty", "-m", title)
+                git.run(root, "push", "-q", push_to, request.branch)
+            finally:
+                if not git.is_clean(root):
+                    git.call(root, "reset", "--hard", "HEAD")
+                git.run(root, "switch", "-q", "main")
         try:
             opened = repo.pr.open(request.branch, "main", title, request.body)
         except ForgeError as error:

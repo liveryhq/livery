@@ -97,6 +97,66 @@ def test_change_sender_allow_empty_opens_reuses_and_refuses_on_forge_error(
         )
 
 
+def test_change_sender_allow_empty_runs_apply_and_cleans_up_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``allow_empty=True`` stages ``apply`` edits on the setup branch and cleans up."""
+    root, _bare, fake = _repo_rig(tmp_path)
+    repo = fake.repository("acme", "ws")
+    sender = _hooks.change_sender(root)
+
+    real_run = git.run
+
+    def _mirrored(cwd: Path, *args: str) -> str:
+        out = real_run(cwd, *args)
+        if args and args[0] == "push":
+            branch = args[-1]
+            fake.push("acme", "ws", branch, sha=_git(cwd, "rev-parse", branch))
+        return out
+
+    monkeypatch.setattr(git, "run", _mirrored)
+
+    def _apply_edit(target_root: Path) -> None:
+        (target_root / "seed.txt").write_text("updated\n", encoding="utf-8")
+
+    opened = sender(
+        root,
+        ChangeRequest(
+            branch="chore/setup-apply",
+            type="chore",
+            subject="setup check",
+            apply=_apply_edit,
+            allow_empty=True,
+            repo=repo,
+        ),
+    )
+    assert opened.kind == "pull-request"
+    assert opened.pr_number == 1
+    assert git.current_branch(root) == "main"
+    assert (root / "seed.txt").read_text("utf-8") == "seed\n"
+    assert _git(root, "show", "chore/setup-apply:seed.txt") == "updated"
+
+    def _apply_explode(target_root: Path) -> None:
+        (target_root / "seed.txt").write_text("dirty\n", encoding="utf-8")
+        raise RuntimeError("setup apply failed")
+
+    with pytest.raises(RuntimeError, match="setup apply failed"):
+        sender(
+            root,
+            ChangeRequest(
+                branch="chore/setup-fail",
+                type="chore",
+                subject="setup check",
+                apply=_apply_explode,
+                allow_empty=True,
+                repo=repo,
+            ),
+        )
+    assert git.is_clean(root)
+    assert git.current_branch(root) == "main"
+    assert (root / "seed.txt").read_text("utf-8") == "seed\n"
+
+
 def test_change_sender_delivers_pr_and_restores_branch_or_detached_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

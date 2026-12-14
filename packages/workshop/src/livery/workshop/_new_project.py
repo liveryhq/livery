@@ -483,6 +483,11 @@ def new_project(
         'runners = ["ubuntu-latest"]',
         'required-context = "gate"',
     ]
+    if "queue" in listed:
+        # Before branch protection is enabled, let the initial birth push run
+        # checks and seed proved/trees cleanly; the setup PR removes this line
+        # so queue inherits its default ("never") once protection is active.
+        lines.append('main-check = "if-unproved"')
     contract.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print("  workshop.toml: seeded")
 
@@ -743,6 +748,33 @@ def _pushed_by_us(root: Path, clone_url: str) -> bool:
 #: end to end before any real work rides it.
 _SETUP_BRANCH = "chore/setup-check"
 
+#: The bootstrap ``[ci] main-check`` line seeded at birth when ``queue`` is
+#: listed so the initial unprotected push to ``main`` runs checks green before
+#: the setup PR switches to ``queue``'s default (``"never"``).
+_BIRTH_MAIN_CHECK_LINE = 'main-check = "if-unproved"\n'
+
+
+def _has_birth_queue_main_check(root: Path) -> bool:
+    """Whether *root* lists ``queue`` and still carries birth's ``if-unproved``."""
+    from livery.workshop._points import queue_enabled
+
+    if not queue_enabled(root):
+        return False
+    return _BIRTH_MAIN_CHECK_LINE in (root / "workshop.toml").read_text("utf-8")
+
+
+def _switch_queue_main_check_to_default(root: Path) -> None:
+    """Drop birth's ``main-check = "if-unproved"`` and re-render CI workflows."""
+    from livery.workshop._templates import apply_project
+
+    contract = root / "workshop.toml"
+    text = contract.read_text("utf-8")
+    updated = text.replace(_BIRTH_MAIN_CHECK_LINE, "", 1)
+    if updated != text:
+        contract.write_text(updated, encoding="utf-8", newline="\n")
+        for changed in apply_project(root):
+            print(f"  rendered: {changed}")
+
 
 def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
     """Send the birth setup verification change through ``change.send``."""
@@ -750,16 +782,28 @@ def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
 
     sender = answer(root, CHANGE_SEND) if (root / "workshop.toml").is_file() else None
     if sender is not None:
+        transition_queue = _has_birth_queue_main_check(root)
+        body = (
+            "The birth verb's proof: CI runs, the gate reports, branch"
+            " protection holds, and `[ci] main-check` switches to `queue`'s"
+            ' default (`"never"`) now that `main` is protected. Merge when'
+            " green."
+            if transition_queue
+            else (
+                "The birth verb's proof: CI runs, the gate reports, branch"
+                " protection holds. Merge when green; the squash evaporates"
+                " the empty commit."
+            )
+        )
         result = sender(
             root,
             ChangeRequest(
                 branch=_SETUP_BRANCH,
                 type="chore",
                 subject="setup check",
-                body=(
-                    "The birth verb's proof: CI runs, the gate reports, branch"
-                    " protection holds. Merge when green; the squash evaporates"
-                    " the empty commit."
+                body=body,
+                apply=(
+                    _switch_queue_main_check_to_default if transition_queue else None
                 ),
                 armed=False,
                 allow_empty=True,
