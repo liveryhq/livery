@@ -64,7 +64,9 @@ _governance.unknown_owners = lambda *_a, **_kw: ()
 run_govern(repo_root, if_changed=False, in_ci=True)
 assert "ci:queued" in fake._repos[("liveryhq", "livery")].labels
 
-# 2. Isolated publish with uninstalled extension tables and zero git identity.
+# 2. Isolated publish with uninstalled extension tables, store="releases",
+# and zero git identity (exercises ReleaseRegistry + upload_release_assets
+# inside worker threads with zero workshop.extensions installed).
 for var in (
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
@@ -75,38 +77,42 @@ for var in (
 os.environ["GIT_CONFIG_GLOBAL"] = str(empty_gitconfig)
 os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
+from livery.workshop import _publish
 from livery.workshop._publish import isolated_publish_release
 
-served: set[str] = set()
-uploaded: list[tuple[str, str, str]] = []
+fake_rel = FakeForge()
+fake_rel.create_repo("acme", "smoke", private=True, description="smoke")
+rel_repo = fake_rel.repository("acme", "smoke")
+os.environ["FORGE_TOKEN"] = "tier1-smoke-forge-token"
+_orig_this_repo = _forge_lane.this_repository
+_orig_this_forge = _forge_lane.this_forge
+_forge_lane.this_repository = lambda _r: rel_repo
+_forge_lane.this_forge = lambda _r: fake_rel
+_real_cut_tag = _publish.cut_tag
 
 
-class _FakeReg:
-    def versions(self, name: str) -> tuple[str, ...]:
-        assert name == "smoke-demo"
-        return tuple(sorted(served))
+def _mirror_cut_tag(root, tag, commit):
+    _real_cut_tag(root, tag, commit)
+    fake_rel.create_tag("acme", "smoke", tag)
 
 
-def _upload(package, url: str, tok: str) -> bool:
-    uploaded.append((package.name, url, tok))
-    served.add("0.2.0")
-    return True
-
+_publish.cut_tag = _mirror_cut_tag
 
 receipts = isolated_publish_release(
     synth_root,
     ref=release_sha,
-    index_url="https://upload.example/pypi",
-    token="pypi-smoke-token",
-    registry_for=lambda _p: _FakeReg(),
-    uploader=_upload,
     probe_poll=0.01,
     probe_timeout=1.0,
 )
+_forge_lane.this_repository = _orig_this_repo
+_forge_lane.this_forge = _orig_this_forge
+_publish.cut_tag = _real_cut_tag
 assert len(receipts) == 1
 assert receipts[0].tag == "packages/demo/v0.2.0"
 assert receipts[0].published is True
-assert uploaded == [("smoke-demo", "https://upload.example/pypi", "pypi-smoke-token")]
+asset_names = {a.name for a in rel_repo.release.assets("packages/demo/v0.2.0")}
+assert "smoke_demo-0.2.0-py3-none-any.whl" in asset_names
+assert "livery-release-manifest.json" in asset_names
 
 # 3. Tokenless metrics record/collect/drop fail open loudly and exit 0.
 for key in list(os.environ):
@@ -155,6 +161,7 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
         '[workspace]\nname = "smoke"\nextensions = ["pages", "ruff", "python"]\n\n'
         '[forge]\nkind = "github"\nowner = "acme"\n\n'
         '[[destinations.site]]\nname = "docs"\npath = "site"\nprovider = "pages"\n\n'
+        '[[registries.python]]\nstore = "releases"\n\n'
         "[ruff]\nline-length = 88\n",
         encoding="utf-8",
     )
