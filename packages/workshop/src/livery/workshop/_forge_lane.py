@@ -37,11 +37,13 @@ from livery.workshop._tokens import (
     resolve_role_token,
 )
 
-# http and https (ports and embedded credentials included), and the
-# git@host:owner/name form: the dev rig speaks plain http on a port,
-# and GitLab namespaces may contain nested group segments.
+# http, https, and ssh URLs (ports and embedded credentials included),
+# and the SCP-style user@host:owner/name form (git@, gitea@, etc.):
+# the dev rig speaks plain http on a port, self-hosted Gitea often uses
+# gitea@ for SSH, and GitLab namespaces may contain nested groups.
 _REMOTE_RE = re.compile(
-    r"(?:https?://[^/]+/|git@[^:]+:)(?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?$"
+    r"^(?:(?:https?|ssh)://[^/]+/|[^/@:]+@[^/:]+:)"
+    r"(?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?$"
 )
 
 #: A URL's user and password, the part a credential rides in before the host.

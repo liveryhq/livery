@@ -1208,7 +1208,7 @@ def _ci_failure_on_merge(repo: Repository, merge_sha: str) -> Run | None:
         wf = run.workflow.rsplit("/", 1)[-1]
         if wf == RELEASE_WORKFLOW:
             continue
-        if wf != "ci.yml" and run.event != "push":
+        if (wf and wf != "ci.yml") or (not wf and run.event != "push"):
             continue
         if run.status == "completed" and run.conclusion not in (
             "success",

@@ -566,3 +566,38 @@ def test_await_wave_handles_forge_error_reading_failed_ci_jobs(
     assert "ended failure" in message
     assert "failing job(s)" not in message
     assert "workflow.release.dispatch" in message
+
+
+def test_ci_failure_on_merge_ignores_unrelated_push_workflows(
+    rig: tuple[FakeForge, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from livery.extensions.workflow._release_driver import _ci_failure_on_merge
+    from livery.forge import Run
+
+    fake, _root = rig
+    repo = fake.repository(OWNER, NAME)
+    other = Run(
+        id=901,
+        workflow=".github/workflows/tools-publish.yml",
+        status="completed",
+        conclusion="failure",
+        head_sha="abc123",
+        event="push",
+        ref="main",
+        url="",
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (other,))
+    assert _ci_failure_on_merge(repo, "abc123") is None
+
+    gitlab_push = Run(
+        id=902,
+        workflow="",
+        status="completed",
+        conclusion="failure",
+        head_sha="abc123",
+        event="push",
+        ref="main",
+        url="",
+    )
+    monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (other, gitlab_push))
+    assert _ci_failure_on_merge(repo, "abc123") == gitlab_push

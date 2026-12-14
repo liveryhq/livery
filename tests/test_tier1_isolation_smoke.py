@@ -161,7 +161,11 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     pkg = ws / "packages" / "demo"
     (pkg / "src" / "smoke_demo").mkdir(parents=True)
     (pkg / "workshop.toml").write_text(
-        'extensions = ["python"]\nname = "smoke-demo"\n\n[coverage]\nfloor = 100\n',
+        'extensions = ["scikit-build-core"]\n'
+        'name = "smoke-demo"\n\n'
+        "[scikit-build-core]\n"
+        'wheel-platforms = ["ubuntu-latest"]\n\n'
+        "[coverage]\nfloor = 100\n",
         encoding="utf-8",
     )
     (pkg / "pyproject.toml").write_text(
