@@ -1025,13 +1025,13 @@ def isolated_publish_release(
             movement_check(root, package, resolved_ref)
             if package.publish:
                 floor_probe(package, by_path, probe_for, coreleased=coreleased)
+        new_projects, first_upload = _order_new_projects(ordered, probe_for)
 
     chosen = {p.path for p in ordered}
     done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
     receipts: dict[str, Receipt] = {}
     failures: dict[str, BaseException] = {}
     lock = threading.Lock()
-    new_projects, first_upload = _order_new_projects(ordered, probe_for)
     refused_new: list[str] = []
 
     def receipts_named() -> set[str]:
@@ -1042,65 +1042,66 @@ def isolated_publish_release(
         version = manifest[package.name]
         tag = f"{package.path}/v{version}"
         try:
-            for edge in package.depends:
-                if edge.path in chosen:
-                    done[edge.path].wait()
-                    if edge.path in failures:
-                        raise SystemExit(
-                            f"{package.name}: its dependency {edge.path} failed,"
-                            " so this member never started"
+            with unjudged(live=True):
+                for edge in package.depends:
+                    if edge.path in chosen:
+                        done[edge.path].wait()
+                        if edge.path in failures:
+                            raise SystemExit(
+                                f"{package.name}: its dependency {edge.path} failed,"
+                                " so this member never started"
+                            )
+                if not package.publish:
+                    if tag not in git.tags(root):
+                        cut_tag(root, tag, resolved_ref)
+                    with lock:
+                        receipts[package.path] = Receipt(
+                            package, version, tag, published=False
                         )
-            if not package.publish:
-                if tag not in git.tags(root):
-                    cut_tag(root, tag, resolved_ref)
-                with lock:
-                    receipts[package.path] = Receipt(
-                        package, version, tag, published=False
-                    )
-                return
-            served = version in probe_for(package).versions(package.name)
-            if tag in git.tags(root) and served:
-                with lock:
-                    receipts[package.path] = Receipt(
-                        package, version, tag, published=False
-                    )
-                return
-            if not collected(package):
-                fail(
-                    f"{package.name}: dist/ holds no prebuilt distributions"
-                    " collected from build or wheels jobs"
-                )
-            if served:
-                published = False
-            else:
-                if any(t.releases for t in writable_targets) and tag not in git.tags(
-                    root
-                ):
-                    cut_tag(root, tag, resolved_ref)
-                if package.name in new_projects:
-                    with first_upload.slot(package.path):
-                        published = _run_first_upload(
-                            package.name,
-                            lambda: _upload_to_targets(package, version),
-                            refused_new=refused_new,
-                            new_projects=new_projects,
-                            receipts_named=receipts_named,
+                    return
+                served = version in probe_for(package).versions(package.name)
+                if tag in git.tags(root) and served:
+                    with lock:
+                        receipts[package.path] = Receipt(
+                            package, version, tag, published=False
                         )
+                    return
+                if not collected(package):
+                    fail(
+                        f"{package.name}: dist/ holds no prebuilt distributions"
+                        " collected from build or wheels jobs"
+                    )
+                if served:
+                    published = False
                 else:
-                    published = _upload_to_targets(package, version)
-            probe_until_served(
-                probe_for(package),
-                package.name,
-                version,
-                timeout=probe_timeout,
-                poll=probe_poll,
-            )
-            cut_tag(root, tag, resolved_ref)
-            with lock:
-                receipts[package.path] = Receipt(
-                    package, version, tag, published=published
+                    if any(
+                        t.releases for t in writable_targets
+                    ) and tag not in git.tags(root):
+                        cut_tag(root, tag, resolved_ref)
+                    if package.name in new_projects:
+                        with first_upload.slot(package.path):
+                            published = _run_first_upload(
+                                package.name,
+                                lambda: _upload_to_targets(package, version),
+                                refused_new=refused_new,
+                                new_projects=new_projects,
+                                receipts_named=receipts_named,
+                            )
+                    else:
+                        published = _upload_to_targets(package, version)
+                probe_until_served(
+                    probe_for(package),
+                    package.name,
+                    version,
+                    timeout=probe_timeout,
+                    poll=probe_poll,
                 )
-            print(f"  {package.name} v{version}: published, served, tagged")
+                cut_tag(root, tag, resolved_ref)
+                with lock:
+                    receipts[package.path] = Receipt(
+                        package, version, tag, published=published
+                    )
+                print(f"  {package.name} v{version}: published, served, tagged")
         except BaseException as exc:
             with lock:
                 failures[package.path] = exc
