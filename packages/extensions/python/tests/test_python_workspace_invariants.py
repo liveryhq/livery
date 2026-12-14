@@ -127,6 +127,36 @@ def test_forge_declares_no_runtime_dependency_and_its_sources_pass() -> None:
     assert problems(RuleContext(ROOT, packages, sources)) == []
 
 
+def test_no_test_file_hardcodes_package_version_literal() -> None:
+    """Tests must check ``__version__`` via ``importlib.metadata.version(...)``.
+
+    Hardcoding ``__version__ == "0.0.1"`` passes normal CI but breaks the
+    release train's isolated wheel validation as soon as a package bumps.
+    """
+    import re
+
+    _in_this_checkout()
+    pattern = re.compile(r"""\.__version__\s*==\s*["']\d+\.""")
+    offenders: list[str] = []
+    roots = [
+        *(ROOT / "packages").glob("**/tests"),
+        ROOT / "tests",
+    ]
+    for test_dir in sorted(roots):
+        if not test_dir.is_dir():
+            continue
+        for path in sorted(test_dir.rglob("*.py")):
+            text = path.read_text("utf-8", errors="replace")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if pattern.search(line):
+                    rel = path.relative_to(ROOT).as_posix()
+                    offenders.append(f"{rel}:{lineno}: {line.strip()}")
+    assert not offenders, (
+        "Hardcoded __version__ literal breaks version-bumped release validation;"
+        " use importlib.metadata.version(...) instead:\n" + "\n".join(offenders)
+    )
+
+
 def test_every_package_here_passes() -> None:
     _in_this_checkout()
     assert problems(RuleContext(ROOT, discover_packages(ROOT))) == []

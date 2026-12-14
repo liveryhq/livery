@@ -565,6 +565,20 @@ def test_ci_deploy_false_skips_deploy_jobs_with_narrowing_notice(
         "GITHUB_COM",
         "liveryhq",
     )
+    assert parse_remote_url(
+        "gitea@gitea.humain-studios.com:humain/livery-test.git"
+    ) == (
+        "https://gitea.humain-studios.com",
+        "GITEA_HUMAIN_STUDIOS_COM",
+        "humain",
+    )
+    assert parse_remote_url(
+        "ssh://gitea@gitea.humain-studios.com:2222/humain/livery-test.git"
+    ) == (
+        "https://gitea.humain-studios.com:2222",
+        "GITEA_HUMAIN_STUDIOS_COM_2222",
+        "humain",
+    )
     assert parse_remote_url("http://user:secret@localhost:3000/livery/app.git") == (
         "http://localhost:3000",
         "LOCALHOST_3000",

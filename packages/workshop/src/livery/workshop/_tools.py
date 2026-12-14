@@ -599,10 +599,15 @@ def current_lock(root: Path) -> Lock | None:
 
 
 def exclude_newer_setting(root: Path) -> str:
-    """The configured ``[toolroom] exclude-newer`` cooldown/timestamp, or empty."""
-    return str(
+    """Effective toolroom ``exclude-newer`` (falls back to ``[dependencies]``)."""
+    explicit = str(
         tools_table(root / "workshop.toml").get("exclude-newer", "") or ""
     ).strip()
+    if explicit:
+        return explicit
+    from livery.workshop._dependencies import dependencies_cooldown
+
+    return dependencies_cooldown(root)
 
 
 def lock_is_current(root: Path, *, offline: bool = False) -> tuple[bool, str]:

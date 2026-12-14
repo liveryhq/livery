@@ -110,8 +110,16 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         for entry in answers.get("packages", [])
         if isinstance(entry, dict)
     }
+    from livery.workshop._dependencies import dependency_injections
     from livery.workshop._queries import EDITOR_EXTENSIONS, answer, workspace_answers
 
+    ws_answers = workspace_answers(root)
+    ext_reqs = _extension_requirements(entries, members)
+    extra_reqs: list[str] = []
+    for query_name in ("python.dev-group", "python.docs-group"):
+        raw_reqs = ws_answers.get(query_name)
+        if isinstance(raw_reqs, (list, tuple)):
+            extra_reqs.extend(str(item) for item in raw_reqs)
     injected: dict[str, Any] = {
         "runner_prog": footman.prog(),
         "python_floor": python_floor(root),
@@ -126,13 +134,18 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         # when a template reads it: the dev group's tool lines, the docs
         # group's lines, pytest's addopts. A listed extension's answer
         # lands here, and an unlisted one's leaves with it.
-        "queries": workspace_answers(root),
+        "queries": ws_answers,
         "extension_imports": [import_path for import_path, _ in entries],
         # One line per distribution: a wheel may ship several extensions.
-        "extension_requirements": _extension_requirements(entries, members),
+        "extension_requirements": ext_reqs,
         # The editor extension ids the listed extensions answer.
         "extensions": list(answer(root, EDITOR_EXTENSIONS)),
         **registry_injections(root),
+        **dependency_injections(
+            root,
+            extension_requirements=ext_reqs,
+            extra_requirements=extra_reqs,
+        ),
     }
     injected["fragments"] = compose_fragments(
         {**answers, **injected}, owners=tuple(name for name, _ in entries)

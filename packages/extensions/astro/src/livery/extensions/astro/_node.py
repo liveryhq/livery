@@ -10,13 +10,14 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import livery.footman as footman
 from livery.footman import fail
-from livery.toolroom.env import StoreError, npm_cli
-from livery.workshop import tool_receipts, undeployed
+from livery.toolroom.env import StoreError, npm_cli, parse_exclude_newer
+from livery.workshop import dependencies_cooldown, tool_receipts, undeployed
 
 if TYPE_CHECKING:
     from livery.workshop import Package
@@ -100,6 +101,15 @@ def _node_env(node: Path) -> dict[str, str]:
     node_dir = str(node.parent)
     env["PATH"] = f"{node_dir}{os.pathsep}{existing}" if existing else node_dir
     return env
+
+
+def npm_cooldown_args(root: Path, *, now: datetime | None = None) -> tuple[str, ...]:
+    """Return npm ``--before`` flags matching ``[dependencies] exclude-newer``."""
+    raw = dependencies_cooldown(root)
+    if not raw:
+        return ()
+    cutoff = parse_exclude_newer(raw, now=now)
+    return ("--before", cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"))
 
 
 def sync_package(package: Package, root: Path) -> bool:
