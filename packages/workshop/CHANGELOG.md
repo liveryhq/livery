@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.2] - 2026-12-14
+
+### Fixed
+
+- Keep unjudged active across isolated_publish_release worker threads and new-project probe by @willemkokke
+
 ## [0.14.1] - 2026-12-14
 
 ### Fixed
