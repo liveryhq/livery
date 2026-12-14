@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from livery.extensions.queue._engine import queue_tick as queue_tick
     from livery.extensions.queue._engine import read_queue_config as read_queue_config
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 __all__ = [
     "DEFAULT_BATCH_WINDOW_SECONDS",
