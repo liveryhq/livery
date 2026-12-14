@@ -1244,7 +1244,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-conan"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/conan" }
 dependencies = [
     { name = "livery-extensions-cpp" },
