@@ -240,6 +240,12 @@ if TYPE_CHECKING:
         parse_degraded_runners as parse_degraded_runners,
     )
     from livery.workshop._degrade import parse_duration as parse_duration
+    from livery.workshop._dependencies import (
+        dependencies_cooldown as dependencies_cooldown,
+    )
+    from livery.workshop._dependencies import (
+        dependencies_exclude_newer_allow as dependencies_exclude_newer_allow,
+    )
     from livery.workshop._destinations import (
         LOCAL_FOLDER_PROVIDER as LOCAL_FOLDER_PROVIDER,
     )
@@ -874,6 +880,8 @@ __all__ = [
     "declaration",
     "declare_edge",
     "declared_variables",
+    "dependencies_cooldown",
+    "dependencies_exclude_newer_allow",
     "deploy_destinations",
     "derive_version",
     "detect_item_escapes",
@@ -1258,6 +1266,8 @@ _EXPORTS: dict[str, str] = {
     "contract_config": "livery.workshop._governance",
     "contributions_for": "livery.workshop._extensions",
     "current_version": "livery.workshop._lifecycle",
+    "dependencies_cooldown": "livery.workshop._dependencies",
+    "dependencies_exclude_newer_allow": "livery.workshop._dependencies",
     "declaration": "livery.workshop._extensions",
     "declare_edge": "livery.workshop._packages",
     "declared_variables": "livery.workshop._variables",

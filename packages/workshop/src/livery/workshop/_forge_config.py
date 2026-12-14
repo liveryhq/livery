@@ -61,7 +61,7 @@ _HTTP_REMOTE_RE = re.compile(
     re.IGNORECASE,
 )
 _SSH_REMOTE_RE = re.compile(
-    r"^(?:ssh://)?git@(?P<netloc>[^:/]+)(?::(?P<port>\d+))?[:/](?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?/?$",
+    r"^(?:ssh://)?[^/@]+@(?P<netloc>[^:/]+)(?::(?P<port>\d+))?[:/](?P<owner>.+?)/(?P<name>[^/]+?)(?:\.git)?/?$",
     re.IGNORECASE,
 )
 

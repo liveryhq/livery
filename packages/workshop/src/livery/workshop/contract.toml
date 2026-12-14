@@ -231,6 +231,18 @@ types = ["str"]
 doc = "where a Windows check leg keeps its temporary files: runner on the runner's working drive, system on the system's; runner on GitHub and system elsewhere when absent"
 values = ["runner", "system"]
 
+[contract.root.dependencies]
+types = ["table"]
+doc = "workspace-wide dependency supply-chain settings (cooldown and allowlist) shared across toolroom, uv, and ecosystem package managers"
+
+[contract.root.dependencies.exclude-newer]
+types = ["str"]
+doc = "supply-chain cooldown or UTC cutoff ignoring releases published newer than this threshold (for example '30d', '4w', '72h', '2026-11-01', or an RFC 3339 timestamp); inherited by toolroom, uv, and astro/npm unless overridden"
+
+[contract.root.dependencies.exclude-newer-allow]
+types = ["strs"]
+doc = "package names or fnmatch globs (for example 'acme-*') exempt from [dependencies] exclude-newer so trusted or tested packages resolve immediately"
+
 [contract.root.deploy]
 types = ["table"]
 doc = "workspace- or forge-wide deployment policy (normal, local folder sink, or off)"

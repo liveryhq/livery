@@ -441,3 +441,27 @@ def test_steps_and_answers_wire_end_to_end(
     assert not (pkg.directory / "dist").exists()
     assert not (pkg.directory / ".astro").exists()
     _steps.clean(PhaseContext(root=tmp_path, package=pkg))
+
+
+def test_npm_cooldown_args_cascades_from_dependencies_exclude_newer(
+    tmp_path: Path,
+) -> None:
+    """``npm_cooldown_args`` resolves ``[dependencies] exclude-newer``."""
+    from datetime import UTC, datetime
+
+    from livery.workshop._contract import forget_contracts
+
+    forget_contracts()
+    assert _node.npm_cooldown_args(tmp_path) == ()
+
+    (tmp_path / "workshop.toml").write_text(
+        '[workspace]\nname = "demo"\nextensions = ["astro"]\n'
+        '[dependencies]\nexclude-newer = "30d"\n',
+        encoding="utf-8",
+    )
+    forget_contracts()
+    anchor = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
+    assert _node.npm_cooldown_args(tmp_path, now=anchor) == (
+        "--before",
+        "2026-11-14T12:00:00Z",
+    )
