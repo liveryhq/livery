@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.2] - 2026-12-14
+
+### Fixed
+
+- Filter dist dotfiles, pin host wheel Python, refresh release driver, set toolroom User-Agent, and clarify birth queue diagnostic by @willemkokke
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed
