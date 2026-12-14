@@ -1,4 +1,4 @@
-"""Tests for the serial merge queue extension: state machine, verbs, and conformance."""
+"""Tests for the merge queue extension: state machine, verbs, and conformance."""
 
 from __future__ import annotations
 

@@ -162,6 +162,7 @@ def test_birth_end_to_end_and_the_second_run_resumes(
     # suite pins the seed.
     out = capsys.readouterr().out
     assert "setup PR: opened" in out
+    assert 'main-check = "if-unproved"' not in (root / "workshop.toml").read_text()
     _birth(resume=True)
     out = capsys.readouterr().out
     for line in (
@@ -170,6 +171,42 @@ def test_birth_end_to_end_and_the_second_run_resumes(
         "setup PR: already open",
     ):
         assert line in out
+
+
+def test_birth_with_queue_seeds_if_unproved_and_setup_pr_switches_to_default_never(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Queue birth pushes green with if-unproved; setup PR #1 switches to never."""
+    from livery import git
+    from livery.workshop._points import main_check_policy
+
+    skip_unless_installed("workflow", "queue")
+    _birth(extensions="workflow, queue")
+    root = tmp_path / "acme-tools"
+
+    # Birth commit on main carries main-check = "if-unproved" so the initial
+    # unprotected push runs checks and seeds proved/trees green.
+    assert git.current_branch(root) == "main"
+    assert main_check_policy(root) == "if-unproved"
+    main_contract = (root / "workshop.toml").read_text("utf-8")
+    assert 'main-check = "if-unproved"\n' in main_contract
+    main_ci = (root / ".gitea" / "workflows" / "ci.yml").read_text("utf-8")
+    assert "github.event_name != 'push'" not in main_ci
+
+    # Setup PR #1 (chore/setup-check) removes the bootstrap override and
+    # re-renders ci.yml so merging it transitions to queue's default ("never").
+    out = capsys.readouterr().out
+    assert "setup PR: opened" in out
+    pr_contract = git.run(root, "show", "chore/setup-check:workshop.toml")
+    assert "main-check" not in pr_contract
+    pr_ci = git.run(root, "show", "chore/setup-check:.gitea/workflows/ci.yml")
+    assert "github.event_name != 'push'" in pr_ci
+
+    # Resuming after PR #1 opened is idempotent.
+    _birth(extensions="workflow, queue", resume=True)
+    resumed_out = capsys.readouterr().out
+    assert "setup PR: already open" in resumed_out
+    assert git.current_branch(root) == "main"
 
 
 _BOMBS = (

@@ -1,4 +1,4 @@
-"""Pure deterministic serial merge queue state machine over ``livery.forge``."""
+"""Pure deterministic merge queue state machine over ``livery.forge``."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ from livery.forge import (
 )
 from livery.workshop import flaky_failing_units, read_contract
 
-#: Default label marking pull requests queued for serial merge.
+#: Default label marking pull requests queued for merge.
 DEFAULT_LABEL = "ci:queued"
 
 #: Default label marking urgent pull requests queued ahead of normal FIFO.
@@ -864,7 +864,7 @@ def queue_tick(
     sleep: Callable[[float], None] | None = None,
     batch_flaky_lookup: BatchFlakyLookup | None = None,
 ) -> QueueTickResult:
-    """Advance the serial merge queue by one deterministic tick.
+    """Advance the merge queue by one deterministic tick.
 
     Lists open pull requests carrying *urgent_label* or *label* targeting
     *base_branch* — urgent tier ahead of normal tier, ordered by label-applied

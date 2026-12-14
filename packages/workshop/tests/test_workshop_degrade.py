@@ -28,7 +28,7 @@ from livery.workshop._degrade import (
 from livery.workshop._legs import (
     main_expected_legs,
     plan_legs,
-    verify_queue_main_narrowing,
+    promote_main_from_proved_tree,
 )
 from livery.workshop._proved import (
     FAMILY as PROVED_FAMILY,
@@ -41,7 +41,6 @@ from livery.workshop._proved import (
     Platform,
     ProvedTree,
     head_tree_id,
-    promote_proved_tree_to_main,
     read_proved_tree,
     read_unit_rows,
     write_observations,
@@ -425,7 +424,7 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
     assert stamped.degraded == ("macos-latest",)
     assert set(stamped.legs) == set(main_expected_legs(root))
 
-    # Main push verifies queue narrowing cleanly and logs degraded note.
+    # Main push promotes ubuntu-latest, logs degraded note, and keeps macos-latest.
     monkeypatch.delenv(SKIP_RUNNERS_VAR, raising=False)
     main_run = RunContext(
         forge="github",
@@ -435,25 +434,11 @@ def test_proved_tree_degraded_roundtrip_and_main_narrowing_promotion(
         head_sha=git.head_sha(root),
         base_ref="",
     )
-    verified = verify_queue_main_narrowing(
-        root,
-        active_run=main_run,
-        expected_legs=main_expected_legs(root),
-        policy="never",
-        store=store,
-    )
+    assert promote_main_from_proved_tree(root, run=main_run, store=store) is True
     verify_out = capsys.readouterr().out
-    assert verified.degraded == ("macos-latest",)
     assert "note: tree proved in degraded mode (skipped: macos-latest)" in verify_out
+    assert "degraded, skipped: macos-latest" in verify_out
 
-    # Promotion promotes ubuntu-latest to main while preserving main's macos-latest row.
-    ok, promo_why = promote_proved_tree_to_main(
-        root,
-        verified,
-        expected_legs=main_expected_legs(root),
-        store=store,
-    )
-    assert ok and not promo_why
     ubuntu_rows, u_why = read_unit_rows(
         root, base=PROVED_MAIN, leg="check-ubuntu-latest-3.14", store=store
     )

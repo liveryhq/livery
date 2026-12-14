@@ -745,12 +745,10 @@ def test_main_check_never_promotes_directly_in_gate_and_accepts_skipped_legs(
     assert "skip_check=true" in out.read_text("utf-8").splitlines()
 
 
-def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
+def test_queue_mode_empty_state_store_never_fails_main_check_policies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Queue mode with explicit main-check fails loudly when narrowing did not hold."""
-    from livery.footman import Failed
-
+    """Wiping proved/trees under queue never fails: if-unproved/always run checks."""
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     base_toml = (
@@ -773,19 +771,23 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
         leg="",
     )
 
-    # 1. Missing proved/trees record -> loud error naming commit & tree.
-    pattern = (
-        rf"queue mode narrowing invariant failed on main.*{sha[:12]}"
-        rf".*{tree_id[:12]}.*no proved/trees record"
+    # 1. Empty state store (e.g. birth push or wiped refs/workshop/*) under
+    #    queue + main-check="if-unproved" -> falls back to running check legs.
+    miss_out = tmp_path / "miss.txt"
+    _mm, miss_planned = _legs.plan_legs(
+        work, run=main_run, output=miss_out, store=store
     )
-    with pytest.raises(Failed, match=pattern):
-        _legs.plan_legs(work, run=main_run, store=store)
+    assert len(miss_planned) == 2
+    assert "skip_check=false" in miss_out.read_text("utf-8").splitlines()
 
-    # 2. Unsharded repo hitting fold_run directly -> also fails loudly.
-    with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
-        _fold.fold_run(work, main_run)
+    # 2. fold_run on an unproved push under if-unproved proceeds directly to
+    #    normal shard folding instead of failing on missing proved/trees.
+    from livery.footman import Failed
 
-    # 3. Partial legs (missing macos) -> loud error naming missing leg.
+    with pytest.raises(Failed, match="none left an artifact"):
+        _fold.fold_run(work, main_run, folders={})
+
+    # 3. Partial legs (missing macos) under queue + if-unproved -> runs checks.
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -798,12 +800,14 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
         )
         == ""
     )
-    with pytest.raises(
-        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
-    ):
-        _legs.plan_legs(work, run=main_run, store=store)
+    partial_out = tmp_path / "partial.txt"
+    _pm, partial_planned = _legs.plan_legs(
+        work, run=main_run, output=partial_out, store=store
+    )
+    assert len(partial_planned) == 2
+    assert "skip_check=false" in partial_out.read_text("utf-8").splitlines()
 
-    # 4. workflow_dispatch on main never fails loudly (manual full gate).
+    # 4. workflow_dispatch on main always runs full checks.
     dispatch_out = tmp_path / "dispatch.txt"
     dispatch_run = RunContext(
         forge="github",
@@ -839,7 +843,7 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
     assert ok_planned == {}
     assert "skip_check=true" in ok_out.read_text("utf-8").splitlines()
 
-    # 6. Queue + explicit main-check="always": checks narrowing AND runs checks.
+    # 6. Queue + explicit main-check="always": always runs checks (proved or unproved).
     (work / "workshop.toml").write_text(
         base_toml + 'main-check = "always"\n', encoding="utf-8"
     )
@@ -850,7 +854,7 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
     assert len(always_planned) == 2
     assert "skip_check=false" in always_out.read_text("utf-8").splitlines()
 
-    # 7. Queue + explicit main-check="always" on an UNPROVED tree -> fails loudly!
+    # 7. Queue + explicit main-check="always" on an unproved tree -> runs checks.
     (work / "packages" / "alpha" / "tests" / "test_one.py").write_text(
         "def test_ok() -> None:\n    assert 1 + 1 == 2\n", encoding="utf-8"
     )
@@ -858,14 +862,18 @@ def test_queue_mode_loud_narrowing_error_when_tree_unproved_on_main(
     git.run(work, "commit", "-m", "feat: unproved")
     new_sha = git.head_sha(work)
     unproved_run = dataclasses.replace(main_run, run_id="923", head_sha=new_sha)
-    with pytest.raises(Failed, match="queue mode narrowing invariant failed on main"):
-        _legs.plan_legs(work, run=unproved_run, store=store)
+    unproved_out = tmp_path / "always_unproved.txt"
+    _um, unproved_planned = _legs.plan_legs(
+        work, run=unproved_run, output=unproved_out, store=store
+    )
+    assert len(unproved_planned) == 2
+    assert "skip_check=false" in unproved_out.read_text("utf-8").splitlines()
 
 
-def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_queue_mode_main_check_never_tolerates_wiped_store_and_promotes_when_proved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Queue mode verifies proved/trees in gate even under default main-check=never."""
+    """Under default queue main-check=never, missing/partial proofs warn and pass."""
     from livery.footman import Failed
 
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -890,19 +898,24 @@ def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
         leg="",
     )
 
-    # 1. Missing proved/trees record -> gate's fold_run fails loudly.
-    pattern = (
-        rf"queue mode narrowing invariant failed on main.*{sha[:12]}"
-        rf".*{tree_id[:12]}.*no proved/trees record.*main-check = 'never'"
+    # 1. Missing proved/trees record (e.g. wiped state store) -> logs not promoted
+    #    and passes cleanly without writing a bogus verified plan.
+    _fold.fold_run(work, main_run)
+    out = capsys.readouterr().out
+    assert f"tree {tree_id[:12]} not promoted (no proved/trees record)" in out
+    verified_miss, _miss_why = _shard.read_verified_plan(work, "930", store=store)
+    assert verified_miss is None
+
+    # Direct plan_legs under queue + main-check=never also skips cleanly.
+    never_out = tmp_path / "never_miss.txt"
+    _nm, never_planned = _legs.plan_legs(
+        work, run=main_run, output=never_out, store=store
     )
-    with pytest.raises(Failed, match=pattern):
-        _fold.fold_run(work, main_run)
+    assert never_planned == {}
+    assert "skip_check=true" in never_out.read_text("utf-8").splitlines()
+    capsys.readouterr()
 
-    # Direct plan_legs under queue + main-check=never also enforces narrowing.
-    with pytest.raises(Failed, match=pattern):
-        _legs.plan_legs(work, run=main_run, store=store)
-
-    # 2. Partial proved legs -> gate's fold_run fails loudly naming the missing leg.
+    # 2. Partial proved legs -> logs missing leg, does not promote, does not fail.
     assert (
         _proved.stamp_proved_tree(
             work,
@@ -915,12 +928,13 @@ def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
         )
         == ""
     )
-    with pytest.raises(
-        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
-    ):
-        _fold.fold_run(work, main_run)
+    _fold.fold_run(work, main_run)
+    partial_out = capsys.readouterr().out
+    assert "missing proved leg(s): check-macos-latest-3.14" in partial_out
+    verified_partial, _partial_why = _shard.read_verified_plan(work, "930", store=store)
+    assert verified_partial is None
 
-    # 3. workflow_dispatch on main never fails narrowing even under queue.
+    # 3. workflow_dispatch on main runs full checks and proceeds to shard fold.
     dispatch_out = tmp_path / "dispatch_never.txt"
     dispatch_run = dataclasses.replace(
         main_run, run_id="931", event="workflow_dispatch"
@@ -930,7 +944,6 @@ def test_queue_mode_verifies_narrowing_in_gate_under_default_main_check_never(
     )
     assert d_planned
     assert "skip_check=false" in dispatch_out.read_text("utf-8").splitlines()
-    # fold_run on workflow_dispatch also skips narrowing (proceeds to shard fold).
     with pytest.raises(Failed, match="none left an artifact"):
         _fold.fold_run(work, dispatch_run, folders={})
 
@@ -987,12 +1000,10 @@ def test_non_queue_main_check_never_does_not_fail_on_unproved_tree(
     assert "skip_check=true" in out.read_text("utf-8").splitlines()
 
 
-def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_batch_member_without_proved_batch_tree_skips_promotion_without_failing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A batch-member tree without a full direct batch_tree fails narrowing loudly."""
-    from livery.footman import Failed
-
+    """An invalid batch-member tree never promotes or records verified, nor fails CI."""
     work, store = _init_repo_with_remote(tmp_path)
     monkeypatch.setattr("livery.workshop._ci_context.state_store", lambda _root: store)
     (work / "workshop.toml").write_text(
@@ -1015,7 +1026,7 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
     )
     missing_tip = "b" * 40
 
-    # 1. batch-member row with empty batch_tree -> loud refusal.
+    # 1. batch-member row with empty batch_tree -> not promoted, no verified plan.
     empty_ref = _proved.ProvedTree(
         tree=tree_id,
         branch="livery-queue-batch-empty",
@@ -1033,12 +1044,14 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
         )
         == ""
     )
-    with pytest.raises(Failed, match=r"batch-member.*batch_tree"):
-        _fold.fold_run(work, main_run)
-    with pytest.raises(Failed, match=r"batch-member.*batch_tree"):
-        _legs.plan_legs(work, run=main_run, store=store)
+    _fold.fold_run(work, main_run)
+    assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
+    verified_empty, _ = _shard.read_verified_plan(work, "950", store=store)
+    assert verified_empty is None
+    _legs.plan_legs(work, run=main_run, store=store)
+    assert "batch-member tree has no batch_tree reference" in capsys.readouterr().out
 
-    # 2. batch-member pointing to a batch_tree absent from proved/trees -> loud refusal.
+    # 2. batch-member pointing to a batch_tree absent from proved/trees -> not promoted.
     dangling = _proved.ProvedTree(
         tree=tree_id,
         branch="livery-queue-batch-dangling",
@@ -1056,8 +1069,10 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
         )
         == ""
     )
-    with pytest.raises(Failed, match=rf"{missing_tip[:12]}.*missing"):
-        _fold.fold_run(work, main_run)
+    _fold.fold_run(work, main_run)
+    assert f"referenced batch_tree {missing_tip[:12]} is missing" in (
+        capsys.readouterr().out
+    )
 
     # 3. Direct promote_proved_tree_to_main refuses batch-member trees outright.
     promoted, promo_why = _proved.promote_proved_tree_to_main(
@@ -1069,7 +1084,7 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
     assert promoted is False
     assert "batch-member" in promo_why
 
-    # 4. Referenced batch_tree exists, but is batch-member (not direct) -> refusal.
+    # 4. Referenced batch_tree exists, but is batch-member (not direct) -> not promoted.
     chained = _proved.ProvedTree(
         tree=missing_tip,
         branch="livery-queue-batch-dangling",
@@ -1087,10 +1102,10 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
         )
         == ""
     )
-    with pytest.raises(Failed, match="expected 'direct'"):
-        _fold.fold_run(work, main_run)
+    _fold.fold_run(work, main_run)
+    assert "expected 'direct'" in capsys.readouterr().out
 
-    # 5. Referenced batch_tree is direct, missing a required leg -> loud refusal.
+    # 5. Referenced batch_tree is direct, missing a required leg -> not promoted.
     partial_tip = _proved.ProvedTree(
         tree=missing_tip,
         branch="livery-queue-batch-dangling",
@@ -1107,10 +1122,10 @@ def test_batch_member_without_proved_batch_tree_fails_queue_narrowing_loudly(
         )
         == ""
     )
-    with pytest.raises(
-        Failed, match=r"missing proved leg\(s\): check-macos-latest-3\.14"
-    ):
-        _fold.fold_run(work, main_run)
+    _fold.fold_run(work, main_run)
+    assert "missing proved leg(s): check-macos-latest-3.14" in capsys.readouterr().out
+    verified_partial, _ = _shard.read_verified_plan(work, "950", store=store)
+    assert verified_partial is None
 
 
 def test_batch_member_main_push_skips_check_without_premature_promotion_and_tip_promotes(  # noqa: E501

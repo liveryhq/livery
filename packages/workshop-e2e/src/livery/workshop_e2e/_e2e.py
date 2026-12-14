@@ -1812,14 +1812,21 @@ def _eat_dev_wheels(
         contract_text = contract_text.replace(
             "\n[ci]\n", f'\n[ci]\nshards = {{ "{CURRENT.label}" = {SHARDS} }}\n', 1
         )
-    if (with_queue or QUEUE_EXTENSION in _listed_extensions(root)) and (
-        re.search(r"^main-check *=", contract_text, re.MULTILINE) is None
-    ):
-        # Queue passes set [ci] main-check = "never" explicitly so main's
-        # post-merge push runs skip check units after the queue proved them.
-        contract_text = contract_text.replace(
-            "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
-        )
+    if with_queue or QUEUE_EXTENSION in _listed_extensions(root):
+        if re.search(r"^main-check *=", contract_text, re.MULTILINE) is None:
+            # Queue passes set [ci] main-check = "never" explicitly so main's
+            # post-merge push runs skip check units after the queue proved them.
+            contract_text = contract_text.replace(
+                "\n[ci]\n", '\n[ci]\nmain-check = "never"\n', 1
+            )
+        else:
+            contract_text = re.sub(
+                r'^main-check *= *"if-unproved"\s*$',
+                'main-check = "never"',
+                contract_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
     if queue_mode in ("batched", "speculative"):
         queue_lines: list[tuple[str, str]] = [
             ("mode", f'"{queue_mode}"'),

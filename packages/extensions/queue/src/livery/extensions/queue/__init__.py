@@ -1,6 +1,6 @@
-"""The queue extension's public API: deterministic serial merge queue over any forge.
+"""The queue extension's public API: deterministic merge queue over any forge.
 
-[livery.extensions.queue.queue_tick][] advances the serial merge queue by one
+[livery.extensions.queue.queue_tick][] advances the merge queue by one
 deterministic tick over a [livery.forge.Repository][], returning a
 [livery.extensions.queue.QueueTickResult][] of [livery.extensions.queue.QueueEntry][]
 records. [livery.extensions.queue.queue_status][] reads the queued pull requests

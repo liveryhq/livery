@@ -1,4 +1,4 @@
-"""Workshop query hooks contributed by the serial merge queue extension.
+"""Workshop query hooks contributed by the merge queue extension.
 
 Answers two workspace-level queries:
 

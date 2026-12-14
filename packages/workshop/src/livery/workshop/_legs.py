@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from livery import git
-from livery.footman import fail
 from livery.workshop._balance import Reading, readings
 from livery.workshop._ci_context import (
     RunContext,
@@ -46,7 +45,6 @@ from livery.workshop._points import (
     main_check_policy,
     pull_request_listed,
     pull_request_runners,
-    queue_enabled,
     shard_counts,
 )
 from livery.workshop._proved import (
@@ -419,27 +417,6 @@ def main_expected_legs(root: Path) -> tuple[str, ...]:
     )
 
 
-def _queue_narrowing_error(
-    *,
-    sha: str,
-    tree_id: str,
-    policy: str,
-    reason: str,
-) -> str:
-    """Format the loud diagnostic when queue mode's narrowing invariant breaks."""
-    short_sha = sha[:12] if sha else "unknown"
-    short_tree = tree_id[:12] if tree_id else "unknown"
-    return (
-        f"queue mode narrowing invariant failed on main: commit {short_sha}"
-        f" (tree {short_tree}) is not proved in proved/trees ({reason})."
-        f" With queue enabled ([ci] main-check = {policy!r}),"
-        " every merge commit on main must match a tree already proved green"
-        " across all legs so check narrows away to zero"
-        " (for a brand-new repository's initial birth push, merge the setup PR"
-        " to seed proved/trees)."
-    )
-
-
 def _verify_batch_member_tree(
     root: Path,
     proved_tree: ProvedTree,
@@ -479,146 +456,62 @@ def _verify_batch_member_tree(
     return batch_tip, ""
 
 
-def verify_queue_main_narrowing(
+def _validate_proved_main_tree(
     root: Path,
+    proved_tree: ProvedTree,
     *,
-    active_run: RunContext,
     expected_legs: tuple[str, ...],
-    policy: str,
     store: StateStore | None = None,
-) -> ProvedTree:
-    """Verify HEAD's tree is proved across *expected_legs*, or fail loudly.
-
-    Called on ``push`` to ``main`` whenever the ``queue`` extension is enabled
-    (including the default ``[ci] main-check = "never"`` as well as explicit
-    ``"if-unproved"`` and ``"always"``). For ``kind == "batch-member"`` trees,
-    verifies that the referenced ``batch_tree`` is directly proved across every
-    expected leg. Raises [livery.footman.Failed][] with a clear diagnostic
-    naming the unproved commit/tree when narrowing did not hold.
-    """
-    sha = active_run.head_sha or git.head_sha(root)
-    tree_id = head_tree_id(root)
-    if not tree_id:
-        fail(
-            _queue_narrowing_error(
-                sha=sha,
-                tree_id=tree_id,
-                policy=policy,
-                reason="could not determine HEAD tree SHA",
-            )
+) -> str:
+    """Return ``""`` when *proved_tree* covers *expected_legs*, else a reason."""
+    if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
+        _batch_tip, member_why = _verify_batch_member_tree(
+            root, proved_tree, expected_legs=expected_legs, store=store
         )
-    target_store = state_store(root) if store is None else store
-    fetch = (
-        ("proved/trees", "escapes") if policy == "if-unproved" else ("proved/trees",)
-    )
-    with git.remote_snapshot(target_store, fetch=fetch):
-        proved_tree, why = read_proved_tree(root, tree_id, store=store)
-        if why:
-            fail(
-                _queue_narrowing_error(
-                    sha=sha,
-                    tree_id=tree_id,
-                    policy=policy,
-                    reason=f"could not read proved/trees: {why}",
-                )
-            )
-        if proved_tree is None:
-            fail(
-                _queue_narrowing_error(
-                    sha=sha,
-                    tree_id=tree_id,
-                    policy=policy,
-                    reason="no proved/trees record for this tree",
-                )
-            )
-        if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
-            _batch_tip, member_why = _verify_batch_member_tree(
-                root, proved_tree, expected_legs=expected_legs, store=store
-            )
-            if member_why:
-                fail(
-                    _queue_narrowing_error(
-                        sha=sha,
-                        tree_id=tree_id,
-                        policy=policy,
-                        reason=member_why,
-                    )
-                )
-        else:
-            missing = sorted(set(expected_legs) - set(proved_tree.legs))
-            if missing:
-                fail(
-                    _queue_narrowing_error(
-                        sha=sha,
-                        tree_id=tree_id,
-                        policy=policy,
-                        reason=f"missing proved leg(s): {', '.join(missing)}",
-                    )
-                )
-        if policy == "if-unproved":
-            escaped, escaped_why = active_escaped_packages(root, store=store)
-            if escaped_why:
-                fail(
-                    _queue_narrowing_error(
-                        sha=sha,
-                        tree_id=tree_id,
-                        policy=policy,
-                        reason=f"could not read escapes: {escaped_why}",
-                    )
-                )
-            if escaped:
-                listed = ", ".join(sorted(escaped))
-                fail(
-                    _queue_narrowing_error(
-                        sha=sha,
-                        tree_id=tree_id,
-                        policy=policy,
-                        reason=f"active escaped package(s): {listed}",
-                    )
-                )
-    if proved_tree.degraded:
-        print(
-            f"  note: tree proved in degraded mode"
-            f" (skipped: {', '.join(proved_tree.degraded)})"
-        )
-    return proved_tree
+        return member_why
+    missing = sorted(set(expected_legs) - set(proved_tree.legs))
+    if missing:
+        return f"missing proved leg(s): {', '.join(missing)}"
+    return ""
 
 
-def promote_main_from_proved_tree(
+def _promote_main_never(
     root: Path,
     *,
     run: RunContext,
     store: StateStore | None = None,
     record: bool = True,
-    proved_tree: ProvedTree | None = None,
-) -> bool:
-    """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``.
+) -> tuple[bool, bool]:
+    """Promote HEAD's proved + coverage records under ``main-check = "never"``.
 
-    Used on ``push`` to ``main`` when effective ``[ci] main-check == "never"``
-    (so ``legs`` and ``check`` were skipped by the workflow). When *proved_tree*
-    is already verified by `verify_queue_main_narrowing`, skips re-reading
-    ``proved/trees``. Never prematurely promotes a ``batch-member`` tree:
-    records a ``batch-member`` verified plan instead and returns ``False``.
-    Returns True when a ``direct`` tree promoted cleanly, False otherwise.
+    Returns ``(promoted, skip_docs)``. Missing, partial, or unproved state-store
+    records never fail the run: the state store can always be wiped cleanly with
+    no negative effect beyond losing cached proofs until the next run repopulates
+    them. Never prematurely promotes a ``batch-member`` tree.
     """
     expected_legs = main_expected_legs(root)
     tree_id = head_tree_id(root)
     if not tree_id or not expected_legs:
         print("  fold: main-check=never; no tree or legs to promote")
-        return False
+        return False, False
     target_store = state_store(root) if store is None else store
-    fetch = () if proved_tree is not None else ("proved/trees",)
-    with git.remote_snapshot(target_store, fetch=fetch):
-        if proved_tree is None:
-            found, why = read_proved_tree(root, tree_id, store=store)
-            if why or found is None:
-                detail = why or "no proved/trees record"
-                print(
-                    f"  fold: main-check=never; tree {tree_id[:12]}"
-                    f" not promoted ({detail})"
-                )
-                return False
-            proved_tree = found
+    with git.remote_snapshot(target_store, fetch=("proved/trees",)):
+        proved_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or proved_tree is None:
+            detail = why or "no proved/trees record"
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]} not promoted ({detail})"
+            )
+            return False, False
+        invalid_why = _validate_proved_main_tree(
+            root, proved_tree, expected_legs=expected_legs, store=store
+        )
+        if invalid_why:
+            print(
+                f"  fold: main-check=never; tree {tree_id[:12]}"
+                f" not promoted ({invalid_why})"
+            )
+            return False, False
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, run.head_sha)
             if record and run.run_id:
@@ -644,7 +537,12 @@ def promote_main_from_proved_tree(
                 f" batch-member of {proved_tree.batch_tree[:12]}; skipping"
                 f" premature promotion to main{suffix}"
             )
-            return False
+            return False, superseded
+        if proved_tree.degraded:
+            print(
+                f"  note: tree proved in degraded mode"
+                f" (skipped: {', '.join(proved_tree.degraded)})"
+            )
         promoted, promo_why = promote_proved_tree_to_main(
             root,
             proved_tree,
@@ -656,7 +554,7 @@ def promote_main_from_proved_tree(
                 f"  fold: main-check=never; tree {tree_id[:12]} promotion to"
                 f" main failed ({promo_why})"
             )
-            return False
+            return False, False
         if record and run.run_id:
             plan_why = write_shard_plan(
                 root,
@@ -693,7 +591,28 @@ def promote_main_from_proved_tree(
         f" {proved_tree.run} ({proved_tree.branch}) across"
         f" {promoted_count} leg(s){degraded_note}"
     )
-    return True
+    return True, False
+
+
+def promote_main_from_proved_tree(
+    root: Path,
+    *,
+    run: RunContext,
+    store: StateStore | None = None,
+    record: bool = True,
+) -> bool:
+    """Directly promote HEAD's proved + coverage records to ``main`` in ``gate``.
+
+    Used on ``push`` to ``main`` when effective ``[ci] main-check == "never"``
+    (so ``legs`` and ``check`` were skipped by the workflow). Never prematurely
+    promotes a ``batch-member`` tree and never fails when the state store is
+    empty or missing a record. Returns True when a ``direct`` tree promoted
+    cleanly, False otherwise.
+    """
+    promoted, _skip_docs = _promote_main_never(
+        root, run=run, store=store, record=record
+    )
+    return promoted
 
 
 def _try_verified_main_early_out(
@@ -708,18 +627,22 @@ def _try_verified_main_early_out(
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """Apply ``[ci] main-check`` policy and proved-tree early-out on ``main`` pushes.
 
+    Every policy treats ``refs/workshop/*`` as a pure acceleration cache so
+    wiping the state store never fails a CI run:
+
     - ``never``: promotes direct proved records if present (never promoting
-      ``batch-member`` trees) and skips ``check`` (and ``docs`` when a
-      ``batch-member`` commit is already superseded on ``origin/main``).
-    - ``always``: verifies queue narrowing when ``queue`` is enabled (failing
-      loudly if unproved), then returns ``None`` so check legs always run.
-    - ``if-unproved``: when ``queue`` is enabled, fails loudly if HEAD's tree
-      is not proved across *expected_legs*; otherwise fails open on miss.
-      On ``direct`` hit, promotes proved + coverage records to ``main``, writes
-      verified plan metadata, and emits ``skip_check=true``. On
-      ``batch-member`` hit, verifies ``batch_tree``, skips promotion, writes
-      batch-member plan metadata, and emits ``skip_check=true`` (plus
-      ``skip_docs=true`` when already superseded on ``origin/main``).
+      ``batch-member`` trees), logs a note on miss, and skips ``check`` (and
+      ``docs`` when a ``batch-member`` commit is already superseded on
+      ``origin/main``).
+    - ``always``: returns ``None`` so check legs always run.
+    - ``if-unproved``: on ``direct`` hit across *expected_legs* (with no active
+      escapes), promotes proved + coverage records to ``main``, writes verified
+      plan metadata, and emits ``skip_check=true``. On ``batch-member`` hit,
+      verifies ``batch_tree``, skips promotion, writes batch-member plan
+      metadata, and emits ``skip_check=true`` (plus ``skip_docs=true`` when
+      already superseded on ``origin/main``). On any miss (empty state store,
+      birth push, partial legs, or active escapes), returns ``None`` so check
+      legs run in full and repopulate ``proved/trees``.
     """
     if (
         active_run is None
@@ -729,53 +652,20 @@ def _try_verified_main_early_out(
     ):
         return None
     policy = main_check_policy(root)
-    in_queue = queue_enabled(root)
 
     if policy == "never":
-        proved_tree = (
-            verify_queue_main_narrowing(
-                root,
-                active_run=active_run,
-                expected_legs=expected_legs,
-                policy=policy,
-                store=store,
-            )
-            if in_queue
-            else None
-        )
-        promote_main_from_proved_tree(
+        _promoted, skip_docs = _promote_main_never(
             root,
             run=active_run,
             store=store,
             record=record,
-            proved_tree=proved_tree,
         )
-        skip_docs = False
-        if (
-            proved_tree is not None
-            and proved_tree.kind == PROVED_TREE_BATCH_MEMBER
-            and is_superseded_on_main(root, active_run.head_sha)
-        ):
-            skip_docs = True
         _write_legs_output(
             output, placeholder_matrix, skip_check=True, skip_docs=skip_docs
         )
         return placeholder_matrix, {}
 
     if policy == "always":
-        if in_queue:
-            proved_tree = verify_queue_main_narrowing(
-                root,
-                active_run=active_run,
-                expected_legs=expected_legs,
-                policy=policy,
-                store=store,
-            )
-            print(
-                f"  legs: queue mode narrowing verified for tree"
-                f" {proved_tree.tree[:12]} (run {proved_tree.run}); running"
-                ' checks per [ci] main-check = "always"'
-            )
         return None
 
     tree_id = head_tree_id(root)
@@ -783,14 +673,19 @@ def _try_verified_main_early_out(
         return None
     target_store = state_store(root) if store is None else store
 
-    if in_queue:
-        proved_tree = verify_queue_main_narrowing(
-            root,
-            active_run=active_run,
-            expected_legs=expected_legs,
-            policy=policy,
-            store=store,
+    with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
+        escaped, escaped_why = active_escaped_packages(root, store=store)
+        if escaped_why or escaped:
+            return None
+        found_tree, why = read_proved_tree(root, tree_id, store=store)
+        if why or found_tree is None:
+            return None
+        proved_tree = found_tree
+        invalid_why = _validate_proved_main_tree(
+            root, proved_tree, expected_legs=expected_legs, store=store
         )
+        if invalid_why:
+            return None
         if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
             superseded = is_superseded_on_main(root, active_run.head_sha)
             if record:
@@ -806,14 +701,11 @@ def _try_verified_main_early_out(
                     verified_superseded=superseded,
                 )
                 if plan_why:
-                    fail(
-                        _queue_narrowing_error(
-                            sha=active_run.head_sha or git.head_sha(root),
-                            tree_id=tree_id,
-                            policy=policy,
-                            reason=f"plan/{active_run.run_id} not written: {plan_why}",
-                        )
+                    print(
+                        f"  legs: plan/{active_run.run_id} not written"
+                        f" ({plan_why}); running checks"
                     )
+                    return None
             extra = " and docs (superseded on origin/main)" if superseded else ""
             print(
                 f"  legs: tree {tree_id[:12]} is a batch-member of"
@@ -824,6 +716,11 @@ def _try_verified_main_early_out(
                 output, placeholder_matrix, skip_check=True, skip_docs=superseded
             )
             return placeholder_matrix, {}
+        if proved_tree.degraded:
+            print(
+                f"  note: tree proved in degraded mode"
+                f" (skipped: {', '.join(proved_tree.degraded)})"
+            )
         promoted, promo_why = promote_proved_tree_to_main(
             root,
             proved_tree,
@@ -831,14 +728,12 @@ def _try_verified_main_early_out(
             store=store,
         )
         if not promoted:
-            fail(
-                _queue_narrowing_error(
-                    sha=active_run.head_sha or git.head_sha(root),
-                    tree_id=tree_id,
-                    policy=policy,
-                    reason=f"promotion to main failed: {promo_why}",
-                )
+            print(
+                f"  legs: tree {tree_id[:12]} proved on run {proved_tree.run}"
+                f" ({proved_tree.branch}), but promotion to main failed"
+                f" ({promo_why}); running checks"
             )
+            return None
         if record:
             plan_why = write_shard_plan(
                 root,
@@ -850,89 +745,11 @@ def _try_verified_main_early_out(
                 verified_run=proved_tree.run,
             )
             if plan_why:
-                fail(
-                    _queue_narrowing_error(
-                        sha=active_run.head_sha or git.head_sha(root),
-                        tree_id=tree_id,
-                        policy=policy,
-                        reason=f"plan/{active_run.run_id} not written: {plan_why}",
-                    )
-                )
-    else:
-        with git.remote_snapshot(target_store, fetch=("proved/trees", "escapes")):
-            escaped, escaped_why = active_escaped_packages(root, store=store)
-            if escaped_why or escaped:
-                return None
-            found_tree, why = read_proved_tree(root, tree_id, store=store)
-            if why or found_tree is None:
-                return None
-            proved_tree = found_tree
-            if proved_tree.kind == PROVED_TREE_BATCH_MEMBER:
-                _tip, member_why = _verify_batch_member_tree(
-                    root, proved_tree, expected_legs=expected_legs, store=store
-                )
-                if member_why:
-                    return None
-                superseded = is_superseded_on_main(root, active_run.head_sha)
-                if record:
-                    plan_why = write_shard_plan(
-                        root,
-                        active_run.run_id,
-                        {},
-                        store=store,
-                        verified_tree=tree_id,
-                        verified_branch=proved_tree.branch,
-                        verified_run=proved_tree.run,
-                        verified_kind=PROVED_TREE_BATCH_MEMBER,
-                        verified_superseded=superseded,
-                    )
-                    if plan_why:
-                        print(
-                            f"  legs: plan/{active_run.run_id} not written"
-                            f" ({plan_why}); running checks"
-                        )
-                        return None
-                extra = " and docs (superseded on origin/main)" if superseded else ""
                 print(
-                    f"  legs: tree {tree_id[:12]} is a batch-member of"
-                    f" {proved_tree.batch_tree[:12]} (run {proved_tree.run});"
-                    f" skipping check{extra} without premature promotion"
-                )
-                _write_legs_output(
-                    output, placeholder_matrix, skip_check=True, skip_docs=superseded
-                )
-                return placeholder_matrix, {}
-            if not set(expected_legs).issubset(set(proved_tree.legs)):
-                return None
-            promoted, promo_why = promote_proved_tree_to_main(
-                root,
-                proved_tree,
-                expected_legs=expected_legs,
-                store=store,
-            )
-            if not promoted:
-                print(
-                    f"  legs: tree {tree_id[:12]} proved on run {proved_tree.run}"
-                    f" ({proved_tree.branch}), but promotion to main failed"
-                    f" ({promo_why}); running checks"
+                    f"  legs: plan/{active_run.run_id} not written ({plan_why});"
+                    " running checks"
                 )
                 return None
-            if record:
-                plan_why = write_shard_plan(
-                    root,
-                    active_run.run_id,
-                    {},
-                    store=store,
-                    verified_tree=tree_id,
-                    verified_branch=proved_tree.branch,
-                    verified_run=proved_tree.run,
-                )
-                if plan_why:
-                    print(
-                        f"  legs: plan/{active_run.run_id} not written ({plan_why});"
-                        " running checks"
-                    )
-                    return None
     print(
         f"  legs: tree {tree_id[:12]} already proved green on run {proved_tree.run}"
         f" ({proved_tree.branch}) across all {len(expected_legs)} leg(s);"

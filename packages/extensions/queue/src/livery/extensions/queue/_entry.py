@@ -1,4 +1,4 @@
-"""Isolated Tier 1 entry point for the CI-hosted serial merge queue.
+"""Isolated Tier 1 entry point for the CI-hosted merge queue.
 
 Invoked as ``python3 -I -m livery.extensions.queue._entry`` inside an
 isolated environment holding pinned ``livery-extensions-queue`` and its
@@ -185,7 +185,7 @@ def run_queue_tick(
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> QueueTickResult:
-    """Run one isolated serial merge queue tick against *root*'s forge.
+    """Run one isolated merge queue tick against *root*'s forge.
 
     Briefly polls via [livery.workshop.follow][] when the forge reports a
     transient computing-mergeability state (for example GitHub's 2-5 second
@@ -257,7 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="livery.extensions.queue._entry",
         description=(
-            "Advance the serial merge queue by one tick without entering the workspace."
+            "Advance the merge queue by one tick without entering the workspace."
         ),
     )
     parser.add_argument(

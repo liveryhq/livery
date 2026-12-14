@@ -172,6 +172,15 @@ def test_queue_stack_adds_queue_and_eat_dev_wheels_writes_main_check_never(
     # Idempotent: a second wiring does not duplicate the line.
     _e2e._eat_dev_wheels(tmp_path, {}, with_queue=True)  # pyright: ignore[reportPrivateUsage]
     assert (tmp_path / "workshop.toml").read_text("utf-8").count("main-check =") == 1
+    # Birth's bootstrap main-check = "if-unproved" upgrades cleanly to "never".
+    (tmp_path / "workshop.toml").write_text(
+        (tmp_path / "workshop.toml")
+        .read_text("utf-8")
+        .replace('main-check = "never"', 'main-check = "if-unproved"'),
+        encoding="utf-8",
+    )
+    _e2e._eat_dev_wheels(tmp_path, {}, with_queue=True)  # pyright: ignore[reportPrivateUsage]
+    assert 'main-check = "never"\n' in (tmp_path / "workshop.toml").read_text("utf-8")
 
 
 # --- contract, label, comment, and run probes (refusals first) ----------------

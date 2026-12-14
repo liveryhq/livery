@@ -59,7 +59,7 @@ ROLE_PERMISSIONS: dict[IdentityRole, dict[str, str]] = {
 #: Default GitHub App Manifest repository permissions per identity role.
 #: Includes read-only ``checks``, ``metadata``, and ``statuses`` alongside
 #: the role's write grants so the created App can serve both CI workflows
-#: (including the serial merge queue) and installation token minting.
+#: (including the merge queue) and installation token minting.
 MANIFEST_PERMISSIONS: dict[IdentityRole, dict[str, str]] = {
     "default": {
         "contents": "read",

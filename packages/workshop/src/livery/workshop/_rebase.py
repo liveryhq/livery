@@ -217,7 +217,7 @@ def _emitted_generated_paths(
     root: Path, unmerged: Sequence[str], *, contract_ok: bool
 ) -> set[str]:
     """Emitted workshop paths (CI workflows, CODEOWNERS, governance manifest)."""
-    from livery.workshop._ci_generate import GENERATED_MARK, retired_files
+    from livery.workshop._ci_generate import GENERATED_MARKS, retired_files
     from livery.workshop._governance import GOVERNANCE_MANIFEST
     from livery.workshop._provenance import emitted_paths
 
@@ -235,7 +235,7 @@ def _emitted_generated_paths(
             continue
         for stage in (2, 3):
             text = git.staged_text(root, path, stage)
-            if text.startswith(GENERATED_MARK):
+            if text.startswith(GENERATED_MARKS):
                 found.add(path)
                 break
     return found

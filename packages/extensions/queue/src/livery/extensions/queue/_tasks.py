@@ -23,7 +23,7 @@ from livery.footman import doc, fail, group
 from livery.forge import ForgeError, PullRequest, Repository, Unsupported
 from livery.workshop import this_forge, this_repository, workspace_root
 
-queue = group("queue", help="Serial merge queue over labelled pull requests")
+queue = group("queue", help="Merge queue over labelled pull requests")
 
 
 def _root() -> Path:
@@ -138,7 +138,7 @@ def _watch_loop(
 
 @queue.task(name="tick")
 def tick() -> None:
-    """Run one deterministic tick of the serial merge queue."""
+    """Run one deterministic tick of the merge queue."""
     root, repo, cfg, base = _context()
     result = queue_tick(
         repo,
@@ -163,7 +163,7 @@ def watch(
         doc("seconds between polls; contract [queue] poll-seconds when 0"),
     ] = 0,
 ) -> None:
-    """Poll the serial merge queue on the configured cadence until interrupted."""
+    """Poll the merge queue on the configured cadence until interrupted."""
     root, repo, cfg, base = _context()
     cadence = interval if interval > 0 else cfg.poll_seconds
     _watch_loop(repo, cfg, base_branch=base, interval=cadence, root=root)

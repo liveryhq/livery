@@ -238,6 +238,7 @@ def test_the_emitters_call_the_running_brand(
         for path, content in generate(_contract_root(tmp_path, kind)).items():
             spoken = (
                 "hse check" in content
+                or "hse ci." in content
                 or "hse workflow" in content
                 or "hse sync" in content
             )

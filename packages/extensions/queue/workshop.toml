@@ -4,7 +4,7 @@
 # The extensions this package is composed of.
 extensions = ["python"]
 name = "livery-extensions-queue"
-description = "Cross-forge serial merge queue for the livery workshop: orders labelled pull requests FIFO, updates behind-base heads, evicts conflicts and red CI, and merges green entries."
+description = "Cross-forge merge queue for the livery workshop: orders labelled pull requests FIFO (serial, batched, or speculative), updates behind-base heads, evicts conflicts and red CI, and merges green entries."
 
 [[depends]]
 path = "packages/workshop"
