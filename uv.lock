@@ -1769,7 +1769,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-workflow"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/workflow" }
 dependencies = [
     { name = "livery-footman" },
