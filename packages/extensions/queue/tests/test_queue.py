@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from importlib.metadata import version
 from pathlib import Path
 from typing import Literal
 
@@ -125,7 +126,7 @@ def _open_pr(
 
 
 def test_public_surface_lazy_exports() -> None:
-    assert queue_pkg.__version__ == "0.0.1"
+    assert queue_pkg.__version__ == version("livery-extensions-queue")
     assert queue_pkg.DEFAULT_LABEL == "ci:queued"
     assert queue_pkg.queue_tick is queue_tick
     with pytest.raises(AttributeError, match="no attribute 'missing_symbol'"):
