@@ -237,5 +237,11 @@ def release_driver(
         return
     from livery.workshop import DRIVER_DIST
 
-    tools.uv("pip", "install", f"{DRIVER_DIST}=={workshop}")
+    tools.uv(
+        "pip",
+        "install",
+        "--refresh-package",
+        DRIVER_DIST,
+        f"{DRIVER_DIST}=={workshop}",
+    )
     print(f"  driver: {DRIVER_DIST} {workshop} installed over the checkout's")

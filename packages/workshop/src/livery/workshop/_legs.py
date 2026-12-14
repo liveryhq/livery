@@ -434,7 +434,9 @@ def _queue_narrowing_error(
         f" (tree {short_tree}) is not proved in proved/trees ({reason})."
         f" With queue enabled ([ci] main-check = {policy!r}),"
         " every merge commit on main must match a tree already proved green"
-        " across all legs so check narrows away to zero."
+        " across all legs so check narrows away to zero"
+        " (for a brand-new repository's initial birth push, merge the setup PR"
+        " to seed proved/trees)."
     )
 
 

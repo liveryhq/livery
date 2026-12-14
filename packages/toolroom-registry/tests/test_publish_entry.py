@@ -696,3 +696,25 @@ def test_end_to_end_keygen_delegate_build_publish_entry_and_consumer_verify(
                 tmp_path / "dl-index-3",
                 previous_index=f"{public_url}/dl",
             )
+
+
+def test_published_digests_from_url_sends_explicit_user_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.request
+
+    from livery.toolroom.registry import _index
+
+    seen_headers: list[dict[str, str]] = []
+
+    def _fake_urlopen(req: object, timeout: float = 0) -> io.BytesIO:
+        del timeout
+        assert isinstance(req, urllib.request.Request)
+        seen_headers.append(dict(req.header_items()))
+        return io.BytesIO(b'{"tools": {}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    assert _index._published_digests_from_url("https://tools.example.test", {}) == {}
+    assert len(seen_headers) == 1
+    assert seen_headers[0].get("User-agent", "").startswith("livery-toolroom-registry/")

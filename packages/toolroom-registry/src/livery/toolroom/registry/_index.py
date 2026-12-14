@@ -282,8 +282,10 @@ def _published_digests_from_url(
 
     base = base_url.rstrip("/")
     pointer_url = f"{base}/{POINTER}"
+    headers = {"User-Agent": "livery-toolroom-registry/1.0"}
     try:
-        with urllib.request.urlopen(pointer_url, timeout=30) as response:
+        req = urllib.request.Request(pointer_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as response:
             pointer = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -309,7 +311,8 @@ def _published_digests_from_url(
             f"/{digest.encoded[:2]}/{digest.encoded[2:]}"
         )
         try:
-            with urllib.request.urlopen(obj_url, timeout=30) as response:
+            obj_req = urllib.request.Request(obj_url, headers=headers)
+            with urllib.request.urlopen(obj_req, timeout=30) as response:
                 raw = response.read()
         except (urllib.error.URLError, OSError) as error:
             raise ValueError(

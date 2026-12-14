@@ -246,8 +246,9 @@ def test_publish_wheels_oidc_flag_and_releases_store_upload(
     )
     assert isinstance(py_answers.registry(pkg), CompositeRegistry)
 
-    # Empty dist/ refuses clearly.
+    # Dotfiles (such as uv build's dist/.gitignore) are ignored; empty dist/ refuses.
     whl.unlink()
+    (whl.parent / ".gitignore").write_text("*\n", encoding="utf-8")
     with pytest.raises(Failed, match="no distributions"):
         _backend.publish_artifact(
             pkg, tmp_path, version="0.1.0", target=releases_target
