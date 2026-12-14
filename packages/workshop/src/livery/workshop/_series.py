@@ -82,7 +82,7 @@ def mirrored_series(root: Path) -> tuple[str, ...]:
     """The names of the series a sync mirrors for *root*, sorted.
 
     What [livery.git.fetch_store][] is told to mirror: every declared
-    remote row series ([livery.workshop._series.mirrored][]) and never
+    remote row series (`livery.workshop._series.mirrored`) and never
     a keyed family, so a desk's gate reads ``metrics``, ``verified``,
     ``speed/marks`` and the listed extensions' own from the mirror,
     and a verb that needs a family opens a live snapshot.

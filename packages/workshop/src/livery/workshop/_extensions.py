@@ -243,7 +243,7 @@ def listing(text: str) -> Spec:
     it, and ``layering.graph`` refuses the spelling. One it reads with
     brackets, a version or a scope is read as its name, and
     ``layering.graph`` refuses the spelling too
-    ([livery.workshop._extensions.listing_problems][]).
+    (`livery.workshop._extensions.listing_problems`).
     """
     from livery.toolroom.env import Spec, SpecError
 
@@ -314,7 +314,7 @@ def installed_declaration(
 ) -> Declaration | None:
     """*name*'s declaration where one is installed; None otherwise.
 
-    The lookup [livery.workshop._composition][] reads the installed
+    The lookup `livery.workshop._composition` reads the installed
     extensions through.
     """
     return _readable(name, within=within)
@@ -771,7 +771,7 @@ def extension_names(start: Path | None = None) -> tuple[str, ...]:
     """The extensions the workspace installs and mounts, in mount order.
 
     The root's set and every package's set, in composition order
-    ([livery.workshop._extensions.installed_set][]).
+    (`livery.workshop._extensions.installed_set`).
     ``workspace_names`` reads the workspace list alone, and
     ``root_set`` the root's set.
     """

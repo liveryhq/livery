@@ -224,9 +224,9 @@ def load_contract(
     So a package holds the keys of what the root lists and of what it
     lists itself, and no other package's. Any other is a root contract,
     judged against the workspace's installed set
-    ([livery.workshop._extensions.installed_set][]): the root's set and
+    (`livery.workshop._extensions.installed_set`): the root's set and
     every package's. Every problem is listed in one refusal
-    ([livery.workshop._contract_keys.judge][]). Inside an `unjudged`
+    (`livery.workshop._contract_keys.judge`). Inside an `unjudged`
     block a load parses (and merges ``workshop-config`` when not *raw*)
     and keeps nothing.
     """

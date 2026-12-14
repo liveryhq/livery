@@ -128,19 +128,29 @@ def roots(src: Path) -> list[Path]:
     return found
 
 
+def _include_private(package: Package) -> bool:
+    """Whether *package*'s workspace renders private API modules."""
+    from livery.extensions.docs import ALL_MEMBERS, MEMBERS
+    from livery.workshop import answer
+
+    return answer(package.root, MEMBERS) == ALL_MEMBERS
+
+
 def pages(package: Package) -> list[tuple[str, str]]:
     """(page path, dotted import path) per module of each root, public first.
 
-    Every module gets a page, underscore-private included: a docstring
-    is published the moment it is written. Public sorts before private
-    at every level of the tree, and a package's ``__init__`` is its
-    index page. A package that ships more than one root, as a wheel
-    shipping two does, documents each: the shallowest root's pages sit
-    at the reference's top, and each further root's under a directory
-    named by its dotted path, after them. A package may decline the
-    whole reference with ``[docs] api = false``, the shape a forwarding
-    shim takes: its surface is another package's, and documenting the
-    forwarders would document the real thing twice.
+    Under the default ``docs.members = "public"`` policy, only public
+    modules get pages; underscore-private modules (any path segment
+    starting with ``_`` other than ``__init__``) are included only when
+    ``docs.members = "all"``. Public sorts before private at every level
+    of the tree, and a package's ``__init__`` is its index page. A
+    package that ships more than one root, as a wheel shipping two does,
+    documents each: the shallowest root's pages sit at the reference's
+    top, and each further root's under a directory named by its dotted
+    path, after them. A package may decline the whole reference with
+    ``[docs] api = false``, the shape a forwarding shim takes: its
+    surface is another package's, and documenting the forwarders would
+    document the real thing twice.
     """
     if declines_api(package):
         return []
@@ -152,14 +162,20 @@ def pages(package: Package) -> list[tuple[str, str]]:
         # A root with no __init__.py: the first module the package owns.
         owned = _owned_root(package, src)
         marked = [] if owned is None else [owned]
+    include_private = _include_private(package)
     found: list[tuple[str, str]] = []
     for index, root in enumerate(marked):
         prefix = "" if index == 0 else ".".join(root.relative_to(src).parts) + "/"
-        found += [(prefix + page, dotted) for page, dotted in _root_pages(src, root)]
+        found += [
+            (prefix + page, dotted)
+            for page, dotted in _root_pages(src, root, include_private=include_private)
+        ]
     return found
 
 
-def _root_pages(src: Path, root: Path) -> list[tuple[str, str]]:
+def _root_pages(
+    src: Path, root: Path, *, include_private: bool = False
+) -> list[tuple[str, str]]:
     """(page path, dotted import path) per module under *root*, public first."""
     entries: list[tuple[tuple[tuple[bool, str], ...], str, str]] = []
     for path in root.rglob("*.py"):
@@ -169,6 +185,8 @@ def _root_pages(src: Path, root: Path) -> list[tuple[str, str]]:
         parts = relative.parts
         if parts and parts[-1] == "__init__":
             parts = (*parts[:-1], "")
+        if not include_private and any(part.startswith("_") for part in parts):
+            continue
         key = tuple((part.startswith("_"), part) for part in parts)
         page = (
             "index.md"

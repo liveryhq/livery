@@ -392,20 +392,21 @@ def test_a_root_with_no_init_starts_at_the_first_module_the_package_owns(
     root = _workspace(tmp_path)
     module = root / "packages" / "core" / "src" / "acme" / "core"
     (module / "__init__.py").unlink()
-    (module / "_steps.py").write_text('"""Steps."""\n')
+    (module / "steps.py").write_text('"""Steps."""\n')
+    (module / "_private.py").write_text('"""Private."""\n')
     # No __init__.py marks a root and nothing names a module: no pages.
     assert pages(_member(root, "core")) == []
     # The build names two modules. The first has no directory, so the
-    # reference starts at the second.
+    # reference starts at the second (public modules alone by default).
     (root / "packages" / "core" / "pyproject.toml").write_text(
         '[project]\nname = "acme-core"\n\n[tool.uv.build-backend]\n'
         'module-name = ["acme.absent", "acme.core"]\n'
     )
-    assert pages(_member(root, "core")) == [("_steps.md", "acme.core._steps")]
+    assert pages(_member(root, "core")) == [("steps.md", "acme.core.steps")]
 
 
 def test_api_modules_sort_public_first_and_skip_the_machinery(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _workspace(tmp_path)
     core = _member(root, "core")
@@ -418,6 +419,18 @@ def test_api_modules_sort_public_first_and_skip_the_machinery(
     (module / "sub").mkdir()
     (module / "sub" / "__init__.py").write_text('"""Sub."""\n')
     (module / "sub" / "_inner.py").write_text('"""Inner."""\n')
+    # Under the default public policy, private modules get no page.
+    public_modules = pages(core)
+    assert public_modules == [
+        ("index.md", "acme.core"),
+        ("public.md", "acme.core.public"),
+        ("sub/index.md", "acme.core.sub"),
+    ]
+    # Under docs.members = "all", private modules render after public ones.
+    fake_extensions(tmp_path, monkeypatch, allm=_answering("docs.members", '"all"'))
+    (root / "workshop.toml").write_text(
+        '[workspace]\nextensions = ["docs", "mkdocstrings", "acme.allm"]\n'
+    )
     modules = pages(core)
     paths = [page for page, _dotted in modules]
     dotted = [d for _page, d in modules]
@@ -441,11 +454,10 @@ def test_a_package_shipping_two_roots_documents_both(tmp_path: Path) -> None:
     (second / "_inner.py").write_text('"""Inner."""\n')
     modules = pages(core)
     # The shallowest root keeps the reference's top; the further one sits
-    # under its dotted path, after it.
-    assert modules[0] == ("index.md", "acme.core")
-    assert modules[-2:] == [
+    # under its dotted path, after it (public modules alone by default).
+    assert modules == [
+        ("index.md", "acme.core"),
         ("acme.extras.site/index.md", "acme.extras.site"),
-        ("acme.extras.site/_inner.md", "acme.extras.site._inner"),
     ]
 
 

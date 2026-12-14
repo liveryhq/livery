@@ -1397,7 +1397,7 @@ def builtin_subject() -> Subject:
     Its sets are the empty one, whose package the base's table answers
     for alone, and, for each installed extension that composes
     something in a package
-    ([livery.workshop._extensions.composes_per_package][]), the set of
+    (`livery.workshop._extensions.composes_per_package`), the set of
     that extension alone.
     """
     from livery.workshop._extensions import composes_per_package, installed_extensions

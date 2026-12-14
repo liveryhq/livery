@@ -118,7 +118,7 @@ def commit_flow(
 
     The verb's act after its argument refusals, which another verb
     calls to commit through the same rules: the balancer's submit
-    ([livery.workshop._balance.submit][]) among them. Refuses on
+    (`livery.workshop._balance.submit`) among them. Refuses on
     ``main``, on a reserved branch, and with nothing to commit. With
     *amend*, refuses when ``HEAD`` has already landed on ``main`` or
     in a merged pull request; omitting *type* and *subject* keeps

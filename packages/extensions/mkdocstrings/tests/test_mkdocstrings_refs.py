@@ -49,6 +49,10 @@ from acme.extensions.tool._leg import helper
 from acme.thing._impl import Widget
 
 __all__ = ["Widget", "helper"]
+
+
+def _hidden() -> None:
+    """Private helper in a public module, out of the reference's sight."""
 '''
 
 LEG = '''"""The tool's leg: a module of an extension that ships in the thing's wheel."""
@@ -113,8 +117,8 @@ def _workspace(tmp_path: Path, *, extensions: str = '["docs", "mkdocstrings"]') 
 
 
 def _problems(root: Path, docstring: str) -> list[str]:
-    """The refusals once ``acme.thing._user``, which has a page, carries *docstring*."""
-    user = root / "packages" / "thing" / "src" / "acme" / "thing" / "_user.py"
+    """The refusals once ``acme.thing.user``, which has a page, carries *docstring*."""
+    user = root / "packages" / "thing" / "src" / "acme" / "thing" / "user.py"
     user.write_text(f'"""{docstring}"""\n')
     return reference_problems(root)
 
@@ -191,9 +195,9 @@ def test_a_module_docstring_naming_an_underscore_function_on_an_api_page_is_refu
     root = _workspace(tmp_path)
     assert _problems(root, "Built on [acme.thing._impl._spin][].") == [
         _refusal(
-            "packages/thing/src/acme/thing/_user.py:1",
+            "packages/thing/src/acme/thing/user.py:1",
             "acme.thing._impl._spin",
-            "packages/thing/api/_user.md",
+            "packages/thing/api/user.md",
         )
     ]
     # The step refuses with every refusal under its heading.
@@ -205,6 +209,9 @@ def test_a_module_docstring_naming_an_underscore_function_on_an_api_page_is_refu
     "reference",
     [
         "acme.extensions.tool._leg.top_up",  # a module the reference has no page of
+        "acme.thing._hidden",  # an underscore function in a public module
+        "acme.thing._impl",  # a private module under the default public policy
+        "acme.thing._impl.VALUE",  # unexported attribute of a private module
         "acme.thing._impl.Gadget",  # a missing attribute
         "acme.thing._impl.turn",  # a method named without its class
         "acme.thnig._impl.Widget",  # a misspelt module
@@ -217,9 +224,9 @@ def test_a_reference_the_site_renders_no_anchor_for_is_refused(
     root = _workspace(tmp_path)
     assert _problems(root, f"See [{reference}][].") == [
         _refusal(
-            "packages/thing/src/acme/thing/_user.py:1",
+            "packages/thing/src/acme/thing/user.py:1",
             reference,
-            "packages/thing/api/_user.md",
+            "packages/thing/api/user.md",
         )
     ]
 
@@ -229,14 +236,14 @@ def test_an_import_the_module_does_not_export_has_no_anchor(tmp_path: Path) -> N
     # import before the page was built, which the page order decides.
     root = _workspace(tmp_path)
     package = root / "packages" / "thing" / "src" / "acme" / "thing"
-    (package / "_other.py").write_text(
+    (package / "other.py").write_text(
         '"""Another home."""\n\nfrom acme.thing._impl import Widget\n'
     )
-    assert _problems(root, "See [acme.thing._other.Widget][].") == [
+    assert _problems(root, "See [acme.thing.other.Widget][].") == [
         _refusal(
-            "packages/thing/src/acme/thing/_user.py:1",
-            "acme.thing._other.Widget",
-            "packages/thing/api/_user.md",
+            "packages/thing/src/acme/thing/user.py:1",
+            "acme.thing.other.Widget",
+            "packages/thing/api/user.md",
         )
     ]
 
@@ -258,11 +265,10 @@ def test_a_probe_that_fails_refuses_naming_its_error(
 @pytest.mark.parametrize(
     "reference",
     [
-        "acme.thing._impl",  # a module, on its own page
-        "acme.thing._impl.Widget",  # a class
+        "acme.thing",  # a public package, on its own index page
+        "acme.thing._impl.Widget",  # a class, canonical path of re-export
         "acme.thing._impl.Widget.turn",  # a method through its class
         "acme.thing._impl.Widget.size",  # a class attribute
-        "acme.thing._impl.VALUE",  # a module attribute
         "acme.thing.Widget",  # a re-export the package lists in __all__
         "acme.extensions.tool._leg.helper",  # pageless, its re-export on a page
     ],
@@ -278,7 +284,7 @@ def test_the_step_passes_a_workspace_whose_every_reference_links(
     tmp_path: Path,
 ) -> None:
     root = _workspace(tmp_path)
-    user = root / "packages" / "thing" / "src" / "acme" / "thing" / "_user.py"
+    user = root / "packages" / "thing" / "src" / "acme" / "thing" / "user.py"
     user.write_text('"""See [acme.thing.Widget][]."""\n')
     docrefs_run(PhaseContext(root=root, packages=()))
 
@@ -438,12 +444,12 @@ def test_a_class_shows_its_own_init_docstring_on_every_page_it_renders_on(
             '        """Make it, as [acme.thing.Gone][] did."""\n',
         )
     )
-    # The package re-exports the class, so its index page renders it too.
+    # The package re-exports the class, so its index page renders it.
     assert reference_problems(root) == [
         _refusal(
             "packages/thing/src/acme/thing/_impl.py:10",
             "acme.thing.Gone",
-            "packages/thing/api/_impl.md, packages/thing/api/index.md",
+            "packages/thing/api/index.md",
         )
     ]
 
@@ -457,7 +463,14 @@ def test_the_all_members_policy_renders_underscore_members(
         base='[extension]\n[queries."docs.members"]\nvalue = "all"\n',
     )
     root = _workspace(tmp_path, extensions='["docs", "mkdocstrings", "acme.base"]')
-    assert _problems(root, "See [acme.thing._impl._spin][].") == []
+    assert (
+        _problems(
+            root,
+            "See [acme.thing._impl][], [acme.thing._impl.VALUE][],"
+            " and [acme.thing._impl._spin][].",
+        )
+        == []
+    )
 
 
 def test_a_reference_into_a_member_that_declines_its_reference_is_left_to_the_site(
@@ -498,9 +511,9 @@ def test_a_member_whose_source_is_one_module_has_no_page_to_link(
     )
     assert _problems(root, "See [tool.X][].") == [
         _refusal(
-            "packages/thing/src/acme/thing/_user.py:1",
+            "packages/thing/src/acme/thing/user.py:1",
             "tool.X",
-            "packages/thing/api/_user.md",
+            "packages/thing/api/user.md",
         )
     ]
 

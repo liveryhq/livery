@@ -458,8 +458,8 @@ def validate_member(
     """Run the member's test phase isolated once per resolution it proves; report each.
 
     One leg per resolution
-    ([livery.extensions.workflow._release_driver.proved_resolutions][]), in the
-    order of [livery.extensions.workflow._release_driver.RESOLUTIONS][], so the
+    (`livery.extensions.workflow._release_driver.proved_resolutions`), in the
+    order of `livery.extensions.workflow._release_driver.RESOLUTIONS`, so the
     floor leg runs before the latest leg; a list from a contract is
     named with its file. The report names what each leg resolved per
     co-member and sibling: every workspace member but the one under
@@ -1063,7 +1063,7 @@ def local_release(
     the first failure and reports every failing member together. The
     derivation reads origin's receipts, fetched first, so it names the
     versions the armed act would
-    ([livery.extensions.workflow._release_driver.fresh_receipts][]).
+    (`livery.extensions.workflow._release_driver.fresh_receipts`).
     Before any of it, the act refuses while a file it would write has
     changes of its own, since the restore would discard them; a change
     anywhere else in the tree is left alone.
