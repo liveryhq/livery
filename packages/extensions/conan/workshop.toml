@@ -9,7 +9,7 @@ description = "A C or C++ package's conan recipe, as an extension of the livery 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.14.0"
 
 [[depends]]
 path = "packages/footman"
@@ -19,7 +19,7 @@ floor = "0.63.0"
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.10.0"
+floor = "0.11.0"
 
 [[depends]]
 path = "packages/toolroom"
@@ -34,7 +34,7 @@ floor = "0.5.1"
 [[depends]]
 path = "packages/extensions/cpp"
 kind = "runtime"
-floor = "0.1.0"
+floor = "0.1.1"
 
 # The suite reads what a change touched through livery.git.
 [[depends]]
@@ -45,7 +45,7 @@ floor = "0.5.0"
 [[depends]]
 path = "packages/extensions/workflow"
 kind = "test"
-floor = "0.0.1"
+floor = "0.1.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.

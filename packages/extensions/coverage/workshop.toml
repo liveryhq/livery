@@ -11,7 +11,7 @@ description = "Each package's coverage floor in the livery workshop, judged on t
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.14.0"
 
 [[depends]]
 path = "packages/footman"
@@ -27,19 +27,19 @@ floor = "0.5.0"
 [[depends]]
 path = "packages/forge"
 kind = "test"
-floor = "0.10.0"
+floor = "0.11.0"
 
 # The suite judges native packages whose lists hold conan.
 [[depends]]
 path = "packages/extensions/conan"
 kind = "test"
-floor = "0.1.0"
+floor = "0.1.1"
 
 # The suite runs python's suites measured, over packages that list python.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.2.0"
+floor = "0.2.1"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.

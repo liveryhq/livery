@@ -23,7 +23,7 @@ dependencies = [
     # Every git call goes through livery.git: the blob id of a measured
     # file, the closure of a suite, and the user who accepts a mark.
     "livery-git>=0.5.0",
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.14.0",
     # The coverage pages highlight each file's source with Pygments,
     # imported when the pages are drawn. The floor is the lock's.
     "pygments>=2.21.0",
@@ -37,9 +37,9 @@ dev = ["types-pygments"]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
 test = [
-    "livery-forge>=0.10.0",
-    "livery-extensions-conan>=0.1.0",
-    "livery-extensions-python>=0.2.0",
+    "livery-forge>=0.11.0",
+    "livery-extensions-conan>=0.1.1",
+    "livery-extensions-python>=0.2.1",
 ]
 
 [project.urls]

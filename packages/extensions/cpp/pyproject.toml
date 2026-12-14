@@ -20,7 +20,7 @@ classifiers = [
 ]
 dependencies = [
     # The base, whose queries the extension answers.
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.14.0",
 ]
 
 [project.optional-dependencies]

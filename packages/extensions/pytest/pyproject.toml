@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.14.0",
 ]
 
 [project.optional-dependencies]
@@ -37,9 +37,9 @@ test = [
     "livery-footman>=0.63.0",
     "livery-git>=0.5.0",
     "livery-extensions-cmake>=0.2.0",
-    "livery-extensions-docs>=0.2.0",
-    "livery-extensions-coverage>=0.2.0",
-    "livery-extensions-python>=0.2.0",
+    "livery-extensions-docs>=0.2.1",
+    "livery-extensions-coverage>=0.2.1",
+    "livery-extensions-python>=0.2.1",
 ]
 
 [project.urls]
