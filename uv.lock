@@ -1310,7 +1310,7 @@ provides-extras = ["dev", "test"]
 
 [[package]]
 name = "livery-extensions-cpp"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/cpp" }
 dependencies = [
     { name = "livery-workshop" },
