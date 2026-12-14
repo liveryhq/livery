@@ -2,6 +2,18 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- Add release driver ergonomics, git-cliff retries, secret delete, and weekly rehearsal by @willemkokke
+
+### Fixed
+
+- Avoid source scans during composition and scope phase, query, and test reads by @willemkokke
+- Enable navigation.prune and omit private API pages under public docs.members by @willemkokke
+- Ensure Git Bash on Windows CI PATH and add --repo to workflow.secret.set by @willemkokke
+
 ## [0.0.1] - 2026-12-13
 
 ### Added
