@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.14.1] - 2026-12-14
+
+### Fixed
+
+- Fix Tier-1 isolated version lookup, Gitea SSH remotes, cliff token precedence, and await_wave filter by @willemkokke
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

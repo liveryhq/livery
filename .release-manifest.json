@@ -1,76 +1,21 @@
 {
  "schema": 1,
- "mined-at": "904e335c69389a2ca9a1e816c5d65eb250bac95e",
+ "mined-at": "e43f8c8d540a13dc241ab188bbe03302b6c8d87e",
  "members": [
-  {
-   "dir": "forge",
-   "name": "livery-forge",
-   "version": "0.11.0"
-  },
   {
    "dir": "workshop",
    "name": "livery-workshop",
-   "version": "0.14.0"
-  },
-  {
-   "dir": "extensions/cpp",
-   "name": "livery-extensions-cpp",
-   "version": "0.1.1"
-  },
-  {
-   "dir": "extensions/ssh",
-   "name": "livery-extensions-ssh",
-   "version": "0.0.1"
-  },
-  {
-   "dir": "extensions/workflow",
-   "name": "livery-extensions-workflow",
-   "version": "0.1.0"
-  },
-  {
-   "dir": "extensions/conan",
-   "name": "livery-extensions-conan",
-   "version": "0.1.1"
-  },
-  {
-   "dir": "extensions/python",
-   "name": "livery-extensions-python",
-   "version": "0.2.1"
-  },
-  {
-   "dir": "extensions/coverage",
-   "name": "livery-extensions-coverage",
-   "version": "0.2.1"
-  },
-  {
-   "dir": "extensions/nanobind",
-   "name": "livery-extensions-nanobind",
-   "version": "0.2.1"
+   "version": "0.14.1"
   },
   {
    "dir": "extensions/changelog",
    "name": "livery-extensions-changelog",
-   "version": "0.3.0"
-  },
-  {
-   "dir": "extensions/docs",
-   "name": "livery-extensions-docs",
-   "version": "0.2.1"
-  },
-  {
-   "dir": "extensions/mkdocstrings",
-   "name": "livery-extensions-mkdocstrings",
-   "version": "0.2.1"
-  },
-  {
-   "dir": "extensions/pytest",
-   "name": "livery-extensions-pytest",
    "version": "0.3.1"
   },
   {
-   "dir": "toolroom-registry",
-   "name": "livery-toolroom-registry",
-   "version": "0.5.1"
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.1.1"
   }
  ]
 }
