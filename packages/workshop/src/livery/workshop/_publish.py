@@ -220,6 +220,22 @@ def index_target(index_url: str, token: str) -> RegistryTarget:
     )
 
 
+def _dist_files(package: Package) -> list[Path]:
+    """Non-hidden distribution files under *package*'s ``dist/`` directory.
+
+    Skips dotfiles such as ``uv build``'s generated ``dist/.gitignore``
+    so only real distribution artifacts are hashed, verified, or uploaded.
+    """
+    dist = package.directory / "dist"
+    if not dist.is_dir():
+        return []
+    return sorted(
+        path
+        for path in dist.iterdir()
+        if path.is_file() and not path.name.startswith(".")
+    )
+
+
 def collected(package: Package) -> bool:
     """Whether *package*'s ``dist/`` holds a file.
 
@@ -227,8 +243,7 @@ def collected(package: Package) -> bool:
     there was collected from the artifact of a job that built the
     member before the wave.
     """
-    dist = package.directory / "dist"
-    return dist.is_dir() and any(path.is_file() for path in dist.iterdir())
+    return bool(_dist_files(package))
 
 
 def probe_until_served(
@@ -775,12 +790,9 @@ def build_release_dists(root: Path, *, ref: str = "") -> Path:
         if package.path in job_built:
             continue
         _lifecycle.build_release(package, root, epoch=epoch)
-        dist_dir = package.directory / "dist"
-        files: dict[str, str] = {}
-        if dist_dir.is_dir():
-            for artifact in sorted(dist_dir.iterdir()):
-                if artifact.is_file():
-                    files[artifact.name] = _sha256_file(artifact)
+        files = {
+            artifact.name: _sha256_file(artifact) for artifact in _dist_files(package)
+        }
         members_data[package.path] = {
             "name": package.name,
             "version": version,
@@ -853,9 +865,7 @@ def _uv_publish_dists(
             " [[registries.python]] publish in workshop.toml or set"
             " PYTHON_PUBLISH_INDEX"
         )
-    dist_files = sorted(
-        p for p in (package.directory / "dist").iterdir() if p.is_file()
-    )
+    dist_files = _dist_files(package)
     if not dist_files:
         fail(f"{package.name}: dist/ holds no prebuilt distributions to upload")
     command = ["uv", "publish", "--publish-url", index_url]
@@ -992,11 +1002,7 @@ def isolated_publish_release(
         uploaded_any = False
         for target in writable_targets:
             if target.releases:
-                dists = sorted(
-                    path
-                    for path in (package.directory / "dist").glob("*")
-                    if path.is_file()
-                )
+                dists = _dist_files(package)
                 did = upload_release_assets(
                     root,
                     package=package,

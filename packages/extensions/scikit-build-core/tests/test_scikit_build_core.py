@@ -433,9 +433,9 @@ def test_build_wheels_cibuildwheel_host_and_pure_fallback(
     assert env["CIBW_ARCHS"] == "native"
     assert calls[-1][0][:2] == ("tool", "run")
 
-    # host builder
+    # host builder pins the active workspace interpreter so CI matches .python-version
     _build.build_wheels(pkg, mounted_ws, dist, builder="host")
-    assert calls[-1][0][:2] == ("build", "--wheel")
+    assert calls[-1][0][:4] == ("build", "--wheel", "--python", sys.executable)
 
     # build_dist + PhaseContext build()
     provided: dict[str, Any] = {}

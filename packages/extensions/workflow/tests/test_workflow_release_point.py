@@ -139,5 +139,13 @@ def test_the_driver_pin_installs_nothing_on_an_empty_input(
     assert "the checkout's own workshop drives the wave" in capsys.readouterr().out
     assert seen == []
     release_driver(workshop="0.4.0")
-    assert seen == [("pip", "install", "livery-workshop==0.4.0")]
+    assert seen == [
+        (
+            "pip",
+            "install",
+            "--refresh-package",
+            "livery-workshop",
+            "livery-workshop==0.4.0",
+        )
+    ]
     assert "livery-workshop 0.4.0 installed" in capsys.readouterr().out

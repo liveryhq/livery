@@ -116,7 +116,7 @@ def build_wheels(
         with python.module_docs(package):
             result = tools.uv.opts(
                 cwd=package.directory, env=env, nofail=True, recorded=False
-            )("build", "--wheel", "--out-dir", str(dist))
+            )("build", "--wheel", "--python", sys.executable, "--out-dir", str(dist))
         if result.code != 0:
             fail(
                 f"uv build --wheel ({package.name}) exited {result.code}:\n"

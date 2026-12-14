@@ -113,6 +113,7 @@ assert receipts[0].published is True
 asset_names = {a.name for a in rel_repo.release.assets("packages/demo/v0.2.0")}
 assert "smoke_demo-0.2.0-py3-none-any.whl" in asset_names
 assert "livery-release-manifest.json" in asset_names
+assert ".gitignore" not in asset_names
 
 # 3. Tokenless metrics record/collect/drop fail open loudly and exit 0.
 for key in list(os.environ):
@@ -212,6 +213,7 @@ def _build_synthetic_publish_repo(tmp_path: Path) -> tuple[Path, Path, str]:
 
     dist_dir = pkg / "dist"
     dist_dir.mkdir()
+    (dist_dir / ".gitignore").write_text("*\n", encoding="utf-8")
     whl = dist_dir / "smoke_demo-0.2.0-py3-none-any.whl"
     whl_bytes = b"smoke-wheel-bytes"
     whl.write_bytes(whl_bytes)
@@ -288,8 +290,15 @@ def test_tier1_isolated_govern_publish_and_metrics_smoke(tmp_path: Path) -> None
     ]
 
     proc = _run_isolated(uv, with_args, script_args, offline=True)
-    if proc.returncode != 0 and (
-        "offline" in proc.stderr.lower() or "no solution found" in proc.stderr.lower()
+    stderr_lower = proc.stderr.lower()
+    if proc.returncode != 0 and any(
+        phrase in stderr_lower
+        for phrase in (
+            "offline",
+            "no solution found",
+            "network connectivity is disabled",
+            "wasn't found in the cache",
+        )
     ):
         proc = _run_isolated(uv, with_args, script_args, offline=False)
 

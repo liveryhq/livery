@@ -1454,7 +1454,9 @@ def publish_to_releases(package: Package, root: Path, *, version: str) -> bool:
     from livery.workshop import upload_release_assets
 
     dists = sorted(
-        path for path in (package.directory / "dist").glob("*") if path.is_file()
+        path
+        for path in (package.directory / "dist").iterdir()
+        if path.is_file() and not path.name.startswith(".")
     )
     if not dists:
         fail(f"{package.name}: no distributions under {package.directory / 'dist'}")
@@ -1537,7 +1539,11 @@ def publish_wheels(
         # receives the value; recorded=False keeps the call out of
         # receipts, --json, and recordings as well.
         command += ["--token", footman.Secret(token)]
-    command += [str(path) for path in sorted((package.directory / "dist").glob("*"))]
+    command += [
+        str(path)
+        for path in sorted((package.directory / "dist").iterdir())
+        if path.is_file() and not path.name.startswith(".")
+    ]
     # CI renders UV_PUBLISH_* from secrets that may be absent, and an
     # absent secret arrives as an empty string. uv treats a set but
     # empty credential variable as present rather than absent, skipping
