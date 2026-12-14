@@ -2,6 +2,16 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- State-store-deletable main-check, clean queue birth, and plain generated headers by @willemkokke
+
+### Fixed
+
+- Read installed version via importlib.metadata in test_queue by @willemkokke
+
 ## [0.0.1] - 2026-12-13
 
 ### Added

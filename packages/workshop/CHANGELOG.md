@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.0] - 2026-12-14
+
+### Added
+
+- State-store-deletable main-check, clean queue birth, and plain generated headers by @willemkokke
+
+### Fixed
+
+- Filter dist dotfiles, pin host wheel Python, refresh release driver, set toolroom User-Agent, and clarify birth queue diagnostic by @willemkokke
+
 ## [0.14.2] - 2026-12-14
 
 ### Fixed

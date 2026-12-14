@@ -1,11 +1,51 @@
 {
  "schema": 1,
- "mined-at": "e7d81c3726ed7e5bd7e8cdace21676ac1f1fac42",
+ "mined-at": "cbde945202530ff4d00183eb7f405ba1b85cc705",
  "members": [
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.12.0"
+  },
   {
    "dir": "workshop",
    "name": "livery-workshop",
-   "version": "0.14.2"
+   "version": "0.15.0"
+  },
+  {
+   "dir": "extensions/launchers",
+   "name": "livery-extensions-launchers",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.2.2"
+  },
+  {
+   "dir": "extensions/docs",
+   "name": "livery-extensions-docs",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/queue",
+   "name": "livery-extensions-queue",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/scikit-build-core",
+   "name": "livery-extensions-scikit-build-core",
+   "version": "0.0.1"
+  },
+  {
+   "dir": "toolroom-registry",
+   "name": "livery-toolroom-registry",
+   "version": "0.5.2"
   }
  ]
 }
