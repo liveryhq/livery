@@ -45,21 +45,25 @@ def _forge_facts(root: Path) -> tuple[str, str]:
 def _credential(root: Path) -> tuple[str, str]:
     """(git-cliff variable, value) for this forge, or two empties.
 
-    A per-kind variable already set wins untouched; otherwise the token
-    the workshop's forge connects with: ``FORGE_TOKEN``, host-qualified
-    first, and failing that the backend's own (the GitHub backend's
-    ``gh auth token``, say), so the changelog credits authors wherever
-    the workspace can ask for them. The value is handed to git-cliff
-    under the name its own contract reads.
+    Host-qualified ``FORGE_TOKEN__<HOST>`` wins first so a multi-forge
+    checkout (such as a company Gitea beside a local lodge) never sends
+    another host's bare ``GITEA_TOKEN``. Otherwise a per-kind variable
+    already set wins untouched, then bare ``FORGE_TOKEN``, and failing
+    that the backend's own (the GitHub backend's ``gh auth token``, say),
+    so the changelog credits authors wherever the workspace can ask for
+    them. The value is handed to git-cliff under the name its own
+    contract reads.
     """
     kind, url = _forge_facts(root)
     variable = TOKEN_VARIABLE.get(kind, "")
     if not variable:
         return "", ""
+    token, source = forge_token(kind, url)
+    if token and "__" in source:
+        return variable, token
     ambient = os.environ.get(variable, "")
     if ambient:
         return variable, ambient
-    token, _ = forge_token(kind, url)
     if not token:
         token = _lane_token(root)
     return (variable, token) if token else ("", "")

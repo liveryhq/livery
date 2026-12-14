@@ -163,9 +163,18 @@ def test_a_per_kind_variable_already_set_wins_untouched(
     from livery.extensions.changelog import _cliff
 
     root, _package = _cliff_workspace(tmp_path, "gitea")
+    monkeypatch.delenv("FORGE_TOKEN__GITEA_COM", raising=False)
     monkeypatch.setenv("FORGE_TOKEN", "the-workshop-s")
     monkeypatch.setenv("GITEA_TOKEN", "git-cliff-s-own")
     assert _cliff._credential(root) == ("GITEA_TOKEN", "git-cliff-s-own")
+
+    # Host-qualified FORGE_TOKEN__<HOST> wins over an ambient bare GITEA_TOKEN
+    # (for example, a local lodge token in .repo.shared.env).
+    (root / "workshop.toml").write_text(
+        '[workspace]\n\n[forge]\nkind = "gitea"\nurl = "https://gitea.example.com"\n'
+    )
+    monkeypatch.setenv("FORGE_TOKEN__GITEA_EXAMPLE_COM", "host-qualified-token")
+    assert _cliff._credential(root) == ("GITEA_TOKEN", "host-qualified-token")
 
 
 def test_the_changelog_credits_with_the_token_the_lane_connects_with(

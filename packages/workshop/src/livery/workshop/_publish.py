@@ -1154,7 +1154,7 @@ def verify_release(
     if package is None:
         fail(f"tag names {path}, which is not a workspace package")
     problems = []
-    if isolated and holds_runtime_language(package):
+    if isolated:
         declared = answer(package, CURRENT_VERSION) or runtime_manifest_version(package)
         if not declared:
             declared = current_version(package)
