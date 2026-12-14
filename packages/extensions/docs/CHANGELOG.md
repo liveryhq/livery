@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- State-store-deletable main-check, clean queue birth, and plain generated headers by @willemkokke
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed
