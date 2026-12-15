@@ -1171,7 +1171,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-clang-tidy"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/extensions/clang-tidy" }
 dependencies = [
     { name = "livery-footman" },
