@@ -2647,6 +2647,11 @@ def lookup_proved_rows(
     return grouped, ""
 
 
+def _is_local_base(base_key: str) -> bool:
+    """Whether *base_key* identifies rows loaded from ``proved-local``."""
+    return base_key in (LOCAL.name, "local")
+
+
 def lookup_proved_rows_for_decision(
     root: Path,
     *,
@@ -2659,19 +2664,48 @@ def lookup_proved_rows_for_decision(
     dict[str, list[tuple[str, UnitRow]]],
     str,
 ]:
-    """Load primary proved rows plus lingering branch rows for a ``main`` CI run.
+    """Load primary proved rows plus local or lingering branch rows for decision.
 
     Returns ``(primary_rows_by_unit, branch_rows_by_unit, reason)``.
-    On desks, PR branches, and synthetic queue branches, ``branch_rows_by_unit``
-    is empty (and queue branches load member/parent proofs via *extra_bases* /
-    `BatchProvenance`). On a ``main`` CI run, lingering
-    ``proved/<branch>/<leg>`` refs for the same platform leg are also loaded so
-    main's run can reuse and copy a branch's proved rows without re-executing
-    unchanged units.
+    On a local desk (``run is None``), ``primary_rows_by_unit`` holds mirrored
+    ``proved/main/*`` rows and ``branch_rows_by_unit`` carries ``proved-local``
+    rows under ``LOCAL.name`` so a clean local green proof can override a
+    historical flaky flag from ``main``. On PR branches and synthetic queue
+    branches, ``branch_rows_by_unit`` is empty (and queue branches load
+    member/parent proofs via *extra_bases* / `BatchProvenance`). On a ``main``
+    CI run, lingering ``proved/<branch>/<leg>`` refs for the same platform leg
+    are loaded into ``branch_rows_by_unit`` so main's run can reuse and copy a
+    branch's proved rows without re-executing unchanged units.
     """
     from livery.workshop._ci_context import state_store
 
-    if run is None or run.is_fork_pr or leg_base(run) != MAIN:
+    if run is None:
+        target_store = state_store(root) if store is None else store
+        primary: dict[str, list[UnitRow]] = {}
+        branch_rows: dict[str, list[tuple[str, UnitRow]]] = {}
+        local_rows, local_reason = read_unit_rows(root, local=True, store=target_store)
+        if not local_reason:
+            for row in local_rows:
+                branch_rows.setdefault(row.unit, []).append((LOCAL.name, row))
+        main_keys = FAMILY.listed(target_store, MAIN)
+        if main_keys is None:
+            return primary, branch_rows, "proved mirror unavailable"
+        for key in main_keys:
+            found = FAMILY.at(*key).rows(
+                target_store, only=lambda name: not name.startswith(READS_PREFIX)
+            )
+            if found.failed:
+                return primary, branch_rows, found.reason
+            for raw in found.rows:
+                row = UnitRow.from_dict(raw.data)
+                if any(
+                    _entry_platform(entry, row).matches(platform, exact_image=False)
+                    for entry in row.entries
+                ) or row.platform.matches(platform, exact_image=False):
+                    primary.setdefault(row.unit, []).append(row)
+        return primary, branch_rows, ""
+
+    if run.is_fork_pr or leg_base(run) != MAIN:
         found_rows, why = lookup_proved_rows(
             root,
             run=run,
@@ -2683,8 +2717,8 @@ def lookup_proved_rows_for_decision(
 
     target_store = state_store(root) if store is None else store
     leg = leg_key(run)
-    primary: dict[str, list[UnitRow]] = {}
-    branch_rows: dict[str, list[tuple[str, UnitRow]]] = {}
+    primary = {}
+    branch_rows = {}
     with git.remote_snapshot(target_store):
         main_rows, why = read_unit_rows(root, base=MAIN, leg=leg, store=target_store)
         if why:
@@ -2750,19 +2784,44 @@ def decide_units(
         unit = unit_id(record.name, target)
         fp = step_fingerprint(record, ctx, target, cache=cache)
         own = primary_rows.get(unit, ())
+        branch_pairs = branches.get(unit, ())
+        local_rows = (
+            [row for base_key, row in branch_pairs if _is_local_base(base_key)]
+            if not exact_image
+            else []
+        )
+        remote_pairs = (
+            [
+                (base_key, row)
+                for base_key, row in branch_pairs
+                if not _is_local_base(base_key)
+            ]
+            if not exact_image
+            else list(branch_pairs)
+        )
+        local_reason = ""
+        if local_rows:
+            l_ok, local_reason = is_proved_from_rows(
+                local_rows, fp, platform, exact_image=False
+            )
+            if l_ok:
+                proved_ids.add(unit)
+                continue
+            if local_reason in ("flaky", f"verdict is {RED}"):
+                running.append((record, target, local_reason))
+                continue
         ok, reason = is_proved_from_rows(own, fp, platform, exact_image=exact_image)
         if ok:
             proved_ids.add(unit)
             continue
-        branch_pairs = branches.get(unit, ())
-        if branch_pairs:
-            combined = (*own, *(row for _, row in branch_pairs))
+        if remote_pairs:
+            combined = (*own, *(row for _, row in remote_pairs))
             b_ok, b_reason = is_proved_from_rows(
                 combined, fp, platform, exact_image=exact_image
             )
             if b_ok:
                 best: tuple[str, UnitRow, ReadSetEntry] | None = None
-                for base_key, row in branch_pairs:
+                for base_key, row in remote_pairs:
                     for entry in row.entries:
                         if entry.fingerprint != fp:
                             continue
@@ -2795,6 +2854,8 @@ def decide_units(
                     proved_ids.add(unit)
                     continue
             reason = b_reason
+        elif local_rows and not own:
+            reason = local_reason
         running.append((record, target, reason))
 
     return UnitDecision(
@@ -5354,22 +5415,149 @@ def is_superseded_batch_member(
 #: How long a kept ``proved-parts`` row stays before promotion/janitor drops it.
 PARTS_KEPT_FOR = timedelta(days=1)
 
+#: Maximum distinct closures retained per unit once rows age past `PARTS_MIN_KEPT_AGE`.
+KEEP_PARTS_CLOSURES = 5
+
+#: Minimum age below which kept ``proved-parts`` rows stay for in-flight runs.
+PARTS_MIN_KEPT_AGE = timedelta(hours=2)
+
 #: UTC timestamp format at the start of a kept ``proved-parts`` filename.
 _PARTS_KEPT_STAMP = "%Y%m%dT%H%M%SZ"
+
+
+def _parse_kept_part_name(name: str) -> tuple[datetime, str, str] | None:
+    """Parse ``<stamp>.<closure>.<slug>.json`` into ``(when, closure, slug)``."""
+    if not name.endswith(".json"):
+        return None
+    pieces = name.removesuffix(".json").split(".")
+    if len(pieces) != 3 or not pieces[1] or not pieces[2]:
+        return None
+    try:
+        when = datetime.strptime(pieces[0], _PARTS_KEPT_STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+    return when, pieces[1], pieces[2]
 
 
 def _is_expired_kept_part(name: str, now: datetime) -> bool:
     """Whether *name* is a kept ``proved-parts`` row older than `PARTS_KEPT_FOR`."""
     if "/" in name or name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") <= 1:
         return False
-    pieces = name.removesuffix(".json").split(".")
-    if len(pieces) != 3:
+    parsed = _parse_kept_part_name(name)
+    if parsed is None:
         return True
-    try:
-        when = datetime.strptime(pieces[0], _PARTS_KEPT_STAMP).replace(tzinfo=UTC)
-    except ValueError:
-        return True
-    return now - when > PARTS_KEPT_FOR
+    moment = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return moment - parsed[0] > PARTS_KEPT_FOR
+
+
+def _prunable_kept_parts(names: Iterable[str], now: datetime) -> frozenset[str]:
+    """Kept ``proved-parts`` row names to drop at *now*.
+
+    Drops rows older than `PARTS_KEPT_FOR` or with an unparseable shape/stamp,
+    unconditionally retains every row younger than `PARTS_MIN_KEPT_AGE`, and
+    caps each unit at `KEEP_PARTS_CLOSURES` distinct closures once rows reach
+    `PARTS_MIN_KEPT_AGE` (dropping excess older rows and duplicate older stamps
+    for the same ``(unit, closure)``).
+    """
+    moment = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    drop: set[str] = set()
+    by_slug: dict[str, list[tuple[datetime, str, str]]] = {}
+    for name in names:
+        if "/" in name or name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") <= 1:
+            continue
+        parsed = _parse_kept_part_name(name)
+        if parsed is None:
+            drop.add(name)
+            continue
+        when, closure_key, slug = parsed
+        if moment - when > PARTS_KEPT_FOR:
+            drop.add(name)
+            continue
+        by_slug.setdefault(slug, []).append((when, closure_key, name))
+
+    for entries in by_slug.values():
+        young_closures: set[str] = set()
+        aged: list[tuple[datetime, str, str]] = []
+        for when, closure_key, name in entries:
+            if moment - when < PARTS_MIN_KEPT_AGE:
+                young_closures.add(closure_key)
+            else:
+                aged.append((when, closure_key, name))
+        budget = max(0, KEEP_PARTS_CLOSURES - len(young_closures))
+        seen = set(young_closures)
+        added = 0
+        aged.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        for _when, closure_key, name in aged:
+            if closure_key in seen:
+                drop.add(name)
+            elif added < budget:
+                seen.add(closure_key)
+                added += 1
+            else:
+                drop.add(name)
+    return frozenset(drop)
+
+
+def _collect_json_strings(value: Any, out: set[str]) -> None:
+    """Collect every string key and value inside a decoded JSON structure."""
+    if isinstance(value, str):
+        out.add(value)
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            if isinstance(key, str):
+                out.add(key)
+            _collect_json_strings(item, out)
+    elif isinstance(value, list):
+        for item in value:
+            _collect_json_strings(item, out)
+
+
+def _unreferenced_part_blobs(
+    blob_names: Sequence[str],
+    surviving_rows: Sequence[Mapping[str, Any]],
+    dropped_rows: Sequence[Mapping[str, Any]] = (),
+) -> frozenset[str]:
+    """Return ``blobs/**`` entries not referenced by any surviving JSON row.
+
+    A blob entry ``blobs/<rel>`` is referenced if its full path or its stem
+    (``Path(name).stem``) appears as a string in any surviving row's JSON
+    structure. When surviving rows exist but neither surviving nor dropped rows
+    carry blob references or a ``parts`` table, fails closed and keeps all
+    blobs so opaque extensions without row-to-blob links stay intact.
+    """
+    if not blob_names:
+        return frozenset()
+    if not surviving_rows:
+        return frozenset(blob_names)
+
+    surviving_tokens: set[str] = set()
+    has_parts_schema = False
+    for row in surviving_rows:
+        if "parts" in row:
+            has_parts_schema = True
+        _collect_json_strings(row, surviving_tokens)
+
+    referenced = {
+        name
+        for name in blob_names
+        if name in surviving_tokens
+        or (Path(name).stem and Path(name).stem in surviving_tokens)
+    }
+    if not referenced and not has_parts_schema:
+        dropped_tokens: set[str] = set()
+        for row in dropped_rows:
+            if "parts" in row:
+                has_parts_schema = True
+            _collect_json_strings(row, dropped_tokens)
+        dropped_referenced = any(
+            name in dropped_tokens
+            or (Path(name).stem and Path(name).stem in dropped_tokens)
+            for name in blob_names
+        )
+        if not has_parts_schema and not dropped_referenced:
+            return frozenset()
+
+    return frozenset(name for name in blob_names if name not in referenced)
 
 
 def _merge_parts_entries_for_promotion(
@@ -5385,41 +5573,89 @@ def _merge_parts_entries_for_promotion(
     Current rows (top-level files with a single dot) in *incoming* replace
     *existing*'s current rows, demoting any replaced ``main`` current row that
     carries a ``closure`` key into a kept row under
-    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. Current rows
-    absent from *incoming*, all blobs, live kept rows, and unchanged current
-    rows carry across by OID without ever decompressing or re-hashing their
-    bytes; kept rows older than `PARTS_KEPT_FOR` are dropped.
+    ``<stamp>.<closure>.<name>`` by reusing its existing blob OID. Kept rows
+    are bounded by `PARTS_KEPT_FOR`, `PARTS_MIN_KEPT_AGE`, and
+    `KEEP_PARTS_CLOSURES`, and unreferenced ``blobs/**`` entries are dropped
+    while preserving every blob referenced by any surviving current or kept row.
     """
     moment = now or datetime.now(UTC)
     incoming_current = {
         name for name in incoming if "/" not in name and name.count(".") == 1
     }
-    kept: dict[str, bytes] = {}
+    current_rows: dict[str, bytes] = {}
+    kept_rows: dict[str, bytes] = {}
+    blobs: dict[str, bytes] = {}
+    dropped_row_oids: list[bytes] = []
+    decoded_cache: dict[bytes, Mapping[str, Any] | None] = {}
+
+    def _decode(oid: bytes) -> Mapping[str, Any] | None:
+        if oid in decoded_cache:
+            return decoded_cache[oid]
+        try:
+            parsed = json.loads(read_text(oid))
+        except ValueError:
+            parsed = None
+        result = parsed if isinstance(parsed, Mapping) else None
+        decoded_cache[oid] = result
+        return result
+
     for name, oid in existing.items():
-        if name.startswith(PARTS_BLOBS_PREFIX) or name.count(".") != 1 or "/" in name:
-            if not _is_expired_kept_part(name, moment):
-                kept[name] = oid
+        if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
+            blobs[name] = oid
+            continue
+        if name.count(".") != 1:
+            kept_rows[name] = oid
             continue
         if name not in incoming_current or incoming[name] == oid:
-            kept[name] = oid
+            current_rows[name] = oid
             continue
         # Replaced current row: keep under <stamp>.<closure>.<name>
         # when it carries a closure so concurrent runs still find it.
-        try:
-            old_data = json.loads(read_text(oid))
-        except ValueError:
-            old_data = None
+        old_data = _decode(oid)
         closure = (
             str(old_data.get("closure", "") or "")
             if isinstance(old_data, Mapping)
             else ""
         )
         if closure:
-            kept[f"{stamp}.{closure}.{name}"] = oid
+            kept_rows[f"{stamp}.{closure}.{name}"] = oid
+        else:
+            dropped_row_oids.append(oid)
+
     for name, oid in incoming.items():
-        if not _is_expired_kept_part(name, moment):
-            kept[name] = oid
-    return kept, {}
+        if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
+            blobs[name] = oid
+        elif name.count(".") != 1:
+            kept_rows[name] = oid
+        else:
+            current_rows[name] = oid
+
+    pruned_kept = _prunable_kept_parts(kept_rows, moment)
+    for name in pruned_kept:
+        dropped_row_oids.append(kept_rows.pop(name))
+
+    if blobs:
+        surviving_datas: list[Mapping[str, Any]] = []
+        unreadable_surviving = False
+        for oid in (*current_rows.values(), *kept_rows.values()):
+            decoded = _decode(oid)
+            if decoded is None:
+                unreadable_surviving = True
+                break
+            surviving_datas.append(decoded)
+        if not unreadable_surviving:
+            dropped_datas = [
+                decoded
+                for oid in dropped_row_oids
+                if (decoded := _decode(oid)) is not None
+            ]
+            orphan_blobs = _unreferenced_part_blobs(
+                tuple(blobs), surviving_datas, dropped_datas
+            )
+            for name in orphan_blobs:
+                blobs.pop(name, None)
+
+    return {**current_rows, **kept_rows, **blobs}, {}
 
 
 def sweep_proved_store(
@@ -5430,16 +5666,17 @@ def sweep_proved_store(
     now: datetime | None = None,
     store: git.StateStore | None = None,
 ) -> list[str]:
-    """Prune unreferenced ``reads/`` blobs and expired ``proved-parts`` kept rows.
+    """Prune unreferenced ``reads/`` blobs, excess kept parts, and orphaned part blobs.
 
     Always inspects the local ``proved-local`` series so orphaned ``reads/``
     blobs on a developer machine are bounded in-process without rewriting
     live blob OIDs. When *remote* is true, also inspects every
     ``proved/<base>/<leg>`` ref (reading only unit rows, never decompressing
     ``reads/`` blobs) and every ``proved-parts/<ext>/<base>/<leg>`` ref
-    (inspecting filenames alone to drop kept rows older than
-    `PARTS_KEPT_FOR`), landing all remote rewrites in a single OID-preserving
-    `git.merge_refs` batch push.
+    (dropping kept rows past `PARTS_KEPT_FOR` or over `KEEP_PARTS_CLOSURES`
+    once past `PARTS_MIN_KEPT_AGE`, plus unreferenced ``blobs/**`` entries),
+    landing all remote rewrites in a single OID-preserving `git.merge_refs`
+    batch push.
     """
     from livery.workshop._ci_context import state_store
 
@@ -5511,20 +5748,60 @@ def sweep_proved_store(
     parts_keys = PROVED_PARTS.listed(target_store)
     for key in parts_keys or ():
         series = PROVED_PARTS.at(*key)
-        found = series.rows(target_store, only=lambda _name: False)
-        if found.failed:
+        listing = git.read(target_store, series.ref, only=lambda _name: False)
+        if listing.failed or not listing.names:
             continue
-        expired = frozenset(
-            name for name in found.unread if _is_expired_kept_part(name, moment)
+        drop_kept = _prunable_kept_parts(listing.names, moment)
+        blob_names = tuple(
+            name for name in listing.names if name.startswith(PARTS_BLOBS_PREFIX)
         )
-        if expired:
-            lines.append(f"  {series.ref}: {verb} {len(expired)} expired kept part(s)")
+        orphan_blobs: frozenset[str] = frozenset()
+        if blob_names:
+            raw_rows = git.read(
+                target_store,
+                series.ref,
+                only=lambda name: not name.startswith(PARTS_BLOBS_PREFIX),
+            )
+            if not raw_rows.failed and raw_rows.files is not None:
+                surviving_datas: list[Mapping[str, Any]] = []
+                dropped_datas: list[Mapping[str, Any]] = []
+                unreadable_surviving = False
+                for name, text in raw_rows.files.items():
+                    try:
+                        parsed = json.loads(text)
+                    except ValueError:
+                        parsed = None
+                    if name in drop_kept:
+                        if isinstance(parsed, Mapping):
+                            dropped_datas.append(parsed)
+                    elif isinstance(parsed, Mapping):
+                        surviving_datas.append(parsed)
+                    else:
+                        unreadable_surviving = True
+                        break
+                if not unreadable_surviving:
+                    orphan_blobs = _unreferenced_part_blobs(
+                        blob_names, surviving_datas, dropped_datas
+                    )
+        if drop_kept:
+            lines.append(
+                f"  {series.ref}: {verb} {len(drop_kept)} expired kept part(s)"
+            )
+        if orphan_blobs:
+            lines.append(
+                f"  {series.ref}: {verb} {len(orphan_blobs)} unreferenced part blob(s)"
+            )
+        drop_all = drop_kept | orphan_blobs
+        if drop_all:
             ops.append(
                 git.RefMerge(
                     source=series.ref,
                     target=series.ref,
-                    message=f"proved-parts: prune {len(expired)} expired kept row(s)",
-                    merge=_make_drop(expired),
+                    message=(
+                        f"proved-parts: prune {len(drop_kept)} kept row(s)"
+                        f" and {len(orphan_blobs)} orphan blob(s)"
+                    ),
+                    merge=_make_drop(drop_all),
                 )
             )
 

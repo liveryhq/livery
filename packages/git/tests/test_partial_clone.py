@@ -6,6 +6,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from dulwich.objects import ObjectID
 
 from git_spawns import counting_spawns
@@ -308,3 +309,99 @@ def test_partial_clone_state_store_reads_merges_and_mirrors_offline(
     assert not mirrored_rows.failed
     assert len(mirrored_rows.rows) == 5
     assert offline_spawns["git"] == 0
+
+
+def test_partial_clone_promisor_fetch_failure_carries_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed promisor fetches attach exit code and stderr to missing-object errors."""
+    from livery.toolroom.tools import Result
+    from livery.toolroom.tools.testing import answers
+
+    origin, c1, _c2, old_blob = _init_origin_with_history(tmp_path)
+    missing_origin = tmp_path / "missing-origin"
+
+    broken = tmp_path / "broken"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        origin.as_uri(),
+        str(broken),
+    )
+    _git(broken, "remote", "set-url", "origin", missing_origin.as_uri())
+
+    with pytest.raises(git.GitError) as file_err:
+        git.file_at(broken, c1, "workshop.toml")
+    file_msg = str(file_err.value)
+    assert "promisor fetch exited" in file_msg
+    assert "missing-origin" in file_msg
+
+    with _objects.opened(broken) as repo:
+        with pytest.raises(KeyError) as obj_err:
+            _objects._get_object(repo, old_blob.encode())
+        assert old_blob in str(obj_err.value)
+        assert "promisor fetch exited" in str(obj_err.value)
+        assert "missing-origin" in str(obj_err.value)
+
+        with pytest.raises(KeyError) as raw_err:
+            _objects._get_raw(repo, ObjectID(old_blob.encode()))
+        assert old_blob in str(raw_err.value)
+        assert "promisor fetch exited" in str(raw_err.value)
+        assert "missing-origin" in str(raw_err.value)
+
+        with pytest.raises(KeyError) as tree_err:
+            _objects.tree_files(
+                repo, c1.encode(), wanted=lambda p: p == "workshop.toml"
+            )
+        assert "promisor fetch exited" in str(tree_err.value)
+        assert "missing-origin" in str(tree_err.value)
+
+        with pytest.raises(KeyError) as glob_err:
+            _objects.tree_glob_blobs(repo, c1.encode(), filenames=("workshop.toml",))
+        assert "promisor fetch exited" in str(glob_err.value)
+        assert "missing-origin" in str(glob_err.value)
+
+        # Empty stderr/stdout on non-zero exit still reports the exit code cleanly.
+        with answers({"git": Result(128)}):
+            assert _objects.fault_in(repo, (old_blob.encode(),)) == (
+                "promisor fetch exited 128"
+            )
+
+        # Stdout-only failure output is surfaced when stderr is empty.
+        with answers({"git": Result(128, stdout="remote unavailable\n")}):
+            assert _objects.fault_in(repo, (old_blob.encode(),)) == (
+                "promisor fetch exited 128: remote unavailable"
+            )
+
+        # Non-zero exit when all requested objects end up materialized returns "".
+        seen_holds = 0
+        real_holds = _objects.holds
+
+        def _materialized_after_fetch(r: object, sha: bytes) -> bool:
+            nonlocal seen_holds
+            seen_holds += 1
+            if seen_holds == 1:
+                return real_holds(repo, sha)
+            return True
+
+        monkeypatch.setattr(_objects, "holds", _materialized_after_fetch)
+        with answers({"git": Result(1, stderr="warning only\n")}):
+            assert _objects.fault_in(repo, (old_blob.encode(),)) == ""
+        monkeypatch.undo()
+
+    # Absence-tolerant callers still return empty/False on nonexistent OIDs.
+    bogus = "a" * 40
+    assert git.blob_at(broken, bogus) == ""
+    assert git.tracks(broken, bogus) is False
+
+    # Non-partial repositories raise plain KeyError without promisor diagnostics.
+    with _objects.opened(origin) as origin_repo:
+        with pytest.raises(KeyError) as plain_obj_err:
+            _objects._get_object(origin_repo, bogus.encode())
+        assert "promisor fetch exited" not in str(plain_obj_err.value)
+
+        with pytest.raises(KeyError) as plain_raw_err:
+            _objects._get_raw(origin_repo, ObjectID(bogus.encode()))
+        assert "promisor fetch exited" not in str(plain_raw_err.value)

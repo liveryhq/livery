@@ -1179,8 +1179,10 @@ def test_a_contract_that_keeps_no_trace_still_records_what_a_run_ran_on(
     _head(monkeypatch, "e" * 40)
     line = _traces.about(work, run=context)
     assert "run 91 recorded as the run of eeeeeeeeeeee" in line
-    rows = _traces.ABOUT.series("e" * 40).rows(state_store(work))
-    assert [row.data["run"] for row in rows.rows] == ["91"]
+    rows = _traces.ABOUT.rows(state_store(work))
+    assert len(rows.rows) == 1
+    assert rows.rows[0].data["commit"] == "e" * 40
+    assert list(rows.rows[0].data["runs"]) == ["91"]
 
 
 def test_a_run_the_forge_files_under_another_commit_records_what_it_ran_on(
@@ -1202,9 +1204,10 @@ def test_a_run_the_forge_files_under_another_commit_records_what_it_ran_on(
     _head(monkeypatch, ran_on)
     line = _traces.about(work, run=moved)
     assert "run 91 recorded as the run of eeeeeeeeeeee" in line
-    rows = _traces.ABOUT.series(ran_on).rows(state_store(work))
-    assert [row.data["run"] for row in rows.rows] == ["91"]
-    assert rows.rows[0].data["event"] == "workflow_dispatch"
+    rows = _traces.ABOUT.rows(state_store(work))
+    assert len(rows.rows) == 1
+    assert rows.rows[0].data["commit"] == ran_on
+    assert rows.rows[0].data["runs"]["91"]["event"] == "workflow_dispatch"
 
 
 def test_a_release_walks_from_its_branch_into_the_wave_its_squash_dispatched(
@@ -1651,10 +1654,12 @@ def test_run_point_spools_check_traces_and_gate_pushes_them_without_403(
 def test_about_family_sweeps_by_age_without_per_ref_row_listing(
     work: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ABOUT sets holds_rows=False so janitor skips per-ref ls-tree sweeps."""
+    """ABOUT is a single windowed Series and LEGACY_ABOUT sweeps old refs by age."""
     from datetime import UTC, datetime, timedelta
 
-    assert _traces.ABOUT.holds_rows is False
+    assert isinstance(_traces.ABOUT, git.Series)
+    assert _traces.ABOUT.window == 500
+    assert _traces.LEGACY_ABOUT.holds_rows is False
     ran_on, filed_under = "d" * 40, "e" * 40
     _in_ci(monkeypatch, run="92", leg="gate")
     moved = _ci_context.RunContext(
@@ -1662,10 +1667,26 @@ def test_about_family_sweeps_by_age_without_per_ref_row_listing(
     )
     _head(monkeypatch, ran_on)
     assert "recorded" in _traces.about(work, run=moved)
-    # Within 90 days: kept silently (no 'within its bounds' spam line).
-    lines = git.sweep(state_store(work), (_traces.ABOUT,), remote=True)
+    assert (
+        _traces.LEGACY_ABOUT.series(ran_on).put(
+            state_store(work),
+            {
+                "92": {
+                    "run": "92",
+                    "event": "workflow_dispatch",
+                    "ref": "refs/heads/main",
+                }
+            },
+            message="legacy about",
+        )
+        == ""
+    )
+    # Within 90 days: legacy ref kept silently (no 'within its bounds' spam line).
+    lines = git.sweep(state_store(work), (_traces.LEGACY_ABOUT,), remote=True)
     assert lines == []
-    # Past 90 days: dropped.
+    # Past 90 days: legacy ref dropped.
     future = datetime.now(UTC) + timedelta(days=91)
-    dropped = git.sweep(state_store(work), (_traces.ABOUT,), remote=True, now=future)
+    dropped = git.sweep(
+        state_store(work), (_traces.LEGACY_ABOUT,), remote=True, now=future
+    )
     assert any("dropped" in line for line in dropped)

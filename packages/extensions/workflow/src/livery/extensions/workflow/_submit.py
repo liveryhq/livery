@@ -1122,6 +1122,59 @@ def submit_flow(
                 f" `{footman.prog()} submit`"
             )
         refuse_ambiguous_title(root, plan)
+    # Probe for base conflicts in memory before spending minutes on the
+    # local gate or pushing a conflicting branch. Generated-only conflicts
+    # auto-heal here so the gate runs once on the integrated tree.
+    if (
+        local_check
+        and not plan.branch.startswith("workflow/")
+        and not (existing is not None and existing.merged)
+    ):
+        try:
+            has_base_conflict = (
+                git.conflicts_with_base(root, plan.base, remote=fork.base_remote)
+                if fork.base_remote != "origin"
+                else git.conflicts_with_base(root, plan.base)
+            )
+        except git.GitError:
+            has_base_conflict = False
+        if has_base_conflict:
+            prog = footman.prog()
+            if not git.is_clean(root):
+                fail(
+                    f"{plan.branch} conflicts with {fork.base_remote}/{plan.base}, and"
+                    " the working tree has uncommitted changes: commit or stash them"
+                    f" and integrate first (`{prog} rebase --merge`), then re-run"
+                    f" `{prog} submit`"
+                )
+            from livery.workshop import continue_on_moved_code, merge_branch
+
+            print(
+                f"  {plan.branch} conflicts with {fork.base_remote}/{plan.base};"
+                " integrating before the gate"
+            )
+            before = git.head_sha(root)
+            result = merge_branch(
+                root, base=plan.base, remote=fork.base_remote, fetch=False
+            )
+            if result.status == "stopped":
+                listed = ", ".join(result.remaining_conflicts)
+                fail(
+                    f"the merge with {fork.base_remote}/{plan.base} stopped on"
+                    f" unresolved conflicts: {listed}\n"
+                    f"  resolve it, commit (via `{prog} rebase --continue` or"
+                    f" `{prog} commit`), and re-run `{prog} submit`"
+                )
+            if result.status == "completed":
+                continue_on_moved_code(root, before, git.head_sha(root), verb="submit")
+                plan = prepare(
+                    root,
+                    title=title,
+                    body=body,
+                    base=base,
+                    branch=branch,
+                    remote=fork.base_remote,
+                )
     # The check CI's setup makes with `sync --locked`, made before the
     # push and before the gate's minutes: a lock that is not current
     # refuses here, on this machine.

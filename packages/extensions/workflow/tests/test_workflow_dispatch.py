@@ -143,8 +143,7 @@ def test_a_failed_wave_the_forge_filed_elsewhere_is_known_by_its_own_record(
     # A merge landing between the dispatch and the run moves the base's
     # tip, so the forge files the wave under the new tip; the wave
     # recorded the squash it ran on itself, and the dispatch reads it.
-    from livery.workshop._ci_context import state_store
-    from livery.workshop._traces import ABOUT
+    from livery.workshop._traces import record_about
 
     # The wave's own record is a series only a CI run writes, so the
     # test runs as one wherever it runs, a desk or a release leg
@@ -177,16 +176,12 @@ def test_a_failed_wave_the_forge_filed_elsewhere_is_known_by_its_own_record(
     fake.settle(OWNER, NAME, tip)
     newest = max(repo.checks.runs(event="workflow_dispatch"), key=lambda r: r.id)
     assert (
-        ABOUT.series(squash).put(
-            state_store(root),
-            {
-                str(newest.id): {
-                    "run": str(newest.id),
-                    "event": "workflow_dispatch",
-                    "ref": "main",
-                }
-            },
-            message="about: the wave ran on the squash",
+        record_about(
+            root,
+            squash,
+            str(newest.id),
+            event="workflow_dispatch",
+            ref="main",
         )
         == ""
     )

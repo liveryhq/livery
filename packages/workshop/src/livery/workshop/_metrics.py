@@ -41,7 +41,7 @@ import re
 import shutil
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -109,6 +109,33 @@ _MAX_TASK_KEY_LEN = 80
 
 #: Maximum package entries retained under ``scope.packages`` for narrowed rows.
 _MAX_SCOPE_PACKAGES = 20
+
+#: Raw byte size above which persisted metrics rows are inspected for legacy compaction.
+_COMPACT_MIN_BYTES = 16_384
+
+#: Fields indicating a metrics job carries a trace half (not forge times alone).
+_TRACE_JOB_KEYS: frozenset[str] = frozenset(
+    {
+        "items",
+        "packages",
+        "scope",
+        "shard",
+        "slowest",
+        "task_steps",
+        "tasks",
+        "total_ms",
+    }
+)
+
+#: Forge-supplied job fields preserved alongside compacted trace fields.
+_FORGE_JOB_KEYS: tuple[str, ...] = (
+    "conclusion",
+    "status",
+    "complete",
+    "queued_ms",
+    "wall_ms",
+    "steps",
+)
 
 #: The gate's steps among a row's tasks: the task ``check`` and the
 #: step's title, ``<phase>.<step>``. A task under ``check/`` spelled
@@ -873,6 +900,110 @@ def _compact_job_row(half: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(shard, Mapping):
         row["shard"] = _compact_shard(shard)
     return row
+
+
+def _slim_persisted_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Compact a persisted metrics row's trace jobs while keeping forge metadata."""
+    slim = dict(row)
+    raw_jobs = row.get("jobs")
+    if not isinstance(raw_jobs, Mapping):
+        return slim
+    slim_jobs: dict[str, Any] = {}
+    for name, job_row in raw_jobs.items():
+        if not isinstance(job_row, Mapping):
+            slim_jobs[str(name)] = job_row
+            continue
+        if any(key in job_row for key in _TRACE_JOB_KEYS):
+            compacted = _compact_job_row(job_row)
+            for key in _FORGE_JOB_KEYS:
+                if key in job_row:
+                    compacted[key] = job_row[key]
+            slim_jobs[str(name)] = compacted
+        else:
+            slim_jobs[str(name)] = dict(job_row)
+    slim["jobs"] = slim_jobs
+    return slim
+
+
+def compact_legacy_metrics(
+    root: Path,
+    *,
+    dry_run: bool = False,
+    store: git.StateStore | None = None,
+) -> list[str]:
+    """Compact oversized legacy rows on ``refs/workshop/metrics`` in one commit.
+
+    Inspects `SERIES` and leaves already-compact rows (at or below 16 KiB)
+    untouched with zero JSON parses and identical git blob OIDs. Oversized
+    rows are passed through `_slim_persisted_row` and rewritten only when the
+    slimmed JSON is strictly smaller in UTF-8 bytes.
+    """
+    target_store = state_store(root) if store is None else store
+
+    def _try_slim(raw: str) -> str | None:
+        raw_len = len(raw.encode("utf-8"))
+        if raw_len <= _COMPACT_MIN_BYTES:
+            return None
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(loaded, dict):
+            return None
+        slimmed = json.dumps(_slim_persisted_row(loaded), sort_keys=True)
+        if len(slimmed.encode("utf-8")) < raw_len:
+            return slimmed
+        return None
+
+    if dry_run:
+        found = git.read(target_store, SERIES.ref)
+        if found.failed:
+            return [f"  {SERIES.ref}: {found.reason}"]
+        if not found.files:
+            return []
+        would_compact = sum(
+            1
+            for name, text in found.files.items()
+            if name.endswith(".json") and _try_slim(text) is not None
+        )
+        if not would_compact:
+            return []
+        return [f"  {SERIES.ref}: would compact {would_compact} oversized row(s)"]
+
+    compacted_count = [0]
+
+    def _merge(
+        existing: dict[str, bytes],
+        _incoming: dict[str, bytes],
+        read_text: Callable[[bytes], str],
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        compacted_count[0] = 0
+        kept: dict[str, bytes] = {}
+        new_texts: dict[str, str] = {}
+        for name, oid in existing.items():
+            if not name.endswith(".json"):
+                kept[name] = oid
+                continue
+            slimmed = _try_slim(read_text(oid))
+            if slimmed is not None:
+                new_texts[name] = slimmed
+                compacted_count[0] += 1
+            else:
+                kept[name] = oid
+        return kept, new_texts
+
+    op = git.RefMerge(
+        source="",
+        target=SERIES.ref,
+        message="metrics: compact oversized legacy rows",
+        merge=_merge,
+    )
+    why = git.merge_refs(target_store, [op], ci_only=True)
+    if why:
+        return [f"  {SERIES.ref}: {why}"]
+    if not compacted_count[0]:
+        return []
+    return [f"  {SERIES.ref}: compacted {compacted_count[0]} oversized row(s)"]
 
 
 def collect(
