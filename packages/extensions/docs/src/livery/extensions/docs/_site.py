@@ -1097,8 +1097,8 @@ def changelog_page(
     changelog = package.directory / "CHANGELOG.md"
     if not changelog.is_file():
         return None
-    changelog_bytes = changelog.read_bytes()
-    text = changelog_bytes.decode("utf-8")
+    text = changelog.read_text("utf-8")
+    changelog_bytes = text.encode("utf-8")
     from livery.workshop import release_notes
 
     notes = release_notes(root)

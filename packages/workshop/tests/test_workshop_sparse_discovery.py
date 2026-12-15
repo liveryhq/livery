@@ -107,7 +107,7 @@ def test_malformed_contract_in_unmaterialized_sibling_is_refused(
     assert not (tmp_path / "packages" / "pkg-02").exists()
     forget_contracts()
 
-    with pytest.raises(Failed, match=r"packages/pkg-02/workshop\.toml"):
+    with pytest.raises(Failed, match=r"packages[/\\]pkg-02[/\\]workshop\.toml"):
         discover_packages(tmp_path)
 
 

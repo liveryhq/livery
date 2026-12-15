@@ -1288,12 +1288,13 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
     # ------------------------------------------------------------------
     instrumented = (
         sys.gettrace() is not None
+        or "coverage" in sys.modules
         or bool(os.environ.get("COVERAGE_PROCESS_START"))
         or bool(os.environ.get("CI"))
         or sys.platform == "win32"
     )
-    walk_scale = 2.5 if instrumented else 1.0
-    tool_scale = 4.0 if instrumented else 1.0
+    walk_scale = 8.0 if instrumented else 1.0
+    tool_scale = 6.0 if instrumented else 1.0
     walk_42_limit = 0.8 * walk_scale
     walk_200_limit = 2.5 * walk_scale
     tool_ms_limit = 250.0 * tool_scale

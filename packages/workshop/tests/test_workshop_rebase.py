@@ -883,3 +883,37 @@ def test_clean_distant_multiline_pyproject_merge_refreshes_uv_lock_on_rebase_and
     code_only_res = rebase_branch(work, offline=False)
     assert code_only_res.status == "completed"
     assert uv_calls == []
+
+
+def test_continue_rebase_auto_stages_resolved_authored_files_without_git_add(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`continue_rebase` stages conflict-marker-free unmerged files automatically."""
+    monkeypatch.setenv("GIT_EDITOR", "false")
+    assert _rebase._has_conflict_markers(tmp_path / "missing.py") is True  # pyright: ignore[reportPrivateUsage]
+
+    work, other, _origin = _init_repo(tmp_path)
+    _git(work, "checkout", "-b", "feat/auto-stage")
+    (work / "src" / "app.py").write_text('VALUE = "branch"\n', encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "feat: branch edit")
+
+    (other / "src" / "app.py").write_text('VALUE = "main"\n', encoding="utf-8")
+    _git(other, "add", ".")
+    _git(other, "commit", "-m", "feat: main edit")
+    _git(other, "push", "origin", "main")
+
+    paused = rebase_branch(work)
+    assert paused.status == "stopped"
+    assert paused.remaining_conflicts == ("src/app.py",)
+
+    # Leaving conflict markers keeps the rebase paused.
+    still_paused = _rebase.continue_rebase(work, offline=True)
+    assert still_paused.status == "stopped"
+
+    # Resolving the file on disk without calling `git add` auto-stages and finishes.
+    (work / "src" / "app.py").write_text('VALUE = "merged"\n', encoding="utf-8")
+    done = _rebase.continue_rebase(work, offline=True)
+    assert done.status == "completed"
+    assert (work / "src" / "app.py").read_text(encoding="utf-8") == 'VALUE = "merged"\n'
