@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed
@@ -87,4 +93,3 @@
 - The coverage extension leaves the workshop wheel for its own distribution, livery-extensions-coverage, taking Pygments with it by @willemkokke
 - The conan extension leaves the workshop wheel for its own distribution, livery-extensions-conan by @willemkokke
 - Python leaves the workshop wheel, which now ships the base alone by @willemkokke
-
