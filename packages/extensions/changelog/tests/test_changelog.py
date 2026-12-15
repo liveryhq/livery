@@ -624,3 +624,16 @@ def test_git_cliff_retries_transient_errors_and_fails_fast_on_deterministic(
         )
     assert len(calls) == 1
     assert sleeps == []
+
+
+def test_changelog_record_normalizes_trailing_blank_lines(tmp_path: Path) -> None:
+    from livery.extensions.changelog import _cliff
+
+    _root, package = _cliff_workspace(tmp_path, "github")
+    changelog = package.directory / "CHANGELOG.md"
+    _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Added\n\n\n")
+    assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Added\n"
+
+    # Regenerating a stranded entry also keeps a single trailing newline.
+    _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Updated\n\n")
+    assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Updated\n"

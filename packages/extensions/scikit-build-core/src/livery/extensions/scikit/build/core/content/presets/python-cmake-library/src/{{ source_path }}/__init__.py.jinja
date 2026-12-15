@@ -21,13 +21,13 @@ def _data_dir(name: str) -> Path:
     """Resolve *name* inside the installed wheel or at the editable package root."""
     here = Path(__file__).resolve().parent
     packaged = here / name
-    if packaged.is_dir():
+    if packaged.is_dir():  # pragma: no cover
         return packaged
     for ancestor in here.parents:
         candidate = ancestor / name
         if candidate.is_dir() and (ancestor / "pyproject.toml").is_file():
             return candidate
-    return packaged
+    return packaged  # pragma: no cover
 
 
 def include_dir() -> Path:
