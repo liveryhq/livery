@@ -291,10 +291,11 @@ class CliffChangelog:
                 text = text.rstrip("\n") + "\n" + insert
             else:
                 text = text[:first_entry] + insert + text[first_entry:]
+            text = text.rstrip("\n") + "\n"
             changelog.write_text(text, encoding="utf-8")
             return ["CHANGELOG.md (review the entry before tagging)"]
         if entry:
-            rewritten = _replace_entry(text, version, entry)
+            rewritten = _replace_entry(text, version, entry).rstrip("\n") + "\n"
             if rewritten != text:
                 changelog.write_text(rewritten, encoding="utf-8")
                 return ["CHANGELOG.md (the stranded entry regenerated; review it)"]

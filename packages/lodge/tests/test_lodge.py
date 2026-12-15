@@ -555,13 +555,12 @@ def test_create_populates_owners_secrets_checkout_env_and_adaptation_commit(
     if sys.platform != "win32":
         assert stat.S_IMODE(env_local.stat().st_mode) == 0o600
     helper = git.config_get(checkout, f"credential.{target.url.rstrip('/')}.helper")
-    assert "WORKSHOP_SYNCING=1" in helper
-    assert "-q lodge.credential --name=demo-lodge" in helper
+    assert "-m livery.lodge._credential demo-lodge" in helper
 
-    # Adaptation commit created with [skip ci] while workshop.toml stayed untouched.
+    # Adaptation commit refreshes CI/cron workflows while workshop.toml stays untouched.
     assert (
         git.head_subject(checkout)
-        == "chore(lodge): sync workflows for lodge demo-lodge [skip ci]"
+        == "chore(lodge): sync workflows for lodge demo-lodge"
     )
     assert (checkout / ".gitea" / "workflows" / "ci.yml").is_file()
     assert 'users = ["alice"]' in (checkout / "workshop.toml").read_text("utf-8")
@@ -1122,3 +1121,13 @@ def test_open_logs_checkout_inference_and_interactive_credential(
     assert lodge("via-mount").exists
     mount_mod.lodge_rm("via-mount", force=True)
     capsys.readouterr()
+
+    # Direct python -m livery.lodge._credential entry point works without fm.
+    from livery.lodge import _credential
+
+    assert _credential.main([]) == 1
+    assert _credential.main(["my-lodge", "get"]) == 0
+    cred_out = capsys.readouterr().out
+    assert "username=" in cred_out and "password=" in cred_out
+    assert _credential.main(["my-lodge"]) == 0
+    assert "password=" in capsys.readouterr().out

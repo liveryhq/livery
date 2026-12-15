@@ -693,3 +693,16 @@ def test_multi_root_package_uses_package_path_in_cliff_config_and_tag(
     assert "--tag" in calls[0].argv
     tag_index = calls[0].argv.index("--tag")
     assert calls[0].argv[tag_index + 1] == "apps/billing/v0.1.0"
+
+
+def test_changelog_record_normalizes_trailing_blank_lines(tmp_path: Path) -> None:
+    from livery.extensions.changelog import _cliff
+
+    _root, package = _cliff_workspace(tmp_path, "github")
+    changelog = package.directory / "CHANGELOG.md"
+    _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Added\n\n\n")
+    assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Added\n"
+
+    # Regenerating a stranded entry also keeps a single trailing newline.
+    _cliff.NOTES.record(package, "0.1.0", "## [0.1.0]\n\n- Updated\n\n")
+    assert changelog.read_text() == "# Changelog\n\n## [0.1.0]\n\n- Updated\n"

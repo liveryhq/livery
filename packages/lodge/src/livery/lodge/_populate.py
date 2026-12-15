@@ -178,11 +178,9 @@ def _write_checkout_env(checkout: Path, target: Lodge) -> Path:
 
 
 def _configure_credential_helper(checkout: Path, target: Lodge) -> None:
-    """Point repo-local git credential config at ``fm -q lodge.credential``."""
+    """Point repo-local git credential config at ``livery.lodge._credential``."""
     base = target.url.rstrip("/")
-    helper = (
-        f"!WORKSHOP_SYNCING=1 {footman.prog()} -q lodge.credential --name={target.name}"
-    )
+    helper = f'!"{sys.executable}" -m livery.lodge._credential {target.name}'
     git.config_set(checkout, f"credential.{base}.helper", helper)
 
 
@@ -391,7 +389,7 @@ def populate_repository(
                 "commit.gpgsign=false",
                 "commit",
                 "-qm",
-                f"chore(lodge): sync workflows for lodge {target.name} [skip ci]",
+                f"chore(lodge): sync workflows for lodge {target.name}",
                 env=bot_env,
             )
             if committed.code != 0 and "nothing to commit" not in (

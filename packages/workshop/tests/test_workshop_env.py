@@ -150,6 +150,61 @@ def test_member_keys_enumerates_every_extension(
     assert member_keys(root, root, shared) == {"A", "B", "C"}
 
 
+def test_linked_worktree_inherits_main_checkout_local_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("WORKSHOP_SHARED_ENV_FILE", raising=False)
+    main = tmp_path / "main"
+    main.mkdir()
+    git_dir = main / ".git"
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    wt_gitdir = git_dir / "worktrees" / "wt"
+    wt_gitdir.mkdir(parents=True)
+    (wt_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    (wt / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
+
+    shared = tmp_path / "home"
+    shared.mkdir()
+    (shared / ".repo.shared.env").write_text("TOKEN=shared\nSHARED_ONLY=s\n")
+    (main / ".repo.env.local").write_text("TOKEN=main-local\nMAIN_ONLY=m\n")
+
+    # Main checkout's .repo.env.local beats .repo.shared.env inside the worktree.
+    stack = load_cascade(wt, wt, shared_dir=shared, environ={})
+    assert stack.values["TOKEN"] == "main-local"
+    assert stack.sources["TOKEN"] is Source.local
+    assert stack.values["MAIN_ONLY"] == "m"
+    assert stack.values["SHARED_ONLY"] == "s"
+    assert member_keys(wt, wt, shared) == {"TOKEN", "MAIN_ONLY", "SHARED_ONLY"}
+
+    # A worktree-local .repo.env.local still overrides the main checkout's.
+    (wt / ".repo.env.local").write_text("TOKEN=wt-local\n")
+    stack = load_cascade(wt, wt, shared_dir=shared, environ={})
+    assert stack.values["TOKEN"] == "wt-local"
+
+    # Non-worktree .git files (invalid header, submodule without commondir,
+    # or bare commondir) never inherit another directory's .repo.env.local.
+    bad_header = tmp_path / "bad-header"
+    bad_header.mkdir()
+    (bad_header / ".git").write_text("not a gitdir\n")
+
+    submodule = tmp_path / "submodule"
+    submodule.mkdir()
+    (tmp_path / "sub-git").mkdir()
+    (submodule / ".git").write_text("gitdir: ../sub-git\n")
+
+    bare_wt = tmp_path / "bare-wt"
+    bare_wt.mkdir()
+    bare_gitdir = tmp_path / "bare.git" / "worktrees" / "b"
+    bare_gitdir.mkdir(parents=True)
+    (bare_gitdir / "commondir").write_text("../..\n")
+    (bare_wt / ".git").write_text(f"gitdir: {bare_gitdir}\n")
+
+    for other in (bad_header, submodule, bare_wt):
+        other_stack = load_cascade(other, other, shared_dir=shared, environ={})
+        assert "MAIN_ONLY" not in other_stack.values
+
+
 # --- the emissions ---
 
 

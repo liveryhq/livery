@@ -77,7 +77,3 @@ reads = ["executable"]
 [presets.astro-site]
 doc = "an Astro static site package synced and built on pinned Node"
 extensions = ["astro"]
-contract = """
-[docs]
-api = false
-"""

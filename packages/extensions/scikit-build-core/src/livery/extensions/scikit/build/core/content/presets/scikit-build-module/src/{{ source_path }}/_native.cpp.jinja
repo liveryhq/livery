@@ -30,6 +30,6 @@ PyModuleDef module_def = {
 
 }  // namespace
 
-PyMODINIT_FUNC PyInit__native(void) {
+PyMODINIT_FUNC PyInit__native(void) {  // NOLINT(bugprone-reserved-identifier)
     return PyModule_Create(&module_def);
 }

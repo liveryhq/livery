@@ -465,3 +465,14 @@ def test_npm_cooldown_args_cascades_from_dependencies_exclude_newer(
         "--before",
         "2026-11-14T12:00:00Z",
     )
+
+
+def test_astro_site_preset_does_not_emit_docs_table() -> None:
+    """``astro-site`` works in workspaces that do not list the ``docs`` extension."""
+    from importlib.resources import files
+
+    raw = (files("livery.extensions.astro") / "extension.toml").read_text("utf-8")
+    parsed = tomllib.loads(raw)
+    preset = parsed["presets"]["astro-site"]
+    assert "[docs]" not in preset.get("workshop", "")
+    assert "docs" not in preset.get("extensions", [])
