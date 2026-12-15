@@ -9,6 +9,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.1.0] - 2026-12-15
+
+### Added
+
+- Build package destination artifacts on merge and honour degraded runners on queue batches by @willemkokke
+
 ## [0.0.0] - 2026-12-13
 
 ### Added
@@ -28,4 +34,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - Tighten narrowing read-sets and complete Phase 5 audit by @willemkokke
-
