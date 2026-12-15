@@ -26,6 +26,7 @@ from livery.workshop._steps import (
     scoped_paths,
     step_for,
 )
+from workshop_installed import skip_unless_installed
 
 CONTRACT = (
     "[workspace]\n"
@@ -70,6 +71,7 @@ def _jsonc(text: str) -> dict[str, object]:
 def test_root_phase_option_refusals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("ty", "pyrefly")
     from livery.footman import _registry as footman_registry
 
     state = registry.snapshot()
@@ -135,6 +137,7 @@ def test_root_phase_option_refusals(
 def test_option_cascade_from_root_phase_to_package_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("basedpyright", "mypy", "ty", "pyrefly")
     from livery.footman import _registry as footman_registry
 
     state = registry.snapshot()
@@ -197,6 +200,7 @@ def test_option_cascade_from_root_phase_to_package_step(
 def test_scoped_paths_and_package_paths_honor_check_tests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("python", "ty", "pyrefly", "basedpyright")
     from livery.footman import _registry as footman_registry
 
     state = registry.snapshot()
@@ -280,6 +284,7 @@ def test_scoped_paths_and_package_paths_honor_check_tests(
 def test_all_four_typecheck_configs_reflect_check_tests_option(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("basedpyright", "mypy", "ty", "pyrefly")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_root.py").write_text("")
     _write_member(tmp_path, "one")

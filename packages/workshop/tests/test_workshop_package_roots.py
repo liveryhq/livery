@@ -38,6 +38,7 @@ from livery.workshop._packages import (
 from livery.workshop._pytest_common import raw_package_roots
 from livery.workshop._pytest_layout import offenders
 from livery.workshop._shipped_files import outputs
+from workshop_installed import skip_unless_installed
 
 
 def _write_root(
@@ -232,6 +233,7 @@ def test_contract_schema_accepts_package_roots_and_subtrees(tmp_path: Path) -> N
 
 
 def test_multi_root_four_level_discovery_rendering_and_helpers(tmp_path: Path) -> None:
+    skip_unless_installed("python", "pytest", "coverage", "ruff", "mypy")
     forget_contracts()
     _write_root(
         tmp_path,
@@ -378,6 +380,7 @@ def test_conan_cache_step_renders_custom_recipe_globs() -> None:
 def test_default_single_root_coveragerc_and_ci_globs_are_byte_identical(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python", "pytest", "coverage")
     forget_contracts()
     _write_root(
         tmp_path,

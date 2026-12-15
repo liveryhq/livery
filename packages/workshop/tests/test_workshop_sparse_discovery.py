@@ -14,6 +14,7 @@ from livery.workshop._extensions import installed_set
 from livery.workshop._packages import graph_problems
 from livery.workshop._shipped_files import deliver, outputs, shipped_drift
 from livery.workshop._templates import apply_project, project_drift
+from workshop_installed import skip_unless_installed
 
 
 def _git(root: Path, *args: str) -> str:
@@ -141,6 +142,7 @@ def test_git_rm_unmaterialized_sibling_is_excluded(tmp_path: Path) -> None:
 def test_fifty_package_sparse_cone_matches_full_checkout_byte_for_byte(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("coverage", "mypy", "pytest", "python", "ruff")
     forget_contracts()
     _init_git_repo(tmp_path)
     _build_workspace(tmp_path, 50)

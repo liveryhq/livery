@@ -22,6 +22,7 @@ from livery.workshop import _steps as registry
 from livery.workshop._packages import discover_packages
 from livery.workshop._phases import PhaseContext
 from livery.workshop._uv import run_uv
+from workshop_installed import skip_unless_installed
 
 _WORKSPACE_TOML = (
     "[workspace]\n"
@@ -372,6 +373,7 @@ def test_sparse_targets_support_subtrees_dependents_and_root_tests(
 def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed("mypy")
     root = tmp_path / "bench100"
     root.mkdir()
     (root / "workshop.toml").write_text(_WORKSPACE_TOML, encoding="utf-8")
