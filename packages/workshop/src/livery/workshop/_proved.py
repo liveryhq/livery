@@ -5560,6 +5560,14 @@ def _unreferenced_part_blobs(
     return frozenset(name for name in blob_names if name not in referenced)
 
 
+def _numeric_run(data: Mapping[str, Any] | None) -> int | None:
+    """Return integer CI run id from a decoded part row when present."""
+    if not isinstance(data, Mapping):
+        return None
+    raw = str(data.get("run", "") or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
 def _merge_parts_entries_for_promotion(
     existing: dict[str, bytes],
     incoming: dict[str, bytes],
@@ -5567,6 +5575,7 @@ def _merge_parts_entries_for_promotion(
     *,
     stamp: str,
     now: datetime | None = None,
+    preserve_newer_run: bool = False,
 ) -> tuple[dict[str, bytes], dict[str, str]]:
     """Merge branch ``proved-parts`` blob OIDs onto ``main`` without rewriting blobs.
 
@@ -5599,6 +5608,7 @@ def _merge_parts_entries_for_promotion(
         decoded_cache[oid] = result
         return result
 
+    skipped_older: set[str] = set()
     for name, oid in existing.items():
         if name.startswith(PARTS_BLOBS_PREFIX) or "/" in name:
             blobs[name] = oid
@@ -5609,9 +5619,17 @@ def _merge_parts_entries_for_promotion(
         if name not in incoming_current or incoming[name] == oid:
             current_rows[name] = oid
             continue
+        old_data = _decode(oid)
+        if preserve_newer_run:
+            old_run = _numeric_run(old_data)
+            new_run = _numeric_run(_decode(incoming[name]))
+            if old_run is not None and new_run is not None and new_run < old_run:
+                current_rows[name] = oid
+                skipped_older.add(name)
+                dropped_row_oids.append(incoming[name])
+                continue
         # Replaced current row: keep under <stamp>.<closure>.<name>
         # when it carries a closure so concurrent runs still find it.
-        old_data = _decode(oid)
         closure = (
             str(old_data.get("closure", "") or "")
             if isinstance(old_data, Mapping)
@@ -5627,7 +5645,7 @@ def _merge_parts_entries_for_promotion(
             blobs[name] = oid
         elif name.count(".") != 1:
             kept_rows[name] = oid
-        else:
+        elif name not in skipped_older:
             current_rows[name] = oid
 
     pruned_kept = _prunable_kept_parts(kept_rows, moment)
@@ -5896,14 +5914,26 @@ def promote_proved_tree_to_main(
             existing, incoming, read_text, keep=KEEP_READ_SETS
         )
 
-    def _merge_parts(
-        existing: dict[str, bytes],
-        incoming: dict[str, bytes],
-        read_text: Callable[[bytes], str],
-    ) -> tuple[dict[str, bytes], dict[str, str]]:
-        return _merge_parts_entries_for_promotion(
-            existing, incoming, read_text, stamp=stamp
-        )
+    def _make_parts_merger(
+        *, preserve_newer_run: bool
+    ) -> Callable[
+        [dict[str, bytes], dict[str, bytes], Callable[[bytes], str]],
+        tuple[dict[str, bytes], dict[str, str]],
+    ]:
+        def _merge_parts(
+            existing: dict[str, bytes],
+            incoming: dict[str, bytes],
+            read_text: Callable[[bytes], str],
+        ) -> tuple[dict[str, bytes], dict[str, str]]:
+            return _merge_parts_entries_for_promotion(
+                existing,
+                incoming,
+                read_text,
+                stamp=stamp,
+                preserve_newer_run=preserve_newer_run,
+            )
+
+        return _merge_parts
 
     outer_fetch = (QUEUE_BATCHES.name,) if is_batch else ()
     with git.remote_snapshot(target_store, fetch=outer_fetch):
@@ -5935,6 +5965,18 @@ def promote_proved_tree_to_main(
             if base in source_set and leg_slug in leg_slugs:
                 matching_parts_by_base.setdefault(base, []).append((ext, leg_slug))
 
+        if is_batch and extra_slugs:
+            batch_parts = set(matching_parts_by_base.get(branch_slug, ()))
+            for extra_slug in extra_slugs:
+                for ext, leg_slug in matching_parts_by_base.get(extra_slug, ()):
+                    if (ext, leg_slug) not in batch_parts:
+                        return (
+                            False,
+                            f"batch {branch_slug} has no proved-parts/{ext} for"
+                            f" {leg_slug}; refusing to promote stale member-PR"
+                            " parts without batch tip",
+                        )
+
         prefixes: list[str] = []
         for leg_slug in leg_slugs:
             for src_slug in source_slugs:
@@ -5959,6 +6001,9 @@ def promote_proved_tree_to_main(
                     )
                     for leg_slug in leg_slugs
                 ]
+                parts_merger = _make_parts_merger(
+                    preserve_newer_run=src_slug != branch_slug
+                )
                 ops.extend(
                     git.RefMerge(
                         source=PROVED_PARTS.at(ext, src_slug, leg_slug).ref,
@@ -5967,7 +6012,7 @@ def promote_proved_tree_to_main(
                             f"proved-parts({ext}): promote {src_slug}"
                             f" ({proved_tree.tree[:12]}) to main on {leg_slug}"
                         ),
-                        merge=_merge_parts,
+                        merge=parts_merger,
                     )
                     for ext, leg_slug in matching_parts_by_base.get(src_slug, ())
                 )

@@ -556,6 +556,11 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
             run_contexts=named,
         )
         if why:
+            if why.startswith("refusing:") and "could not be read" not in why:
+                fail(
+                    f"coverage record: {target}/{label} refused ({why}); a contract"
+                    " refusal inside CI is a workshop bug, never a silent skip"
+                )
             print(
                 f"  coverage record: {target}/{label} not written ({why}); the"
                 " next run reruns what it cannot reuse"

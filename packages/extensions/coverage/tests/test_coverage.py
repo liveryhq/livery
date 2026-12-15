@@ -2248,6 +2248,25 @@ def test_mains_run_copies_the_merged_branchs_record_and_drops_the_stale(
         "coverage record: main/check-a not written (push refused: down)"
         in capsys.readouterr().out
     )
+    # An unreadable store also stays fail-open, whereas an internal contract
+    # refusal (ownership / event / format mismatch) fails the union loud.
+    monkeypatch.setattr(
+        coverage_record,
+        "put_record",
+        lambda root, run, **kw: "refusing: main's record on check-a could not be read",
+    )
+    assert coverage_union.combine_union(tmp_path, (x, y)) == (x, y)
+    assert "not written (refusing: main's record" in capsys.readouterr().out
+    monkeypatch.setattr(
+        coverage_record,
+        "put_record",
+        lambda root, run, **kw: (
+            "refusing: livery-queue/batch-x's record is written by that"
+            " branch's own pull request run"
+        ),
+    )
+    with pytest.raises(Failed, match="contract refusal inside CI"):
+        coverage_union.combine_union(tmp_path, (x, y))
 
 
 def test_a_run_whose_branch_moved_on_judges_but_never_writes_the_record(
