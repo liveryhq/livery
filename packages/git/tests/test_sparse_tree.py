@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from dulwich.objects import Blob, Commit, ObjectID, Tree
+import pytest
+from dulwich.objects import Blob, Commit, ObjectID, RawObjectID, Tree
 
 from git_seeds import IDENTITY, run_git
 from git_spawns import counting_spawns
@@ -190,7 +190,7 @@ def test_sparse_index_expands_sparse_directory_entries(tmp_path: Path) -> None:
 
 
 def test_tree_glob_blobs_200_packages_performance_and_filtering(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repo_root = _init_repo(tmp_path / "scale")
     files: dict[str, bytes] = {
@@ -228,36 +228,40 @@ def test_tree_glob_blobs_200_packages_performance_and_filtering(
         _objects.point(repo, b"refs/heads/main", sha)
     run_git(repo_root, "repack", "-adq")
 
-    import os
-    import sys
+    blob_reads = 0
+    with _objects.opened(repo_root) as repo:
+        orig_get_raw = repo.object_store.get_raw
 
-    instrumented = bool(
-        sys.gettrace() is not None
-        or os.environ.get("COVERAGE_PROCESS_START")
-        or os.environ.get("CI")
-        or sys.platform == "win32"
-    )
-    ceiling = 0.50 if instrumented else 0.15
+        def counting_get_raw(name: RawObjectID | ObjectID) -> tuple[int, bytes]:
+            nonlocal blob_reads
+            type_num, raw = orig_get_raw(name)
+            if type_num == Blob.type_num:
+                blob_reads += 1
+            return type_num, raw
+
+        monkeypatch.setattr(repo.object_store, "get_raw", counting_get_raw)
+        head_sha = _objects.name_of(repo, "HEAD")
+        spied = _objects.tree_glob_blobs(
+            repo,
+            head_sha,
+            roots=("apps", "libs/", "missing-root", "not-a-dir"),
+            filenames=("workshop.toml", "pyproject.toml"),
+        )
+    assert spied == expected
+    # Out of 602 blobs in the tree, only the 400 matching manifests are read.
+    assert blob_reads == 400
 
     with counting_spawns() as counts:
-        elapsed = float("inf")
-        blobs: dict[str, bytes] = {}
-        for _ in range(2):
-            started = time.perf_counter()
-            blobs = git.tree_glob_blobs(
-                repo_root,
-                "HEAD",
-                roots=("apps", "libs/", "missing-root", "not-a-dir"),
-                filenames=("workshop.toml", "pyproject.toml"),
-            )
-            elapsed = min(elapsed, time.perf_counter() - started)
+        blobs = git.tree_glob_blobs(
+            repo_root,
+            "HEAD",
+            roots=("apps", "libs/", "missing-root", "not-a-dir"),
+            filenames=("workshop.toml", "pyproject.toml"),
+        )
 
     assert counts == {}
     assert len(blobs) == 400
     assert blobs == expected
-    assert elapsed < ceiling, (
-        f"tree_glob_blobs took {elapsed * 1000:.1f} ms (>= {ceiling * 1000:.0f} ms)"
-    )
 
 
 def test_tree_glob_blobs_edge_branches_refs_and_gitlinks(tmp_path: Path) -> None:

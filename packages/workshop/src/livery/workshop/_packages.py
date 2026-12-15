@@ -383,16 +383,14 @@ WORKSPACE_TESTS = "tests"
 
 def _root_tests_table(root: Path) -> dict[str, object]:
     """Return the root ``workshop.toml`` ``[tests]`` table, or empty when absent."""
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+    )
+
     contract_file = root / CONTRACT
     if not contract_file.is_file():
         return {}
-    import tomllib
-
-    try:
-        contract = tomllib.loads(contract_file.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
-    tests_table = contract.get("tests") or {}
+    tests_table = _root_tables(contract_file).get("tests") or {}
     return tests_table if isinstance(tests_table, dict) else {}
 
 
@@ -628,15 +626,14 @@ def package_roots(root: Path) -> tuple[str, ...]:
     and validates it; defaults to ``("packages",)`` when omitted or when
     *root* carries no root contract.
     """
+    from livery.workshop._contract import (
+        _root_tables,  # pyright: ignore[reportPrivateUsage]
+    )
+
     contract_file = root / CONTRACT
     if not contract_file.is_file():
         return (PACKAGES_DIR,)
-    import tomllib
-
-    try:
-        data = tomllib.loads(contract_file.read_text("utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return (PACKAGES_DIR,)
+    data = _root_tables(contract_file)
     workspace = data.get("workspace")
     if not isinstance(workspace, dict) or "package-roots" not in workspace:
         return (PACKAGES_DIR,)

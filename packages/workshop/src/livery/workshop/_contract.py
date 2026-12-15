@@ -287,10 +287,15 @@ def _contract_key(
 
 def forget_contracts() -> None:
     """Drop every contract this process loaded, so the next load parses again."""
+    from livery.workshop._pytest_common import (
+        _RAW_PACKAGE_ROOTS_CACHE,  # pyright: ignore[reportPrivateUsage]
+    )
+
     _CONTRACTS.clear()
     _PARSED_TOML.clear()
     _ROOT_TABLES.clear()
     _CONTRACT_LISTING.clear()
+    _RAW_PACKAGE_ROOTS_CACHE.clear()
 
 
 #: How many `unjudged` blocks are open in this process; while one is,

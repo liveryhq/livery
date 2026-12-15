@@ -99,15 +99,33 @@ def _sparse_workspace_root(directory: Path) -> tuple[Path, str] | None:
     return None
 
 
-def _read_pyproject(directory: Path) -> dict[str, object]:
-    """Read *directory*'s ``pyproject.toml`` as a dict, or empty when absent/invalid."""
+_PYPROJECT_CACHE: dict[tuple[str, int, int, int, int], dict[str, object]] = {}
+
+
+def _parse_pyproject_text(raw_text: str) -> dict[str, object]:
     import tomllib
 
+    try:
+        return tomllib.loads(raw_text)
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def _read_pyproject(directory: Path) -> dict[str, object]:
+    """Read *directory*'s ``pyproject.toml`` as a dict, or empty when absent/invalid."""
+    import os
+
     manifest = directory / "pyproject.toml"
-    raw_text: str | None = None
     if manifest.is_file():
-        raw_text = manifest.read_text("utf-8")
-    elif (sparse_loc := _sparse_workspace_root(directory)) is not None:
+        abs_manifest = os.path.abspath(str(manifest))
+        st = os.stat(abs_manifest)
+        stamp = (abs_manifest, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        if (cached := _PYPROJECT_CACHE.get(stamp)) is not None:
+            return cached
+        parsed = _parse_pyproject_text(manifest.read_text("utf-8"))
+        _PYPROJECT_CACHE[stamp] = parsed
+        return parsed
+    if (sparse_loc := _sparse_workspace_root(directory)) is not None:
         from livery import workshop
 
         ws_root, rel = sparse_loc
@@ -116,13 +134,8 @@ def _read_pyproject(directory: Path) -> dict[str, object]:
         )
         blob = blobs.get(f"{rel}/pyproject.toml")
         if blob is not None:
-            raw_text = blob.decode("utf-8", errors="replace")
-    if raw_text is None:
-        return {}
-    try:
-        return tomllib.loads(raw_text)
-    except tomllib.TOMLDecodeError:
-        return {}
+            return _parse_pyproject_text(blob.decode("utf-8", errors="replace"))
+    return {}
 
 
 def command_option(directory: Path) -> str:

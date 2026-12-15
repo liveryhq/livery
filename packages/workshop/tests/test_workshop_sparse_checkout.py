@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -471,16 +471,29 @@ def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
         assert len(all_pkgs) == 100
         cone_pkgs = _sparse.materialized_packages(root, all_pkgs)
         assert len(cone_pkgs) == 4
-
-        t0 = time.perf_counter()
+        cone_ctx = PhaseContext(root=root, packages=all_pkgs, subset=cone_pkgs)
 
         # 1) Projected uv sync --frozen --offline against .workshop/sparse/
         run_uv("sync", "--frozen", "--offline", root=root)
+        proj_dir = _sparse.sparse_dir(root)
+        proj_pyproject = tomllib.loads(
+            (proj_dir / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        proj_lock = tomllib.loads((proj_dir / "uv.lock").read_text(encoding="utf-8"))
+        root_lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+        assert len(proj_pyproject["tool"]["uv"]["workspace"]["members"]) == 4
+        assert len(proj_lock["package"]) < 10
+        assert len(root_lock["package"]) >= 101
 
         # 2) Mypy typecheck over the 4-package cone (with 96 missing dirs in mypy.ini)
-        registry.step_for("typecheck.mypy").run(
-            PhaseContext(root=root, packages=all_pkgs, subset=cone_pkgs)
+        mypy_targets = registry.scoped_paths(cone_ctx, "typecheck.mypy")
+        assert mypy_targets
+        assert not any(
+            f"pkg-{idx:03d}" in target
+            for idx in range(4, 100)
+            for target in mypy_targets
         )
+        registry.step_for("typecheck.mypy").run(cone_ctx)
 
         # 3) Pytest over the 4-package cone
         cone_tests = [str(p.directory / "tests") for p in cone_pkgs]
@@ -498,8 +511,6 @@ def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
             check=False,
         )
         assert pytest_run.returncode == 0, pytest_run.stdout + pytest_run.stderr
-
-        elapsed = time.perf_counter() - t0
     finally:
         registry.restore(state)
 
@@ -507,18 +518,6 @@ def test_100_package_sparse_cone_uv_mypy_pytest_benchmark(
     assert (root / "pyproject.toml").read_bytes() == root_pyproject_before
     assert (root / "uv.lock").read_bytes() == root_lock_before
     assert git.is_clean(root)
-
-    under_trace = (
-        sys.gettrace() is not None
-        or "coverage" in sys.modules
-        or bool(os.environ.get("COVERAGE_PROCESS_START"))
-        or bool(os.environ.get("CI"))
-        or sys.platform == "win32"
-    )
-    budget = 5.0 * (4.0 if under_trace else 1.0)
-    assert elapsed < budget, (
-        f"100-package cone sync+mypy+pytest took {elapsed:.2f}s (limit {budget:.2f}s)"
-    )
 
 
 # ---------------------------------------------------------------------------

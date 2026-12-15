@@ -42,6 +42,9 @@ SKIP_DIRS = frozenset({"__pycache__", "node_modules", "build", "dist"})
 #: Active package roots consulted by single-argument `package_of` calls.
 _ACTIVE_PACKAGE_ROOTS: tuple[str, ...] = (PACKAGES_DIR,)
 
+#: Stat-keyed cache for `raw_package_roots`: `(abspath, dev, ino, mtime_ns, size)`.
+_RAW_PACKAGE_ROOTS_CACHE: dict[tuple[str, int, int, int, int], tuple[str, ...]] = {}
+
 
 def set_active_package_roots(roots: Sequence[str] | None) -> tuple[str, ...]:
     """Set the active package roots used by 1-arg `package_of` calls.
@@ -55,16 +58,7 @@ def set_active_package_roots(roots: Sequence[str] | None) -> tuple[str, ...]:
     return previous
 
 
-def raw_package_roots(root: Path) -> tuple[str, ...]:
-    """Read ``[workspace] package-roots`` from *root*'s contract without raising.
-
-    Falls back to ``("packages",)`` when ``workshop.toml`` is absent,
-    malformed, or leaves ``package-roots`` unset or invalid, so pytest
-    startup never crashes before contract validation runs.
-    """
-    contract = root / "workshop.toml"
-    if not contract.is_file():
-        return (PACKAGES_DIR,)
+def _parse_raw_package_roots(contract: Path) -> tuple[str, ...]:
     try:
         data = tomllib.loads(contract.read_text("utf-8"))
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
@@ -100,6 +94,27 @@ def raw_package_roots(root: Path) -> tuple[str, ...]:
         seen.add(norm)
         cleaned.append(norm)
     return tuple(cleaned)
+
+
+def raw_package_roots(root: Path) -> tuple[str, ...]:
+    """Read ``[workspace] package-roots`` from *root*'s contract without raising.
+
+    Falls back to ``("packages",)`` when ``workshop.toml`` is absent,
+    malformed, or leaves ``package-roots`` unset or invalid, so pytest
+    startup never crashes before contract validation runs.
+    """
+    abs_contract = os.path.abspath(os.path.join(str(root), "workshop.toml"))
+    try:
+        st = os.stat(abs_contract)
+    except OSError:
+        return (PACKAGES_DIR,)
+    stamp = (abs_contract, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _RAW_PACKAGE_ROOTS_CACHE.get(stamp)
+    if cached is not None:
+        return cached
+    roots = _parse_raw_package_roots(Path(abs_contract))
+    _RAW_PACKAGE_ROOTS_CACHE[stamp] = roots
+    return roots
 
 
 def _is_skipped_dir(name: str) -> bool:
