@@ -3688,6 +3688,10 @@ def destination_specs_of(
             if isinstance(creds_raw, list)
             else ()
         )
+        vars_raw = table.get("vars", ())
+        vars_tuple = (
+            tuple(str(item) for item in vars_raw) if isinstance(vars_raw, list) else ()
+        )
         opt_specs = _parse_field_specs(
             table.get("options"),
             where=f"[destinations.providers.{name}.options]",
@@ -3706,6 +3710,7 @@ def destination_specs_of(
                 isolated_args=iso_args,
                 environment=str(table.get("environment", "") or "").strip(),
                 credentials=creds,
+                vars=vars_tuple,
                 options=opt_specs,
                 extension=extension,
             )

@@ -31,13 +31,22 @@ from livery.workshop import (
 )
 
 
-def _read_raw_contract(root: Path) -> dict[str, object]:
+def _in_ci() -> bool:
+    """Whether this process is running inside a CI runner."""
+    return bool(
+        os.environ.get("GITHUB_ACTIONS")
+        or os.environ.get("GITEA_ACTIONS")
+        or os.environ.get("GITLAB_CI")
+    )
+
+
+def _read_raw_contract(root: Path, *, refresh: bool = False) -> dict[str, object]:
     """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        return load_contract_unjudged(path)
+        return load_contract_unjudged(path, refresh=refresh)
     except (Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
 
@@ -77,10 +86,11 @@ def deploy_ssh_targets(
     environ: Mapping[str, str] | None = None,
     ssh_bin: str | None = None,
     keyscan_bin: str | None = None,
+    refresh: bool = False,
 ) -> tuple[SshDeployResult, ...]:
     """Deploy configured ``ssh`` site targets from *root*'s contract."""
     env = os.environ if environ is None else environ
-    raw = _read_raw_contract(root)
+    raw = _read_raw_contract(root, refresh=refresh)
     blocked = _deploy_blocked_reason(raw)
     if blocked:
         print(f"  ssh: skipping deploy ({blocked})")
@@ -199,6 +209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             Path(parsed.root).resolve(),
             target_name=parsed.target,
             dry_run=parsed.dry_run,
+            refresh=_in_ci(),
         )
     except (Failed, SshError) as error:
         print(f"ssh: {error}", file=sys.stderr)

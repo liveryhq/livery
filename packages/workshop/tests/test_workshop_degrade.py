@@ -22,6 +22,7 @@ from livery.workshop._degrade import (
     active_degraded_runners,
     format_degraded_runners,
     format_duration,
+    is_degradable_run,
     parse_degraded_runners,
     parse_duration,
 )
@@ -524,3 +525,60 @@ def test_ci_degrade_cli_skip_status_clear_and_refusals(
 
     degrade_flow(repo, tmp_path, status=True, now=now)
     assert "no runners degraded" in capsys.readouterr().out
+
+
+def test_is_degradable_run_and_queue_batch_degrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert is_degradable_run("pull_request") is True
+    assert is_degradable_run("push", "refs/heads/livery-queue/batch-abc123") is True
+    assert is_degradable_run("push", "refs/heads/main") is False
+    assert is_degradable_run("push", "") is False
+    assert is_degradable_run("schedule", "refs/heads/main") is False
+    assert is_degradable_run("workflow_dispatch", "refs/heads/main") is False
+
+    root, store = _git_workspace(
+        tmp_path,
+        runners=["ubuntu-latest", "macos-latest", "windows-latest"],
+        pr_runners=["ubuntu-latest", "macos-latest", "windows-latest"],
+    )
+    future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setenv(SKIP_RUNNERS_VAR, f"macos-latest@{future}")
+
+    batch_run = RunContext(
+        forge="github",
+        run_id="99",
+        event="push",
+        ref="refs/heads/livery-queue/batch-deadbeef",
+        head_sha="c" * 40,
+        base_ref="main",
+        head_ref="",
+    )
+    matrix, planned = plan_legs(root, run=batch_run, store=store, record=True)
+    out = capsys.readouterr().out
+    assert "WARNING: degraded mode — skipping macos-latest until" in out
+    assert matrix["os"] == ["ubuntu-latest", "windows-latest"]
+    assert "check-macos-latest-3.14" not in planned
+
+    # Fallback fold platform discovery also honours degraded mode on queue batches.
+    from livery.workshop._fold import expected_shards
+
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text(encoding="utf-8")
+        + 'shards = { "ubuntu-latest" = 2, "macos-latest" = 2 }\n',
+        encoding="utf-8",
+    )
+    batch_unplanned = RunContext(
+        forge="github",
+        run_id="",
+        event="push",
+        ref="refs/heads/livery-queue/batch-deadbeef",
+        head_sha="c" * 40,
+        base_ref="main",
+        head_ref="",
+    )
+    platforms = expected_shards(root, batch_unplanned)
+    assert "check-ubuntu-latest-3.14" in platforms
+    assert "check-macos-latest-3.14" not in platforms

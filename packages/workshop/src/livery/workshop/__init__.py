@@ -237,6 +237,9 @@ if TYPE_CHECKING:
     )
     from livery.workshop._degrade import format_duration as format_duration
     from livery.workshop._degrade import (
+        is_degradable_run as is_degradable_run,
+    )
+    from livery.workshop._degrade import (
         parse_degraded_runners as parse_degraded_runners,
     )
     from livery.workshop._degrade import parse_duration as parse_duration
@@ -933,6 +936,7 @@ __all__ = [
     "index_target",
     "installed_declaration",
     "installed_extensions",
+    "is_degradable_run",
     "is_example",
     "is_main_push",
     "is_queue_branch",
@@ -1249,6 +1253,7 @@ _EXPORTS: dict[str, str] = {
     "WHOLE": "livery.workshop._steps",
     "WORKSPACE_TESTS": "livery.workshop._packages",
     "active_degraded_runners": "livery.workshop._degrade",
+    "is_degradable_run": "livery.workshop._degrade",
     "active_escaped_packages": "livery.workshop._proved",
     "active_forge_config": "livery.workshop._forge_config",
     "admin_repository": "livery.workshop._forge_lane",

@@ -1362,3 +1362,12 @@ def test_lodge_local_mode_takeover_and_ci_workflow_generation(
             and step.get("with", {}).get("path") == "site"
             for step in local_job["steps"]
         )
+
+
+def test_ssh_entry_in_ci_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITEA_ACTIONS", "true")
+    assert entry_mod._in_ci() is True
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITEA_ACTIONS", raising=False)
+    monkeypatch.delenv("GITLAB_CI", raising=False)
+    assert entry_mod._in_ci() is False

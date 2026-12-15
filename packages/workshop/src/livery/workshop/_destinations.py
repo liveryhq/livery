@@ -94,6 +94,7 @@ class DestinationProviderSpec:
     isolated_args: tuple[str, ...] = ()
     environment: str = ""
     credentials: tuple[str, ...] = ()
+    vars: tuple[str, ...] = ()
     options: tuple[DestinationFieldSpec, ...] = ()
     extension: str = ""
 

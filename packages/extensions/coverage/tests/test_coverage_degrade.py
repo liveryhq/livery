@@ -93,3 +93,27 @@ def test_expected_legs_honors_planned_degraded_runners_after_ttl_expiry(
     assert "check-macos-latest-3.14" in every
     assert "check-macos-latest-3.14" not in due
     assert due == ["check-ubuntu-latest-3.14", "check-windows-latest-3.14"]
+
+
+def test_expected_legs_excludes_degraded_runner_on_queue_batch_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _contract(tmp_path)
+    future = (datetime.now(UTC) + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setenv(SKIP_RUNNERS_VAR, f"macos-latest@{future}")
+
+    batch_run = RunContext(
+        forge="github",
+        run_id="",
+        event="push",
+        ref="refs/heads/livery-queue/batch-1234567890ab",
+        head_sha="a" * 40,
+        base_ref="main",
+        head_ref="",
+    )
+    every, due = coverage_union.expected_legs(tmp_path, batch_run)
+    assert "check-macos-latest-3.14" in every
+    assert due == [
+        "check-ubuntu-latest-3.14",
+        "check-windows-latest-3.14",
+    ]

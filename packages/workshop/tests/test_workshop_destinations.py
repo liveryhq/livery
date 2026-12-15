@@ -883,3 +883,227 @@ def test_extra_branches_disabled_off_local_override_callable_and_status(
         "my-ext",
     )
     assert ks[0].extension == "my-ext" and ps[0].extension == "my-ext"
+
+
+def test_merge_synthesizes_package_build_jobs_vars_and_extra_collects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import yaml
+
+    from livery.workshop._contract import load_contract_unjudged
+    from livery.workshop._forge_config import _auth_clone_url
+    from livery.workshop._points import (
+        Job,
+        Point,
+        _destination_build_slug,
+        _synthesize_package_build_jobs,
+        schedule,
+        verify_points,
+    )
+    from livery.workshop._steps import StepRecord
+
+    register_destination_kind(DestinationKindSpec(kind="site", doc="static site"))
+    register_destination_provider(
+        DestinationProviderSpec(
+            name="cloud-site",
+            kind="site",
+            doc="isolated cloud site publisher",
+            isolated="livery.workshop._govern_entry",
+            isolated_package="livery-workshop",
+            environment="site-prod",
+            credentials=("SITE_TOKEN",),
+            vars=("CLOUD_ACCOUNT_ID",),
+        )
+    )
+
+    # Pure-workshop fake build extensions: tree-side (isolated=False) vs release-only.
+    tree_step = StepRecord(
+        step="fake-site",
+        phase="build",
+        run=lambda _ctx: None,
+        extension="fake-site",
+        isolated=False,
+    )
+    iso_step = StepRecord(
+        step="fake-wheel",
+        phase="build",
+        run=lambda _ctx: None,
+        extension="fake-wheel",
+        isolated=True,
+    )
+    monkeypatch.setattr(
+        "livery.workshop._phases.phase_steps",
+        lambda phase, members, _lookup: (
+            (tree_step,)
+            if phase == "build" and "fake-site" in members
+            else ((iso_step,) if phase == "build" and "fake-wheel" in members else ())
+        ),
+    )
+    monkeypatch.setattr(
+        "livery.workshop._composition.extension_set",
+        lambda pkg: tuple(pkg.extensions),
+    )
+
+    root = _write_ws(
+        tmp_path / "pkg-build",
+        '[workspace]\nname = "demo"\nextensions = []\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n'
+        '[[destinations.site]]\nname = "main-site"\npath = "packages/site/dist"\n'
+        'provider = "cloud-site"\n'
+        '[[destinations.site]]\nname = "docs-site"\npath = "packages/sub/site/dist"\n'
+        'provider = "cloud-site"\n'
+        '[[destinations.site]]\nname = "plain-pkg"\npath = "packages/lib/static"\n'
+        'provider = "cloud-site"\n'
+        '[[destinations.site]]\nname = "bare-pkg"\npath = "packages/bare/out"\n'
+        'provider = "cloud-site"\n',
+    )
+    for rel, exts in (
+        ("packages/site", '["fake-site"]'),
+        ("packages/sub/site", '["fake-site"]'),
+        ("packages/lib", '["fake-wheel"]'),
+        ("packages/bare", "[]"),
+    ):
+        pdir = root / rel
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "workshop.toml").write_text(
+            f'name = "{rel.replace("/", "-")}"\nextensions = {exts}\n',
+            encoding="utf-8",
+        )
+    # Bypass contract judging for fake extension names while rendering CI.
+    from livery.workshop import _contract as contract_mod
+
+    orig_load = contract_mod.load_contract
+    monkeypatch.setattr(
+        contract_mod,
+        "load_contract",
+        lambda path, **kw: (
+            orig_load(path, raw=True)
+            if path == root / "workshop.toml"
+            else contract_mod.parse_contract(path.read_text("utf-8"), where=str(path))
+        ),
+    )
+
+    ci = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    jobs = ci["jobs"]
+    # Both tree-build packages synthesize merge build jobs; release-only & bare do not.
+    assert "build-site" in jobs
+    assert "build-packages-sub-site" in jobs
+    assert "build-lib" not in jobs
+    assert "build-bare" not in jobs
+    assert "fm ci.run --trigger=merge --job=build-site" in str(jobs["build-site"])
+
+    deploy = jobs["deploy-cloud-site"]
+    assert deploy["needs"] == ["gate", "build-site", "build-packages-sub-site"]
+    assert "needs.gate.result == 'success'" in deploy["if"]
+    assert "needs.build-site.result == 'success'" in deploy["if"]
+    assert "needs.build-packages-sub-site.result == 'success'" in deploy["if"]
+    dl_steps = [
+        step
+        for step in deploy["steps"]
+        if "download-artifact" in str(step.get("uses", ""))
+    ]
+    assert {(s["with"]["pattern"], s["with"]["path"]) for s in dl_steps} == {
+        ("dest-site*", "packages/site/dist"),
+        ("dest-packages-sub-site*", "packages/sub/site/dist"),
+    }
+    entry_step = next(
+        step
+        for step in deploy["steps"]
+        if "livery.workshop._govern_entry" in str(step.get("run", ""))
+    )
+    assert entry_step["env"]["CLOUD_ACCOUNT_ID"] == "${{ vars.CLOUD_ACCOUNT_ID }}"
+
+    sched = schedule(root)
+    build_entries = [
+        (e.job, e.task, e.args)
+        for e in sched
+        if e.point == "merge" and e.task == "build"
+    ]
+    assert ("build-site", "build", ("packages/site",)) in build_entries
+    assert ("build-packages-sub-site", "build", ("packages/sub/site",)) in build_entries
+
+    # Local mode also binds deploy-local to build-site.
+    (root / "workshop.toml").write_text(
+        (root / "workshop.toml").read_text(encoding="utf-8")
+        + '[deploy]\nmode = "local"\nlocal-root = "/srv/deploys"\n',
+        encoding="utf-8",
+    )
+    ci_local = yaml.safe_load(generate(root)[".github/workflows/ci.yml"])
+    assert "build-site" in ci_local["jobs"]["deploy-local"]["needs"]
+
+    # Helper edge cases: verify_points on extra_collects, slug collision, no-pkg-roots,
+    # ValueError from discover_packages, _auth_clone_url fallback, and refresh=True.
+    bad_pt = Point(
+        "m",
+        "m.yml",
+        ("push",),
+        (
+            Job("a", publishes="art-a", paths=("x",)),
+            Job("b", needs=("a",), collects="art-a", extra_collects=("missing",)),
+        ),
+    )
+    with pytest.raises(_FAILURES, match="which no job of the point publishes"):
+        verify_points((bad_pt,))
+
+    used: set[str] = set()
+    assert _destination_build_slug("packages/app", used) == "app"
+    assert _destination_build_slug("packages/other/app", used) == "packages-other-app"
+
+    empty_root = tmp_path / "empty"
+    empty_root.mkdir()
+    assert _synthesize_package_build_jobs(empty_root, [], {}) == ((), ())
+    assert _synthesize_package_build_jobs(
+        empty_root,
+        [ResolvedDestination("x", "site", "packages/a/dist", "p", "p", "normal")],
+        {},
+    ) == ((), ())
+    monkeypatch.setattr(
+        "livery.workshop._packages.discover_packages",
+        lambda _r: (_ for _ in ()).throw(ValueError("bad pkg")),
+    )
+    assert _synthesize_package_build_jobs(
+        root,
+        [ResolvedDestination("x", "site", "packages/site/dist", "p", "p", "normal")],
+        {},
+    ) == ((), ())
+
+    # Provider vars parsed from TOML declarations.
+    _k, parsed_provs = destination_specs_of(
+        {
+            "destinations": {
+                "providers": {
+                    "p-vars": {
+                        "kind": "site",
+                        "vars": ["MY_ORG_VAR"],
+                    }
+                }
+            }
+        },
+        Path("ext.toml"),
+    )
+    assert parsed_provs[0].vars == ("MY_ORG_VAR",)
+
+    # _auth_clone_url falls back to FORGE_TOKEN when host-qualified token is absent.
+    assert "oauth2:tok@" in _auth_clone_url(
+        "https://gitea.example/org/workshop-config.git",
+        "GITEA_EXAMPLE",
+        {"FORGE_TOKEN": "tok"},
+    )
+
+    # load_contract_unjudged(..., refresh=True) refreshes uncached workshop-config.
+    refreshed: list[Path] = []
+
+    def _fake_refresh(p: Path, **_k: object) -> None:
+        refreshed.append(p)
+
+    monkeypatch.setattr(
+        "livery.workshop._forge_config.resolve_forge_config", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        "livery.workshop._forge_config.refresh_forge_config",
+        _fake_refresh,
+    )
+    loaded = load_contract_unjudged(root / "workshop.toml", refresh=True)
+    assert loaded["workspace"]["name"] == "demo"
+    assert refreshed == [root]

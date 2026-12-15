@@ -65,6 +65,7 @@ isolated-package = "livery-extensions-cloudflare"
 isolated-args = ["--kind=r2"]
 environment = "cloudflare"
 credentials = ["cloudflare-r2", "cloudflare"]
+vars = ["CLOUDFLARE_ACCOUNT_ID"]
 
 [destinations.providers.cloudflare-r2.options.bucket]
 types = ["str"]
@@ -87,6 +88,7 @@ isolated-package = "livery-extensions-cloudflare"
 isolated-args = ["--kind=workers"]
 environment = "cloudflare"
 credentials = ["cloudflare-workers", "cloudflare"]
+vars = ["CLOUDFLARE_ACCOUNT_ID"]
 
 [destinations.providers.cloudflare-workers.options.script]
 types = ["str"]
@@ -118,6 +120,7 @@ isolated-package = "livery-extensions-cloudflare"
 isolated-args = ["--kind=pages"]
 environment = "cloudflare"
 credentials = ["cloudflare-pages", "cloudflare"]
+vars = ["CLOUDFLARE_ACCOUNT_ID"]
 
 [destinations.providers.cloudflare-pages.options.project]
 types = ["str"]

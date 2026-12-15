@@ -539,8 +539,11 @@ def active_forge_config(
 
 
 def _auth_clone_url(repo_url: str, qualifier: str, environ: Mapping[str, str]) -> str:
-    """Attach a host-qualified ``FORGE_TOKEN`` to an HTTP clone URL when set."""
-    token = environ.get(f"FORGE_TOKEN__{qualifier}", "").strip()
+    """Attach a host-qualified or fallback ``FORGE_TOKEN`` to an HTTP clone URL."""
+    token = (
+        environ.get(f"FORGE_TOKEN__{qualifier}", "").strip()
+        or environ.get("FORGE_TOKEN", "").strip()
+    )
     if not token:
         return repo_url
     parts = urlsplit(repo_url)

@@ -1282,6 +1282,10 @@ doc = "default protected CI deployment environment name for this provider"
 types = ["strs"]
 doc = "credential names declared under [credentials.*] required by this provider in normal mode"
 
+[contract.extension.destinations.providers."*".vars]
+types = ["strs"]
+doc = "optional repository or organisation CI variable names forwarded to this provider's isolated deploy job"
+
 [contract.extension.destinations.providers."*".options]
 types = ["table"]
 doc = "provider-specific option declarations allowed inside [destinations.<kind>.options] in normal mode"
