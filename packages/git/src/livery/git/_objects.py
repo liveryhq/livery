@@ -144,7 +144,9 @@ def fault_in(repo: Repo, shas: Sequence[bytes]) -> None:
     remote = promisor_remote(repo) if missing else ""
     if not remote:
         return
-    payload = "".join(f"{sha.decode('ascii', 'replace')}\n" for sha in missing)
+    # Pass bytes so toolroom takes its binary lane without Windows CRLF translation:
+    # `git fetch --stdin` reads lines with `strbuf_getline_lf` and rejects `<oid>\r`.
+    payload = b"".join(sha + b"\n" for sha in missing)
     tools.git.opts(cwd=Path(repo.path), nofail=True, recorded=False, input=payload)(
         "-c",
         "fetch.negotiationAlgorithm=noop",

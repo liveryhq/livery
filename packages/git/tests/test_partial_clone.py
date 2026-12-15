@@ -70,6 +70,14 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
         with counting_spawns() as local_spawns:
             _objects.fault_in(repo, (c1.encode(),))
         assert local_spawns["git"] == 0
+        # `fault_in` feeds raw LF-terminated bytes (never text-mode str, which
+        # Windows translates to CRLF and `git fetch --stdin` rejects as `<oid>\r`).
+        from livery.toolroom.tools.testing import answers
+
+        with answers() as recorded_calls:
+            _objects.fault_in(repo, (old_blob.encode(),))
+        assert isinstance(recorded_calls[0].opts["input"], bytes)
+        assert recorded_calls[0].opts["input"] == old_blob.encode() + b"\n"
         assert (
             _objects._get_raw(repo, ObjectID(old_blob.encode()))
             == b'[workspace]\nname = "v1"\n'
