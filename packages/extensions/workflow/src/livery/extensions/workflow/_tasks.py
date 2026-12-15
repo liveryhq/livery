@@ -11,7 +11,9 @@ Mounted through ``livery.extensions.workflow`` while a workspace lists
 from __future__ import annotations
 
 from livery.extensions.workflow import (  # noqa: F401
+    _canary,
     _commit,
+    _prune,
     _release,
     _release_driver,
     _start,

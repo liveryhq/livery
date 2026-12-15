@@ -30,11 +30,15 @@ if TYPE_CHECKING:
     from livery.extensions.workflow._board import (
         status_board_flow as status_board_flow,
     )
+    from livery.extensions.workflow._canary import CanaryResult as CanaryResult
+    from livery.extensions.workflow._canary import canary_flow as canary_flow
     from livery.extensions.workflow._commit import commit_flow as commit_flow
     from livery.extensions.workflow._commit import scope_of as scope_of
     from livery.extensions.workflow._dev_release import (
         unchanged_since_release as unchanged_since_release,
     )
+    from livery.extensions.workflow._prune import PruneResult as PruneResult
+    from livery.extensions.workflow._prune import prune_releases as prune_releases
     from livery.extensions.workflow._release_driver import MemberPlan as MemberPlan
     from livery.extensions.workflow._release_driver import (
         bump_set_floors as bump_set_floors,
@@ -115,7 +119,9 @@ __all__ = [
     "SLUG_CAP",
     "WORKTREE_HOME_VARIABLE",
     "BoardRow",
+    "CanaryResult",
     "MemberPlan",
+    "PruneResult",
     "SubmitBodyHook",
     "WorkflowKind",
     "WorkflowState",
@@ -123,6 +129,7 @@ __all__ = [
     "__version__",
     "arm_flow",
     "bump_set_floors",
+    "canary_flow",
     "ci_automerge",
     "classify",
     "collect_board",
@@ -140,6 +147,7 @@ __all__ = [
     "only_local_work",
     "parse_number",
     "parse_pr_ref",
+    "prune_releases",
     "release_name",
     "render_board",
     "resolve_set",
@@ -168,13 +176,16 @@ _EXPORTS: dict[str, str] = {
     "SLUG_CAP": "livery.extensions.workflow._start",
     "WORKTREE_HOME_VARIABLE": "livery.extensions.workflow._start",
     "BoardRow": "livery.extensions.workflow._board",
+    "CanaryResult": "livery.extensions.workflow._canary",
     "MemberPlan": "livery.extensions.workflow._release_driver",
+    "PruneResult": "livery.extensions.workflow._prune",
     "SubmitBodyHook": "livery.extensions.workflow._submit",
     "WorkflowKind": "livery.extensions.workflow._workflow_state",
     "WorkflowState": "livery.extensions.workflow._workflow_state",
     "WorkflowStatus": "livery.extensions.workflow._workflow_state",
     "arm_flow": "livery.extensions.workflow._submit",
     "bump_set_floors": "livery.extensions.workflow._release_driver",
+    "canary_flow": "livery.extensions.workflow._canary",
     "ci_automerge": "livery.extensions.workflow._submit",
     "classify": "livery.extensions.workflow._verdict",
     "collect_board": "livery.extensions.workflow._board",
@@ -192,6 +203,7 @@ _EXPORTS: dict[str, str] = {
     "only_local_work": "livery.extensions.workflow._submit",
     "parse_number": "livery.extensions.workflow._submit",
     "parse_pr_ref": "livery.extensions.workflow._start",
+    "prune_releases": "livery.extensions.workflow._prune",
     "release_name": "livery.extensions.workflow._release_driver",
     "render_board": "livery.extensions.workflow._board",
     "resolve_set": "livery.extensions.workflow._release_driver",

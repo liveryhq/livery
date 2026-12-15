@@ -1,6 +1,6 @@
 # Live Example Repositories & Unified Supply-Chain Cooldown
 
-Status: In progress — Track A Phase 1 active (2026-12-14).
+Status: In progress — Track A Phase 1 landed (PR #2194); Phase 2 in progress (2026-12-15).
 
 ## Goal
 
