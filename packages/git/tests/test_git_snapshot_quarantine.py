@@ -226,6 +226,11 @@ def test_quarantined_remote_snapshot_leaves_zero_new_objects_in_main_and_worktre
             snap = store_module._snapshot(_store(checkout))
             assert snap is not None and snap.quarantine is not None
             qdir_seen = snap.quarantine
+            alternates = (snap.quarantine / "info" / "alternates").read_bytes()
+            assert alternates.endswith(b"\n") and b"\r" not in alternates
+            assert snap.quarantine_gitdir is not None
+            head_bytes = (snap.quarantine_gitdir / "HEAD").read_bytes()
+            assert head_bytes == b"ref: refs/heads/main\n"
             found = series.rows(_store(checkout))
             assert not found.failed
             assert sorted(r.name for r in found.rows) == ["row1.json", "row2.json"]

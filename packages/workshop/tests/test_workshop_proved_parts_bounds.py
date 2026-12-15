@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,22 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(autouse=True)
+def _clean_ci_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "GITHUB_ACTIONS",
+        "GITEA_ACTIONS",
+        "GITLAB_CI",
+        "GITHUB_EVENT_PATH",
+        "GITHUB_SHA",
+        "GITHUB_REF",
+        "GITHUB_JOB",
+        "GITHUB_RUN_ID",
+        "WORKSHOP_SNAPSHOT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
     bare = tmp_path / "origin.git"
     bare.mkdir()
@@ -65,7 +82,7 @@ def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, git.StateStore]:
         work,
         in_ci=True,
         identity=("tester", "tester@example.invalid"),
-        snapshot_variable="WORKSHOP_SNAPSHOT",
+        snapshot_variable="TEST_BOUNDS_SNAPSHOT",
     )
     return work, store
 
@@ -75,7 +92,7 @@ def _desk_store(root: Path) -> git.StateStore:
         root,
         in_ci=False,
         identity=("tester", "tester@example.invalid"),
-        snapshot_variable="WORKSHOP_SNAPSHOT",
+        snapshot_variable="TEST_BOUNDS_SNAPSHOT",
     )
 
 
@@ -458,7 +475,14 @@ def test_compact_legacy_metrics_rewrites_oversized_only_and_preserves_compact_oi
 
     oids_before = _tree_oids()
 
-    # Spy on json.loads: only the 1 oversized row should ever be parsed!
+    # Spy on _metrics's json.loads: only the 1 oversized row should ever be parsed,
+    # even when CI's ambient WORKSHOP_SNAPSHOT is populated in os.environ.
+    ambient_snap = tmp_path / "ambient_ci_snapshot.json"
+    ambient_snap.write_text(
+        json.dumps({"root": "/ci/runner/checkout", "refs": {}, "local": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WORKSHOP_SNAPSHOT", str(ambient_snap))
     parsed_count = 0
     real_loads = json.loads
 
@@ -467,7 +491,11 @@ def test_compact_legacy_metrics_rewrites_oversized_only_and_preserves_compact_oi
         parsed_count += 1
         return real_loads(s, *args, **kwargs)
 
-    monkeypatch.setattr(json, "loads", _counting_loads)
+    monkeypatch.setattr(
+        _metrics,
+        "json",
+        types.SimpleNamespace(loads=_counting_loads, dumps=json.dumps),
+    )
 
     dry = _metrics.compact_legacy_metrics(work, dry_run=True, store=store)
     assert dry == [f"  {_metrics.SERIES.ref}: would compact 1 oversized row(s)"]

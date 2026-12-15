@@ -750,14 +750,18 @@ def _prepare_quarantine(
             common_dir = Path(os.path.abspath(repo.commondir()))
     except _objects.NotGitRepository:
         return None, None, None
-    tempdir = tempfile.TemporaryDirectory(prefix="livery-git-quarantine-")
+    tempdir = tempfile.TemporaryDirectory(
+        prefix="livery-git-quarantine-", ignore_cleanup_errors=True
+    )
     base = Path(tempdir.name)
     qobjs = base / "objects"
     (qobjs / "info").mkdir(parents=True, exist_ok=True)
-    (qobjs / "info" / "alternates").write_text(f"{real_objects}\n", encoding="utf-8")
+    (qobjs / "info" / "alternates").write_bytes(
+        os.fsencode(os.fspath(real_objects)) + b"\n"
+    )
     qgit = base / "gitdir"
     (qgit / "refs").mkdir(parents=True, exist_ok=True)
-    (qgit / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (qgit / "HEAD").write_bytes(b"ref: refs/heads/main\n")
     with suppress(FileNotFoundError):
         shutil.copy2(common_dir / "config", qgit / "config")
     return tempdir, qobjs, qgit
