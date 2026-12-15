@@ -495,24 +495,33 @@ def _left_files(root: Path) -> tuple[Mapping[str, Merged], tuple[str, ...]]:
     )
 
 
-def report_coverage(root: Path, packages: tuple[Package, ...]) -> None:
-    """Print each package's local coverage beside its floor, no verdict.
+def report_coverage(
+    root: Path, packages: tuple[Package, ...], *, partial: bool = False
+) -> None:
+    """Print each package's local coverage and fail guaranteed 100%-floor CI misses.
 
     One machine's run misses the platform branches and the task
     shells only the measured CI union reaches, so the local number is
     a low-biased preview: it informs, and the aggregating CI job's
-    union is what the floors gate.
+    union is what the floors gate. On a full closure run, however, a
+    100%-floor package whose changed non-platform lines alone exceed its
+    ``epsilon`` budget cannot clear the CI union even if every other line
+    reached 100%, so it fails immediately with a ``coverage.report`` hint.
     """
+    from livery.extensions.coverage._local_diff import check_local_100_floors
+
     measured = measured_coverage(root, packages, none_ok=True)
     if not measured:
         print(
             "  coverage: nothing measured by this run (its tests reached no"
             " source); the CI union judges the floors"
         )
+    policies: dict[str, FloorPolicy | None] = {}
     for package in packages:
         if package.path == WORKSPACE_TESTS:
             continue  # a unit of the union, never a package with a floor
         policy = coverage_policy(package)
+        policies[package.path] = policy
         if policy is None:
             continue
         if package.path not in measured:
@@ -530,6 +539,20 @@ def report_coverage(root: Path, packages: tuple[Package, ...]) -> None:
         else:
             judged = f"{_floor_words(policy)} judges the CI union"
         print(f"  coverage {package.path}: {percent:.1f}% here ({judged})")
+    if not measured:
+        return
+    files, _units = _measured_files(root, packages, none_ok=True)
+    hints, problems = check_local_100_floors(
+        root, packages, policies, files, partial=partial
+    )
+    for hint in hints:
+        print(hint)
+    if problems:
+        fail(
+            "coverage on changed lines cannot clear the CI union floors:\n  "
+            + "\n  ".join(problems)
+            + "\n  raise the code, or lower a floor deliberately"
+        )
 
 
 def previewer(root: Path) -> Callable[[Path, tuple[Package, ...]], None]:

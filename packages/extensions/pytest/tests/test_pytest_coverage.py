@@ -651,17 +651,22 @@ def test_leg_isolates_per_item_coverage_directories(tmp_path: Path) -> None:
     )
     item_a = "packages/demo/tests/test_a.py"
     item_b = "packages/demo/tests/test_b.py"
-    for item, arcs in (
-        (item_a, [(-1, 1), (1, 2), (2, 3), (3, -1)]),
-        (item_b, [(-1, 1), (1, 2), (2, 4), (4, -1)]),
+    for item, filename, arcs in (
+        (item_a, str(source), [(-1, 1), (1, 2), (2, 3), (3, -1)]),
+        (
+            item_b,
+            "packages/demo/src/demo/mod.py",
+            [(-1, 1), (1, 2), (2, 4), (4, -1)],
+        ),
     ):
         cov_dir = _coverage.item_coverage_dir(tmp_path, item)
         cov_dir.mkdir(parents=True, exist_ok=True)
         data = CoverageData(basename=str(cov_dir / ".coverage.1"))
         # Record under the empty context ("") to prove cross-item empty-context
-        # isolation: a shared combined CoverageData would leak A's arcs into B.
+        # isolation, and mix absolute + relative file keys to prove Arcs.left
+        # unions both keys for the same workspace file.
         data.set_context("")
-        data.add_arcs({str(source): arcs})
+        data.add_arcs({filename: arcs})
         data.write()
         data.close(force=True)
 
@@ -688,3 +693,19 @@ def test_leg_isolates_per_item_coverage_directories(tmp_path: Path) -> None:
         ],
     )
     assert pkg_part["files"]["packages/demo/src/demo/mod.py"]["hits"] == "1-4"
+
+    # Arcs.left() combines per-item data dirs when top-level .coverage is absent.
+    (left_part,) = _coverage.Arcs().left(tmp_path)
+    assert left_part["files"]["packages/demo/src/demo/mod.py"]["hits"] == "1-4"
+
+    # Line-only CoverageData (.coverage without arcs) also reduces cleanly in left().
+    line_ws = tmp_path / "line_ws"
+    (line_ws / "packages" / "demo" / "src" / "demo").mkdir(parents=True)
+    line_mod = line_ws / "packages" / "demo" / "src" / "demo" / "mod.py"
+    line_mod.write_text("x = 1\ny = 2\n", encoding="utf-8")
+    line_data = CoverageData(basename=str(line_ws / ".coverage"))
+    line_data.add_lines({str(line_mod): [1]})
+    line_data.write()
+    line_data.close(force=True)
+    (line_part,) = _coverage.Arcs().left(line_ws)
+    assert line_part["files"]["packages/demo/src/demo/mod.py"]["hits"] == "1"

@@ -198,25 +198,50 @@ class Arcs:
         """
         from coverage import CoverageData
 
-        if not (root / DATA_FILE).is_file():
+        sources: list[Path] = []
+        if (root / DATA_FILE).is_file():
+            sources.append(root / DATA_FILE)
+        items_root = root / ITEM_COVERAGE_ROOT
+        if items_root.is_dir():
+            sources.extend(sorted(items_root.glob(f"*/{DATA_FILE}.*")))
+        if not sources:
             return []
-        data = CoverageData(basename=str(root / DATA_FILE))
+        raw = _load_coverage_data(sources)
         try:
-            data.read()
-            names: dict[str, str] = {}
-            for measured in data.measured_files():
+            named = bool(set(raw.measured_contexts()) - {""})
+            has_arcs = raw.has_arcs()
+            arcs_by_file: dict[str, set[tuple[int, int]]] = {}
+            lines_by_file: dict[str, set[int]] = {}
+            reached: dict[str, dict[int, set[str]]] = {}
+            for measured in raw.measured_files():
                 relative = _relative(measured, root)
-                if relative is not None:
-                    names[relative] = measured
-            reached = (
-                {
-                    relative: data.contexts_by_lineno(measured)
-                    for relative, measured in names.items()
-                }
-                if set(data.measured_contexts()) - {""}
-                else None
-            )
-            return [_Reducer(root).part(LEFT_UNIT, data, names, reached)]
+                if relative is None:
+                    continue
+                if has_arcs:
+                    arcs_by_file.setdefault(relative, set()).update(
+                        raw.arcs(measured) or []
+                    )
+                else:
+                    lines_by_file.setdefault(relative, set()).update(
+                        raw.lines(measured) or []
+                    )
+                if named:
+                    lines = reached.setdefault(relative, {})
+                    for line, ctxs in raw.contexts_by_lineno(measured).items():
+                        lines.setdefault(line, set()).update(ctxs)
+        finally:
+            raw.close(force=True)
+        data = CoverageData(no_disk=True)
+        try:
+            if has_arcs:
+                data.add_arcs(arcs_by_file)
+                names = {each: each for each in arcs_by_file}
+            else:
+                data.add_lines(lines_by_file)
+                names = {each: each for each in lines_by_file}
+            return [
+                _Reducer(root).part(LEFT_UNIT, data, names, reached if named else None)
+            ]
         finally:
             data.close(force=True)
 

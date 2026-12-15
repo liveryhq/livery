@@ -1612,3 +1612,99 @@ def test_routed_test_ignores_and_verify_skip_other_runner_tests(
     assert _verify.run_tests(tmp_path / ".v", root, "packages/core", "acme.core") == 0
     assert len(ran) == 2
     assert f"--ignore={linux_test}" in ran[1]
+
+
+def test_desk_item_runner_arms_meter_and_passes_partial_to_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Desk measured runs arm COVERAGE_PROCESS_START and report partial."""
+    from types import SimpleNamespace
+
+    from livery.extensions.python import _backend
+    from livery.workshop._packages import Package
+
+    core_dir = tmp_path / "packages" / "core"
+    (core_dir / "tests").mkdir(parents=True)
+    gui_dir = tmp_path / "packages" / "gui"
+    (gui_dir / "tests").mkdir(parents=True)
+    (tmp_path / ".coveragerc").write_text("[run]\nbranch = true\n", encoding="utf-8")
+    stale_cov = tmp_path / ".coverage"
+    stale_cov.write_text("stale", encoding="utf-8")
+
+    core_pkg = Package(
+        directory=core_dir,
+        path="packages/core",
+        name="acme-core",
+        depends=(),
+        extensions=("python",),
+        test_selection="on",
+    )
+    gui_pkg = Package(
+        directory=gui_dir,
+        path="packages/gui",
+        name="acme-gui",
+        depends=(),
+        extensions=("python",),
+        test_selection="off",
+    )
+
+    seen_envs: list[dict[str, str]] = []
+    preview_calls: list[tuple[Path, list[str], bool | None]] = []
+
+    def _fake_item_runner(
+        *_args: str,
+        dirs: tuple[str, ...],
+        root: Path,
+        env: dict[str, str],
+        **_kw: object,
+    ) -> list[str]:
+        assert dirs and root == tmp_path
+        seen_envs.append(dict(env))
+        return []
+
+    def _preview_with_partial(
+        root: Path, packages: tuple[Package, ...], *, partial: bool = False
+    ) -> None:
+        preview_calls.append((root, [p.path for p in packages], partial))
+
+    def _legacy_preview(root: Path, packages: tuple[Package, ...]) -> None:
+        preview_calls.append((root, [p.path for p in packages], None))
+
+    active_preview: object = _preview_with_partial
+
+    def _fake_answer(_root: Path, query: object) -> object:
+        if query == _backend.ITEM_RUNNER:
+            return _fake_item_runner
+        if query == _backend.PREVIEW:
+            return active_preview
+        return None
+
+    class _FakePytest:
+        def opts(self, **_opts: object) -> object:
+            return lambda *_args: SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr("livery.workshop.ci_run", lambda: None)
+    monkeypatch.setattr("livery.workshop.answer", _fake_answer)
+    monkeypatch.setattr(_backend, "pytest", _FakePytest())
+
+    # 1. Item-only measured run unlinks stale .coverage, arms METER, partial=False.
+    _backend.run_test(packages=(core_pkg,), root=tmp_path, measured=True)
+    assert not stale_cov.exists()
+    assert seen_envs[-1][_backend.METER] == str(tmp_path / ".coveragerc")
+    assert preview_calls[-1] == (tmp_path, ["packages/core"], False)
+
+    # 2. Mixed item + session measured run arms METER and passes partial=True.
+    _backend.run_test(
+        packages=(core_pkg, gui_pkg),
+        root=tmp_path,
+        point="scheduled",
+        measured=True,
+    )
+    assert seen_envs[-1][_backend.METER] == str(tmp_path / ".coveragerc")
+    assert preview_calls[-1] == (tmp_path, ["packages/core", "packages/gui"], True)
+
+    # 3. Legacy 2-argument preview callback continues to work without partial=.
+    active_preview = _legacy_preview
+    _backend.run_test(packages=(core_pkg,), root=tmp_path, measured=True)
+    none_partial: bool | None = None
+    assert preview_calls[-1] == (tmp_path, ["packages/core"], none_partial)
