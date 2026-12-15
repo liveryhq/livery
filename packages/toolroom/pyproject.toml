@@ -32,7 +32,7 @@ dependencies = []
 # a consumer never sees it unasked.
 [project.optional-dependencies]
 test = [
-    "livery-footman>=0.63.0",
+    "livery-footman>=0.64.0",
 ]
 
 [project.urls]

@@ -5,6 +5,12 @@ All notable changes to footman are documented here. The format is based on
 [Semantic Versioning](https://semver.org/). While footman is pre-1.0, minor
 versions may include breaking changes.
 
+## [0.64.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+
 ## [0.63.0] - 2026-12-13
 
 ### Added

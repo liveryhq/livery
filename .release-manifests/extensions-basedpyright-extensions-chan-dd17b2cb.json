@@ -1,0 +1,106 @@
+{
+ "schema": 1,
+ "mined-at": "3bf957735762824d108ae61bb76ed4267db265e1",
+ "members": [
+  {
+   "dir": "footman",
+   "name": "livery-footman",
+   "version": "0.64.0"
+  },
+  {
+   "dir": "forge",
+   "name": "livery-forge",
+   "version": "0.14.0"
+  },
+  {
+   "dir": "toolroom",
+   "name": "livery-toolroom",
+   "version": "0.14.0"
+  },
+  {
+   "dir": "git",
+   "name": "livery-git",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.17.0"
+  },
+  {
+   "dir": "extensions/mypy",
+   "name": "livery-extensions-mypy",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/pyrefly",
+   "name": "livery-extensions-pyrefly",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/ruff",
+   "name": "livery-extensions-ruff",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/ty",
+   "name": "livery-extensions-ty",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/workflow",
+   "name": "livery-extensions-workflow",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/nanobind",
+   "name": "livery-extensions-nanobind",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/basedpyright",
+   "name": "livery-extensions-basedpyright",
+   "version": "0.6.0"
+  },
+  {
+   "dir": "extensions/changelog",
+   "name": "livery-extensions-changelog",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/docs",
+   "name": "livery-extensions-docs",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/mkdocstrings",
+   "name": "livery-extensions-mkdocstrings",
+   "version": "0.3.0"
+  },
+  {
+   "dir": "extensions/pytest",
+   "name": "livery-extensions-pytest",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/queue",
+   "name": "livery-extensions-queue",
+   "version": "0.2.0"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.0.3"
+  }
+ ]
+}

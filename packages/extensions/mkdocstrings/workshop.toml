@@ -11,24 +11,24 @@ description = "The python API reference on the livery workshop's docs site, a pa
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.14.0"
+floor = "0.17.0"
 
 # The docs extension this one requires.
 [[depends]]
 path = "packages/extensions/docs"
 kind = "runtime"
-floor = "0.2.1"
+floor = "0.4.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.63.0"
+floor = "0.64.0"
 
 # The suite reads the module roots python answers for a package.
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.2.1"
+floor = "0.4.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
