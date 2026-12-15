@@ -88,7 +88,9 @@ def test_workflow_release_refuses_inside_active_sparse_checkout(
     _git(tmp_path, "sparse-checkout", "set", "apps/billing/api")
     assert git.is_sparse_checkout(tmp_path)
 
-    monkeypatch.setattr("livery.workshop.workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        "livery.workshop._extensions.workspace_root", lambda start=None: tmp_path
+    )
     with pytest.raises(_FAILURES, match=r"sparse\.reset"):
         _release_driver.workflow_release("apps/billing/api")
 
