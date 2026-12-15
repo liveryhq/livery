@@ -12,22 +12,22 @@ description = "Changelogs for the livery workshop: git-cliff writes each package
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.16.1"
+floor = "0.17.0"
 
 [[depends]]
 path = "packages/toolroom"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.14.0"
 
 [[depends]]
 path = "packages/footman"
 kind = "runtime"
-floor = "0.63.0"
+floor = "0.64.0"
 
 [[depends]]
 path = "packages/forge"
 kind = "runtime"
-floor = "0.11.0"
+floor = "0.14.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.
@@ -48,4 +48,4 @@ floor = "0.1.1"
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.2.1"
+floor = "0.4.0"

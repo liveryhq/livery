@@ -5,6 +5,12 @@ All notable changes to toolroom are documented here. The format follows
 [SemVer](https://semver.org/) — pre-1.0, minor versions may include
 breaking changes.
 
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
 ## [0.13.0] - 2026-12-13
 
 ### Added

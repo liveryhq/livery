@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
+### Fixed
+
+- Lodge URL mirror refspecs + LFS server, and fresh-clone venv extension discovery by @willemkokke
+- Honour test-routes in isolated wheel tests and handle non-runtime packages in Tier-1 publish by @willemkokke
+- Skip extension-dependent scalability tests when extensions are absent by @willemkokke
+
 ## [0.16.1] - 2026-12-15
 
 ### Fixed

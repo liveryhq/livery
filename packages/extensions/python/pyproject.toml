@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-extensions-python"
-version = "0.3.0"
+version = "0.4.0"
 description = "Python distributions, as an extension of the livery workshop: each package's version stamped, its wheel and sdist built, published and verified, its suite run against the installed wheel, and the layering rules over the python sources."
 readme = "README.md"
 license = "MIT"
@@ -19,23 +19,23 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "livery-footman>=0.63.0",
+    "livery-footman>=0.64.0",
     # The python index's simple API: the release train's probe of a
     # version the index already serves.
-    "livery-forge>=0.13.0",
+    "livery-forge>=0.14.0",
     # The store's uv and pytest, through their toolroom handles, so the
     # versions are the ones the checkout's lock pins.
-    "livery-toolroom>=0.13.0",
+    "livery-toolroom>=0.14.0",
     # Tool catalogue and lock reading for Python typing stub generation.
     "livery-toolroom-env>=0.5.1",
     # The base.
-    "livery-workshop>=0.16.0",
+    "livery-workshop>=0.17.0",
 ]
 
 [project.optional-dependencies]
 # The members this package's tests need beyond its dependencies, one
 # for each test edge of its workshop.toml, at the edge's floor.
-test = ["livery-strongroom>=0.6.0", "livery-extensions-workflow>=0.3.0"]
+test = ["livery-strongroom>=0.6.0", "livery-extensions-workflow>=0.4.0"]
 
 [project.urls]
 Repository = "https://github.com/liveryhq/livery"

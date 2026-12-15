@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+
+### Fixed
+
+- Omit filter: blob:none when actions/checkout sets lfs: true by @willemkokke
+
 ## [0.13.0] - 2026-12-15
 
 ### Added

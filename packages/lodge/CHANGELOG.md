@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.0.3] - 2026-12-15
+
+### Fixed
+
+- Lodge URL mirror refspecs + LFS server, and fresh-clone venv extension discovery by @willemkokke
+
 ## [0.0.2] - 2026-12-15
 
 ### Fixed

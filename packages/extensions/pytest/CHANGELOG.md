@@ -9,6 +9,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/), the
 project adheres to [Semantic Versioning](https://semver.org/), and
 while it is pre-1.0 a minor version may include breaking changes.
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
 ## [0.3.1] - 2026-12-14
 
 ### Fixed
@@ -136,4 +143,3 @@ while it is pre-1.0 a minor version may include breaking changes.
 ### Changed
 
 - Footman's internal modules are private, every public module under a root is its api or declared there, and other packages' sources reach footman through its api by @willemkokke
-

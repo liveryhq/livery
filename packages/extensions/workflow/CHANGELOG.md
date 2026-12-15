@@ -2,6 +2,17 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
+### Fixed
+
+- Patch _extensions.workspace_root in test_workflow_subtrees to avoid __getattr__ leak by @willemkokke
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
@@ -62,4 +73,3 @@ All notable changes to this package will be documented in this file.
 - Guard isolated wheel tests in ssh and workflow by @willemkokke
 - Fix serial test isolation and cwd assumptions in workflow and toolroom-registry by @willemkokke
 - Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
-

@@ -2,6 +2,13 @@
 
 All notable changes to livery-extensions-queue are documented here.
 
+## [0.2.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+- Bound state-store parts, auto-prune cruft when idle, and streamline submit and queue by @willemkokke
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
@@ -44,4 +51,3 @@ All notable changes to livery-extensions-queue are documented here.
 - Fix batched queue push token, full fetch, fast-path, and pre-check order by @willemkokke
 - Resolve Windows lodge conformance, launchers, Git Bash PATH, and CI runner issues by @willemkokke
 - Scope extension.toml scans and cascade root tests/coverage defaults by @willemkokke
-
