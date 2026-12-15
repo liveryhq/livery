@@ -125,22 +125,37 @@ def holds(repo: Repo, sha: bytes) -> bool:
     return ObjectID(sha) in repo.object_store
 
 
+def promisor_remote(repo: Repo) -> str:
+    """Return the first configured promisor remote name in *repo*, or ``""``."""
+    for key, val in sorted(config_matching(repo, r"^remote\..+\.promisor$").items()):
+        if val.strip().lower() in _TRUTHY_CONFIG:
+            return key.removeprefix("remote.").removesuffix(".promisor")
+    return ""
+
+
 def is_partial_clone(repo: Repo) -> bool:
     """Return whether *repo* is configured with a partial-clone promisor remote."""
-    return any(
-        val.strip().lower() in _TRUTHY_CONFIG
-        for val in config_matching(repo, r"^remote\..+\.promisor$").values()
-    )
+    return bool(promisor_remote(repo))
 
 
 def fault_in(repo: Repo, shas: Sequence[bytes]) -> None:
-    """Fetch missing *shas* from a partial clone's promisor remote via git."""
+    """Batch-fetch missing *shas* from a partial clone's promisor remote in one pack."""
     missing = [sha for sha in dict.fromkeys(shas) if not holds(repo, sha)]
-    if not missing or not is_partial_clone(repo):
+    remote = promisor_remote(repo) if missing else ""
+    if not remote:
         return
     payload = "".join(f"{sha.decode('ascii', 'replace')}\n" for sha in missing)
     tools.git.opts(cwd=Path(repo.path), nofail=True, recorded=False, input=payload)(
-        "cat-file", "--batch-check"
+        "-c",
+        "fetch.negotiationAlgorithm=noop",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-auto-gc",
+        "--no-write-fetch-head",
+        "--no-filter",
+        "--stdin",
+        remote,
     )
 
 

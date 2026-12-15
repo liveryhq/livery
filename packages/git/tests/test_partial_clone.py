@@ -30,19 +30,20 @@ def _init_origin_with_history(tmp_path: Path) -> tuple[Path, str, str, str]:
     _git(origin, "config", "uploadpack.allowFilter", "true")
 
     (origin / "workshop.toml").write_text('[workspace]\nname = "v1"\n', "utf-8")
-    (origin / "packages" / "alpha").mkdir(parents=True)
-    (origin / "packages" / "alpha" / "workshop.toml").write_text(
-        'name = "alpha"\n', "utf-8"
-    )
+    for idx in range(12):
+        pkg_dir = origin / "packages" / f"p{idx:02d}"
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "workshop.toml").write_text(f'name = "p{idx:02d}-v1"\n', "utf-8")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "chore: initial")
     c1 = _git(origin, "rev-parse", "HEAD").strip()
     old_blob = _git(origin, "rev-parse", "HEAD:workshop.toml").strip()
 
     (origin / "workshop.toml").write_text('[workspace]\nname = "v2"\n', "utf-8")
-    (origin / "packages" / "alpha" / "workshop.toml").write_text(
-        'name = "alpha-v2"\n', "utf-8"
-    )
+    for idx in range(12):
+        (origin / "packages" / f"p{idx:02d}" / "workshop.toml").write_text(
+            f'name = "p{idx:02d}-v2"\n', "utf-8"
+        )
     _git(origin, "add", "-A")
     _git(origin, "commit", "-q", "-m", "feat: second")
     c2 = _git(origin, "rev-parse", "HEAD").strip()
@@ -73,6 +74,23 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
             _objects._get_raw(repo, ObjectID(old_blob.encode()))
             == b'[workspace]\nname = "v1"\n'
         )
+
+    # Fresh blobless clone so `tree_files` exercises batch promisor fault-in.
+    blobless_tree = tmp_path / "blobless-tree"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        origin.as_uri(),
+        str(blobless_tree),
+    )
+    with _objects.opened(blobless_tree) as tree_repo:
+        tree_blobs, tree_paths = _objects.tree_files(
+            tree_repo, c1.encode(), wanted=lambda p: p == "workshop.toml"
+        )
+    assert tree_blobs == {"workshop.toml": b'[workspace]\nname = "v1"\n'}
+    assert len(tree_paths) == 13
 
     # Fresh blobless clone so `file_at` exercises `_get_object` promisor fault-in.
     blobless_file = tmp_path / "blobless-file"
@@ -114,11 +132,18 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
         origin.as_uri(),
         str(blobless3),
     )
-    blobs = git.tree_glob_blobs(blobless3, c1, filenames=("workshop.toml",))
-    assert blobs == {
-        "workshop.toml": b'[workspace]\nname = "v1"\n',
-        "packages/alpha/workshop.toml": b'name = "alpha"\n',
-    }
+    _git(blobless3, "config", "remote.backup.promisor", "false")
+    pack_dir = blobless3 / ".git" / "objects" / "pack"
+    packs_before = len(list(pack_dir.glob("*.pack")))
+    with counting_spawns() as batch_spawns:
+        blobs = git.tree_glob_blobs(blobless3, c1, filenames=("workshop.toml",))
+    packs_after = len(list(pack_dir.glob("*.pack")))
+    assert len(blobs) == 13
+    assert blobs["workshop.toml"] == b'[workspace]\nname = "v1"\n'
+    assert blobs["packages/p00/workshop.toml"] == b'name = "p00-v1"\n'
+    # Batch promisor fetch runs a single `git fetch --stdin`, never 1 pack per blob.
+    assert batch_spawns["git"] == 1
+    assert packs_after <= packs_before + 1
 
     # Treeless partial clone (`--filter=tree:0 --no-checkout`) faults missing trees.
     treeless = tmp_path / "treeless"
@@ -131,10 +156,9 @@ def test_partial_clone_faults_in_historical_blobs_and_trees(tmp_path: Path) -> N
         origin.as_uri(),
         str(treeless),
     )
-    assert git.tree_glob_blobs(treeless, c1, filenames=("workshop.toml",)) == {
-        "workshop.toml": b'[workspace]\nname = "v1"\n',
-        "packages/alpha/workshop.toml": b'name = "alpha"\n',
-    }
+    treeless_blobs = git.tree_glob_blobs(treeless, c1, filenames=("workshop.toml",))
+    assert len(treeless_blobs) == 13
+    assert treeless_blobs["packages/p11/workshop.toml"] == b'name = "p11-v1"\n'
     with _objects.opened(origin) as origin_repo:
         assert _objects.is_partial_clone(origin_repo) is False
 
@@ -176,11 +200,46 @@ def test_partial_clone_state_store_reads_merges_and_mirrors_offline(
     )
     series = git.Series("metrics")
 
-    # Selective read faults only the requested row blobs in a single batch call.
+    # Direct read and `remote_snapshot` fetch state-store blobs with `--no-filter`
+    # up front so reading rows inside a snapshot spawns 0 promisor fetches.
     found = series.rows(store, only=lambda name: name in {"row-0.json", "row-3.json"})
     assert not found.failed
     assert [row.name for row in found.rows] == ["row-3.json", "row-0.json"]
     assert set(found.unread) == {"row-1.json", "row-2.json"}
+
+    snap_clone = tmp_path / "snap-clone"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        origin.as_uri(),
+        str(snap_clone),
+    )
+    snap_store = git.StateStore(
+        root=snap_clone,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="TEST_SNAPSHOT",
+    )
+    with (
+        git.remote_snapshot(snap_store, fetch=("metrics",)),
+        counting_spawns() as snap_read_spawns,
+    ):
+        snap_rows = series.rows(snap_store)
+    assert not snap_rows.failed
+    assert len(snap_rows.rows) == 4
+    assert snap_read_spawns["git"] == 0
+
+    not_repo_root = tmp_path / "not-a-repo"
+    not_repo_root.mkdir()
+    not_repo_store = git.StateStore(
+        root=not_repo_root,
+        in_ci=True,
+        identity=("tester", "tester@example.invalid"),
+        snapshot_variable="TEST_SNAPSHOT",
+    )
+    assert git.read(not_repo_store, "refs/workshop/metrics").failed
 
     # `merge_refs` callback `read_text` faults unmaterialized row blobs on demand.
     seen_texts: list[str] = []

@@ -827,6 +827,15 @@ class Fetched(NamedTuple):
     """The refs this fetch added, moved or pruned; zero on a quiet origin."""
 
 
+def _no_filter_flags(root: Path) -> tuple[str, ...]:
+    """Return ``("--no-filter",)`` when *root* is a partial clone, else ``()``."""
+    try:
+        with _objects.opened(root) as repo:
+            return ("--no-filter",) if _objects.is_partial_clone(repo) else ()
+    except _objects.NotGitRepository:
+        return ()
+
+
 def fetch_store(
     store: StateStore,
     *,
@@ -880,10 +889,9 @@ def fetch_store(
     ] + [
         f"+{NAMESPACE}{prefix}*:{FETCHED_NAMESPACE}{prefix}*" for prefix in mirrored_pfx
     ]
-    partial = False
-    if store_specs and local_before is not None:
-        with _objects.opened(store.root) as repo:
-            partial = _objects.is_partial_clone(repo)
+    partial = bool(
+        store_specs and local_before is not None and _no_filter_flags(store.root)
+    )
     if partial:
         branch_specs = ["+refs/heads/*:refs/remotes/origin/*"] if branches else []
         batches: tuple[tuple[tuple[str, ...], list[str]], ...] = (
@@ -1121,7 +1129,14 @@ def _bring(
         to_fetch = sorted(ref for ref, sha in refs.items() if sha in missing)
         if not to_fetch:
             return failed
-        fetched = _git(store.root, "fetch", "--quiet", "origin", *to_fetch)
+        fetched = _git(
+            store.root,
+            "fetch",
+            "--quiet",
+            *_no_filter_flags(store.root),
+            "origin",
+            *to_fetch,
+        )
         if fetched.code != 0:
             return {ref: _words(fetched) for ref in to_fetch}
         still = _missing_locally(store, [refs[ref] for ref in to_fetch])
@@ -1232,7 +1247,9 @@ def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
         if why:
             return listed, True, why
         return sha, False, ""
-    fetched = _git(store.root, "fetch", "--quiet", "origin", ref)
+    fetched = _git(
+        store.root, "fetch", "--quiet", *_no_filter_flags(store.root), "origin", ref
+    )
     if fetched.code != 0:
         exists, why = _ref_exists(store, ref)
         if exists is False:
