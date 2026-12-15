@@ -357,3 +357,32 @@ def test_an_edited_project_file_is_kept_and_named(tmp_path: Path) -> None:
         " take the rendered file"
     ]
     assert project.read_text("utf-8") == edited
+
+
+def test_require_mounted_discovers_extension_installed_in_target_venv_from_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outside ``<clone>/.venv``, sync discovers extensions installed into it."""
+    from livery.workshop import _extensions, _reconcile
+    from livery.workshop._extensions import declared_in_venv
+    from livery.workshop._sync import require_mounted
+
+    assert declared_in_venv(tmp_path / "no-venv", ()) == ()
+    assert declared_in_venv(tmp_path / "no-venv", (NAME,)) == ()
+
+    real_declared_now = _extensions.declared_now
+    root = _workspace(tmp_path, monkeypatch, offered=(("1.0.0", DECLARES),))
+    # Restore real declared_now: this process is NOT running inside root/.venv.
+    monkeypatch.setattr(_extensions, "declared_now", real_declared_now)
+    handed_off: list[Path] = []
+
+    def handoff(target: Path, cause: str) -> None:
+        del cause
+        handed_off.append(target)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(_reconcile, "_reexec", handoff)
+    with pytest.raises(SystemExit):
+        require_mounted(root, ("--offline",))
+    assert handed_off == [root]
+    assert declared_in_venv(root, (NAME,)) == (NAME,)

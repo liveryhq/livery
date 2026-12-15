@@ -187,6 +187,7 @@ def render_compose_yaml(
                 "    environment:\n",
                 '      GITEA__security__INSTALL_LOCK: "true"\n',
                 f"      GITEA__server__ROOT_URL: http://{public_host}:{port}/\n",
+                '      GITEA__server__LFS_START_SERVER: "true"\n',
                 '      GITEA__actions__ENABLED: "true"\n',
                 '      GITEA__packages__ENABLED: "true"\n',
                 '      GITEA__service__DISABLE_REGISTRATION: "true"\n',

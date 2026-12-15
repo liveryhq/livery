@@ -685,10 +685,16 @@ def test_mount_tasks_and_proc_utilities(
 
 
 def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
+    from livery.lodge._host import app_ini
+    from livery.lodge._paths import Lodge
     from livery.lodge._populate import _push_source_to_lodge
 
     src = _init_git_repo(tmp_path / "src", files={"a.txt": "1\n"})
     git.run(src, "tag", "v0.1.0")
+    # Synthetic forge PR ref must be ignored when mirroring via URL so
+    # destination forges do not reject refs/pull/* with `hook declined`.
+    head_sha = git.run(src, "rev-parse", "HEAD").strip()
+    git.run(src, "update-ref", "refs/pull/1/head", head_sha)
 
     bare1 = tmp_path / "bare1.git"
     bare1.mkdir()
@@ -701,6 +707,13 @@ def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
     git.run(bare2, "init", "--bare", "-q")
     _push_source_to_lodge(src.as_uri(), str(bare2), lodge_name="t2")
     assert "v0.1.0" in git.run(bare2, "tag", "-l")
+    assert "refs/pull/1/head" not in git.run(bare2, "show-ref")
+
+    # Host-mode Gitea app.ini enables LFS so git-lfs repositories push cleanly.
+    ini = app_ini(Lodge(name="lfs-check", directory=tmp_path / "lfs"), 3000)
+    assert "LFS_START_SERVER = true" in ini
+    assert "LFS_JWT_SECRET =" in ini
+    assert "[lfs]" in ini
 
 
 def test_tools_binary_refuses_unknown_tool(

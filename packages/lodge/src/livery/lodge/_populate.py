@@ -109,20 +109,30 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
                     f"lodge {lodge_name}: could not mirror {source}:"
                     f"\n{cloned.stdout}{cloned.stderr}"
                 )
-            pushed = git.call(
-                mirror,
-                "-c",
-                "credential.helper=",
-                "push",
-                "--mirror",
-                remote_url,
-                env=env,
-            )
-            if pushed.code != 0:
-                fail(
-                    f"lodge {lodge_name}: could not push mirror into lodge:"
-                    f"\n{pushed.stdout}{pushed.stderr}"
+            # Push branches and tags explicitly instead of `git push --mirror`:
+            # forge remotes expose read-only synthetic refs (refs/pull/*/head,
+            # refs/merge-requests/*/head) that a destination forge rejects with
+            # `hook declined`, and another forge's refs/workshop/* state should
+            # not pollute a fresh lodge.
+            for label, refspec in (
+                ("branches", "refs/heads/*:refs/heads/*"),
+                ("tags", "refs/tags/*:refs/tags/*"),
+            ):
+                pushed = git.call(
+                    mirror,
+                    "-c",
+                    "credential.helper=",
+                    "push",
+                    "--force",
+                    remote_url,
+                    refspec,
+                    env=env,
                 )
+                if pushed.code != 0:
+                    fail(
+                        f"lodge {lodge_name}: could not push {label} from mirror:"
+                        f"\n{pushed.stdout}{pushed.stderr}"
+                    )
         return
 
     src_path = Path(source).expanduser().resolve()

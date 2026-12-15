@@ -14,6 +14,7 @@ Idempotent: a second run changes nothing and says nothing.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NamedTuple
 
@@ -364,6 +365,7 @@ def require_mounted(
     """
     from livery.workshop import _reconcile
     from livery.workshop._extensions import (
+        declared_in_venv,
         declared_now,
         stale_declarations,
         unmounted,
@@ -371,10 +373,19 @@ def require_mounted(
     )
     from livery.workshop._uv import run_uv
 
+    def _declared_for(names: tuple[str, ...]) -> tuple[str, ...]:
+        found = set(declared_now(names))
+        if (
+            len(found) < len(names)
+            and Path(sys.prefix).resolve() != (root / ".venv").resolve()
+        ):
+            found.update(declared_in_venv(root, names))
+        return tuple(name for name in names if name in found)
+
     missing = unmounted(root)
     if not missing:
         return
-    installed = declared_now(missing)
+    installed = _declared_for(missing)
     # An environment from before the checkout's declares an extension
     # by an entry point whose package ships no declaration file: its
     # metadata is what `uv sync` brings current. When a local extension
@@ -390,12 +401,12 @@ def require_mounted(
                 raise
             sync_failed = True
         else:
-            installed = declared_now(missing)
+            installed = _declared_for(missing)
     absent = [name for name in missing if name not in installed]
     held: dict[str, bytes | None] = {}
     if (absent or sync_failed) and install:
         held = _install_listed(root, flags)
-        installed = declared_now(missing)
+        installed = _declared_for(missing)
         absent = [name for name in missing if name not in installed]
     if absent:
         _put_back(root, held)
