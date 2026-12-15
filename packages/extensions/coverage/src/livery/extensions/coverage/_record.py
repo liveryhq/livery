@@ -518,17 +518,19 @@ def _requirement_dist_name(spec: str) -> str:
     return _norm_dist_name(match.group(1)) if match else ""
 
 
+def _as_dict(value: object) -> dict[str, Any]:
+    """Return a shallow ``dict`` copy when *value* is a mapping, else empty."""
+    return dict(cast("Mapping[str, Any]", value)) if isinstance(value, Mapping) else {}
+
+
 def _is_workspace_source(value: object) -> bool:
     """Whether a ``[tool.uv.sources]`` value points at a workspace member."""
-    if isinstance(value, Mapping):
-        return cast("Mapping[str, Any]", value).get("workspace") is True
-    if isinstance(value, list):
-        return any(
-            isinstance(item, Mapping)
-            and cast("Mapping[str, Any]", item).get("workspace") is True
-            for item in value
-        )
-    return False
+    items = value if isinstance(value, list) else [value]
+    return any(
+        isinstance(item, Mapping)
+        and cast("Mapping[str, Any]", item).get("workspace") is True
+        for item in items
+    )
 
 
 def _load_root_pins(root: Path, pyproject_oid: str, lock_oid: str) -> _ParsedRootPins:
@@ -563,16 +565,16 @@ def _load_root_pins(root: Path, pyproject_oid: str, lock_oid: str) -> _ParsedRoo
                 if key not in ("package", "manifest")
             }
             raw_packages = loaded_lock.get("package")
-            if isinstance(raw_packages, list):
-                for raw_entry in raw_packages:
-                    if not isinstance(raw_entry, Mapping):
-                        continue
-                    entry = cast("Mapping[str, Any]", raw_entry)
-                    raw_name = entry.get("name")
-                    if isinstance(raw_name, str) and raw_name:
-                        lock_by_name_lists.setdefault(
-                            _norm_dist_name(raw_name), []
-                        ).append(entry)
+            for raw_entry in raw_packages if isinstance(raw_packages, list) else ():
+                raw_name = (
+                    cast("Mapping[str, Any]", raw_entry).get("name")
+                    if isinstance(raw_entry, Mapping)
+                    else None
+                )
+                if isinstance(raw_name, str) and raw_name:
+                    lock_by_name_lists.setdefault(_norm_dist_name(raw_name), []).append(
+                        cast("Mapping[str, Any]", raw_entry)
+                    )
 
     parsed = _ParsedRootPins(
         pyproject=pyproject,
@@ -597,23 +599,20 @@ def _lock_entry_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
 
 def _lock_entry_deps(entry: Mapping[str, Any]) -> list[str]:
     """Direct dependency distribution names across runtime, optional, and dev groups."""
-    deps: list[Any] = []
-    raw_deps = entry.get("dependencies")
-    if isinstance(raw_deps, list):
-        deps.extend(raw_deps)
+    deps: list[Any] = (
+        list(raw) if isinstance(raw := entry.get("dependencies"), list) else []
+    )
     for section in ("optional-dependencies", "dev-dependencies"):
-        raw_groups = entry.get(section)
-        if isinstance(raw_groups, Mapping):
-            for group in cast("Mapping[str, Any]", raw_groups).values():
-                if isinstance(group, list):
-                    deps.extend(group)
-    names: list[str] = []
-    for dep in deps:
-        if isinstance(dep, Mapping):
-            dep_name = cast("Mapping[str, Any]", dep).get("name")
-            if isinstance(dep_name, str) and dep_name:
-                names.append(dep_name)
-    return names
+        for group in _as_dict(entry.get(section)).values():
+            if isinstance(group, list):
+                deps.extend(group)
+    return [
+        dep_name
+        for dep in deps
+        if isinstance(dep, Mapping)
+        and isinstance(dep_name := cast("Mapping[str, Any]", dep).get("name"), str)
+        and dep_name
+    ]
 
 
 def _lock_closure_digest(
@@ -656,6 +655,21 @@ def _lock_closure_digest(
     return digest, reachable
 
 
+def _filter_workspace_members(
+    raw_members: list[Any], closure_paths: frozenset[str]
+) -> list[Any]:
+    """Keep glob/non-string members and literal paths inside *closure_paths*."""
+    kept: list[Any] = []
+    for item in raw_members:
+        if not isinstance(item, str) or any(ch in item for ch in "*?["):
+            kept.append(item)
+        else:
+            norm_path = item.replace("\\", "/").lstrip("./")
+            if norm_path in closure_paths:
+                kept.append(norm_path)
+    return sorted(kept, key=lambda val: (not isinstance(val, str), str(val)))
+
+
 def _pyproject_closure_digest(
     data: Mapping[str, Any],
     *,
@@ -665,58 +679,37 @@ def _pyproject_closure_digest(
     reachable_names: frozenset[str],
 ) -> str:
     """Closure-scoped digest of root ``pyproject.toml``."""
-    workspace_dists: set[str] = set(all_member_names)
-    raw_tool = data.get("tool")
-    if isinstance(raw_tool, Mapping):
-        raw_uv = cast("Mapping[str, Any]", raw_tool).get("uv")
-        if isinstance(raw_uv, Mapping):
-            raw_sources = cast("Mapping[str, Any]", raw_uv).get("sources")
-            if isinstance(raw_sources, Mapping):
-                for key, val in cast("Mapping[str, Any]", raw_sources).items():
-                    if _is_workspace_source(val):
-                        workspace_dists.add(_norm_dist_name(key))
+    tool = _as_dict(data.get("tool"))
+    uv = _as_dict(tool.get("uv"))
+    sources = _as_dict(uv.get("sources"))
+    workspace_dists = set(all_member_names) | {
+        _norm_dist_name(key)
+        for key, val in sources.items()
+        if _is_workspace_source(val)
+    }
 
     filtered = dict(data)
-    if isinstance(raw_tool, Mapping):
-        tool = dict(cast("Mapping[str, Any]", raw_tool))
-        raw_uv = tool.get("uv")
-        if isinstance(raw_uv, Mapping):
-            uv = dict(cast("Mapping[str, Any]", raw_uv))
-            raw_ws = uv.get("workspace")
-            if isinstance(raw_ws, Mapping):
-                ws = dict(cast("Mapping[str, Any]", raw_ws))
-                raw_members = ws.get("members")
-                if isinstance(raw_members, list):
-                    kept_members: list[Any] = []
-                    for item in raw_members:
-                        if not isinstance(item, str) or any(ch in item for ch in "*?["):
-                            kept_members.append(item)
-                            continue
-                        norm_path = item.replace("\\", "/").lstrip("./")
-                        if norm_path in closure_paths:
-                            kept_members.append(norm_path)
-                    ws["members"] = sorted(
-                        kept_members, key=lambda v: (not isinstance(v, str), str(v))
-                    )
+    if isinstance(data.get("tool"), Mapping):
+        if isinstance(tool.get("uv"), Mapping):
+            ws = _as_dict(uv.get("workspace"))
+            raw_members = ws.get("members")
+            if isinstance(uv.get("workspace"), Mapping) and isinstance(
+                raw_members, list
+            ):
+                ws["members"] = _filter_workspace_members(raw_members, closure_paths)
                 uv["workspace"] = ws
-            raw_sources = uv.get("sources")
-            if isinstance(raw_sources, Mapping):
-                kept_sources: dict[str, Any] = {}
-                for key, val in cast("Mapping[str, Any]", raw_sources).items():
-                    norm_key = _norm_dist_name(key)
-                    if norm_key in closure_names:
-                        kept_sources[key] = val
-                    elif _is_workspace_source(val) or norm_key in workspace_dists:
-                        continue
-                    else:
-                        kept_sources[key] = val
-                uv["sources"] = kept_sources
-            raw_enp = uv.get("exclude-newer-package")
-            if isinstance(raw_enp, Mapping):
+            if isinstance(uv.get("sources"), Mapping):
+                uv["sources"] = {
+                    key: val
+                    for key, val in sources.items()
+                    if (norm_key := _norm_dist_name(key)) in closure_names
+                    or not (_is_workspace_source(val) or norm_key in workspace_dists)
+                }
+            if isinstance(uv.get("exclude-newer-package"), Mapping):
                 allowed_enp = closure_names | reachable_names
                 kept_enp = {
                     key: val
-                    for key, val in cast("Mapping[str, Any]", raw_enp).items()
+                    for key, val in _as_dict(uv.get("exclude-newer-package")).items()
                     if _norm_dist_name(key) in allowed_enp
                 }
                 if kept_enp:
@@ -726,23 +719,20 @@ def _pyproject_closure_digest(
             tool["uv"] = uv
         filtered["tool"] = tool
 
-    raw_groups = data.get("dependency-groups")
-    if isinstance(raw_groups, Mapping):
-        groups = dict(cast("Mapping[str, Any]", raw_groups))
+    if isinstance(data.get("dependency-groups"), Mapping):
+        groups = _as_dict(data.get("dependency-groups"))
         raw_dev = groups.get("dev")
         if isinstance(raw_dev, list):
-            kept_dev: list[Any] = []
-            for item in raw_dev:
-                if isinstance(item, str):
-                    req_name = _requirement_dist_name(item)
-                    if (
-                        req_name
-                        and req_name not in closure_names
-                        and req_name in workspace_dists
-                    ):
-                        continue
-                kept_dev.append(item)
-            groups["dev"] = kept_dev
+            groups["dev"] = [
+                item
+                for item in raw_dev
+                if not (
+                    isinstance(item, str)
+                    and (req_name := _requirement_dist_name(item))
+                    and req_name not in closure_names
+                    and req_name in workspace_dists
+                )
+            ]
         filtered["dependency-groups"] = groups
 
     canonical = json.dumps(filtered, sort_keys=True, separators=(",", ":"), default=str)

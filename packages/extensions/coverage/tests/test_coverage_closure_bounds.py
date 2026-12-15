@@ -559,3 +559,114 @@ def test_put_record_enforces_kept_cap_and_prunes_dropped_kept_facts(
         for fact_name in u.named
     }
     assert held_fact_files == expected_fact_files
+
+
+def test_closure_id_root_pin_edge_shapes_and_cache_eviction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise absent root pins, glob members, optional/dev deps, and cache cap."""
+    work, (alpha, beta, gamma) = _init_repo(tmp_path)
+    pkgs = (alpha, beta, gamma)
+
+    # 1. Optional/dev dependency groups in uv.lock, nameless [[package]], list
+    # workspace sources, third-party git source, glob members, and empty kept enp.
+    (work / "uv.lock").write_text(
+        """\
+version = 1
+requires-python = ">=3.12"
+
+[[package]]
+version = "0.0.0"
+
+[[package]]
+name = "acme-alpha"
+version = "0.1.0"
+source = { editable = "packages/alpha" }
+dependencies = [{ name = "shared-lib" }]
+
+[package.optional-dependencies]
+extra = [{ name = "opt-dep" }, "not-a-mapping"]
+bad = "not-a-list"
+
+[package.dev-dependencies]
+dev = [{ name = "shared-lib" }, { name = "" }]
+
+[[package]]
+name = "acme-alpha"
+version = "0.1.0"
+source = { editable = "packages/alpha" }
+
+[[package]]
+name = "shared-lib"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "opt-dep"
+version = "3.0.0"
+source = { registry = "https://pypi.org/simple" }
+""",
+        encoding="utf-8",
+    )
+    (work / "pyproject.toml").write_text(
+        """\
+[project]
+name = "acme-root"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+acme-beta = [{ workspace = true }]
+ext-pin = { git = "https://example.invalid/ext.git" }
+
+[tool.uv.exclude-newer-package]
+acme-beta = false
+
+[dependency-groups]
+other = ["pytest"]
+""",
+        encoding="utf-8",
+    )
+    _git(work, "commit", "-qam", "edge shapes in pins")
+    d1 = coverage_record.closure_id(work, pkgs, alpha)
+    assert d1
+
+    # 2. Minimal pyproject.toml with no [tool] or [dependency-groups], then no
+    # [tool.uv], then [tool.uv] with no workspace/sources/exclude-newer-package.
+    for idx, content in enumerate(
+        (
+            '[project]\nname = "bare"\n',
+            '[project]\nname = "bare"\n[tool.ruff]\nline-length = 88\n',
+            '[project]\nname = "bare"\n[tool.uv]\npackage = false\n',
+        )
+    ):
+        (work / "pyproject.toml").write_text(content, encoding="utf-8")
+        _git(work, "commit", "-qam", f"minimal pyproject {idx}")
+        assert coverage_record.closure_id(work, pkgs, alpha)
+
+    # 3. Repository with uv.lock only (no pyproject.toml), then neither root pin,
+    # plus cache eviction when _ROOT_PINS_CACHE reaches _ROOT_PINS_CACHE_MAX.
+    monkeypatch.setattr(coverage_record, "_ROOT_PINS_CACHE_MAX", 1)
+    coverage_record._ROOT_PINS_CACHE.clear()
+    _git(work, "rm", "-qf", "pyproject.toml")
+    _git(work, "commit", "-qam", "remove pyproject.toml")
+    only_lock = coverage_record.closure_id(work, pkgs, alpha)
+    assert only_lock and len(coverage_record._ROOT_PINS_CACHE) == 1
+
+    # Add pyproject.toml back without uv.lock -> triggers cache eviction (max=1).
+    _git(work, "rm", "-qf", "uv.lock")
+    (work / "pyproject.toml").write_text(
+        '[project]\nname = "only-pp"\n', encoding="utf-8"
+    )
+    _git(work, "add", "pyproject.toml")
+    _git(work, "commit", "-qam", "only pyproject.toml")
+    only_pp = coverage_record.closure_id(work, pkgs, alpha)
+    assert only_pp and only_pp != only_lock
+    assert len(coverage_record._ROOT_PINS_CACHE) == 1
+
+    # Remove pyproject.toml too -> neither root pin in HEAD!
+    _git(work, "rm", "-qf", "pyproject.toml")
+    _git(work, "commit", "-qam", "no root pins")
+    no_pins = coverage_record.closure_id(work, pkgs, alpha)
+    assert no_pins and no_pins != only_pp
