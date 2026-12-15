@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+
+### Fixed
+
+- Honour test-routes in isolated wheel tests and handle non-runtime packages in Tier-1 publish by @willemkokke
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
@@ -80,4 +90,3 @@
 ### Changed
 
 - Python leaves the workshop wheel, which now ships the base alone by @willemkokke
-
