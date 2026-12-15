@@ -1,14 +1,22 @@
+{% set check_tests = step_options.get("typecheck.pyrefly", {}).get("check-tests", true) -%}
+{% set test_overrides = step_option_overrides.get("typecheck.pyrefly", {}).get("check-tests", {}) -%}
+{% set extra_tests = test_overrides.get("true", []) -%}
+{% set skipped_tests = test_overrides.get("false", []) -%}
 # Written by `{{ prog }} sync` from the pyrefly extension; the gate keeps
-# it matching. Edit inside the region at the end, which is the
-# repository's own; an edit anywhere else is drift.
+# it matching. Edit inside the region at the end, which is the repository's
+# own; an edit anywhere else is drift.
 #
-# The packages themselves. Preset `default`, not `strict`: strict
-# demands @override, and `typing.override` is Python 3.12+; a library
-# that supports 3.11 cannot spell it without the typing_extensions
-# backport as a runtime dependency.
+# Preset `default`, not `strict`: strict demands @override, and
+# `typing.override` is Python 3.12+; a library that supports 3.11 cannot
+# spell it without the typing_extensions backport as a runtime dependency.
 preset = "default"
-project-includes = [{% if py %}{% for package in py %}"packages/{{ package.dir }}/src"{% if not loop.last %}, {% endif %}{% endfor %}{% else %}"tasks.py"{% endif %}]
-# Both path heuristics off: a checkout under a dot-directory (a
+{% if py -%}
+project-includes = [{% for root in package_roots %}"{{ root }}/**/src"{% if check_tests %}, "{{ root }}/**/tests"{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if check_tests %}{% for path in root_tests %}, "{{ path }}"{% endfor %}{% else %}{% for pkg in extra_tests %}, "{{ pkg }}/tests"{% endfor %}{% endif %}]
+{% else -%}
+project-includes = [{% if check_tests %}{% for path in root_tests %}"{{ path }}", {% endfor %}{% endif %}"tasks.py"]
+{% endif -%}
+{% if native or skipped_tests %}project-excludes = [{% for package in native %}"packages/{{ package.dir }}"{% if not loop.last or skipped_tests %}, {% endif %}{% endfor %}{% for pkg in skipped_tests %}"{{ pkg }}/tests"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}# Both path heuristics off: a checkout under a dot-directory (a
 # `.claude/worktrees/` worktree) silently skips every include, and the
 # check fails on "no files matched". At the root neither setting
 # changes anything.

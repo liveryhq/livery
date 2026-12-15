@@ -1,17 +1,24 @@
+{%- set ns = namespace(excluded=[]) -%}
+{%- for package in native -%}
+  {%- if "conan" not in package.extensions -%}
+    {%- set ns.excluded = ns.excluded + ["packages/" ~ package.dir] -%}
+  {%- endif -%}
+{%- endfor -%}
 # Written by `{{ prog }} sync` from the ruff extension; the gate keeps
 # it matching. Edit inside the region below, which is the repository's
 # own; an edit anywhere else is drift.
 line-length = 88
 target-version = "py{{ python_floor | replace('.', '') }}"
-src = [{% for package in py %}"packages/{{ package.dir }}/src", "packages/{{ package.dir }}/tests", {% endfor %}{% for path in root_tests %}"{{ path }}"{% if not loop.last %}, {% endif %}{% endfor %}]
-# The cache lives with the workshop's state, never in the root.
+src = [{% if packages %}{% for root in package_roots %}"{{ root }}/**/src", "{{ root }}/**/tests"{% if not loop.last or root_tests %}, {% endif %}{% endfor %}{% endif %}{% for path in root_tests %}"{{ path }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% if ns.excluded %}extend-exclude = [{% for path in ns.excluded %}"{{ path }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}# The cache lives with the workshop's state, never in the root.
 cache-dir = ".workshop/.cache/ruff"
 
 [format]
 # A markdown page is prose: a python fence may hold a snippet directive
 # or code shown as it is, and a documentation example file keeps the
 # layout its page shows, so the formatter leaves both alone.
-exclude = ["*.md", "packages/**/docs/examples/**", "docs/examples/**"]
+exclude = ["*.md", {% for root in package_roots %}"{{ root }}/**/docs/examples/**", {% endfor %}"docs/examples/**"]
 
 [lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF", "D"]

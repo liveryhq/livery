@@ -27,7 +27,10 @@ default-groups = ["dev", "docs"]
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = ["packages/echo", "packages/native"]
+members = [
+    "packages/echo",
+    "packages/native",
+]
 
 [tool.uv.sources]
 acme-echo = { workspace = true }

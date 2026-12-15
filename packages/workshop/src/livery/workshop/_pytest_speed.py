@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 
@@ -23,13 +24,61 @@ import pytest
 from livery.workshop import SPEED_FILE_VARIABLE, package_of
 
 _sums: dict[str, dict[str, float]] = defaultdict(lambda: {"seconds": 0.0, "tests": 0})
+_roots: tuple[str, ...] | None = None
+
+
+def _raw_package_roots(root: Path) -> tuple[str, ...]:
+    """Read ``[workspace] package-roots`` from *root* without importing internals."""
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return ("packages",)
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return ("packages",)
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return ("packages",)
+    raw = workspace.get("package-roots")
+    if not isinstance(raw, list) or not raw:
+        return ("packages",)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            return ("packages",)
+        norm = entry.strip().replace("\\", "/")
+        if (
+            not norm
+            or norm.startswith("/")
+            or norm.endswith("/")
+            or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
+        ):
+            return ("packages",)
+        parts = norm.split("/")
+        if (
+            not parts
+            or "//" in norm
+            or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
+            or norm in seen
+        ):
+            return ("packages",)
+        seen.add(norm)
+        cleaned.append(norm)
+    return tuple(cleaned)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Record the workspace's configured package roots for this session."""
+    global _roots
+    _roots = _raw_package_roots(Path(config.rootpath))
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """Add the phase's duration to its package's sum."""
     if not os.environ.get(SPEED_FILE_VARIABLE):
         return
-    package = package_of(report.nodeid)
+    package = package_of(report.nodeid, _roots)
     if not package:
         return
     _sums[package]["seconds"] += report.duration

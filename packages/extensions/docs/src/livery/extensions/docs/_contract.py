@@ -120,13 +120,27 @@ def generator_outputs(root: Path) -> tuple[str, ...]:
     return tuple(found)
 
 
+def configured_package_roots(root: Path) -> tuple[str, ...]:
+    """Configured ``[workspace] package-roots``, defaulting to ``("packages",)``."""
+    contract_file = root / "workshop.toml"
+    if not contract_file.is_file():
+        return ("packages",)
+    workspace = load_contract_unjudged(contract_file).get("workspace")
+    raw = workspace.get("package-roots") if isinstance(workspace, Mapping) else None
+    if isinstance(raw, list) and raw:
+        return tuple(str(entry).strip("/") for entry in raw)
+    return ("packages",)
+
+
 def docs_requirements(root: Path) -> tuple[str, ...]:
     """The union of every declared generator's system requirements, sorted.
 
     What the site's CI jobs install before they build. Empty for a
-    workspace without a ``packages`` directory.
+    workspace without any configured package root directory.
     """
-    if not (root / "packages").is_dir():
+    if not any(
+        (root / pkg_root).is_dir() for pkg_root in configured_package_roots(root)
+    ):
         return ()
     union: set[str] = set()
     for package in discover_packages(root):

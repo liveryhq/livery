@@ -14,6 +14,11 @@ main = ["basedpyright", "--warnings", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["basedpyright"]
 
+[phases.typecheck.basedpyright.options.check-tests]
+type = "bool"
+default = true
+doc = "type-check tests directories as well as src"
+
 [phases.typecheck.basedpyright.inputs]
 reads = [
     { category = "source", suffixes = [".py", ".pyi"] },

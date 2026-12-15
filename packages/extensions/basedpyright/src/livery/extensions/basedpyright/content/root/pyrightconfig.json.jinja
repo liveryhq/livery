@@ -1,15 +1,20 @@
+{% set check_tests = step_options.get("typecheck.basedpyright", {}).get("check-tests", true) -%}
+{% set test_overrides = step_option_overrides.get("typecheck.basedpyright", {}).get("check-tests", {}) -%}
+{% set extra_tests = test_overrides.get("true", []) -%}
+{% set skipped_tests = test_overrides.get("false", []) -%}
 {
   // Written by `{{ prog }} sync` from the basedpyright extension; the
   // gate keeps it matching. Edit inside the region at the end, which is
   // the repository's own; an edit anywhere else is drift.
-  "include": [{% if packages %}"packages", {% endif %}{% for path in root_tests %}"{{ path }}", {% endfor %}"tasks.py"],
-  // A conan recipe is conan's input, read by conan's own interpreter
+{% if check_tests %}  "include": [{% if packages %}{% for root in package_roots %}"{{ root }}", {% endfor %}{% endif %}{% for path in root_tests %}"{{ path }}", {% endfor %}"tasks.py"],
+{% else %}  "include": [{% if packages %}{% for root in package_roots %}"{{ root }}/**/src", {% endfor %}{% for pkg in extra_tests %}"{{ pkg }}/tests", {% endfor %}{% endif %}"tasks.py"],
+{% endif %}  // A conan recipe is conan's input, read by conan's own interpreter
   // where the conan package lives; the workspace venv never has it, so
   // the checker that reads the whole tree skips the recipes. A member
   // the venv does not install, a C or C++ one, is skipped whole: it
   // holds no python to check. A documentation example is judged for its
   // names by lint and run by the examples step; it is not typed code.
-  "exclude": [{% for package in native %}"packages/{{ package.dir }}", {% endfor %}"packages/**/conanfile.py", "packages/**/docs/examples"],
+  "exclude": [{% for package in native %}"packages/{{ package.dir }}", {% endfor %}{% for pkg in skipped_tests %}"{{ pkg }}/tests", {% endfor %}{% for root in package_roots %}"{{ root }}/**/conanfile.py", "{{ root }}/**/docs/examples"{% if not loop.last %}, {% endif %}{% endfor %}],
   // The editor and the command line resolve the same environment: the
   // workspace members are editable installs in .venv, so basedpyright
   // looks there whatever interpreter the editor has selected.

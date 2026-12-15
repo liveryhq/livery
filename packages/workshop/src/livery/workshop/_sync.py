@@ -622,6 +622,11 @@ def lock(
     root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
+    if git.is_sparse_checkout(root):
+        fail(
+            "sparse cone active: cannot lock a partial workspace;"
+            f" run `{footman.prog()} sparse.reset` first"
+        )
     tools_lock(upgrade_tool=upgrade_tool)
     run_uv(
         "lock",
@@ -891,7 +896,7 @@ def stale_locks(root: Path) -> list[str]:
     from livery.workshop._tools import lock_is_current
 
     problems: list[str] = []
-    if (root / "uv.lock").is_file():
+    if (root / "uv.lock").is_file() and not git.is_sparse_checkout(root):
         result = tools.uv.opts(cwd=root, nofail=True, recorded=False)("lock", "--check")
         if result.code != 0:
             said = [
@@ -1079,10 +1084,20 @@ def _sync_locked_tools(root: Path, *, frozen: bool, offline: bool) -> None:
 def _prepare_installs(root: Path) -> None:
     # What a member's install needs in place first: the sync phase's
     # steps say what, conan's profile among them.
+    from livery.workshop._entry import native_member_paths, skip_native_sync
     from livery.workshop._lifecycle import sync as sync_phase
     from livery.workshop._packages import discover_packages
 
-    sync_phase(discover_packages(root), root)
+    packages = discover_packages(root)
+    if git.is_sparse_checkout(root):
+        packages = tuple(
+            pkg for pkg in packages if (pkg.directory / "workshop.toml").is_file()
+        )
+    if skip_native_sync():
+        native_paths = native_member_paths(root)
+        if native_paths:
+            packages = tuple(pkg for pkg in packages if pkg.path not in native_paths)
+    sync_phase(packages, root)
 
 
 def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
@@ -1094,11 +1109,32 @@ def _uv_sync(root: Path, flags: tuple[str, ...]) -> tuple[str, ...]:
     one the install moved or removed.
     """
     from livery.footman import rescan_entry_points
+    from livery.workshop._entry import (
+        SKIP_NATIVE_SYNC_VAR,
+        native_members,
+        skip_native_sync,
+    )
     from livery.workshop._extensions import install_places, stack_names
     from livery.workshop._uv import run_uv
 
+    extra_flags: tuple[str, ...] = ()
+    if skip_native_sync():
+        skipped = native_members(root)
+        if skipped and git.is_sparse_checkout(root):
+            from livery.workshop._sparse import materialized_packages
+
+            mat_names = {pkg.name for pkg in materialized_packages(root)}
+            skipped = tuple(name for name in skipped if name in mat_names)
+        if skipped:
+            extra_flags = tuple(
+                arg for name in skipped for arg in ("--no-install-package", name)
+            )
+            print(
+                f"  sync: skipping native build(s) ({', '.join(skipped)})"
+                f" ({SKIP_NATIVE_SYNC_VAR}=1)"
+            )
     before = install_places(stack_names(root))
-    run_uv("sync", *flags, root=root)
+    run_uv("sync", *flags, *extra_flags, root=root)
     # The install moves a member stamped to another version to a new
     # dist-info directory, and an entry point scanned before the move
     # names no distribution after it. Every reader that follows, the

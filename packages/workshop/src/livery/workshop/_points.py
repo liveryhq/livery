@@ -1554,7 +1554,11 @@ def unread_by_the_job(root: Path, point: str, job: str) -> str:
     """
     from livery.workshop._extensions import extension_provider
     from livery.workshop._influence import select
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
     from livery.workshop._quality import ci_changes
 
     declared = next(
@@ -1565,7 +1569,10 @@ def unread_by_the_job(root: Path, point: str, job: str) -> str:
     changes = ci_changes(root)
     if changes is None:
         return ""
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    has_pkg_dirs = any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+    packages = (
+        discover_packages(root) if (has_pkg_dirs or is_sparse_checkout(root)) else ()
+    )
     provider = extension_provider(contributor_of(point, job), packages)
     if select(declared.inputs, changes, provider=provider).runs:
         return ""

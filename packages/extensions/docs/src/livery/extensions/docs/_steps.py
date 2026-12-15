@@ -50,19 +50,21 @@ def _docs_trees(root: Path, packages: tuple[Package, ...]) -> list[Path]:
     return [tree for tree in trees if tree.is_dir()]
 
 
-def _member_depth(packages: tuple[Package, ...], relative: Path) -> int:
-    """How many leading parts of *relative* name a package's directory.
-
-    2 for ``packages/forge/...``, 3 for ``packages/<group>/<name>/...``,
-    0 for a path outside every package, or one that is the package
-    directory itself or above it.
-    """
+def _resolve_package_link(
+    root: Path, packages: tuple[Package, ...], relative: Path
+) -> Path | None:
+    """Resolve a site-relative link into a package's ``docs/`` tree, or None."""
     parts = relative.parts
     for package in packages:
-        depth = len(Path(package.path).parts)
-        if len(parts) > depth and parts[:depth] == Path(package.path).parts:
-            return depth
-    return 0
+        prefixes = (
+            Path(package.path).parts,
+            ("packages", *Path(package.member).parts),
+        )
+        for prefix in dict.fromkeys(prefixes):
+            depth = len(prefix)
+            if len(parts) > depth and parts[:depth] == prefix:
+                return (root / package.path / "docs" / Path(*parts[depth:])).resolve()
+    return None
 
 
 def _pages(root: Path, packages: tuple[Package, ...]) -> list[Path]:
@@ -103,14 +105,13 @@ def link_problems(root: Path, pages: frozenset[str] | None = None) -> list[str]:
                 resolved = page
             else:
                 resolved = (page.parent / path_part).resolve()
-                if path_part == "changelog.md" and "packages" in page.parts:
+                if path_part == "changelog.md" and any(
+                    page.is_relative_to(pkg.directory) for pkg in packages
+                ):
                     continue
-                depth = _member_depth(packages, Path(path_part))
-                if depth:
-                    parts = Path(path_part).parts
-                    resolved = (
-                        root.joinpath(*parts[:depth]) / "docs" / Path(*parts[depth:])
-                    ).resolve()
+                package_target = _resolve_package_link(root, packages, Path(path_part))
+                if package_target is not None:
+                    resolved = package_target
                 elif GENERATED_DIR in path_part:
                     continue
             if not resolved.is_file():

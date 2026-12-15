@@ -51,21 +51,24 @@ class Verification:
     """What one verification is about.
 
     Attributes:
-        member: The member's directory name under ``packages/``.
+        member: The member's address (bare under ``packages/``, or full path).
         dist: Its distribution name.
         version: The released version under test.
         extras: The extras to install with it, comma-joined; empty for none.
+        path: Root-relative package path; defaults to ``packages/<member>`` when empty.
     """
 
     member: str
     dist: str
     version: str
     extras: str = ""
+    path: str = ""
 
     @property
     def tag(self) -> str:
         """The receipt tag the tree is checked out at."""
-        return f"packages/{self.member}/v{self.version}"
+        base = self.path or f"packages/{self.member}"
+        return f"{base}/v{self.version}"
 
     @property
     def requirement(self) -> str:
@@ -151,7 +154,11 @@ def verify_flow(
 
     member = package.member
     verification = Verification(
-        member, package.name, latest_release(registry, package.name), extras
+        member,
+        package.name,
+        latest_release(registry, package.name),
+        extras,
+        path=package.path,
     )
     if verification.tag not in git.tags(root):
         fail(

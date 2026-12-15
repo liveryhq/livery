@@ -771,3 +771,119 @@ def test_wave_collects_all_failed_members_and_reraises_unexpected_errors(
         publish_release(
             root, lambda _p: registry, ref=sha, probe_timeout=5, probe_poll=0.01
         )
+
+
+def test_concurrent_disjoint_release_waves_keep_legacy_fallback(
+    train,
+) -> None:
+    """Disjoint release branches use conflict-free per-wave manifests and trailers."""
+    import json
+
+    from livery.workshop._graph import reaches_no_package
+    from livery.workshop._publish import (
+        MANIFESTS_DIR,
+        format_manifest_trailer,
+        release_manifest_path,
+    )
+
+    root, _registry, _spans = train
+    path_a = release_manifest_path(("base",))
+    path_b = release_manifest_path(("right",))
+    assert path_a != path_b
+    assert path_a.startswith(f"{MANIFESTS_DIR}/")
+    assert path_b.startswith(f"{MANIFESTS_DIR}/")
+    assert reaches_no_package(path_a)
+    assert reaches_no_package(path_b)
+
+    # Historical legacy root .release-manifest.json still resolves via discover_release.
+    legacy_sha = _squash(root, ("base",))
+    assert [(p.member, v) for p, v in discover_release(root, legacy_sha)] == [
+        ("base", "0.3.0")
+    ]
+    # Remove legacy file to simulate a clean per-wave repository state.
+    (root / ".release-manifest.json").unlink()
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "chore: drop legacy manifest")
+    _git(root, "push", "-q", "origin", "HEAD:main")
+    base_sha = git.head_sha(root)
+
+    # Branch A prepares packages/base on its own per-wave manifest.
+    _git(root, "checkout", "-b", "workflow/release/base", base_sha)
+    payload_a = {
+        "schema": 1,
+        "mined-at": base_sha,
+        "members": [{"dir": "base", "name": "livery-base", "version": "0.3.0"}],
+    }
+    target_a = root / path_a
+    target_a.parent.mkdir(parents=True, exist_ok=True)
+    target_a.write_text(json.dumps(payload_a) + "\n", encoding="utf-8")
+    (root / "packages" / "base" / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [0.3.0]\n\n- wave a\n", encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "commit",
+        "-m",
+        "chore(release): released livery-base v0.3.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload_a)}",
+    )
+    wave_a_branch_tip = git.head_sha(root)
+
+    # Concurrent Branch B from the exact same base prepares packages/right.
+    _git(root, "checkout", "-b", "workflow/release/right", base_sha)
+    payload_b = {
+        "schema": 1,
+        "mined-at": base_sha,
+        "members": [{"dir": "right", "name": "livery-right", "version": "0.3.0"}],
+    }
+    target_b = root / path_b
+    target_b.parent.mkdir(parents=True, exist_ok=True)
+    target_b.write_text(json.dumps(payload_b) + "\n", encoding="utf-8")
+    (root / "packages" / "right" / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [0.3.0]\n\n- wave b\n", encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "commit",
+        "-m",
+        "chore(release): released livery-right v0.3.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload_b)}",
+    )
+
+    # Merging Branch A then Branch B produces zero manifest merge conflicts.
+    _git(root, "checkout", "main")
+    _git(root, "merge", "--ff-only", wave_a_branch_tip)
+    wave_a_sha = git.head_sha(root)
+    _git(root, "merge", "--squash", "workflow/release/right")
+    _git(
+        root,
+        "commit",
+        "-m",
+        "chore(release): released livery-right v0.3.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload_b)}",
+    )
+    wave_b_sha = git.head_sha(root)
+
+    # Both waves remain independently discoverable by their own squash SHAs.
+    assert [(p.member, v) for p, v in discover_release(root, wave_a_sha)] == [
+        ("base", "0.3.0")
+    ]
+    assert [(p.member, v) for p, v in discover_release(root, wave_b_sha)] == [
+        ("right", "0.3.0")
+    ]
+    # Historical legacy commit still resolves too.
+    assert [(p.member, v) for p, v in discover_release(root, legacy_sha)] == [
+        ("base", "0.3.0")
+    ]
+
+    # A normal non-release commit after Wave B is still refused as not a release squash.
+    (root / "README.md").write_text("unrelated change\n", encoding="utf-8")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "-m", "docs: update readme")
+    with pytest.raises(_FAILURES, match="not a release squash"):
+        discover_release(root, git.head_sha(root))

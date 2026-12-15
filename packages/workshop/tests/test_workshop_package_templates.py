@@ -1196,11 +1196,34 @@ OPTIONS = {
         },
         {},
     ),
-    "nanobind-module": ({}, {"command": ""}),
-    "python-cmake-library": ({}, {"command": ""}),
-    "python-library": ({"command": ((), "str", "")}, {}),
-    "scikit-build-module": ({}, {"command": ""}),
-    "workshop-extension": ({"app": ((), "str", "")}, {"command": ""}),
+    "nanobind-module": (
+        {"module": ((), "str", ""), "dist-name": ((), "str", "")},
+        {"command": ""},
+    ),
+    "python-cmake-library": (
+        {"module": ((), "str", ""), "dist-name": ((), "str", "")},
+        {"command": ""},
+    ),
+    "python-library": (
+        {
+            "command": ((), "str", ""),
+            "module": ((), "str", ""),
+            "dist-name": ((), "str", ""),
+        },
+        {},
+    ),
+    "scikit-build-module": (
+        {"module": ((), "str", ""), "dist-name": ((), "str", "")},
+        {"command": ""},
+    ),
+    "workshop-extension": (
+        {
+            "module": ((), "str", ""),
+            "dist-name": ((), "str", ""),
+            "app": ((), "str", ""),
+        },
+        {"command": ""},
+    ),
 }
 
 

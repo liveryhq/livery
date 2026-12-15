@@ -32,6 +32,7 @@ wins over every rule of its extensions and the base.
 
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -198,6 +199,7 @@ WORKSPACE_RULES: tuple[CategoryRule, ...] = tuple(
 _CHANNELS: list[ChannelRule] = []
 
 
+@functools.lru_cache(maxsize=4096)
 def specificity(pattern: str) -> tuple[int, int]:
     """*pattern*'s specificity: the literal characters it names, then its segments.
 
@@ -211,6 +213,7 @@ def specificity(pattern: str) -> tuple[int, int]:
     return (literal, len(pattern.split("/")))
 
 
+@functools.lru_cache(maxsize=4096)
 def _regex(pattern: str) -> re.Pattern[str]:
     """*pattern* as an anchored regex: ``**`` spans directories, ``*`` one segment."""
     parts: list[str] = []
@@ -229,9 +232,72 @@ def _regex(pattern: str) -> re.Pattern[str]:
     return re.compile("^" + body + "$")
 
 
+#: Precompiled ``(table_depth, specificity, compiled_pattern, rule)`` entries.
+_CompiledRule = tuple[int, tuple[int, int], re.Pattern[str], CategoryRule]
+
+
+def _compile_rules(rules: tuple[CategoryRule, ...]) -> tuple[_CompiledRule, ...]:
+    """Compile *rules* with precomputed table depth, specificity, and regex."""
+    tables = {
+        name: index for index, name in enumerate(dict.fromkeys(r.table for r in rules))
+    }
+    return tuple(
+        (tables[rule.table], rule.specificity, _regex(rule.pattern), rule)
+        for rule in rules
+    )
+
+
+_WORKSPACE_COMPILED: tuple[_CompiledRule, ...] = _compile_rules(WORKSPACE_RULES)
+_COMPILED_BY_EXTENSIONS: dict[
+    tuple[str, ...], tuple[object, tuple[CategoryRule, ...], tuple[_CompiledRule, ...]]
+] = {}
+
+
+def clear_category_caches() -> None:
+    """Clear compiled regex, specificity, and extension rule caches."""
+    _COMPILED_BY_EXTENSIONS.clear()
+    _regex.cache_clear()
+    specificity.cache_clear()
+
+
 def matches(pattern: str, path: str) -> bool:
     """Whether *pattern* claims *path*, a relative posix path."""
     return _regex(pattern).match(path) is not None
+
+
+def _cached_category_rules(
+    extensions: Iterable[str],
+) -> tuple[tuple[CategoryRule, ...], tuple[_CompiledRule, ...]]:
+    """Return ``(rules, compiled_rules)`` for *extensions*, cached per scan."""
+    from livery.workshop._composition import order_or_sorted
+    from livery.workshop._extensions import (
+        _DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        _INSTALLED_DECLARATION,  # pyright: ignore[reportPrivateUsage]
+        declaration,
+        installed_declaration,
+    )
+
+    ext_tuple = tuple(extensions)
+    unpatched = (
+        installed_declaration is _INSTALLED_DECLARATION and declaration is _DECLARATION
+    )
+    scan: object | None = None
+    if unpatched:
+        from livery.footman import installed_entry_points
+
+        scan = installed_entry_points()
+        held = _COMPILED_BY_EXTENSIONS.get(ext_tuple)
+        if held is not None and held[0] is scan:
+            return held[1], held[2]
+    found: list[CategoryRule] = []
+    for name in reversed(order_or_sorted(ext_tuple, installed_declaration)):
+        found.extend(extension_rules(name))
+    found.extend(BASE_RULES)
+    rules = tuple(found)
+    compiled = _compile_rules(rules)
+    if unpatched:
+        _COMPILED_BY_EXTENSIONS[ext_tuple] = (scan, rules, compiled)
+    return rules, compiled
 
 
 def category_rules(extensions: Iterable[str]) -> tuple[CategoryRule, ...]:
@@ -242,14 +308,8 @@ def category_rules(extensions: Iterable[str]) -> tuple[CategoryRule, ...]:
     order has no start, they come in alphabetical order. An extension
     nothing installed declares adds no rule.
     """
-    from livery.workshop._composition import order_or_sorted
-    from livery.workshop._extensions import installed_declaration
-
-    found: list[CategoryRule] = []
-    for name in reversed(order_or_sorted(extensions, installed_declaration)):
-        found.extend(extension_rules(name))
-    found.extend(BASE_RULES)
-    return tuple(found)
+    rules, _compiled = _cached_category_rules(extensions)
+    return rules
 
 
 def workspace_rules() -> tuple[CategoryRule, ...]:
@@ -291,6 +351,18 @@ def _package_rules(package: Package) -> tuple[CategoryRule, ...]:
     return category_rules(extension_set(package))
 
 
+def _compiled_package_rules(package: Package) -> tuple[_CompiledRule, ...]:
+    """Precompiled category rules that answer for *package*, the nearest first."""
+    from livery.workshop._packages import is_workspace_unit
+
+    if is_workspace_unit(package):
+        return _WORKSPACE_COMPILED
+    from livery.workshop._composition import extension_set
+
+    _rules, compiled = _cached_category_rules(extension_set(package))
+    return compiled
+
+
 def category_of(package: Package, path: str) -> Category:
     """Say what *path*, relative to *package*'s directory, is to the package.
 
@@ -320,22 +392,17 @@ def category_of(package: Package, path: str) -> Category:
         for pattern in patterns:
             if matches(pattern, path):
                 return Category(category, "the package", pattern)
-    rules = _package_rules(package)
+    compiled = _compiled_package_rules(package)
+    best_spec: tuple[int, int] | None = None
     best: list[tuple[int, CategoryRule]] = []
-    tables = {
-        name: index for index, name in enumerate(dict.fromkeys(r.table for r in rules))
-    }
-    for rule in rules:
-        if not matches(rule.pattern, path):
+    for depth, spec, regex, rule in compiled:
+        if regex.match(path) is None:
             continue
-        if not best:
-            best = [(tables[rule.table], rule)]
-            continue
-        _, current = best[0]
-        if rule.specificity > current.specificity:
-            best = [(tables[rule.table], rule)]
-        elif rule.specificity == current.specificity:
-            best.append((tables[rule.table], rule))
+        if best_spec is None or spec > best_spec:
+            best_spec = spec
+            best = [(depth, rule)]
+        elif spec == best_spec:
+            best.append((depth, rule))
     if not best:
         return Category(CONFIGURATION, _BASE, "")
     nearest = min(depth for depth, _ in best)

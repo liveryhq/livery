@@ -21,7 +21,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -1123,3 +1123,63 @@ def commit_message(root: Path, ref: str) -> str:
     with _opened(root) as repo:
         commit = _objects.commit_of(repo, _resolved(repo, ref, root))
     return _objects.message_of(commit)
+
+
+def is_sparse_checkout(root: Path) -> bool:
+    """Return whether *root* is a git checkout with an active sparse checkout.
+
+    Reads repository config (checking per-worktree ``config.worktree`` ahead of
+    repository config) and ``info/sparse-checkout`` in-process without starting
+    git. Returns ``False`` when *root* is not a git repository, when sparse
+    checkout is disabled, or when no non-empty sparse-checkout pattern file is
+    present.
+    """
+    try:
+        with _objects.opened(root) as repo:
+            return _objects.is_sparse_checkout(repo)
+    except _objects.NotGitRepository:
+        return False
+
+
+def tree_glob_blobs(
+    root: Path,
+    ref: str = "HEAD",
+    *,
+    roots: Sequence[str] = (),
+    filenames: Collection[str] = ("workshop.toml", "pyproject.toml"),
+) -> dict[str, bytes]:
+    """Read matching blobs from *ref*'s git tree in-process.
+
+    Args:
+        root: The repository's working directory.
+        ref: Revision to inspect, ``HEAD`` by default.
+        roots: Optional repository-relative directory prefixes to walk instead
+            of the full tree; missing or non-directory entries are skipped.
+        filenames: Basenames to decompress and read; pass an empty collection
+            to read every blob under the walked tree.
+
+    Returns:
+        Mapping of POSIX repository-relative paths to raw blob bytes, or ``{}``
+        when *root* is not a git repository or *ref* cannot be resolved.
+    """
+    try:
+        with _objects.opened(root) as repo:
+            sha = _objects.name_of(repo, ref)
+            return _objects.tree_glob_blobs(repo, sha, roots=roots, filenames=filenames)
+    except (_objects.NotGitRepository, _objects.Unresolved, KeyError):
+        return {}
+
+
+def index_paths(root: Path) -> frozenset[str]:
+    """Return every tracked or staged file path currently in *root*'s git index.
+
+    Reads the checkout's index file in-process without starting git, supporting
+    regular repositories, linked worktrees, and sparse-index directory entries.
+    Returns an empty frozenset when *root* is not a git repository or has no
+    index file yet.
+    """
+    try:
+        with _objects.opened(root) as repo:
+            return _objects.index_paths(repo)
+    except _objects.NotGitRepository:
+        return frozenset()

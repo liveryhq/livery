@@ -19,9 +19,9 @@ The four example repositories are intentionally small (1–4 packages each) and 
   - **Phase 4:** Public GitHub org (`livery-examples`) — all 4 repos + `workshop-config` proven green from zero into steady waiting state.
   - **Phase 5:** Work Gitea org (`livery-examples` on `gitea.humain-studios.com`) — identical repo sources, org `workshop-config` supplying work runners, `ssh` deploy, and `store = "forge"`.
   - **Phase 6:** Append-only status/history row series + live status & regression-history panel on `packages/website/` (`livery.sh`).
-- **Track B (Waits until `notes/20261214-monorepo-scalability.md` Phases S1–S3 land):**
-  - **Phase B1 — Large-scale stress/benchmark example (optional 5th repo or synthetic harness):** 100+ package monorepo proving glob-based root configs (S1), auto-relocking `uv.lock` on concurrent rebases (S2), and incremental `docs` caching (S3).
-  - **Automatic upgrade flow:** Once Phases S1–S3 ship in `livery`, the 4 Track A example repos will automatically pick up those improvements via their scheduled `workflow.update` canary PRs without needing manual migration.
+- **Track B (Unblocked — `notes/20261214-monorepo-scalability.md` Phases S1–S6 complete):**
+  - **Phase B1 — Large-scale stress/benchmark example (optional 5th repo or synthetic harness):** 100–200 package monorepo proving closure-scoped `proved` + glob/plugin root configs (S1), pruned/lazy state-store refs (S2), cached sub-second `fm sync` + non-conflict `uv.lock` rebase healing (S3), incremental `docs` + narrowed `ty`/`pyrefly` (S4), CI matrix bounds + concurrent release waves (S5), and end-to-end speed/storage benchmarks (S6). Multi-root layout and sparse checkouts are tracked in `notes/20261215-package-layout-and-sparse-checkouts-plan.md`.
+  - **Automatic upgrade flow:** Once the next workshop release publishes Phases S1–S6, the 4 Track A example repos will automatically pick up those improvements via their scheduled `workflow.update` canary PRs without needing manual migration.
 
 ## Example Repository Matrix (4 repos = 30/30 extensions + 8/8 presets)
 

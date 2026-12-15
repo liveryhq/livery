@@ -29,6 +29,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          filter: blob:none
       - name: Verify ref is on default branch
         shell: bash
         env:
@@ -66,6 +67,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          filter: blob:none
       - name: Verify ref is on default branch
         shell: bash
         env:
@@ -100,6 +102,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ secrets.FORGE_TOKEN }}
       - name: Verify ref is on default branch
         shell: bash

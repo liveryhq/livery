@@ -20,21 +20,24 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
 from dulwich import graph
+from dulwich.config import ConfigFile
 from dulwich.diff_tree import tree_changes
 from dulwich.errors import NotGitRepository
 from dulwich.file import FileLocked
-from dulwich.objects import Blob, Commit, ObjectID, Tag, Tree
+from dulwich.index import read_index
+from dulwich.objects import S_ISGITLINK, Blob, Commit, ObjectID, Tag, Tree, parse_tree
 from dulwich.refs import Ref
 from dulwich.repo import Repo
 
 _SHA = re.compile(r"^[0-9a-f]{4,40}$")
+_TRUTHY_CONFIG = frozenset({"true", "yes", "on", "1"})
 
 #: How long, in seconds, a ref write waits for a lock file another
 #: process holds before it raises `RefLocked`. A ref write holds its
@@ -342,6 +345,54 @@ def config_matching(repo: Repo, pattern: str) -> dict[str, str]:
     return found
 
 
+def _worktree_config_value(
+    repo: Repo, section: tuple[bytes, ...], key: bytes
+) -> str | None:
+    """Return *section*/*key* from ``config.worktree``, or ``None`` when absent."""
+    path = Path(repo.controldir()) / "config.worktree"
+    if not path.is_file():
+        return None
+    try:
+        value = ConfigFile.from_path(path).get(section, key)
+    except KeyError:
+        return None
+    return value.decode("utf-8", "replace")
+
+
+def is_sparse_checkout(repo: Repo) -> bool:
+    """Return whether *repo* has an active sparse checkout."""
+    raw = _worktree_config_value(repo, (b"core",), b"sparsecheckout")
+    if raw is None:
+        raw = config_value(repo, "core.sparsecheckout")
+    if raw.strip().lower() not in _TRUTHY_CONFIG:
+        return False
+    sparse_file = Path(repo.controldir()) / "info" / "sparse-checkout"
+    return sparse_file.is_file() and bool(sparse_file.read_bytes().strip())
+
+
+def index_paths(repo: Repo) -> frozenset[str]:
+    """Return every tracked or staged file path currently in *repo*'s index.
+
+    Reads ``<controldir>/index`` directly so linked worktrees and sparse-index
+    directory entries both resolve without starting git. Returns an empty
+    frozenset when no index file exists yet.
+    """
+    index_file = Path(repo.controldir()) / "index"
+    if not index_file.is_file():
+        return frozenset()
+    paths: set[str] = set()
+    with index_file.open("rb") as handle:
+        for item in read_index(handle, repo.object_format):
+            name = item.name.decode("utf-8", "replace")
+            if stat.S_ISDIR(item.mode):
+                prefix = f"{name.rstrip('/')}/"
+                for rel in tree_entries(repo, item.sha):
+                    paths.add(f"{prefix}{rel}")
+            else:
+                paths.add(name)
+    return frozenset(paths)
+
+
 def refs_under(repo: Repo, prefix: bytes, *, whole: bool = False) -> dict[str, str]:
     """The refs under *prefix* (``refs/heads/``), loose and packed, by sha.
 
@@ -427,6 +478,55 @@ def tree_entries(repo: Repo, sha: bytes) -> dict[str, bytes]:
                 continue
             entries[path] = bytes(child)
     return entries
+
+
+def tree_glob_blobs(
+    repo: Repo,
+    sha: bytes,
+    *,
+    roots: Sequence[str] = (),
+    filenames: Collection[str] = (),
+) -> dict[str, bytes]:
+    """Read matching blobs from tree *sha* without decompressing skipped entries.
+
+    Walks only the subtrees named in *roots* when non-empty, skipping missing
+    or non-directory entries. When *filenames* is non-empty, reads only blobs
+    whose basename is in *filenames*.
+    """
+    top_tree = tree_at(repo, sha)
+    stack: list[tuple[str, ObjectID]] = []
+    if roots:
+        for raw_root in roots:
+            cleaned = raw_root.strip("/")
+            if not cleaned:
+                stack.append(("", top_tree.id))
+                continue
+            found = entry(repo, top_tree, cleaned)
+            if found is None or not stat.S_ISDIR(found[0]):
+                continue
+            stack.append((f"{cleaned}/", ObjectID(found[1])))
+    else:
+        stack.append(("", top_tree.id))
+
+    wanted = frozenset(name.encode("utf-8") for name in filenames)
+    get_raw = repo.object_store.get_raw
+    oid_len = repo.object_format.oid_length
+    blobs: dict[str, bytes] = {}
+    while stack:
+        prefix, tree_sha = stack.pop()
+        _, raw_tree = get_raw(tree_sha)
+        for name, mode, child in parse_tree(raw_tree, oid_len):
+            if stat.S_ISDIR(mode):
+                child_prefix = f"{prefix}{name.decode('utf-8', 'replace')}/"
+                stack.append((child_prefix, ObjectID(child)))
+                continue
+            if wanted and name not in wanted:
+                continue
+            if S_ISGITLINK(mode):
+                continue
+            _, raw_blob = get_raw(ObjectID(child))
+            blobs[f"{prefix}{name.decode('utf-8', 'replace')}"] = raw_blob
+    return blobs
 
 
 def read_blob(repo: Repo, oid: bytes) -> bytes:
@@ -559,7 +659,9 @@ __all__ = [
     "entry",
     "head_target",
     "holds",
+    "index_paths",
     "is_ancestor",
+    "is_sparse_checkout",
     "merge_base",
     "message_of",
     "name_of",
@@ -574,6 +676,7 @@ __all__ = [
     "subject_and_body",
     "tree_at",
     "tree_files",
+    "tree_glob_blobs",
     "walk",
     "when_made",
 ]

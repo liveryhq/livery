@@ -144,6 +144,52 @@ def test_scoped_pytest_invocation_ignores_unrelated_package_helpers(
     beta.stderr.fnmatch_lines(["*helper.py: rename to beta_helper.py*"])
 
 
+def test_dynamic_sys_path_resolves_package_and_dependency_helpers(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Packages' tests/ dirs join sys.path dynamically without pytest.toml."""
+    _workspace(pytester.path, "base", "consumer", "unrelated")
+    (pytester.path / "packages" / "base" / "tests" / "base_helper.py").write_text(
+        "VALUE = 42\n"
+    )
+    (pytester.path / "packages" / "consumer" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "consumer"\n\n'
+        '[[depends]]\npath = "packages/base"\nkind = "runtime"\nfloor = "0.1.0"\n'
+    )
+    (
+        pytester.path / "packages" / "consumer" / "tests" / "consumer_helper.py"
+    ).write_text("LOCAL = 7\n")
+    (pytester.path / "packages" / "consumer" / "tests" / "test_uses.py").write_text(
+        "import base_helper\n"
+        "import consumer_helper\n\n"
+        "def test_imports():\n"
+        "    assert base_helper.VALUE == 42\n"
+        "    assert consumer_helper.LOCAL == 7\n"
+    )
+    # Offending helper in an unrelated package must not block a scoped consumer run.
+    (pytester.path / "packages" / "unrelated" / "tests" / "helper.py").write_text(
+        "BAD = 1\n"
+    )
+    monkeypatch.setenv("LIVERY_PYTEST", "1")
+    scoped = pytester.runpytest_subprocess(
+        "-p",
+        "no:cacheprovider",
+        "--import-mode=importlib",
+        "packages/consumer/tests/test_uses.py",
+    )
+    scoped.assert_outcomes(passed=1)
+    # Root tests/ can also import package helpers when targeted directly.
+    (pytester.path / "tests").mkdir()
+    (pytester.path / "tests" / "test_root.py").write_text(
+        "import base_helper\n\ndef test_root():\n    assert base_helper.VALUE == 42\n"
+    )
+    (pytester.path / "packages" / "unrelated" / "tests" / "helper.py").unlink()
+    root_run = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", "--import-mode=importlib", "tests/test_root.py"
+    )
+    root_run.assert_outcomes(passed=1)
+
+
 def test_cycle_breaking_imports_stay_absent() -> None:
     import ast
 

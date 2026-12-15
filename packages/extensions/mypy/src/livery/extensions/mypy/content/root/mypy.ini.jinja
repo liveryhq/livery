@@ -1,3 +1,7 @@
+{% set check_tests = step_options.get("typecheck.mypy", {}).get("check-tests", true) -%}
+{% set test_overrides = step_option_overrides.get("typecheck.mypy", {}).get("check-tests", {}) -%}
+{% set extra_tests = test_overrides.get("true", []) -%}
+{% set skipped_tests = test_overrides.get("false", []) -%}
 # Written by `{{ prog }} sync` from the mypy extension; the gate keeps it
 # matching. Edit inside the region at the end, which is the repository's
 # own; an edit anywhere else is drift.
@@ -13,18 +17,18 @@
 # The members' directories that hold a python file: mypy refuses a
 # named directory with none, and an extension's src may hold data alone.
 files =
-{% for path in python_dirs %}    {{ path }},
-{% endfor %}{% for path in root_tests %}    {{ path }},
-{% endfor %}    tasks.py
+{% for path in python_dirs %}{% set is_test = path.endswith('/tests') %}{% set pkg_path = path[:-6] if is_test else path %}{% if not is_test or (check_tests and pkg_path not in skipped_tests) or (not check_tests and pkg_path in extra_tests) %}    {{ path }},
+{% endif %}{% endfor %}{% if check_tests %}{% for path in root_tests %}    {{ path }},
+{% endfor %}{% endif %}    tasks.py
 # A PEP 420 namespace in a src layout: mypy derives a module's name
 # from these bases, since no __init__.py trail leads to its root. The
 # tests directories are bases too, as they are on pytest's pythonpath,
 # so a test's helper module resolves for mypy as it does for pytest.
 mypy_path =
-    typings{% for package in py %},
-    packages/{{ package.dir }}/src,
-    packages/{{ package.dir }}/tests{% endfor %}{% for path in root_tests %},
-    {{ path }}{% endfor %}
+    typings{% for package in py %}{% set pkg_path = 'packages/' ~ package.dir %},
+    {{ pkg_path }}/src{% if (check_tests and pkg_path not in skipped_tests) or (not check_tests and pkg_path in extra_tests) %},
+    {{ pkg_path }}/tests{% endif %}{% endfor %}{% if check_tests %}{% for path in root_tests %},
+    {{ path }}{% endfor %}{% endif %}
 namespace_packages = True
 explicit_package_bases = True
 # A deterministic world, whatever host runs the step: a bare run

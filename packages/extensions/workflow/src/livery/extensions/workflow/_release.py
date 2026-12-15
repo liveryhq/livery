@@ -82,8 +82,10 @@ def prepare_release(root: Path, path: str, version: str = "") -> list[str]:
     Idempotent either way: a place already carrying the version is
     left alone.
     """
-    packages = {package.path: package for package in discover_packages(root)}
-    package = packages.get(path)
+    discovered = discover_packages(root)
+    packages = {package.path: package for package in discovered}
+    by_member = {package.member: package for package in discovered}
+    package = packages.get(path) or by_member.get(path)
     if package is None:
         fail(f"{path} is not a workspace package")
     entry_body = ""
@@ -185,11 +187,13 @@ def release_verify(
     from livery.workshop import resolve_registry
 
     root = _root()
-    packages = {p.member: p for p in discover_packages(root)}
-    package = packages.get(member)
+    discovered = discover_packages(root)
+    packages = {p.member: p for p in discovered}
+    by_path = {p.path: p for p in discovered}
+    package = packages.get(member) or by_path.get(member)
     if package is None:
         fail(
-            f"no member {member!r} under packages/; the members are"
+            f"no member {member!r} in workspace; the members are"
             f" {', '.join(sorted(packages)) or 'none'}"
         )
     # The target's url is the read index itself, the wave's probe

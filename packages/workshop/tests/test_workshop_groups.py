@@ -54,16 +54,19 @@ def test_a_contractless_directory_in_a_group_is_refused_by_its_member_path(
         discover_packages(tmp_path)
 
 
-def test_groups_do_not_nest(tmp_path: Path) -> None:
+def test_groups_nest_to_arbitrary_depth(tmp_path: Path) -> None:
     _package(tmp_path, "outer/inner/deep")
-    with pytest.raises(ValueError, match=re.escape("outer: no workshop.toml")):
-        discover_packages(tmp_path)
+    packages = discover_packages(tmp_path)
+    assert [p.path for p in packages] == ["packages/outer/inner/deep"]
+    assert packages[0].member == "outer/inner/deep"
 
 
 def test_a_package_inside_a_package_is_not_a_group_member(tmp_path: Path) -> None:
     _package(tmp_path, "forge")
     _package(tmp_path, "forge/inner")
     assert [p.member for p in discover_packages(tmp_path)] == ["forge"]
+    with pytest.raises(ValueError, match=re.escape("packages/forge/inner")):
+        verify_workspace(tmp_path)
 
 
 def test_a_grouped_package_is_found_by_its_path_in_path_order(

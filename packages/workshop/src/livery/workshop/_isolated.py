@@ -84,9 +84,15 @@ def resolve_isolated_package(
         return explicit_package
     if module == "livery.workshop" or module.startswith("livery.workshop."):
         return DRIVER_DIST
-    if (root / "packages").is_dir():
-        from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
 
+    if any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root):
         parts = module.split(".")
         candidates = (
             Path("src", *parts).with_suffix(".py"),
@@ -134,10 +140,18 @@ def isolated_editable_paths(root: Path, package: str = DRIVER_DIST) -> tuple[str
                 return _editable_closure(packages, package)
             return ()
 
-    if not (root / "packages").is_dir():
-        return ()
     from livery.workshop._graph import dependencies_closure
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
+
+    if not (
+        any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+        or is_sparse_checkout(root)
+    ):
+        return ()
 
     try:
         members = discover_packages(root)

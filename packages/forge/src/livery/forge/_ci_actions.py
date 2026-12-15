@@ -84,6 +84,13 @@ STORE_HOME = "${{ runner.temp }}/footman/toolroom"
 #: Conan's home on a GitHub Actions runner.
 CONAN_HOME = "${{ runner.temp }}/conan"
 
+#: Environment variable telling ``fm sync`` to skip compiling native members
+#: in control-plane and pure-Python CI jobs.
+_SKIP_NATIVE_SYNC_VAR = "WORKSHOP_SKIP_NATIVE_SYNC"
+
+#: Non-matrix CI jobs that do not execute native package suites.
+_NO_NATIVE_JOBS: frozenset[str] = frozenset({"legs", "due", "docs", "gate"})
+
 #: Canonical Actions event ordering when rendering ``on:``.
 _EVENT_ORDER: tuple[str, ...] = (
     "pull_request",
@@ -383,16 +390,16 @@ class _ActionsHostBase:
             "          restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-\n"
         )
 
-    def _conan_cache_step(self) -> str:
+    def _conan_cache_step(self, spec: CIWorkspaceSpec) -> str:
         if not self.supports("action_caches"):
             return ""
-        recipes = "packages/*/conanfile.py', 'packages/*/*/conanfile.py"
+        recipes = ", ".join(f"'{glob}'" for glob in spec.conan_recipe_globs)
         return (
             f"      - uses: {self._pins['cache']}\n"
             "        with:\n"
             f"          path: {CONAN_HOME}\n"
             "          key: conan-${{ runner.os }}-${{ runner.arch }}"
-            f"-${{{{ hashFiles('{recipes}') }}}}\n"
+            f"-${{{{ hashFiles({recipes}) }}}}\n"
             "          restore-keys: conan-${{ runner.os }}-${{ runner.arch }}-\n"
         )
 
@@ -400,16 +407,16 @@ class _ActionsHostBase:
         """Render the Actions cache step for *job_name* caching *cache_dir*."""
         if not self.supports("action_caches") or not cache_dir:
             return ""
-        prefix = (
-            f"{job_name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
-            "-${{ hashFiles('uv.lock') }}"
-        )
+        base_prefix = f"{job_name}-${{{{ runner.os }}}}-${{{{ runner.arch }}}}"
+        prefix = f"{base_prefix}-${{{{ hashFiles('uv.lock') }}}}"
         return (
             f"      - uses: {self._pins['cache']}\n"
             "        with:\n"
             f"          path: {cache_dir}\n"
             f"          key: {prefix}-${{{{ github.sha }}}}\n"
-            f"          restore-keys: {prefix}-\n"
+            "          restore-keys: |\n"
+            f"            {prefix}-\n"
+            f"            {base_prefix}-\n"
         )
 
     def _job_cache_step(self, job: CIJobSpec) -> str:
@@ -445,10 +452,18 @@ class _ActionsHostBase:
             "          }\n"
         )
 
-    def _enter_step(self, spec: CIWorkspaceSpec, *, matrix_python: bool = False) -> str:
+    def _enter_step(
+        self,
+        spec: CIWorkspaceSpec,
+        *,
+        matrix_python: bool = False,
+        skip_native: bool = False,
+    ) -> str:
         lines: list[str] = []
         if matrix_python:
             lines.append("UV_PYTHON: ${{ matrix.python }}")
+        if skip_native:
+            lines.append(f'{_SKIP_NATIVE_SYNC_VAR}: "1"')
         lines.extend(self._var_lines(spec))
         env = "        env:\n" + "".join(f"          {line}\n" for line in lines)
         return (
@@ -471,6 +486,8 @@ class _ActionsHostBase:
             with_lines.append(f"          ref: ${{{{ inputs.{trigger.ref_input} }}}}")
         if job.fetch == "full":
             with_lines.append("          fetch-depth: 0")
+            if "filter" not in spec.checkout_inputs:
+                with_lines.append("          filter: blob:none")
         elif job.fetch == "tags":
             with_lines.append("          fetch-tags: true")
         elif job.fetch:
@@ -826,7 +843,7 @@ class _ActionsHostBase:
         )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
-        lines.append(self._enter_step(spec, matrix_python=False))
+        lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
         lines.extend(
             [
                 "      - id: legs\n",
@@ -874,7 +891,7 @@ class _ActionsHostBase:
         )
         lines.append(self._setup_uv_step(spec))
         lines.append(self._store_cache_step())
-        lines.append(self._enter_step(spec, matrix_python=False))
+        lines.append(self._enter_step(spec, matrix_python=False, skip_native=True))
         lines.extend(
             [
                 "      - id: due\n",
@@ -1131,12 +1148,17 @@ class _ActionsHostBase:
         lines.append(self._installs_step(job.installs))
         lines.append(self._store_cache_step())
         if job.conan_cache:
-            lines.append(self._conan_cache_step())
+            lines.append(self._conan_cache_step(spec))
         if job.cache_dir:
             lines.append(self._job_cache_step(job))
+        skip_native = (
+            job.name in _NO_NATIVE_JOBS and not job.conan_cache and not job.matrix
+        )
         lines.append(
             self._enter_step(
-                spec, matrix_python=job.matrix in ("legs", "pythons", "declared")
+                spec,
+                matrix_python=job.matrix in ("legs", "pythons", "declared"),
+                skip_native=skip_native,
             )
         )
         lines.append(self._driver_step(spec.prog, trigger))

@@ -982,9 +982,16 @@ def missing_host_tools(root: Path) -> tuple[str, ...]:
     Each package's set answers the ``host-tools`` query, and the answers
     join, sorted, each tool once.
     """
-    from livery.workshop._packages import discover_packages
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
 
-    packages = discover_packages(root) if (root / "packages").is_dir() else ()
+    has_packages = any(
+        (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+    ) or is_sparse_checkout(root)
+    packages = discover_packages(root) if has_packages else ()
     needed = {tool for package in packages for tool in _host_tools(package)}
     return tuple(sorted(tool for tool in needed if shutil.which(tool) is None))
 

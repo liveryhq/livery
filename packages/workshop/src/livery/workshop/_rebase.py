@@ -438,6 +438,85 @@ def _write_and_record_generated(
     return resolved, skipped, dirty_manifests
 
 
+def _is_manifest_path(path: str) -> bool:
+    """Whether *path* is a root or member ``pyproject.toml`` manifest."""
+    return PurePosixPath(path).name == PROJECT_FILE
+
+
+def _is_manifest_or_lock(path: str) -> bool:
+    """Whether *path* is ``uv.lock`` or any ``pyproject.toml`` manifest."""
+    return path == "uv.lock" or _is_manifest_path(path)
+
+
+def _staged_manifests_changed(root: Path) -> bool:
+    """Whether any ``pyproject.toml`` has staged changes in the index."""
+    res = git.call(root, "diff", "--cached", "--name-only")
+    if res.code != 0:
+        return False
+    return any(_is_manifest_path(line) for line in res.stdout.splitlines() if line)
+
+
+def _both_sides_touched_manifests(
+    root: Path, merge_base: str, ours: str, theirs: str
+) -> bool:
+    """Whether both sides changed manifests or ``uv.lock`` since *merge_base*."""
+    if not merge_base or merge_base in (ours, theirs):
+        return False
+    ours_res = git.call(root, "diff", "--name-only", merge_base, ours)
+    theirs_res = git.call(root, "diff", "--name-only", merge_base, theirs)
+    if ours_res.code != 0 or theirs_res.code != 0:
+        return False
+    ours_hit = any(
+        _is_manifest_or_lock(line) for line in ours_res.stdout.splitlines() if line
+    )
+    if not ours_hit:
+        return False
+    return any(
+        _is_manifest_or_lock(line) for line in theirs_res.stdout.splitlines() if line
+    )
+
+
+def _refresh_lock_after_clean_merge(
+    root: Path,
+    *,
+    merge_base: str,
+    ours: str,
+    theirs: str,
+    offline: bool,
+    auto_resolved: Sequence[str],
+) -> tuple[str, ...]:
+    """Refresh and amend ``uv.lock`` when a clean merge combined both sides."""
+    from livery.workshop._uv import run_uv
+
+    if "uv.lock" in auto_resolved or not (root / "uv.lock").is_file():
+        return tuple(auto_resolved)
+    if not _both_sides_touched_manifests(root, merge_base, ours, theirs):
+        return tuple(auto_resolved)
+    bad_pyprojects = _pyproject_conflicts(root, ())
+    if bad_pyprojects:
+        fail(f"cannot refresh uv.lock: {', '.join(bad_pyprojects)} is not valid TOML")
+    lock_path = root / "uv.lock"
+    before_lock = lock_path.read_bytes()
+    uv_args = ("lock", "--offline") if offline else ("lock",)
+    try:
+        run_uv(*uv_args, root=root)
+    except Failed:
+        lock_path.write_bytes(before_lock)
+        raise
+    if lock_path.read_bytes() != before_lock:
+        git.add(root, "uv.lock")
+        git.run(
+            root,
+            "commit",
+            "--amend",
+            "--no-edit",
+            env={**os.environ, "GIT_EDITOR": "true"},
+        )
+        print("  refreshed uv.lock to match merged pyproject.toml")
+        return tuple(dict.fromkeys((*auto_resolved, "uv.lock")))
+    return tuple(auto_resolved)
+
+
 def resolve_generated_conflicts(
     root: Path, unmerged: Sequence[str], *, offline: bool = False
 ) -> ConflictStep:
@@ -558,6 +637,17 @@ def resolve_generated_conflicts(
             if mpath not in receipt_conflicts:
                 git.add(root, mpath)
 
+    manifest_regenerated = any(_is_manifest_path(path) for path in resolved)
+    manifest_staged = _staged_manifests_changed(root)
+    manifest_skipped = any(_is_manifest_path(path) for path, _ in skipped)
+    refresh_non_conflict_lock = (
+        not lock_conflict
+        and (root / "uv.lock").is_file()
+        and not contract_bad
+        and not manifest_skipped
+        and (manifest_regenerated or manifest_staged)
+    )
+
     if lock_conflict:
         bad_pyprojects = _pyproject_conflicts(root, git.unmerged_paths(root))
         if bad_pyprojects:
@@ -581,6 +671,31 @@ def resolve_generated_conflicts(
             else:
                 git.add(root, "uv.lock")
                 resolved.append("uv.lock")
+    elif refresh_non_conflict_lock:
+        bad_pyprojects = _pyproject_conflicts(root, git.unmerged_paths(root))
+        if bad_pyprojects:
+            skipped.append(
+                (
+                    "uv.lock",
+                    f"{', '.join(bad_pyprojects)} has an unresolved conflict",
+                )
+            )
+        else:
+            lock_path = root / "uv.lock"
+            before_lock = lock_path.read_bytes()
+            uv_args = ("lock", "--offline") if offline else ("lock",)
+            try:
+                run_uv(*uv_args, root=root)
+            except Failed as error:
+                lock_path.write_bytes(before_lock)
+                first_line = (
+                    str(error).splitlines()[0] if str(error) else "uv lock failed"
+                )
+                skipped.append(("uv.lock", first_line))
+            else:
+                if lock_path.read_bytes() != before_lock:
+                    git.add(root, "uv.lock")
+                    resolved.append("uv.lock")
 
     return ConflictStep(
         resolved=tuple(dict.fromkeys(resolved)),
@@ -720,19 +835,59 @@ def rebase_branch(
         print(f"  {branch} is already up to date with {onto}")
         return RebaseResult("up_to_date", branch, onto)
 
+    before = git.head_sha(root)
+    onto_sha = git.run(root, "rev-parse", onto).strip()
+    mb_res = git.call(root, "merge-base", before, onto_sha)
+    merge_base = mb_res.stdout.strip() if mb_res.code == 0 else ""
+
     stopped: git.GitError | None = None
     try:
         git.run(root, "rebase", onto)
     except git.GitError as error:
         stopped = error
 
-    return _drive_rebase_loop(root, branch, onto, stopped, offline=offline)
+    result = _drive_rebase_loop(root, branch, onto, stopped, offline=offline)
+    if result.status == "completed":
+        updated_resolved = _refresh_lock_after_clean_merge(
+            root,
+            merge_base=merge_base,
+            ours=before,
+            theirs=onto_sha,
+            offline=offline,
+            auto_resolved=result.auto_resolved,
+        )
+        if updated_resolved != result.auto_resolved:
+            return RebaseResult(
+                status=result.status,
+                branch=result.branch,
+                onto=result.onto,
+                auto_resolved=updated_resolved,
+                remaining_conflicts=result.remaining_conflicts,
+                skipped_generated=result.skipped_generated,
+            )
+    return result
+
+
+def _has_conflict_markers(path: Path) -> bool:
+    """Whether *path* still contains git 3-way conflict marker lines."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return True
+    return any(
+        line.startswith((b"<<<<<<< ", b"=======", b">>>>>>> ", b"||||||| "))
+        for line in raw.splitlines()
+    )
 
 
 def continue_rebase(root: Path, *, offline: bool = False) -> RebaseResult:
     """Continue an in-progress rebase, healing generated-file conflicts first."""
     if not _rebase_in_progress(root):
         fail("no rebase is in progress")
+    for rel in git.unmerged_paths(root):
+        candidate = root / rel
+        if candidate.is_file() and not _has_conflict_markers(candidate):
+            git.add(root, rel)
     branch = _in_progress_rebase_branch(root)
     onto = _in_progress_rebase_onto(root)
     return _drive_rebase_loop(
@@ -796,6 +951,9 @@ def merge_branch(
         fail(f"{onto} does not exist: fetch origin or check --base.")
 
     before = git.head_sha(root)
+    onto_sha = git.run(root, "rev-parse", onto).strip()
+    mb_res = git.call(root, "merge-base", before, onto_sha)
+    merge_base = mb_res.stdout.strip() if mb_res.code == 0 else ""
     auto_resolved: tuple[str, ...] = ()
     try:
         git.run(
@@ -847,6 +1005,14 @@ def merge_branch(
     if git.head_sha(root) == before:
         print(f"  already current with {onto}")
         return RebaseResult("up_to_date", branch, onto, auto_resolved=auto_resolved)
+    auto_resolved = _refresh_lock_after_clean_merge(
+        root,
+        merge_base=merge_base,
+        ours=before,
+        theirs=onto_sha,
+        offline=offline,
+        auto_resolved=auto_resolved,
+    )
     print(f"  merged {onto} into {branch}")
     for line in sweep_residue(root):
         print(line)

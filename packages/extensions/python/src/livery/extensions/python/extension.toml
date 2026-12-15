@@ -250,3 +250,15 @@ doc = "the name of a script on PATH that runs the package's main(); none by defa
 type = "str"
 default = ""
 read = "livery.extensions.python._answers:command_option"
+
+[presets.python-library.options.module]
+doc = "dotted Python import module path under src/ (e.g. acme.checkout_api or checkout_api); derived from distribution name when empty"
+type = "str"
+default = ""
+read = "livery.extensions.python._answers:module_option"
+
+[presets.python-library.options.dist-name]
+doc = "distribution name in pyproject.toml and workshop.toml (e.g. acme-checkout-api); derived from workspace namespace and path when empty"
+type = "str"
+default = ""
+read = "livery.extensions.python._answers:dist_name_option"

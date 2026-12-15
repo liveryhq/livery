@@ -93,6 +93,37 @@ def _runner_filtered_subset(
     return combined, frozenset(route_only_paths)
 
 
+def _sparse_cone_subset(
+    root: Path,
+    all_packages: tuple[Package, ...],
+    base_subset: tuple[Package, ...] | None,
+    *,
+    announce: bool = False,
+) -> tuple[Package, ...]:
+    """Filter *base_subset* (or *all_packages*) to materialized sparse-cone packages."""
+    from livery.workshop._packages import WORKSPACE_TESTS, workspace_suite
+
+    candidates = all_packages if base_subset is None else base_subset
+    materialized = tuple(
+        pkg
+        for pkg in candidates
+        if pkg.path != WORKSPACE_TESTS and (pkg.directory / "workshop.toml").is_file()
+    )
+    total = sum(1 for pkg in all_packages if pkg.path != WORKSPACE_TESTS)
+    if announce:
+        print(
+            f"  sparse cone active: checking {len(materialized)}/{total}"
+            f" materialized packages (run '{footman.prog()} sparse.reset'"
+            " for full workspace)"
+        )
+    suite = workspace_suite(root)
+    if suite is not None and (
+        base_subset is None or any(pkg.path == WORKSPACE_TESTS for pkg in base_subset)
+    ):
+        return (*materialized, suite)
+    return materialized
+
+
 def _context(
     *,
     root: Path | None = None,
@@ -124,6 +155,13 @@ def _context(
     if effective_subset is None and filter_runners:
         effective_subset, effective_test_only = _runner_filtered_subset(
             resolved_root, all_packages, announce=announce_runner_skips
+        )
+    if subset is None and git.is_sparse_checkout(resolved_root):
+        effective_subset = _sparse_cone_subset(
+            resolved_root,
+            all_packages,
+            effective_subset,
+            announce=announce_runner_skips,
         )
     return PhaseContext(
         root=resolved_root,
@@ -798,6 +836,36 @@ def _named_tests(
     }
 
 
+def _unmaterialized_sparse_targets(root: Path, unknown: Sequence[str]) -> list[str]:
+    """Return *unknown* paths that match unmaterialized packages in an active cone."""
+    if not git.is_sparse_checkout(root):
+        return []
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        return []
+    unmaterialized = [
+        pkg.path for pkg in packages if not (pkg.directory / "workshop.toml").is_file()
+    ]
+    if not unmaterialized:
+        return []
+    root_resolved = root.resolve()
+    matched: list[str] = []
+    for raw in unknown:
+        try:
+            rel = Path(raw).resolve().relative_to(root_resolved).as_posix()
+        except ValueError:
+            rel = raw.strip().replace("\\", "/").strip("/")
+        if any(
+            rel == pkg_path
+            or rel.startswith(f"{pkg_path}/")
+            or pkg_path.startswith(f"{rel}/")
+            for pkg_path in unmaterialized
+        ):
+            matched.append(raw)
+    return matched
+
+
 def _check_files(
     paths: tuple[str, ...],
     *,
@@ -830,6 +898,14 @@ def _check_files(
     if judge:
         unknown = [path for path in paths if not _in_workspace(root, path)]
         if unknown:
+            unmat = _unmaterialized_sparse_targets(root, unknown)
+            if unmat:
+                listed = " ".join(unmat)
+                fail(
+                    f"sparse cone active: {', '.join(unmat)} is not materialized on"
+                    f" disk; run `{footman.prog()} sparse.add {listed}` or"
+                    f" `{footman.prog()} sparse.reset` first"
+                )
             fail(
                 "not a file or directory in the workspace:"
                 f" {', '.join(unknown)}. Name files or directories; a step's"
@@ -992,6 +1068,11 @@ def _run_check(
 
     del base
     root_for_ci = workspace_root()
+    if full and root_for_ci is not None and git.is_sparse_checkout(root_for_ci):
+        fail(
+            f"sparse cone active: cannot run `{footman.prog()} check --full` on a"
+            f" partial checkout; run `{footman.prog()} sparse.reset` first"
+        )
     if root_for_ci is not None:
         _proved.clear_ran_items(root_for_ci)
     run = run_context()

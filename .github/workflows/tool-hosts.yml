@@ -29,6 +29,8 @@ jobs:
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolroom.lock') }}
           restore-keys: tools-${{ runner.os }}-${{ runner.arch }}-
       - name: Enter the workspace
+        env:
+          WORKSHOP_SKIP_NATIVE_SYNC: "1"
         run: bash setup.sh github
       - id: due
         name: Check due tasks

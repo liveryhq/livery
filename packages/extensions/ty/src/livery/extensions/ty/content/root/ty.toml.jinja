@@ -1,12 +1,18 @@
+{% set check_tests = step_options.get("typecheck.ty", {}).get("check-tests", true) -%}
+{% set test_overrides = step_option_overrides.get("typecheck.ty", {}).get("check-tests", {}) -%}
+{% set extra_tests = test_overrides.get("true", []) -%}
+{% set skipped_tests = test_overrides.get("false", []) -%}
 # Written by `{{ prog }} sync` from the ty extension; the gate keeps it
 # matching. Edit inside the region at the end, which is the repository's
 # own; an edit anywhere else is drift.
-#
-# The scope is the packages themselves; the tests are read as consumer
-# code by the type checkers that narrow by paths.
 [src]
-include = [{% if py %}{% for package in py %}"packages/{{ package.dir }}/src"{% if not loop.last %}, {% endif %}{% endfor %}{% else %}"tasks.py"{% endif %}]
-
+{% if py -%}
+include = [{% for root in package_roots %}"{{ root }}/**/src"{% if check_tests %}, "{{ root }}/**/tests"{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if check_tests %}{% for path in root_tests %}, "{{ path }}"{% endfor %}{% else %}{% for pkg in extra_tests %}, "{{ pkg }}/tests"{% endfor %}{% endif %}]
+{% else -%}
+include = [{% if check_tests %}{% for path in root_tests %}"{{ path }}", {% endfor %}{% endif %}"tasks.py"]
+{% endif -%}
+{% if native or skipped_tests %}exclude = [{% for package in native %}"packages/{{ package.dir }}"{% if not loop.last or skipped_tests %}, {% endif %}{% endfor %}{% for pkg in skipped_tests %}"{{ pkg }}/tests"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}
 [environment]
 # Every platform at once (ty checks the union), {{ python_floor }} floor.
 python-platform = "all"

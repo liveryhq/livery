@@ -38,6 +38,10 @@ classifiers = [
 Repository = "{{ web_root }}/{{ forge_owner }}/{{ project_name }}"
 
 [tool.uv.build-backend]
+{% if '.' in import_path -%}
 # PEP 420 namespace: the importable package is {{ import_path }} and
-# there is no {{ namespace_package.split('.')[0] }}/__init__.py anywhere in this repository.
+# there is no {{ import_path.split('.')[0] }}/__init__.py anywhere in this repository.
+{% else -%}
+# Top-level module: the importable package is {{ import_path }}.
+{% endif -%}
 module-name = "{{ import_path }}"

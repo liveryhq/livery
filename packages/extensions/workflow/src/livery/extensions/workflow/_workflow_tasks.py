@@ -23,6 +23,7 @@ from livery.extensions.workflow._workflow_state import (
     WorkflowState,
     WorkflowStatus,
     workflow_states,
+    workspace_package_roots,
 )
 from livery.footman import doc, fail, group, suggest
 from livery.forge import Repository
@@ -212,16 +213,24 @@ def _reconcile_configuration(root: Path, head_sha: str) -> None:
     """Re-assert configuration after an abort; silent when provably unneeded."""
     if head_sha:
         try:
-            changed = git.run(
+            non_glob = [p for p in governance_paths(root) if "*" not in p]
+            roots = workspace_package_roots(root)
+            raw_changed = git.run(
                 root,
                 "diff",
                 "--name-only",
                 f"origin/main...{head_sha}",
                 "--",
                 "workshop.toml",
-                "packages/*/workshop.toml",
-                *[p for p in governance_paths(_root()) if "*" not in p],
+                *[f"{pkg_root}/" for pkg_root in roots],
+                *non_glob,
             ).strip()
+            static_set = {"workshop.toml", *non_glob}
+            changed = "\n".join(
+                line
+                for line in raw_changed.splitlines()
+                if line in static_set or line.endswith("/workshop.toml")
+            )
         except Exception:
             changed = "unknown"
         if not changed:

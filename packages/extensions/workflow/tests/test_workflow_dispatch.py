@@ -601,3 +601,64 @@ def test_ci_failure_on_merge_ignores_unrelated_push_workflows(
     )
     monkeypatch.setattr(repo.checks, "runs", lambda **_kw: (other, gitlab_push))
     assert _ci_failure_on_merge(repo, "abc123") == gitlab_push
+
+
+def test_concurrent_disjoint_waves_dispatch_both_without_conflict(
+    rig: tuple[FakeForge, Path],
+) -> None:
+    """Two concurrent per-wave release squashes dispatch independently."""
+    from livery.extensions.workflow._release_driver import (
+        _format_manifest_trailer,
+        _wave_manifest_path,
+    )
+
+    fake, root = rig
+    repo = fake.repository(OWNER, NAME)
+
+    def _stamp_wave(member: str, version: str) -> str:
+        point = _git(root, "rev-parse", "HEAD").strip()
+        payload = {
+            "schema": 1,
+            "mined-at": point,
+            "members": [{"dir": member, "name": f"pkg-{member}", "version": version}],
+        }
+        rel_path = _wave_manifest_path((member,))
+        target = root / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        _git(root, "add", rel_path)
+        _git(
+            root,
+            "commit",
+            "-qm",
+            f"chore(release): released pkg-{member} v{version}",
+            "-m",
+            f"Changelog-At: {point}\n{_format_manifest_trailer(payload)}",
+        )
+        _git(root, "push", "-q", "origin", "main")
+        sha = _git(root, "rev-parse", "HEAD").strip()
+        fake.push(OWNER, NAME, "main", sha=sha)
+        return sha
+
+    sha_a = _stamp_wave("alpha", "1.0.0")
+    sha_b = _stamp_wave("beta", "2.0.0")
+
+    # Latest merge (beta) dispatches at sha_b.
+    (line_b,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
+    assert f"dispatched the wave at {sha_b[:12]}" in line_b
+    assert "packages/beta/v2.0.0" in line_b
+
+    # Once beta's wave finishes and cuts its tag, the next dispatch picks up alpha.
+    fake.settle(OWNER, NAME, sha_b)
+    _git(root, "tag", "packages/beta/v2.0.0", sha_b)
+    _git(root, "push", "-q", "origin", "packages/beta/v2.0.0")
+    (line_a,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
+    assert f"dispatched the wave at {sha_a[:12]}" in line_a
+    assert "packages/alpha/v1.0.0" in line_a
+
+    # Once alpha's receipt tag is cut too, nothing remains to dispatch.
+    fake.settle(OWNER, NAME, sha_a)
+    _git(root, "tag", "packages/alpha/v1.0.0", sha_a)
+    _git(root, "push", "-q", "origin", "packages/alpha/v1.0.0")
+    (done_line,) = dispatch_flow(root, repo, timeout=5, interval=0.05)
+    assert "every receipt is cut" in done_line

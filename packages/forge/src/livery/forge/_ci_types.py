@@ -9,9 +9,15 @@ Standard library only at import time.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypeAlias
+
+#: Default Conan recipe glob patterns for a single-root ``packages/`` layout.
+DEFAULT_CONAN_RECIPE_GLOBS: tuple[str, ...] = (
+    "packages/*/conanfile.py",
+    "packages/*/*/conanfile.py",
+)
 
 CIHostKind: TypeAlias = Literal["github-actions", "gitlab-ci", "gitea-actions"]
 """Canonical CI-host backend identifiers."""
@@ -309,4 +315,21 @@ class CIWorkspaceSpec:
     every_runner_label: str = "ci:every-runner"
     rung_prefix: str = "RUNG_"
     workshop_config_repo: str = ""
+    conan_recipe_globs: tuple[str, ...] = DEFAULT_CONAN_RECIPE_GLOBS
     header: str = ""
+
+    @staticmethod
+    def default_conan_recipe_globs(
+        package_roots: Sequence[str], *, deep: bool = False
+    ) -> tuple[str, ...]:
+        """Derive Conan recipe cache-key globs from configured *package_roots*.
+
+        Keeps the legacy two-level ``packages/*/conanfile.py`` and
+        ``packages/*/*/conanfile.py`` globs for default single-root
+        workspaces without deeper packages, and emits recursive
+        ``<root>/**/conanfile.py`` globs otherwise.
+        """
+        roots = tuple(package_roots) or ("packages",)
+        if roots == ("packages",) and not deep:
+            return DEFAULT_CONAN_RECIPE_GLOBS
+        return tuple(f"{root}/**/conanfile.py" for root in roots)

@@ -21,6 +21,7 @@ is deferred to the tool-store port.
 
 from __future__ import annotations
 
+import os
 import shlex
 import tomllib
 from pathlib import Path
@@ -30,6 +31,20 @@ import livery.footman as footman
 
 if TYPE_CHECKING:
     from livery.workshop._declaration import DeclaredVariable
+
+#: Opt-in environment variable that instructs ``fm sync`` to skip preparing
+#: and compiling native (job-built) workspace members when a CI job or
+#: narrowed pure-Python run will never execute their suites.
+SKIP_NATIVE_SYNC_VAR = "WORKSHOP_SKIP_NATIVE_SYNC"
+
+
+def skip_native_sync() -> bool:
+    """Whether the current environment requests skipping native member builds."""
+    return os.environ.get(SKIP_NATIVE_SYNC_VAR, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 def locked_uv_version(root: Path) -> str:
@@ -298,6 +313,17 @@ def _declared_lines(variables: tuple[DeclaredVariable, ...]) -> str:
     return "".join(lines)
 
 
+def native_member_paths(root: Path) -> frozenset[str]:
+    """Workspace-relative package paths of native (job-built) members under *root*."""
+    from livery.workshop._packages import is_sparse_checkout, package_roots
+    from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
+
+    has_pkg_dirs = any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+    if not has_pkg_dirs and not is_sparse_checkout(root):
+        return frozenset()
+    return frozenset(answer(root, JOB_BUILT_MEMBERS))
+
+
 def native_members(root: Path) -> tuple[str, ...]:
     """The distribution names of the job-built members uv installs, in path order.
 
@@ -309,14 +335,14 @@ def native_members(root: Path) -> tuple[str, ...]:
     is no uv install and is left out.
     """
     from livery.workshop._identity import roster
-    from livery.workshop._queries import JOB_BUILT_MEMBERS, answer
 
-    if not (root / "packages").is_dir():
+    built = native_member_paths(root)
+    if not built:
         return ()
-    built = answer(root, JOB_BUILT_MEMBERS)
     # The roster's dev entry marks a member of the uv workspace.
     return tuple(
         entry["name"]
         for entry in roster(root)
-        if "dev" in entry and f"packages/{entry['dir']}" in built
+        if "dev" in entry
+        and (entry["dir"] in built or f"packages/{entry['dir']}" in built)
     )

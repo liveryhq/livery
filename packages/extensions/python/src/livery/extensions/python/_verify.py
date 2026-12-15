@@ -38,7 +38,7 @@ def verify(
     code = install(venv, python, requirement, index)
     if code != 0:
         return code
-    return run_tests(venv, tree, package.member, module)
+    return run_tests(venv, tree, package.path, module)
 
 
 def import_name(package: Package) -> str:
@@ -82,7 +82,7 @@ def install(venv: Path, python: str, requirement: str, index: str) -> int:
     return toolroom.uv.opts(nofail=True)(*args).code
 
 
-def run_tests(venv: Path, tree: Path, member: str, module: str) -> int:
+def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
     """Prove the import comes from site-packages, then run the member's tests."""
     from livery.footman import run
     from livery.workshop import venv_python
@@ -108,7 +108,7 @@ def run_tests(venv: Path, tree: Path, member: str, module: str) -> int:
         )
         return probe.code
     return run(
-        [python, "-m", "pytest", f"packages/{member}/tests", "-p", "no:cacheprovider"],
+        [python, "-m", "pytest", f"{package_path}/tests", "-p", "no:cacheprovider"],
         cwd=tree,
         env={**os.environ, "LIVERY_PYTEST": "1"},
         nofail=True,

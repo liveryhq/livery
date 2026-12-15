@@ -85,26 +85,101 @@ def executables(package: Package) -> tuple[str, ...]:
     return _backend.scripts(package)
 
 
-def command_option(directory: Path) -> str:
-    """Read the ``command`` birth option back from ``pyproject.toml``'s scripts."""
+def _sparse_workspace_root(directory: Path) -> tuple[Path, str] | None:
+    """Return ``(root, rel_posix)`` when *directory* lies inside a sparse cone."""
+    from livery import workshop
+
+    cur = directory.parent
+    while cur != cur.parent:
+        if (cur / "workshop.toml").is_file():
+            if workshop.is_sparse_checkout(cur):
+                return cur, directory.relative_to(cur).as_posix()
+            return None
+        cur = cur.parent
+    return None
+
+
+def _read_pyproject(directory: Path) -> dict[str, object]:
+    """Read *directory*'s ``pyproject.toml`` as a dict, or empty when absent/invalid."""
     import tomllib
 
     manifest = directory / "pyproject.toml"
-    if not manifest.is_file():
-        return ""
-    try:
-        scripts = (
-            tomllib.loads(manifest.read_text("utf-8"))
-            .get("project", {})
-            .get("scripts", {})
+    raw_text: str | None = None
+    if manifest.is_file():
+        raw_text = manifest.read_text("utf-8")
+    elif (sparse_loc := _sparse_workspace_root(directory)) is not None:
+        from livery import workshop
+
+        ws_root, rel = sparse_loc
+        blobs = workshop.sparse_head_blobs(
+            ws_root, roots=(rel,), filenames=("pyproject.toml",)
         )
+        blob = blobs.get(f"{rel}/pyproject.toml")
+        if blob is not None:
+            raw_text = blob.decode("utf-8", errors="replace")
+    if raw_text is None:
+        return {}
+    try:
+        return tomllib.loads(raw_text)
     except tomllib.TOMLDecodeError:
-        return ""
+        return {}
+
+
+def command_option(directory: Path) -> str:
+    """Read the ``command`` birth option back from ``pyproject.toml``'s scripts."""
+    project = _read_pyproject(directory).get("project")
+    scripts = project.get("scripts") if isinstance(project, dict) else None
     if not isinstance(scripts, dict):
         return ""
     for name, target in scripts.items():
         if isinstance(target, str) and target.endswith(".__main__:main"):
             return str(name)
+    return ""
+
+
+def module_option(directory: Path) -> str:
+    """Read the ``module`` birth option back from ``pyproject.toml`` or ``src/``."""
+    from pathlib import PurePosixPath
+
+    data = _read_pyproject(directory)
+    tool = data.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    backend = uv.get("build-backend") if isinstance(uv, dict) else None
+    if isinstance(backend, dict) and isinstance(mod := backend.get("module-name"), str):
+        return mod
+    src = directory / "src"
+    if src.is_dir():
+        marks = sorted(
+            (
+                path
+                for marker in ("py.typed", "__init__.py")
+                for path in src.rglob(marker)
+            ),
+            key=lambda p: (len(p.parts), p.as_posix()),
+        )
+        if marks:
+            return ".".join(marks[0].parent.relative_to(src).parts)
+    elif (sparse_loc := _sparse_workspace_root(directory)) is not None:
+        from livery import workshop
+
+        ws_root, rel = sparse_loc
+        src_prefix = f"{rel}/src"
+        blobs = workshop.sparse_head_blobs(
+            ws_root, roots=(src_prefix,), filenames=("py.typed", "__init__.py")
+        )
+        if blobs:
+            chosen = min(blobs, key=lambda p: (len(PurePosixPath(p).parts), p))
+            rel_parts = PurePosixPath(chosen).parent.relative_to(src_prefix).parts
+            if rel_parts:
+                return ".".join(rel_parts)
+    return ""
+
+
+def dist_name_option(directory: Path) -> str:
+    """Read the ``dist-name`` birth option back from ``pyproject.toml``."""
+    project = _read_pyproject(directory).get("project")
+    if isinstance(project, dict) and isinstance(name := project.get("name"), str):
+        return name
     return ""
 
 

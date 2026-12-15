@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,10 +41,16 @@ from livery.workshop._pytest_common import (
     PACKAGE_TREES as PACKAGE_TREES,
 )
 from livery.workshop._pytest_common import (
+    PACKAGES_DIR as PACKAGES_DIR,
+)
+from livery.workshop._pytest_common import (
     SPEED_FILE_VARIABLE as SPEED_FILE_VARIABLE,
 )
 from livery.workshop._pytest_common import (
     package_of as package_of,
+)
+from livery.workshop._pytest_common import (
+    raw_package_roots as raw_package_roots,
 )
 from livery.workshop._shard import ONE, Shard
 
@@ -404,7 +410,9 @@ def write_mark(
     )
 
 
-def _package_times(row: dict[str, Any]) -> dict[str, tuple[float, int]]:
+def _package_times(
+    row: dict[str, Any], *, roots: Sequence[str] = (PACKAGES_DIR,)
+) -> dict[str, tuple[float, int]]:
     """Each package's summed seconds and test count in a leg's row; ran ones only."""
     out: dict[str, tuple[float, int]] = {}
     packages = row.get("packages")
@@ -416,7 +424,12 @@ def _package_times(row: dict[str, Any]) -> dict[str, tuple[float, int]]:
         tests = data.get("tests", 0)
         ms = data.get("tests_ms", 0.0)
         if isinstance(tests, int) and tests > 0 and isinstance(ms, int | float):
-            out[f"packages/{name}"] = (round(float(ms) / 1000.0, 1), tests)
+            key = (
+                name
+                if any(name.startswith(f"{pkg_root}/") for pkg_root in roots)
+                else f"{PACKAGES_DIR}/{name}"
+            )
+            out[key] = (round(float(ms) / 1000.0, 1), tests)
     return out
 
 
@@ -430,7 +443,11 @@ def _slowest(row: dict[str, Any]) -> dict[str, float]:
 
 
 def _grown(
-    now: dict[str, float], earlier: list[dict[str, float]], package: str
+    now: dict[str, float],
+    earlier: list[dict[str, float]],
+    package: str,
+    *,
+    roots: Sequence[str] | None = None,
 ) -> tuple[tuple[str, float, float], ...]:
     """The tests of *package* that grew most against their median in *earlier*."""
     history: dict[str, list[float]] = defaultdict(list)
@@ -439,7 +456,7 @@ def _grown(
             history[test].append(seconds)
     grown: list[tuple[float, str, float, float]] = []
     for test, seconds in now.items():
-        if package_of(test) != package or test not in history:
+        if package_of(test, roots) != package or test not in history:
             continue
         before = statistics.median(history[test])
         if seconds > before * (1 + MARGIN) and seconds > before + 1.0:
@@ -448,7 +465,12 @@ def _grown(
     return tuple((test, before, now_s) for _, test, before, now_s in grown[:GROWN])
 
 
-def samples(entries: list[dict[str, Any]], run_id: str) -> list[Sample]:
+def samples(
+    entries: list[dict[str, Any]],
+    run_id: str,
+    *,
+    roots: Sequence[str] | None = None,
+) -> list[Sample]:
     """This run's package times per check leg, with each leg's green history.
 
     *entries* are the timing rows newest first. The run's own entry
@@ -462,6 +484,7 @@ def samples(entries: list[dict[str, Any]], run_id: str) -> list[Sample]:
     current = next((e for e in entries if str(e.get("run", "")) == run_id), None)
     if current is None:
         return []
+    active_roots = tuple(roots) if roots is not None else (PACKAGES_DIR,)
     earlier = [
         e for e in entries if e is not current and str(e.get("run", "")) != run_id
     ]
@@ -473,14 +496,16 @@ def samples(entries: list[dict[str, Any]], run_id: str) -> list[Sample]:
             continue
         leg = leg_of(job, row)
         now_slowest = _slowest(row)
-        for package, (seconds, tests) in sorted(_package_times(row).items()):
+        for package, (seconds, tests) in sorted(
+            _package_times(row, roots=active_roots).items()
+        ):
             previous: list[float] = []
             slow_rows: list[dict[str, float]] = []
             for entry in earlier:
                 past = (entry.get("jobs") or {}).get(job)
                 if not isinstance(past, dict) or past.get("conclusion") != "success":
                     continue
-                times = _package_times(past)
+                times = _package_times(past, roots=active_roots)
                 if package not in times:
                     continue
                 previous.append(times[package][0])
@@ -492,7 +517,7 @@ def samples(entries: list[dict[str, Any]], run_id: str) -> list[Sample]:
                     (
                         (t, s)
                         for t, s in now_slowest.items()
-                        if package_of(t) == package
+                        if package_of(t, roots) == package
                     ),
                     key=lambda item: -item[1],
                 )[:SLOWEST]
@@ -505,7 +530,7 @@ def samples(entries: list[dict[str, Any]], run_id: str) -> list[Sample]:
                     tests=tests,
                     previous=tuple(previous),
                     slowest=slowest,
-                    grown=_grown(now_slowest, slow_rows, package),
+                    grown=_grown(now_slowest, slow_rows, package, roots=roots),
                 )
             )
     return out
@@ -578,7 +603,9 @@ def judge_run(root: Path, run: RunContext) -> tuple[list[Verdict], list[str]]:
     current, why = speed_marks(root)
     if current is None:
         return [], [f"  speed: not judged ({why})"]
-    found = samples([row.data for row in rows.rows], run.run_id)
+    found = samples(
+        [row.data for row in rows.rows], run.run_id, roots=raw_package_roots(root)
+    )
     if not found:
         return [], [
             f"  speed: run {run.run_id} left no check leg with tests; nothing to judge"
@@ -674,11 +701,14 @@ def render_marks(root: Path) -> list[str]:
         return ["  speed marks: none yet; the gate job records one per package and leg"]
     latest: dict[tuple[str, str], float] = {}
     rows = METRICS.rows(state_store(root))
+    roots = raw_package_roots(root)
     if not rows.failed and rows.rows:
         newest = rows.rows[0].data
         for job, row in (newest.get("jobs") or {}).items():
             if isinstance(row, dict):
-                for package, (seconds, _tests) in _package_times(row).items():
+                for package, (seconds, _tests) in _package_times(
+                    row, roots=roots
+                ).items():
                     latest[(package, leg_of(job, row))] = seconds
     lines = ["  speed marks", f"    {'package on leg':<52} {'mark':>8} {'latest':>8}"]
     for (package, leg), mark in sorted(current.items()):

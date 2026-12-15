@@ -23,8 +23,10 @@ package = false
 default-groups = ["dev", "docs"]
 {% if python_prerelease %}prerelease = "{{ python_prerelease }}"
 {% endif %}{% if python_exclude_newer %}exclude-newer = "{{ python_exclude_newer }}"
-{% if python_exclude_newer_allow %}exclude-newer-package = { {% for pkg in python_exclude_newer_allow %}"{{ pkg }}" = false{% if not loop.last %}, {% endif %}{% endfor %} }
-{% endif %}{% endif %}{% if python_registries %}
+{% endif %}{% if python_exclude_newer and python_exclude_newer_allow %}
+[tool.uv.exclude-newer-package]
+{% for pkg in python_exclude_newer_allow | sort %}"{{ pkg }}" = false
+{% endfor %}{% endif %}{% if python_registries %}
 # The contract's python registries: reads resolve in declaration order,
 # the ecosystem default fills the rest. Declared in workshop.toml
 # [[registries.python]]; this render carries them, so edit the contract there.
@@ -38,7 +40,9 @@ url = "{{ idx.url }}"
 # re-derive the same list while letting a stray directory join
 # unnoticed. A non-python member (a cpp-conan package) is no uv project
 # and never appears.
-members = [{% for package in py %}"packages/{{ package.dir }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+members = [{% if py %}
+{% for package in py %}    "{{ package.path if package.path is defined else 'packages/' ~ package.dir }}",
+{% endfor %}{% endif %}]
 
 [tool.uv.sources]
 {% for package in py %}{{ package.name }} = { workspace = true }

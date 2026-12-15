@@ -29,6 +29,42 @@ from livery.forge import ForgeError, Repository, Unsupported
 WORKFLOW_PREFIX = "workflow/"
 
 
+def workspace_package_roots(root: Path) -> tuple[str, ...]:
+    """Configured ``[workspace] package-roots`` for *root*, else ``("packages",)``."""
+    import tomllib
+
+    contract_file = root / "workshop.toml"
+    if not contract_file.is_file():
+        return ("packages",)
+    try:
+        data = tomllib.loads(contract_file.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return ("packages",)
+    workspace = data.get("workspace")
+    if isinstance(workspace, dict):
+        raw = workspace.get("package-roots")
+        if isinstance(raw, list) and raw:
+            roots = tuple(
+                item.strip().replace("\\", "/").strip("/")
+                for item in raw
+                if isinstance(item, str) and item.strip()
+            )
+            if roots:
+                return roots
+    return ("packages",)
+
+
+def member_path(root: Path, directory: str) -> str:
+    """Resolve manifest or member address *directory* to its root-relative path."""
+    cleaned = directory.strip().replace("\\", "/").strip("/")
+    roots = workspace_package_roots(root)
+    if any(
+        cleaned == pkg_root or cleaned.startswith(f"{pkg_root}/") for pkg_root in roots
+    ):
+        return cleaned
+    return f"packages/{cleaned}"
+
+
 class WorkflowKind(Enum):
     """Which reserved-branch workflow a branch names."""
 
@@ -291,15 +327,19 @@ def gather(
                 stale = base_moved_in_paths(
                     root,
                     base,
-                    tuple(f"packages/{m}" for m in members),
+                    tuple(member_path(root, m) for m in members),
                     head=pr.head_sha or "HEAD",
                 )
         elif pr_state == "merged" and kind is WorkflowKind.RELEASE:
-            tags = set(repo.tags(prefix="packages/"))
+            tags: set[str] = set()
+            for pkg_root in workspace_package_roots(root):
+                tags.update(repo.tags(prefix=f"{pkg_root}/"))
             # The receipt: each member's tag, whatever version it
             # carries, present on the repository after this merge.
             tagged = tuple(
-                m for m in members if any(t.startswith(f"packages/{m}/v") for t in tags)
+                m
+                for m in members
+                if any(t.startswith(f"{member_path(root, m)}/v") for t in tags)
             )
             if set(tagged) < set(members):
                 status = repo.checks.status(pr.head_sha)

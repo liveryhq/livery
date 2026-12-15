@@ -87,6 +87,12 @@ enabled = true
 [phases.docs.task-reference]
 enabled = true
 
+[phases.typecheck.ty]
+check-tests = false
+
+[phases.typecheck.pyrefly]
+check-tests = false
+
 [agents]
 # The coding agents this workspace writes local directories for: .claude/
 # for Claude Code and .agents/ for Antigravity.

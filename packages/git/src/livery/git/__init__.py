@@ -76,9 +76,11 @@ if TYPE_CHECKING:
     from livery.git._ops import head_message as head_message
     from livery.git._ops import head_sha as head_sha
     from livery.git._ops import head_subject as head_subject
+    from livery.git._ops import index_paths as index_paths
     from livery.git._ops import integrate as integrate
     from livery.git._ops import is_ancestor as is_ancestor
     from livery.git._ops import is_clean as is_clean
+    from livery.git._ops import is_sparse_checkout as is_sparse_checkout
     from livery.git._ops import last_commit_touching as last_commit_touching
     from livery.git._ops import local_branch_exists as local_branch_exists
     from livery.git._ops import local_branches as local_branches
@@ -117,6 +119,7 @@ if TYPE_CHECKING:
     from livery.git._ops import tracks as tracks
     from livery.git._ops import tree_diff as tree_diff
     from livery.git._ops import tree_entries as tree_entries
+    from livery.git._ops import tree_glob_blobs as tree_glob_blobs
     from livery.git._ops import unmerged_paths as unmerged_paths
     from livery.git._ops import unpushed as unpushed
     from livery.git._ops import unstage as unstage
@@ -225,9 +228,11 @@ __all__ = [
     "head_subject",
     "identity",
     "identity_environment",
+    "index_paths",
     "integrate",
     "is_ancestor",
     "is_clean",
+    "is_sparse_checkout",
     "last_commit_touching",
     "list_refs",
     "local_branch_exists",
@@ -281,6 +286,7 @@ __all__ = [
     "tracks",
     "tree_diff",
     "tree_entries",
+    "tree_glob_blobs",
     "unmerged_paths",
     "unpushed",
     "unsigned",
@@ -354,9 +360,11 @@ _EXPORTS: dict[str, str] = {
     "head_subject": "livery.git._ops",
     "identity": "livery.git._marks",
     "identity_environment": "livery.git._environment",
+    "index_paths": "livery.git._ops",
     "integrate": "livery.git._ops",
     "is_ancestor": "livery.git._ops",
     "is_clean": "livery.git._ops",
+    "is_sparse_checkout": "livery.git._ops",
     "last_commit_touching": "livery.git._ops",
     "list_refs": "livery.git._store",
     "local_branch_exists": "livery.git._ops",
@@ -410,6 +418,7 @@ _EXPORTS: dict[str, str] = {
     "tracks": "livery.git._ops",
     "tree_diff": "livery.git._ops",
     "tree_entries": "livery.git._ops",
+    "tree_glob_blobs": "livery.git._ops",
     "unmerged_paths": "livery.git._ops",
     "unpushed": "livery.git._ops",
     "unsigned": "livery.git._marks",

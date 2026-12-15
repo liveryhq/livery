@@ -44,6 +44,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,6 +77,12 @@ VERBS: tuple[tuple[str, ...], ...] = (
 
 #: The states each verb is timed in, in order.
 STATES = ("cold", "warm", "one changed")
+
+#: The state-store refs audited for file count and total blob bytes.
+STORE_REFS: tuple[str, ...] = (
+    "refs/workshop-local/proved-local",
+    "refs/workshop/metrics",
+)
 
 
 @dataclass(frozen=True)
@@ -194,6 +201,19 @@ def strip_own_suites(root: Path) -> list[str]:
     return stripped
 
 
+def _default_package_root(root: Path) -> str:
+    """First configured ``[workspace] package-roots`` entry, or ``packages``."""
+    from livery.workshop import load_contract_unjudged
+
+    contract_file = root / "workshop.toml"
+    if contract_file.is_file():
+        workspace = load_contract_unjudged(contract_file).get("workspace")
+        raw = workspace.get("package-roots") if isinstance(workspace, Mapping) else None
+        if isinstance(raw, list) and raw:
+            return str(raw[0]).strip("/")
+    return "packages"
+
+
 def generate(root: Path, counts: dict[str, int]) -> list[tuple[str, str]]:
     """Add the generated members to the workspace at *root*; the members.
 
@@ -227,13 +247,14 @@ def generate(root: Path, counts: dict[str, int]) -> list[tuple[str, str]]:
     )
     for name, template in members:
         render_member(root, name, template)
+    pkg_root = _default_package_root(root)
     by_path = {package.path: package for package in discover_packages(root)}
     for index, name in enumerate(python):
         parent = parent_of(index)
         if parent is not None:
             declare_edge(
-                by_path[f"packages/{name}"],
-                by_path[f"packages/{python[parent]}"],
+                by_path[f"{pkg_root}/{name}"],
+                by_path[f"{pkg_root}/{python[parent]}"],
                 kind="runtime",
                 floor="0.0.0",
             )
@@ -252,12 +273,17 @@ def leaf(members: list[tuple[str, str]]) -> str:
 
 def edit_member(root: Path, name: str) -> Path:
     """Append one covered, formatted statement to *name*'s module; the file edited."""
+    pkg_path = (
+        name
+        if "/" in name and (root / name).is_dir()
+        else f"{_default_package_root(root)}/{name}"
+    )
     found = sorted(
-        (root / "packages" / name / "src").rglob("__init__.py"),
+        (root / pkg_path / "src").rglob("__init__.py"),
         key=lambda p: p.as_posix(),
     )
     if not found:
-        fail(f"packages/{name}: no package module to edit")
+        fail(f"{pkg_path}: no package module to edit")
     module = found[-1]
     with module.open("a", encoding="utf-8") as handle:
         # Two blank lines are formatted after any top-level statement.
@@ -322,20 +348,59 @@ def measure(root: Path, members: list[tuple[str, str]]) -> list[Timing]:
     return timings
 
 
+def audit_store(root: Path) -> dict[str, dict[str, int]]:
+    """File count and total blob bytes on the audited state-store refs at *root*.
+
+    Returns ``{"files": 0, "bytes": 0}`` for any ref that is absent, when
+    *root* is not a repository, or when the repository holds no commits yet.
+    """
+    summary: dict[str, dict[str, int]] = {
+        ref: {"files": 0, "bytes": 0} for ref in STORE_REFS
+    }
+    if not root.is_dir() or not ((root / ".git").exists() or (root / "HEAD").is_file()):
+        return summary
+    for ref in STORE_REFS:
+        listed = git.call(root, "ls-tree", "-r", "-l", ref)
+        if listed.code != 0:
+            continue
+        files = 0
+        total_bytes = 0
+        for line in listed.stdout.splitlines():
+            meta, sep, _path = line.partition("\t")
+            if not sep:
+                continue
+            parts = meta.split()
+            if len(parts) >= 4 and parts[1] == "blob" and parts[3].isdigit():
+                files += 1
+                total_bytes += int(parts[3])
+        summary[ref] = {"files": files, "bytes": total_bytes}
+    return summary
+
+
 def row(
-    timings: list[Timing], members: list[tuple[str, str]], *, job: str = "scale"
+    timings: list[Timing],
+    members: list[tuple[str, str]],
+    *,
+    job: str = "scale",
+    store: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The ``scale`` job's row: the timings as tasks, exits and members."""
+    """The ``scale`` job's row: timings, exits, members, and optional store audit."""
     counts: dict[str, int] = {}
     for _name, template in members:
         counts[template] = counts.get(template, 0) + 1
-    return {
+    out: dict[str, Any] = {
         "job": job,
         "total_ms": round(sum(timing.ms for timing in timings), 1),
         "tasks": {timing.name: timing.ms for timing in timings},
         "codes": {timing.name: timing.code for timing in timings},
         "members": dict(sorted(counts.items())),
     }
+    if store is not None:
+        out["store"] = {
+            ref: dict(stats) if isinstance(stats, Mapping) else stats
+            for ref, stats in sorted(store.items())
+        }
+    return out
 
 
 def record(root: Path, job_row: dict[str, Any], *, sha: str) -> str:
@@ -439,6 +504,10 @@ def run_fixture(source: Path, root: Path, counts: dict[str, int]) -> list[Timing
         f" {time.perf_counter() - started:.1f}s at {root}"
     )
     timings = measure(root, members)
+    store = audit_store(root)
+    for ref, stats in sorted(store.items()):
+        mb = stats["bytes"] / (1024 * 1024)
+        print(f"  {ref}: {stats['files']} file(s), {mb:.2f} MB")
     sha = _git(source, "rev-parse", "HEAD").strip()
-    print(record(source, row(timings, members), sha=sha))
+    print(record(source, row(timings, members, store=store), sha=sha))
     return timings

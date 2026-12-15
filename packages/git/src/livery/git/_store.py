@@ -1659,7 +1659,8 @@ class RefMerge:
     """One tree-level ref merge for `merge_refs`.
 
     Attributes:
-        source: Ref whose tree entries supply incoming files.
+        source: Ref whose tree entries supply incoming files, or ``""`` when
+            the ``merge`` callback supplies all new files in memory.
         target: Ref whose tree is updated in place (CAS-protected).
         message: Commit message (``[skip ci]`` is appended).
         merge: Callback receiving ``(existing_oids, incoming_oids, read_text)``
@@ -1683,9 +1684,12 @@ def merge_refs(
     """Merge tree entries from each op's ``source`` into its ``target`` in one batch.
 
     Unchanged blobs are carried across by git OID without reading, decoding, or
-    re-hashing their bytes. Remote targets are pushed together in a single
-    compare-and-swap ``git push`` with per-ref ``--force-with-lease``; on a
-    stale lease the batch relists and retries up to *attempts* times.
+    re-hashing their bytes. When an op's ``source`` is empty, ``incoming_oids``
+    is empty and ``op.merge`` supplies new or updated text files directly while
+    untouched target blobs remain linked by OID. Remote targets are pushed
+    together in a single compare-and-swap ``git push`` with per-ref
+    ``--force-with-lease``; on a stale lease the batch relists and retries up
+    to *attempts* times.
     """
     if not ops:
         return ""
@@ -1711,13 +1715,15 @@ def merge_refs(
 
     pending = list(ops)
     for _ in range(attempts):
-        resolved: list[tuple[RefMerge, str, str | None]] = []
+        resolved: list[tuple[RefMerge, str | None, str | None]] = []
         for op in pending:
-            src_sha, src_failed, src_reason = _resolve_sha(store, op.source)
-            if src_failed:
-                return f"could not read {op.source}: {src_reason}"
-            if src_sha is None:
-                continue
+            src_sha: str | None = None
+            if op.source:
+                src_sha, src_failed, src_reason = _resolve_sha(store, op.source)
+                if src_failed:
+                    return f"could not read {op.source}: {src_reason}"
+                if src_sha is None:
+                    continue
             dst_sha, dst_failed, dst_reason = _resolve_sha(store, op.target)
             if dst_failed:
                 return (
@@ -1740,9 +1746,12 @@ def merge_refs(
 
                 last_commit: bytes | None = None
                 for op, src_sha, dst_sha in resolved:
-                    src_entries = _objects.tree_entries(repo, src_sha.encode())
-                    if not src_entries:
-                        continue
+                    if src_sha is not None:
+                        src_entries = _objects.tree_entries(repo, src_sha.encode())
+                        if not src_entries:
+                            continue
+                    else:
+                        src_entries = {}
                     dst_entries = (
                         _objects.tree_entries(repo, dst_sha.encode())
                         if dst_sha is not None

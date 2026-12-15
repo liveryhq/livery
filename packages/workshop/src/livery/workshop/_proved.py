@@ -22,15 +22,17 @@ instead of clobbering one another.
 
 from __future__ import annotations
 
+import configparser
 import contextlib
 import hashlib
 import json
 import os
 import platform as _platform
+import re
 import sys
 import threading
 import tomllib
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
     from livery.workshop._influence import InputEntry
     from livery.workshop._packages import Package
     from livery.workshop._phases import PhaseContext
+    from livery.workshop._root_attribution import LockClosures, Node
     from livery.workshop._steps import StepRecord
 
 #: Row schema version for the proved family and local desk series.
@@ -440,15 +443,22 @@ def unrecorded_fallback_fingerprint(
     pkgs: tuple[Package, ...]
     if packages is not None:
         pkgs = tuple(packages)
-    elif (root / "packages").is_dir():
-        from livery.workshop._packages import discover_packages
-
-        try:
-            pkgs = discover_packages(root)
-        except (ValueError, OSError):
-            pkgs = ()
     else:
-        pkgs = ()
+        from livery.workshop._packages import (
+            discover_packages,
+            is_sparse_checkout,
+            package_roots,
+        )
+
+        if any(
+            (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+        ) or is_sparse_checkout(root):
+            try:
+                pkgs = discover_packages(root)
+            except (ValueError, OSError):
+                pkgs = ()
+        else:
+            pkgs = ()
     owner = _owning_package(item, pkgs) if mode == "closure" else None
     effective_mode = "closure" if (mode == "closure" and owner is not None) else "tree"
     cache_key = f"{effective_mode}:{owner.path if owner is not None else '.'}"
@@ -489,12 +499,46 @@ def unrecorded_fallback_fingerprint(
         selected_paths.update(all_files)
 
     parts: list[str] = [f"mode={effective_mode}"]
-    for rel in sorted(selected_paths):
-        digest = f_cache.get(rel)
-        if digest is None:
-            digest = _file_digest(root, rel)
-            f_cache[rel] = digest
-        parts.append(f"file:{rel}={digest}")
+    if effective_mode == "closure" and owner is not None:
+        deps = _transitive_depends(pkgs, owner)
+        closure_pkgs = (owner, *deps)
+        closure_paths = frozenset(p.path for p in closure_pkgs)
+        closure_names = frozenset(
+            _norm_dist_name(p.name) for p in closure_pkgs if p.name
+        )
+        all_member_names = frozenset(_norm_dist_name(p.name) for p in pkgs if p.name)
+        all_package_paths = frozenset(p.path for p in pkgs)
+        for rel in sorted(selected_paths):
+            if rel == "uv.lock":
+                digest = _unrecorded_lock_digest(root, closure_paths)
+            elif rel == PROJECT_FILE:
+                digest = _unrecorded_pyproject_digest(
+                    root,
+                    closure_paths=closure_paths,
+                    closure_names=closure_names,
+                    all_member_names=all_member_names,
+                )
+            elif rel.endswith(".ini"):
+                digest = _unrecorded_ini_digest(
+                    root,
+                    rel,
+                    closure_paths=closure_paths,
+                    all_package_paths=all_package_paths,
+                )
+            else:
+                cached = f_cache.get(rel)
+                if cached is None:
+                    cached = _file_digest(root, rel)
+                    f_cache[rel] = cached
+                digest = cached
+            parts.append(f"file:{rel}={digest}")
+    else:
+        for rel in sorted(selected_paths):
+            cached = f_cache.get(rel)
+            if cached is None:
+                cached = _file_digest(root, rel)
+                f_cache[rel] = cached
+            parts.append(f"file:{rel}={cached}")
     for dist, ver in sorted(versions.items()):
         parts.append(f"dist:{dist}={ver}")
     result = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -1576,7 +1620,7 @@ def write_observations(
     keep: int = KEEP_READ_SETS,
     store: git.StateStore | None = None,
 ) -> str:
-    """Write *observations* to the proved store; ``""`` or the failure reason."""
+    """Write *observations* to the proved store preserving untouched blob OIDs."""
     if not observations:
         return ""
     from livery.workshop._ci_context import state_store
@@ -1592,15 +1636,70 @@ def write_observations(
                 obs.read_set.to_dict(), sort_keys=True
             )
 
-    def _merge(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
-        return merge_unit_files(existing, incoming, keep=keep)
+    stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+    incoming_rows = {
+        name: json.dumps(
+            {**row, "schema": series.schema, "when": stamp}, sort_keys=True
+        )
+        for name, row in rows.items()
+    }
 
-    return series.put(
+    def _merge_obs(
+        existing: dict[str, bytes],
+        _incoming: dict[str, bytes],
+        read_text: Callable[[bytes], str],
+    ) -> tuple[dict[str, bytes], dict[str, str]]:
+        kept = dict(existing)
+        new_texts: dict[str, str] = {}
+        for name, raw_new in incoming_rows.items():
+            ex_oid = kept.get(name)
+            if ex_oid is None:
+                new_texts[name] = raw_new
+                continue
+            merged = merge_unit_files(
+                {name: read_text(ex_oid)},
+                {name: raw_new},
+                keep=keep,
+            )
+            new_texts[name] = merged[name]
+        for name, blob_text in blobs.items():
+            if name not in kept:
+                new_texts[name] = blob_text
+        if local and sum(1 for k in kept if k.startswith(READS_PREFIX)) > 1800:
+            referenced: set[str] = set(blobs)
+            for row_name in set(kept) | set(new_texts):
+                if row_name.startswith(READS_PREFIX):
+                    continue
+                raw_row = (
+                    new_texts[row_name]
+                    if row_name in new_texts
+                    else read_text(kept[row_name])
+                )
+                try:
+                    parsed = UnitRow.from_dict(json.loads(raw_row))
+                except (ValueError, TypeError):
+                    continue
+                for entry in parsed.entries:
+                    if entry.read_set:
+                        referenced.add(read_set_blob_name(entry.read_set))
+            kept = {
+                k: v
+                for k, v in kept.items()
+                if not k.startswith(READS_PREFIX) or k in referenced
+            }
+        return kept, new_texts
+
+    return git.merge_refs(
         target_store,
-        rows,
-        message=f"proved: {len(rows)} unit(s)",
-        blobs=blobs or None,
-        merge=_merge,
+        [
+            git.RefMerge(
+                source="",
+                target=series.ref,
+                message=f"proved: {len(rows)} unit(s)",
+                merge=_merge_obs,
+            )
+        ],
+        ci_only=series.ci_only,
     )
 
 
@@ -1794,7 +1893,9 @@ def read_unit_rows(
 
     target_store = state_store(root) if store is None else store
     series = LOCAL if local else FAMILY.series(base, leg)
-    found = series.rows(target_store)
+    found = series.rows(
+        target_store, only=lambda name: not name.startswith(READS_PREFIX)
+    )
     if found.failed:
         return (), found.reason
     return tuple(UnitRow.from_dict(row.data) for row in found.rows), ""
@@ -2531,7 +2632,9 @@ def lookup_proved_rows(
     if main_keys is None:
         return grouped, "proved mirror unavailable"
     for key in main_keys:
-        found = FAMILY.at(*key).rows(target_store)
+        found = FAMILY.at(*key).rows(
+            target_store, only=lambda name: not name.startswith(READS_PREFIX)
+        )
         if found.failed:
             return grouped, found.reason
         for raw in found.rows:
@@ -3019,6 +3122,17 @@ def record_ran_items(
     target.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
 
 
+def _candidate_row_names(target_units: frozenset[str]) -> frozenset[str]:
+    """Candidate unit row filenames on a proved ref for *target_units*."""
+    names: set[str] = set()
+    for uid in target_units:
+        step, sep, target = uid.partition("@")
+        if sep:
+            names.add(row_name(step, target))
+        names.add(f"{git.slug(uid)}.json")
+    return frozenset(names)
+
+
 def lookup_proved_item_rows(
     root: Path,
     target_units: frozenset[str],
@@ -3031,22 +3145,25 @@ def lookup_proved_item_rows(
 ) -> tuple[dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]], str]:
     """Load candidate proved rows and decoded read-set blobs for *target_units*.
 
-    Fetches the branch, any *extra_bases* (including member and parent bases
-    from `BatchProvenance` on synthetic ``livery-queue/*`` branches), and main
-    leg refs in CI (or reads local plus mirrored ``proved/main/*`` offline on
-    a desk), decoding only blobs referenced by entries belonging to
-    *target_units*.
+    Uses a two-pass ``only=`` read per ref: pass 1 reads only the candidate
+    unit row files matching *target_units* (skipping all ``reads/`` blobs and
+    unrelated unit rows), and pass 2 reads only the ``reads/<digest>.json``
+    blobs referenced by platform-matching entries of those matched unit rows.
     """
     from livery.workshop._ci_context import state_store
 
+    if not target_units:
+        return {}, ""
     target_store = state_store(root) if store is None else store
     grouped: dict[str, list[tuple[UnitRow, dict[str, ItemReadSet]]]] = {}
+    wanted_rows = _candidate_row_names(target_units)
 
     def _load_series(series: git.Series, *, filter_platform: bool) -> str:
-        found = series.rows(target_store)
+        found = series.rows(target_store, only=wanted_rows.__contains__)
         if found.failed:
             return found.reason
-        blob_cache: dict[str, ItemReadSet | None] = {}
+        matched_rows: list[UnitRow] = []
+        needed_blobs: set[str] = set()
         for raw in found.rows:
             row = UnitRow.from_dict(raw.data)
             if row.unit not in target_units:
@@ -3059,22 +3176,35 @@ def lookup_proved_item_rows(
                 or row.platform.matches(platform, exact_image=False)
             ):
                 continue
+            matched_rows.append(row)
+            for entry in row.entries:
+                if entry.read_set and _entry_platform(entry, row).matches(
+                    platform, exact_image=False
+                ):
+                    needed_blobs.add(read_set_blob_name(entry.read_set))
+        if not matched_rows:
+            return ""
+        blob_cache: dict[str, ItemReadSet | None] = {}
+        if needed_blobs:
+            blobs_found = series.rows(target_store, only=needed_blobs.__contains__)
+            if blobs_found.failed:
+                return blobs_found.reason
+            for blob_path, text in blobs_found.blobs.items():
+                digest = blob_path.removeprefix(READS_PREFIX).removesuffix(".json")
+                decoded: ItemReadSet | None = None
+                try:
+                    blob_data = json.loads(text)
+                except ValueError:
+                    blob_data = None
+                if isinstance(blob_data, Mapping):
+                    decoded = ItemReadSet.from_dict(blob_data)
+                blob_cache[digest] = decoded
+        for row in matched_rows:
             decoded_map: dict[str, ItemReadSet] = {}
             for entry in row.entries:
                 if not entry.read_set:
                     continue
-                if entry.read_set not in blob_cache:
-                    text = found.blobs.get(read_set_blob_name(entry.read_set))
-                    decoded: ItemReadSet | None = None
-                    if text is not None:
-                        try:
-                            blob_data = json.loads(text)
-                        except ValueError:
-                            blob_data = None
-                        if isinstance(blob_data, Mapping):
-                            decoded = ItemReadSet.from_dict(blob_data)
-                    blob_cache[entry.read_set] = decoded
-                cached = blob_cache[entry.read_set]
+                cached = blob_cache.get(entry.read_set)
                 if cached is not None:
                     decoded_map[entry.read_set] = cached
             grouped.setdefault(row.unit, []).append((row, decoded_map))
@@ -3377,15 +3507,22 @@ def shadow_select_items(
     if has_unrecorded and fallback_mode != "never":
         if packages is not None:
             pkgs_memo = tuple(packages)
-        elif (root / "packages").is_dir():
-            from livery.workshop._packages import discover_packages
-
-            try:
-                pkgs_memo = discover_packages(root)
-            except (ValueError, OSError):
-                pkgs_memo = ()
         else:
-            pkgs_memo = ()
+            from livery.workshop._packages import (
+                discover_packages,
+                is_sparse_checkout,
+                package_roots,
+            )
+
+            if any(
+                (root / pkg_root).is_dir() for pkg_root in package_roots(root)
+            ) or is_sparse_checkout(root):
+                try:
+                    pkgs_memo = discover_packages(root)
+                except (ValueError, OSError):
+                    pkgs_memo = ()
+            else:
+                pkgs_memo = ()
         ws_files_memo = _workspace_nonignored_files(root)
     selected: list[str] = []
     skipped: list[str] = []
@@ -3866,6 +4003,312 @@ _DEP_IGNORED_CATEGORIES: frozenset[str] = frozenset(
     {"test", "example", "prose", "site", "readme", "nav", "asset"}
 )
 
+#: Pattern extracting the leading distribution name from a PEP 508 requirement.
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def _norm_dist_name(name: str) -> str:
+    """Normalize a Python distribution name to PEP 503 lowercase-hyphen form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _requirement_dist_name(spec: str) -> str:
+    """Normalized leading distribution name of a PEP 508 requirement, or empty."""
+    match = _REQ_NAME_RE.match(spec)
+    return _norm_dist_name(match.group(1)) if match else ""
+
+
+def _is_workspace_source(value: Any) -> bool:
+    """Whether a ``[tool.uv.sources]`` entry points at a workspace member."""
+    if isinstance(value, Mapping):
+        return value.get("workspace") is True
+    if isinstance(value, list):
+        return any(
+            isinstance(item, Mapping) and item.get("workspace") is True
+            for item in value
+        )
+    return False
+
+
+def _lock_nodes_digest(settings: Mapping[str, Any], nodes: frozenset[Node]) -> str:
+    """Deterministic SHA-256 digest of lock settings and resolved package nodes."""
+    payload = {
+        "nodes": sorted(nodes),
+        "settings": settings,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _filter_root_pyproject(
+    data: Mapping[str, Any],
+    *,
+    closure_paths: frozenset[str],
+    closure_names: frozenset[str],
+    all_member_names: frozenset[str],
+) -> dict[str, Any]:
+    """Return *data* with unrelated workspace member entries stripped.
+
+    Preserves ``[project]``, global ``[tool.uv]`` settings, non-member entries
+    in ``[tool.uv.sources]``, ``[tool.uv].exclude-newer-package``, and
+    ``[dependency-groups].dev``, ``[dependency-groups].docs``,
+    ``[tool.footman]``, user-edited ``[tool.*]`` tables, and every entry
+    belonging to *closure_paths* or *closure_names*.
+    """
+    workspace_dists: set[str] = set(all_member_names)
+    raw_tool = data.get("tool")
+    if isinstance(raw_tool, Mapping):
+        raw_uv = raw_tool.get("uv")
+        if isinstance(raw_uv, Mapping):
+            raw_sources = raw_uv.get("sources")
+            if isinstance(raw_sources, Mapping):
+                for key, val in raw_sources.items():
+                    if _is_workspace_source(val):
+                        workspace_dists.add(_norm_dist_name(str(key)))
+
+    filtered = dict(data)
+    if isinstance(raw_tool, Mapping):
+        tool = dict(raw_tool)
+        raw_uv = tool.get("uv")
+        if isinstance(raw_uv, Mapping):
+            uv = dict(raw_uv)
+            raw_ws = uv.get("workspace")
+            if isinstance(raw_ws, Mapping):
+                ws = dict(raw_ws)
+                raw_members = ws.get("members")
+                if isinstance(raw_members, list):
+                    kept_members: list[Any] = []
+                    for item in raw_members:
+                        if not isinstance(item, str) or any(ch in item for ch in "*?["):
+                            kept_members.append(item)
+                            continue
+                        norm_path = item.replace("\\", "/").lstrip("./")
+                        if norm_path in closure_paths:
+                            kept_members.append(norm_path)
+                    ws["members"] = sorted(
+                        kept_members, key=lambda v: (not isinstance(v, str), str(v))
+                    )
+                uv["workspace"] = ws
+            raw_sources = uv.get("sources")
+            if isinstance(raw_sources, Mapping):
+                kept_sources: dict[str, Any] = {}
+                for key, val in raw_sources.items():
+                    norm_key = _norm_dist_name(str(key))
+                    if norm_key in closure_names:
+                        kept_sources[str(key)] = val
+                    elif _is_workspace_source(val) or norm_key in workspace_dists:
+                        continue
+                    else:
+                        kept_sources[str(key)] = val
+                uv["sources"] = kept_sources
+            raw_enp = uv.get("exclude-newer-package")
+            if isinstance(raw_enp, Mapping):
+                kept_enp: dict[str, Any] = {}
+                for key, val in raw_enp.items():
+                    norm_key = _norm_dist_name(str(key))
+                    if norm_key in closure_names:
+                        kept_enp[str(key)] = val
+                    elif norm_key in workspace_dists:
+                        continue
+                    else:
+                        kept_enp[str(key)] = val
+                if kept_enp:
+                    uv["exclude-newer-package"] = kept_enp
+                else:
+                    uv.pop("exclude-newer-package", None)
+            tool["uv"] = uv
+        filtered["tool"] = tool
+
+    raw_groups = data.get("dependency-groups")
+    if isinstance(raw_groups, Mapping):
+        groups = dict(raw_groups)
+        raw_dev = groups.get("dev")
+        if isinstance(raw_dev, list):
+            kept_dev: list[Any] = []
+            for item in raw_dev:
+                if isinstance(item, str):
+                    req_name = _requirement_dist_name(item)
+                    if (
+                        req_name
+                        and req_name not in closure_names
+                        and req_name in workspace_dists
+                    ):
+                        continue
+                kept_dev.append(item)
+            groups["dev"] = kept_dev
+        filtered["dependency-groups"] = groups
+    return filtered
+
+
+def _pyproject_closure_digest(
+    data: Mapping[str, Any],
+    *,
+    closure_paths: frozenset[str],
+    closure_names: frozenset[str],
+    all_member_names: frozenset[str],
+) -> str:
+    """SHA-256 digest of root ``pyproject.toml`` filtered to one package closure."""
+    filtered = _filter_root_pyproject(
+        data,
+        closure_paths=closure_paths,
+        closure_names=closure_names,
+        all_member_names=all_member_names,
+    )
+    canonical = json.dumps(filtered, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _parse_ini_config(
+    text: str,
+) -> tuple[dict[str, str], dict[str, dict[str, str]]] | None:
+    """Parse an INI config file into ``(defaults, sections)``, or ``None`` on error."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return None
+    defaults = dict(parser.defaults())
+    sections = {
+        section: {k: v for k, v in parser.items(section, raw=True) if k not in defaults}
+        for section in parser.sections()
+    }
+    return defaults, sections
+
+
+def _filter_ini_path_list(
+    raw: str,
+    *,
+    closure_paths: frozenset[str],
+    all_package_paths: frozenset[str],
+) -> list[str]:
+    """Filter INI ``files`` / ``*_path`` entries to *closure_paths* and root paths."""
+    pkg_roots = frozenset(p.split("/", 1)[0] for p in all_package_paths if "/" in p)
+    kept: list[str] = []
+    for line in raw.splitlines():
+        for piece in line.split(","):
+            entry = piece.strip()
+            if not entry:
+                continue
+            norm = entry.replace("\\", "/").lstrip("./")
+            if any(norm == p or norm.startswith(p + "/") for p in closure_paths):
+                kept.append(norm)
+            elif any(
+                norm == p or norm.startswith(p + "/") for p in all_package_paths
+            ) or any(norm.startswith(r + "/") for r in pkg_roots):
+                continue
+            else:
+                kept.append(norm)
+    return kept
+
+
+def _ini_closure_digest(
+    defaults: Mapping[str, str],
+    sections: Mapping[str, Mapping[str, str]],
+    *,
+    closure_paths: frozenset[str],
+    all_package_paths: frozenset[str],
+) -> str:
+    """SHA-256 digest of an INI config with ``files``/``*_path`` closure-scoped."""
+    filtered_sections: dict[str, dict[str, Any]] = {}
+    for section_name in sorted(sections):
+        items = sections[section_name]
+        filtered_items: dict[str, Any] = {}
+        for key, val in sorted(items.items()):
+            lowered = key.lower()
+            if lowered == "files" or lowered.endswith("_path"):
+                filtered_items[key] = _filter_ini_path_list(
+                    val,
+                    closure_paths=closure_paths,
+                    all_package_paths=all_package_paths,
+                )
+            else:
+                filtered_items[key] = val
+        filtered_sections[section_name] = filtered_items
+    payload: dict[str, Any] = {"sections": filtered_sections}
+    if defaults:
+        payload["defaults"] = dict(sorted(defaults.items()))
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _unrecorded_lock_digest(root: Path, closure_paths: frozenset[str]) -> str:
+    """Closure-scoped ``uv.lock`` digest for unrecorded fallback, with raw fallback."""
+    from livery.workshop._root_attribution import parse_lock_closures
+
+    lock_path = root / "uv.lock"
+    if not lock_path.is_file():
+        return "missing"
+    try:
+        text = lock_path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _file_digest(root, "uv.lock")
+    parsed = parse_lock_closures(text)
+    if parsed is None:
+        return _file_digest(root, "uv.lock")
+    nodes: set[Node] = set()
+    for path in closure_paths:
+        norm = path.replace("\\", "/").lstrip("./")
+        member_nodes = parsed.members.get(norm)
+        if member_nodes:
+            nodes.update(member_nodes)
+    return _lock_nodes_digest(parsed.settings, frozenset(nodes))
+
+
+def _unrecorded_pyproject_digest(
+    root: Path,
+    *,
+    closure_paths: frozenset[str],
+    closure_names: frozenset[str],
+    all_member_names: frozenset[str],
+) -> str:
+    """Closure-scoped root ``pyproject.toml`` digest for unrecorded fallback."""
+    pyproject_path = root / PROJECT_FILE
+    if not pyproject_path.is_file():
+        return "missing"
+    try:
+        data = tomllib.loads(pyproject_path.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return _file_digest(root, PROJECT_FILE)
+    return _pyproject_closure_digest(
+        data,
+        closure_paths=closure_paths,
+        closure_names=closure_names,
+        all_member_names=all_member_names,
+    )
+
+
+def _unrecorded_ini_digest(
+    root: Path,
+    rel: str,
+    *,
+    closure_paths: frozenset[str],
+    all_package_paths: frozenset[str],
+) -> str:
+    """Closure-scoped root INI config digest for unrecorded fallback."""
+    ini_path = root / rel
+    if not ini_path.is_file():
+        return "missing"
+    try:
+        text = ini_path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return _file_digest(root, rel)
+    parsed = _parse_ini_config(text)
+    if parsed is None:
+        return _file_digest(root, rel)
+    defaults, sections = parsed
+    return _ini_closure_digest(
+        defaults,
+        sections,
+        closure_paths=closure_paths,
+        all_package_paths=all_package_paths,
+    )
+
+
+def _reads_ini_config(record: StepRecord, rel: str) -> bool:
+    """Whether *record* belongs to the extension or step matching *rel*'s stem."""
+    stem = Path(rel).stem
+    return bool(stem) and stem in (record.extension, record.step)
+
 
 @dataclass
 class FingerprintContext:
@@ -3877,11 +4320,26 @@ class FingerprintContext:
     _tool_versions: dict[str, str] | None = field(default=None, repr=False)
     _digests: dict[str, str] = field(default_factory=dict, repr=False)
     _channels: dict[str, str] | None = field(default=None, repr=False)
-    _categories: dict[str, tuple[str, str]] | None = field(default=None, repr=False)
+    _categories: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
+    _workspace_unit: Package | None = field(default=None, repr=False)
+    _workspace_unit_loaded: bool = field(default=False, repr=False)
     _sets: dict[str, frozenset[str]] | None = field(default=None, repr=False)
     _dep_paths: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
     _dep_files: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
     _root_configs: tuple[str, ...] | None = field(default=None, repr=False)
+    _lock_loaded: bool = field(default=False, repr=False)
+    _lock_exists: bool = field(default=False, repr=False)
+    _lock_closures: LockClosures | None = field(default=None, repr=False)
+    _lock_dist_digests: dict[str, str] = field(default_factory=dict, repr=False)
+    _pyproject_loaded: bool = field(default=False, repr=False)
+    _pyproject_exists: bool = field(default=False, repr=False)
+    _pyproject_data: dict[str, Any] | None = field(default=None, repr=False)
+    _ini_configs: dict[
+        str, tuple[bool, tuple[dict[str, str], dict[str, dict[str, str]]] | None]
+    ] = field(default_factory=dict, repr=False)
+    _files_by_package: dict[str, tuple[str, ...]] | None = field(
+        default=None, repr=False
+    )
 
     @classmethod
     def for_root(cls, root: Path, packages: tuple[Package, ...]) -> FingerprintContext:
@@ -3924,21 +4382,193 @@ class FingerprintContext:
             self._digests[relative] = found
         return found
 
-    def category_of_path(self, relative: str) -> tuple[str, str]:
-        """``(unit_key, category_name)`` for *relative*, cached across steps."""
-        if self._categories is None:
-            from livery.workshop._categories import category_of
-            from livery.workshop._provenance import unit_of
+    def _load_lock(self) -> tuple[bool, LockClosures | None]:
+        """Parse root ``uv.lock`` once and cache its resolved closures."""
+        if not self._lock_loaded:
+            from livery.workshop._root_attribution import LOCK, parse_lock_closures
 
-            cats: dict[str, tuple[str, str]] = {}
-            for path in self.files:
-                unit, inside = unit_of(self.root, self.packages, path)
-                if unit is None:
-                    cats[path] = ("", "")
+            lock_path = self.root / LOCK
+            if not lock_path.is_file():
+                self._lock_exists = False
+                self._lock_closures = None
+            else:
+                self._lock_exists = True
+                try:
+                    text = lock_path.read_text("utf-8")
+                except (OSError, UnicodeDecodeError):
+                    self._lock_closures = None
                 else:
-                    cats[path] = (unit.path, category_of(unit, inside).name)
-            self._categories = cats
-        return self._categories.get(relative, ("", ""))
+                    self._lock_closures = parse_lock_closures(text)
+            self._lock_loaded = True
+        return self._lock_exists, self._lock_closures
+
+    def lock_digest_for_paths(self, paths: Iterable[str]) -> str:
+        """Closure-scoped ``uv.lock`` digest for *paths*, falling back to raw digest."""
+        exists, parsed = self._load_lock()
+        if not exists:
+            return "missing"
+        if parsed is None:
+            return self.digest("uv.lock")
+        nodes: set[Node] = set()
+        for path in paths:
+            norm = path.replace("\\", "/").lstrip("./")
+            member_nodes = parsed.members.get(norm)
+            if member_nodes:
+                nodes.update(member_nodes)
+        return _lock_nodes_digest(parsed.settings, frozenset(nodes))
+
+    def lock_digest_for_dist(self, dist_name: str) -> str:
+        """Resolved ``uv.lock`` closure digest for *dist_name*, or raw lock fallback."""
+        exists, parsed = self._load_lock()
+        if not exists:
+            return "missing"
+        if parsed is None or not dist_name:
+            return self.digest("uv.lock")
+        norm = _norm_dist_name(dist_name)
+        cached = self._lock_dist_digests.get(norm)
+        if cached is not None:
+            return cached
+        closure = parsed.dist_closure(norm)
+        if closure is None:
+            digest = self.digest("uv.lock")
+        else:
+            digest = _lock_nodes_digest(parsed.settings, closure)
+        self._lock_dist_digests[norm] = digest
+        return digest
+
+    def _load_pyproject(self) -> tuple[bool, dict[str, Any] | None]:
+        """Parse root ``pyproject.toml`` once and cache its TOML table."""
+        if not self._pyproject_loaded:
+            pyproject_path = self.root / PROJECT_FILE
+            if not pyproject_path.is_file():
+                self._pyproject_exists = False
+                self._pyproject_data = None
+            else:
+                self._pyproject_exists = True
+                try:
+                    self._pyproject_data = tomllib.loads(
+                        pyproject_path.read_text("utf-8")
+                    )
+                except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+                    self._pyproject_data = None
+            self._pyproject_loaded = True
+        return self._pyproject_exists, self._pyproject_data
+
+    def pyproject_digest(self, closure_paths: frozenset[str]) -> str:
+        """Closure-scoped root ``pyproject.toml`` digest, falling back to raw digest."""
+        exists, data = self._load_pyproject()
+        if not exists:
+            return "missing"
+        if data is None:
+            return self.digest(PROJECT_FILE)
+        closure_names = frozenset(
+            _norm_dist_name(pkg.name)
+            for pkg in self.packages
+            if pkg.path in closure_paths and pkg.name
+        )
+        all_member_names = frozenset(
+            _norm_dist_name(pkg.name) for pkg in self.packages if pkg.name
+        )
+        return _pyproject_closure_digest(
+            data,
+            closure_paths=closure_paths,
+            closure_names=closure_names,
+            all_member_names=all_member_names,
+        )
+
+    def _load_ini_config(
+        self,
+        rel: str,
+    ) -> tuple[bool, tuple[dict[str, str], dict[str, dict[str, str]]] | None]:
+        """Parse root INI config *rel* once and cache its sections."""
+        cached = self._ini_configs.get(rel)
+        if cached is not None:
+            return cached
+        ini_path = self.root / rel
+        if not ini_path.is_file():
+            entry: tuple[
+                bool, tuple[dict[str, str], dict[str, dict[str, str]]] | None
+            ] = (False, None)
+        else:
+            try:
+                text = ini_path.read_text("utf-8")
+            except (OSError, UnicodeDecodeError):
+                entry = (True, None)
+            else:
+                entry = (True, _parse_ini_config(text))
+        self._ini_configs[rel] = entry
+        return entry
+
+    def ini_config_digest(self, rel: str, closure_paths: frozenset[str]) -> str:
+        """Closure-scoped INI config digest, falling back to raw digest on error."""
+        exists, parsed = self._load_ini_config(rel)
+        if not exists:
+            return "missing"
+        if parsed is None:
+            return self.digest(rel)
+        defaults, sections = parsed
+        all_package_paths = frozenset(pkg.path for pkg in self.packages)
+        return _ini_closure_digest(
+            defaults,
+            sections,
+            closure_paths=closure_paths,
+            all_package_paths=all_package_paths,
+        )
+
+    def files_under(self, package_path: str) -> tuple[str, ...]:
+        """Sorted files under *package_path*, indexed once per context."""
+        if self._files_by_package is None:
+            by_pkg: dict[str, list[str]] = {pkg.path: [] for pkg in self.packages}
+            prefixes = tuple(
+                sorted(
+                    ((pkg.path + "/", pkg.path) for pkg in self.packages),
+                    key=lambda item: len(item[0]),
+                    reverse=True,
+                )
+            )
+            for path in self.files:
+                for prefix, pkg_path in prefixes:
+                    if path.startswith(prefix):
+                        by_pkg[pkg_path].append(path)
+                        break
+            self._files_by_package = {k: tuple(v) for k, v in by_pkg.items()}
+        cached = self._files_by_package.get(package_path)
+        if cached is not None:
+            return cached
+        prefix = package_path + "/"
+        return tuple(p for p in self.files if p.startswith(prefix))
+
+    def _root_fallback_unit(self) -> Package:
+        """Cached workspace unit for paths outside every package."""
+        if not self._workspace_unit_loaded:
+            from livery.workshop._packages import Package, workspace_suite
+
+            self._workspace_unit = workspace_suite(self.root) or Package(
+                directory=self.root, path=".", name="workspace", depends=()
+            )
+            self._workspace_unit_loaded = True
+        assert self._workspace_unit is not None
+        return self._workspace_unit
+
+    def category_of_path(self, relative: str) -> tuple[str, str]:
+        """``(unit_key, category_name)`` for *relative*, cached lazily per path."""
+        found = self._categories.get(relative)
+        if found is not None:
+            return found
+        from livery.workshop._categories import category_of
+
+        unit: Package | None = None
+        inside = relative
+        for pkg in self.packages:
+            if relative.startswith(pkg.path + "/"):
+                unit = pkg
+                inside = relative[len(pkg.path) + 1 :]
+                break
+        if unit is None:
+            unit = self._root_fallback_unit()
+        result = (unit.path, category_of(unit, inside).name)
+        self._categories[relative] = result
+        return result
 
     def channel_of_path(self, relative: str) -> str:
         """Provenance channel for *relative*, cached across steps."""
@@ -3992,11 +4622,8 @@ class FingerprintContext:
         """Sorted non-test, non-doc files under upstream dependency *dep_path*."""
         found = self._dep_files.get(dep_path)
         if found is None:
-            prefix = dep_path + "/"
             selected: list[str] = []
-            for path in self.files:
-                if not path.startswith(prefix):
-                    continue
+            for path in self.files_under(dep_path):
                 _, cat = self.category_of_path(path)
                 if cat in _DEP_IGNORED_CATEGORIES:
                     continue
@@ -4049,26 +4676,45 @@ def _matches_entry(
 
 
 def _matched_files(
-    record: StepRecord, target: str, cache: FingerprintContext
+    record: StepRecord,
+    target: str,
+    cache: FingerprintContext,
+    *,
+    exclude_categories: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Sorted workspace-relative files read or widened by *record* on *target*."""
+    from livery.workshop._packages import WORKSPACE_TESTS
+
     entries: tuple[InputEntry, ...] = (
         (*record.inputs.reads, *record.inputs.widens)
         if record.inputs is not None
         else ()
     )
+    if target != "." and target != WORKSPACE_TESTS:
+        candidates: Sequence[str] = cache.files_under(target)
+    else:
+        candidates = cache.files
     if not entries:
         # Step declares no explicit inputs: hash files under target (or root
         # contracts for workspace-wide steps).
         if target == ".":
-            return list(cache.files)
-        prefix = target + "/"
-        return [p for p in cache.files if p.startswith(prefix)]
-    return [
-        path
-        for path in cache.files
-        if any(_matches_entry(entry, path, target, cache) for entry in entries)
-    ]
+            matched = list(candidates)
+        else:
+            prefix = target + "/"
+            matched = [p for p in candidates if p.startswith(prefix)]
+    else:
+        matched = [
+            path
+            for path in candidates
+            if any(_matches_entry(entry, path, target, cache) for entry in entries)
+        ]
+    if exclude_categories:
+        matched = [
+            path
+            for path in matched
+            if cache.category_of_path(path)[1] not in exclude_categories
+        ]
+    return matched
 
 
 def step_fingerprint(
@@ -4079,7 +4725,7 @@ def step_fingerprint(
     cache: FingerprintContext | None = None,
 ) -> str:
     """Deterministic SHA-256 fingerprint of what *record* reads on *target*."""
-    from livery.workshop._extensions import extension_provider
+    from livery.workshop._extensions import distribution_of, extension_provider
     from livery.workshop._steps import option_value
 
     fp_cache = (
@@ -4105,40 +4751,63 @@ def step_fingerprint(
         tool_name = Requirement.parse(tool, site=f"step {record.name}").name
         feed(f"tool:{tool_name}", fp_cache.tool_version(tool_name))
 
-    # Provider's own code or uv.lock for installed tools.
+    # Provider's own code or resolved lock closure for installed extensions.
     provider = extension_provider(record.extension, ctx.packages)
     if provider:
         prefix = f"{provider}/src/"
-        for path in fp_cache.files:
+        for path in fp_cache.files_under(provider):
             if path.startswith(prefix):
                 feed(f"provider:{path}", fp_cache.digest(path))
     else:
-        feed("lock:uv.lock", fp_cache.digest("uv.lock"))
+        dist_name = distribution_of(record.extension) if record.extension else ""
+        feed("lock:uv.lock", fp_cache.lock_digest_for_dist(dist_name))
 
     # Step options for the target package (if package target).
     package = next((p for p in ctx.packages if p.path == target), None)
+    exclude_categories: frozenset[str] = frozenset()
     if package is not None:
         feed("opt:enabled", str(option_value(record, package, "enabled")))
         for opt in sorted(record.options, key=lambda o: o.name):
-            feed(f"opt:{opt.name}", repr(option_value(record, package, opt.name)))
+            val = option_value(record, package, opt.name)
+            feed(f"opt:{opt.name}", repr(val))
+            if opt.name == "check-tests" and val is False:
+                exclude_categories = frozenset({"test", "test-support"})
 
     # Matched files and their content digests.
-    for path in _matched_files(record, target, fp_cache):
+    for path in _matched_files(
+        record, target, fp_cache, exclude_categories=exclude_categories
+    ):
         feed(f"file:{path}", fp_cache.digest(path))
 
-    # Package targets also depend on root workspace configuration and upstream
-    # workspace dependencies (so changing a dependency's source invalidates its
-    # consumers without invalidating unrelated packages).
+    # Package targets also depend on closure-scoped root workspace configuration
+    # and upstream workspace dependencies (so changing a dependency's source
+    # invalidates its consumers without invalidating unrelated packages).
     if target != ".":
         from livery.workshop._packages import WORKSPACE_TESTS
 
-        for path in fp_cache.root_config_files():
-            feed(f"root:{path}", fp_cache.digest(path))
-        dep_targets = (
-            tuple(sorted(p.path for p in ctx.packages))
-            if target == WORKSPACE_TESTS
-            else fp_cache.dependency_paths(target)
-        )
+        if target == WORKSPACE_TESTS:
+            for path in fp_cache.root_config_files():
+                if path.endswith(".ini") and not _reads_ini_config(record, path):
+                    continue
+                feed(f"root:{path}", fp_cache.digest(path))
+            dep_targets = tuple(sorted(p.path for p in ctx.packages))
+        else:
+            dep_targets = fp_cache.dependency_paths(target)
+            closure_paths = frozenset((target, *dep_targets))
+            for path in fp_cache.root_config_files():
+                if path.endswith(".ini"):
+                    if not _reads_ini_config(record, path):
+                        continue
+                    feed(
+                        f"root:{path}",
+                        fp_cache.ini_config_digest(path, closure_paths),
+                    )
+                elif path == "uv.lock":
+                    feed(f"root:{path}", fp_cache.lock_digest_for_paths(closure_paths))
+                elif path == PROJECT_FILE:
+                    feed(f"root:{path}", fp_cache.pyproject_digest(closure_paths))
+                else:
+                    feed(f"root:{path}", fp_cache.digest(path))
         for dep in dep_targets:
             for path in fp_cache.dependency_files(dep):
                 feed(f"dep:{path}", fp_cache.digest(path))
@@ -4756,18 +5425,21 @@ def _merge_parts_entries_for_promotion(
 def sweep_proved_store(
     root: Path,
     *,
+    remote: bool = True,
     dry_run: bool = False,
     now: datetime | None = None,
     store: git.StateStore | None = None,
 ) -> list[str]:
     """Prune unreferenced ``reads/`` blobs and expired ``proved-parts`` kept rows.
 
-    Runs inside the janitor's remote snapshot. Each ``proved/<base>/<leg>`` ref
-    reads only its unit rows (never decompressing ``reads/`` blobs) and drops
-    any ``reads/<digest>.json`` blob no live row's entries reference. Each
-    ``proved-parts/<ext>/<base>/<leg>`` ref inspects filenames alone and drops
-    kept rows older than `PARTS_KEPT_FOR`. All rewrites land in a single
-    OID-preserving `git.merge_refs` batch push.
+    Always inspects the local ``proved-local`` series so orphaned ``reads/``
+    blobs on a developer machine are bounded in-process without rewriting
+    live blob OIDs. When *remote* is true, also inspects every
+    ``proved/<base>/<leg>`` ref (reading only unit rows, never decompressing
+    ``reads/`` blobs) and every ``proved-parts/<ext>/<base>/<leg>`` ref
+    (inspecting filenames alone to drop kept rows older than
+    `PARTS_KEPT_FOR`), landing all remote rewrites in a single OID-preserving
+    `git.merge_refs` batch push.
     """
     from livery.workshop._ci_context import state_store
 
@@ -4775,7 +5447,6 @@ def sweep_proved_store(
     target_store = state_store(root) if store is None else store
     verb = "would drop" if dry_run else "dropped"
     lines: list[str] = []
-    ops: list[git.RefMerge] = []
 
     def _make_drop(
         drop_set: frozenset[str],
@@ -4792,14 +5463,12 @@ def sweep_proved_store(
 
         return _drop_entries
 
-    proved_keys = FAMILY.listed(target_store)
-    for key in proved_keys or ():
-        series = FAMILY.at(*key)
+    def _orphan_reads_op(series: git.Series) -> git.RefMerge | None:
         found = series.rows(
             target_store, only=lambda name: not name.startswith(READS_PREFIX)
         )
         if found.failed or found.skipped:
-            continue
+            return None
         referenced = {
             read_set_blob_name(entry.read_set)
             for raw in found.rows
@@ -4811,18 +5480,33 @@ def sweep_proved_store(
             for name in found.unread
             if name.startswith(READS_PREFIX) and name not in referenced
         )
-        if orphans:
-            lines.append(
-                f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
-            )
-            ops.append(
-                git.RefMerge(
-                    source=series.ref,
-                    target=series.ref,
-                    message=f"proved: prune {len(orphans)} unreferenced read-set(s)",
-                    merge=_make_drop(orphans),
-                )
-            )
+        if not orphans:
+            return None
+        lines.append(
+            f"  {series.ref}: {verb} {len(orphans)} unreferenced read-set blob(s)"
+        )
+        return git.RefMerge(
+            source=series.ref,
+            target=series.ref,
+            message=f"proved: prune {len(orphans)} unreferenced read-set(s)",
+            merge=_make_drop(orphans),
+        )
+
+    local_op = _orphan_reads_op(LOCAL)
+    if local_op is not None and not dry_run:
+        local_why = git.merge_refs(target_store, [local_op], ci_only=False)
+        if local_why:
+            lines.append(f"  proved sweep (local): {local_why}")
+
+    if not remote:
+        return lines
+
+    ops: list[git.RefMerge] = []
+    proved_keys = FAMILY.listed(target_store)
+    for key in proved_keys or ():
+        op = _orphan_reads_op(FAMILY.at(*key))
+        if op is not None:
+            ops.append(op)
 
     parts_keys = PROVED_PARTS.listed(target_store)
     for key in parts_keys or ():

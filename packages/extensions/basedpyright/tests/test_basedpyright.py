@@ -253,6 +253,16 @@ def test_the_file_names_the_root_tests_only_while_they_exist_and_skips_natives(
         "packages/**/conanfile.py",
         "packages/**/docs/examples",
     ]
+    # Turning check-tests off at root narrows include to packages/**/src
+    # and omits root tests.
+    (tested / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["basedpyright"]\n\n'
+        + "[phases.typecheck.basedpyright]\ncheck-tests = false\n"
+    )
+    deliver(tested)
+    no_tests = _settings((tested / "pyrightconfig.json").read_text())
+    assert no_tests["include"] == ["packages/**/src", "tasks.py"]
 
 
 def test_this_repository_s_configuration_is_what_a_bare_basedpyright_reads() -> None:

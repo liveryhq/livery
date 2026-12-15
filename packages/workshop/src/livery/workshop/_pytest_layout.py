@@ -1,57 +1,150 @@
-"""The test layout rule the suite enforces at session start.
+"""The test layout rule and dynamic helper ``sys.path`` setup for pytest sessions.
 
 Test modules are named by their path (pytest's importlib mode, which
 the project template sets), so two packages may both have a
 ``tests/test_lifecycle.py``. That leaves the tests directories off
-``sys.path``; the template puts every package's ``tests`` directory on
-``pythonpath`` instead, one shared path, so a helper module in
-``packages/<dir>/tests/`` starts with ``<dir>_`` (dashes as
-underscores) and two packages never ship the same helper name. A
-session whose layout breaks that is refused before any test runs,
-naming each module and the name it wants.
+``sys.path``; this plugin puts discovered packages' ``tests`` directories
+onto ``sys.path`` at configure time so helper modules resolve without
+enumerating every package in ``pytest.toml``. In a default single-root
+``packages/`` workspace each helper module in ``packages/<dir>/tests/``
+starts with ``<dir>_`` (dashes and slashes as underscores); when
+multiple or custom ``[workspace] package-roots`` are configured, each
+helper module carries its full root-prefixed package path
+(``<root>_<subpath>_``) so packages with the same leaf name under
+different roots never collide. A session whose layout breaks that is
+refused before any test runs, naming each module and the name it wants.
 """
 
 from __future__ import annotations
 
+import sys
+import tomllib
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pytest
 
+#: Default directory workspace packages live under, relative to the root.
+_PACKAGES_DIR = "packages"
+
 #: Files every tests directory may hold under any name.
 UNNAMED = ("conftest.py", "__init__.py")
 
 
+def _raw_package_roots(root: Path) -> tuple[str, ...]:
+    """Read ``[workspace] package-roots`` from *root* without importing the workshop."""
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return (_PACKAGES_DIR,)
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return (_PACKAGES_DIR,)
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return (_PACKAGES_DIR,)
+    raw = workspace.get("package-roots")
+    if not isinstance(raw, list) or not raw:
+        return (_PACKAGES_DIR,)
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, str):
+            return (_PACKAGES_DIR,)
+        norm = entry.strip().replace("\\", "/")
+        if (
+            not norm
+            or norm.startswith("/")
+            or norm.endswith("/")
+            or (len(norm) >= 2 and norm[1] == ":" and norm[0].isalpha())
+        ):
+            return (_PACKAGES_DIR,)
+        parts = norm.split("/")
+        if (
+            not parts
+            or "//" in norm
+            or any(part in ("", ".", "..") or part.startswith(".") for part in parts)
+            or norm in seen
+        ):
+            return (_PACKAGES_DIR,)
+        seen.add(norm)
+        cleaned.append(norm)
+    return tuple(cleaned)
+
+
+def _helper_prefix(root: Path, package: Path, *, roots: tuple[str, ...]) -> str:
+    """Required helper filename prefix for *package* under *root*."""
+    rel = package.relative_to(root).as_posix()
+    if roots == (_PACKAGES_DIR,) and rel.startswith(f"{_PACKAGES_DIR}/"):
+        name = rel.removeprefix(f"{_PACKAGES_DIR}/")
+    else:
+        name = rel
+    return name.replace("-", "_").replace("/", "_") + "_"
+
+
 def _offenders_in(root: Path, packages: Iterable[Path]) -> list[tuple[Path, str]]:
     """Helper modules under *packages*' ``tests/`` without their package's prefix."""
+    roots = _raw_package_roots(root)
     found: list[tuple[Path, str]] = []
+    seen_helpers: dict[str, Path] = {}
     for package in packages:
         tests = package / "tests"
         if not (package / "workshop.toml").is_file() or not tests.is_dir():
             continue
-        member = package.relative_to(root / "packages").as_posix()
-        prefix = member.replace("-", "_").replace("/", "_") + "_"
+        prefix = _helper_prefix(root, package, roots=roots)
         for module in sorted(tests.glob("*.py")):
             if module.name.startswith("test_") or module.name in UNNAMED:
                 continue
             if not module.name.startswith(prefix):
                 found.append((module, prefix + module.name))
+                continue
+            prior = seen_helpers.get(module.name)
+            if prior is not None and prior != module:
+                other = prior.relative_to(root).as_posix()
+                found.append((module, f"{prefix}{module.name} (collides with {other})"))
+            else:
+                seen_helpers[module.name] = module
     return found
 
 
 def offenders(root: Path) -> list[tuple[Path, str]]:
     """Helper modules under a package's ``tests/`` without their package's prefix.
 
-    Each entry is the module and the name it wants. A directory under
-    ``packages`` counts when it carries a ``workshop.toml``; test files
-    and the files every directory may hold are never offenders. The
-    prefix is the package's path under ``packages/``, so a package in
-    a group directory carries the group's name too
-    (``extensions_widgets_``).
+    Each entry is the module and the name it wants. A directory under a
+    configured package root counts when it carries a ``workshop.toml``;
+    test files and the files every directory may hold are never
+    offenders. In a default ``packages/`` workspace the prefix is the
+    package's path under ``packages/`` (``extensions_widgets_``); with
+    multiple or custom package roots the prefix includes the root too
+    (``apps_auth_``, ``libs_auth_``).
     """
     from livery.workshop import package_directories
 
     return _offenders_in(root, package_directories(root))
+
+
+def _package_root_dirs(root: Path) -> tuple[Path, ...]:
+    """Resolved package root directories configured for *root*."""
+    resolved_root = root.resolve()
+    return tuple(
+        (resolved_root / pkg_root).resolve() for pkg_root in _raw_package_roots(root)
+    )
+
+
+def _enclosing_root(candidate: Path, root_dirs: Sequence[Path]) -> Path | None:
+    """Longest configured package root directory containing *candidate*, or ``None``."""
+    best: Path | None = None
+    best_len = -1
+    for pkg_root_dir in root_dirs:
+        try:
+            candidate.relative_to(pkg_root_dir)
+        except ValueError:
+            continue
+        depth = len(pkg_root_dir.parts)
+        if depth > best_len:
+            best = pkg_root_dir
+            best_len = depth
+    return best
 
 
 def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None:
@@ -67,7 +160,7 @@ def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None
     if not raw_paths:
         return None
     resolved_root = root.resolve()
-    packages_root = resolved_root / "packages"
+    root_dirs = _package_root_dirs(root)
     targets: list[Path] = []
     for raw in raw_paths:
         file_part = raw.split("::", 1)[0]
@@ -78,30 +171,119 @@ def _scoped_packages(root: Path, args: Sequence[str]) -> tuple[Path, ...] | None
             candidate = (resolved_root / candidate).resolve()
         else:
             candidate = candidate.resolve()
-        if candidate in (resolved_root, packages_root):
+        if candidate == resolved_root or candidate in root_dirs:
             return None
-        try:
-            rel = candidate.relative_to(packages_root)
-        except ValueError:
+        pkg_root_dir = _enclosing_root(candidate, root_dirs)
+        if pkg_root_dir is None:
             continue
+        rel = candidate.relative_to(pkg_root_dir)
         if not rel.parts:
             return None
         # Walk up to find the nearest enclosing package directory (holding
         # workshop.toml) without scanning sibling packages.
         probe = candidate if candidate.is_dir() else candidate.parent
         found_pkg: Path | None = None
-        while probe != packages_root and probe != probe.parent:
+        while probe != pkg_root_dir and probe != probe.parent:
             if (probe / "workshop.toml").is_file():
                 found_pkg = probe
                 break
             probe = probe.parent
         if found_pkg is None:
-            # A group directory like ``packages/extensions`` or unrecognised
-            # target under packages/: fall back to scanning the whole tree.
+            # A group/subtree directory like ``packages/extensions`` or
+            # ``apps/billing``: fall back to scanning the whole tree.
             return None
         if found_pkg not in targets:
             targets.append(found_pkg)
     return tuple(targets)
+
+
+def _targets_outside_packages(root: Path, args: Sequence[str]) -> bool:
+    """Whether any positional CLI target resolves outside all package roots."""
+    resolved_root = root.resolve()
+    root_dirs = _package_root_dirs(root)
+    for arg in args:
+        if not arg or arg.startswith("-"):
+            continue
+        file_part = arg.split("::", 1)[0]
+        if not file_part:
+            return True
+        candidate = Path(file_part)
+        candidate = (
+            candidate.resolve()
+            if candidate.is_absolute()
+            else (resolved_root / candidate).resolve()
+        )
+        if _enclosing_root(candidate, root_dirs) is None:
+            return True
+    return False
+
+
+def _dependency_closure(root: Path, targets: Sequence[Path]) -> tuple[Path, ...]:
+    """*targets* plus transitive ``[[depends]]`` package directories under *root*."""
+    resolved_root = root.resolve()
+    seen: set[Path] = set()
+    queue = [target.resolve() for target in targets]
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        contract_file = current / "workshop.toml"
+        if not contract_file.is_file():
+            continue
+        try:
+            data = tomllib.loads(contract_file.read_text("utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        depends = data.get("depends")
+        if not isinstance(depends, list):
+            continue
+        for edge in depends:
+            if not isinstance(edge, dict):
+                continue
+            dep_rel = edge.get("path")
+            if not isinstance(dep_rel, str) or not dep_rel:
+                continue
+            dep_dir = (resolved_root / dep_rel).resolve()
+            if dep_dir.is_dir() and dep_dir not in seen:
+                queue.append(dep_dir)
+    return tuple(sorted(seen, key=lambda path: path.as_posix()))
+
+
+def _test_sys_paths(root: Path, args: Sequence[str]) -> tuple[Path, ...]:
+    """The existing package ``tests/`` directories to insert on ``sys.path``."""
+    from livery.workshop import package_directories
+
+    scoped = _scoped_packages(root, args)
+    if scoped is None or not scoped or _targets_outside_packages(root, args):
+        packages: tuple[Path, ...] = package_directories(root)
+    else:
+        packages = _dependency_closure(root, scoped)
+    return tuple(
+        package / "tests"
+        for package in packages
+        if (package / "workshop.toml").is_file() and (package / "tests").is_dir()
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Insert discovered packages' ``tests/`` directories onto ``sys.path``."""
+    root = Path(config.rootpath).resolve()
+    added: list[str] = []
+    for tests_dir in reversed(_test_sys_paths(root, config.args)):
+        entry = str(tests_dir)
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+            added.append(entry)
+    if added:
+
+        def _cleanup() -> None:
+            for entry in added:
+                if entry in sys.path:
+                    sys.path.remove(entry)
+
+        config.add_cleanup(_cleanup)
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

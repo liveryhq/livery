@@ -230,21 +230,27 @@ def _refused_lookup(root: Path) -> str:
     )
 
 
-def unreleased_entry(root: Path, package: Package, version: str = "") -> str:
+def unreleased_entry(
+    root: Path,
+    package: Package,
+    version: str = "",
+    *,
+    offline: bool | None = None,
+) -> str:
     """The changelog entry for what is unreleased in *package*.
 
     With *version*, the entry is headed by it and dated today, and
-    credits its authors where a credential is in reach. Without one it
-    is headed ``## [Unreleased]``, which is what a dev build's excerpt
-    wants, and credits no one: nobody credits a dev build's authors,
-    and the lookup pages through every pull request the forge holds,
-    once per package, against the forge's API budget. Empty when no
+    credits its authors where a credential is in reach unless *offline*
+    is explicitly true. Without *version* it is headed ``## [Unreleased]``,
+    which is what a dev build's excerpt wants, and runs offline by default
+    so site builds never query the forge API per package. Empty when no
     commit touches the package.
     """
     args = ["--unreleased", "--strip", "all"]
     if version:
-        args += ["--tag", f"packages/{package.member}/v{version}"]
-    return _run(root, package, *args, offline=not version).strip()
+        args += ["--tag", f"{package.path}/v{version}"]
+    use_offline = (not version) if offline is None else offline
+    return _run(root, package, *args, offline=use_offline).strip()
 
 
 class CliffChangelog:
@@ -256,9 +262,16 @@ class CliffChangelog:
     entry first.
     """
 
-    def entry(self, root: Path, package: Package, version: str = "") -> str:
+    def entry(
+        self,
+        root: Path,
+        package: Package,
+        version: str = "",
+        *,
+        offline: bool | None = None,
+    ) -> str:
         """The entry git-cliff writes for what is unreleased in *package*."""
-        return unreleased_entry(root, package, version)
+        return unreleased_entry(root, package, version, offline=offline)
 
     def record(self, package: Package, version: str, entry: str) -> list[str]:
         """Write *version*'s *entry* at the top of ``CHANGELOG.md``.

@@ -111,8 +111,35 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         if isinstance(entry, dict)
     }
     from livery.workshop._dependencies import dependency_injections
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
     from livery.workshop._queries import EDITOR_EXTENSIONS, answer, workspace_answers
+    from livery.workshop._steps import render_step_options
 
+    roots = package_roots(root)
+    raw_packages = [
+        entry for entry in answers.get("packages", []) if isinstance(entry, dict)
+    ]
+    discovered = (
+        discover_packages(root)
+        if raw_packages
+        and (any((root / r).is_dir() for r in roots) or is_sparse_checkout(root))
+        else ()
+    )
+    by_key = {(pkg.member, pkg.name): pkg.path for pkg in discovered}
+    enriched_packages = [
+        {
+            **entry,
+            "path": by_key.get(
+                (str(entry.get("dir", "")), str(entry.get("name", ""))),
+                f"packages/{entry.get('dir', '')}",
+            ),
+        }
+        for entry in raw_packages
+    ]
     ws_answers = workspace_answers(root)
     ext_reqs = _extension_requirements(entries, members)
     extra_reqs: list[str] = []
@@ -120,9 +147,16 @@ def render_injections(root: Path, answers: dict[str, Any]) -> dict[str, Any]:
         raw_reqs = ws_answers.get(query_name)
         if isinstance(raw_reqs, (list, tuple)):
             extra_reqs.extend(str(item) for item in raw_reqs)
+    step_defaults, step_overrides = render_step_options(root)
     injected: dict[str, Any] = {
         "runner_prog": footman.prog(),
         "python_floor": python_floor(root),
+        # The root-relative directories holding workspace packages.
+        "package_roots": list(roots),
+        "packages": enriched_packages,
+        # Workspace-level step option defaults and per-package boolean overrides.
+        "step_options": step_defaults,
+        "step_option_overrides": step_overrides,
         # The workspace's own tests directory, which the checkers and
         # the test runner read only while it exists: a newborn has none.
         "root_tests": ["tests"] if (root / "tests").is_dir() else [],
@@ -401,9 +435,11 @@ def drift_check(files: frozenset[str] | None = None) -> None:
     )
 
 
-#: The package's name, which every template's verb takes first. Module
+#: The package's target path, which every template's verb takes first. Module
 #: level, where footman reads a task's annotations.
-_Name = Annotated[str, doc("directory name under packages/ (e.g. scratch)")]
+_Name = Annotated[
+    str, doc("package path under a configured package root (e.g. scratch or apps/web)")
+]
 
 #: Each verb the generator made, to what it was made from: the template
 #: and the options its verb offers.
@@ -543,34 +579,91 @@ def _verb_doc(template: DeclaredTemplate) -> str:
     return "\n\n".join((f"Create {template.doc}.", *wrapped))
 
 
+#: Valid lowercase path segment in a scaffolded package target.
+_SEGMENT_RE = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def _has_explicit_package_roots(root: Path) -> bool:
+    """Whether *root*'s contract explicitly declares ``[workspace] package-roots``."""
+    contract = root / "workshop.toml"
+    if not contract.is_file():
+        return False
+    import tomllib
+
+    try:
+        data = tomllib.loads(contract.read_text("utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return False
+    workspace = data.get("workspace")
+    return isinstance(workspace, dict) and "package-roots" in workspace
+
+
+def resolve_member_target(root: Path, name: str) -> tuple[str, str, str]:
+    """Resolve a target *name* into ``(pkg_root, member_rel, pkg_path)``.
+
+    Bare names default to the first configured package root. Multi-segment
+    paths starting with a configured package root resolve directly under it;
+    otherwise workspaces that configure ``[workspace] package-roots`` refuse,
+    while default ``packages`` workspaces preserve legacy group paths.
+    """
+    from livery.workshop._packages import PACKAGES_DIR, package_roots
+
+    if (
+        not name
+        or "\\" in name
+        or name.startswith("/")
+        or name.endswith("/")
+        or "//" in name
+    ):
+        fail(
+            f"package name {name!r}: use lowercase letters, digits, hyphens,"
+            " and '/' path segments"
+        )
+    segments = name.split("/")
+    if any(not _SEGMENT_RE.fullmatch(segment) for segment in segments):
+        fail(
+            f"package name {name!r}: use lowercase letters, digits, hyphens,"
+            " and '/' path segments"
+        )
+    roots = package_roots(root)
+    matched = ""
+    for candidate in roots:
+        if name.startswith(f"{candidate}/") and len(candidate) > len(matched):
+            matched = candidate
+    if matched:
+        return matched, name.removeprefix(f"{matched}/"), name
+    if "/" not in name:
+        pkg_root = roots[0]
+        return pkg_root, name, f"{pkg_root}/{name}"
+    if roots != (PACKAGES_DIR,) or _has_explicit_package_roots(root):
+        configured = ", ".join(roots)
+        fail(
+            f"package path {name!r}: root {segments[0]!r} is not in"
+            f" [workspace] package-roots ({configured})"
+        )
+    return PACKAGES_DIR, name, f"{PACKAGES_DIR}/{name}"
+
+
 def _create(template: str, name: str, answers: Mapping[str, object]) -> None:
-    """Create ``packages/<name>`` from *template* with *answers*, then wire it.
+    """Create the member at *name* from *template* with *answers*, then wire it.
 
     The body of every template's verb: the render (`render_member`),
     then the wiring in the runner the workspace's environment holds, a
     fresh process whose mount holds the member's extensions.
     """
     root = _root()
+    _pkg_root, _member_rel, pkg_path = resolve_member_target(root, name)
     render_member(root, name, template, answers)
     prog = footman.prog()
     runner = runner_script(root / ".venv")
     if not runner.is_file():
         fail(
             f"{runner} is missing: {root}'s environment has no {prog} to wire"
-            f" packages/{name} with. `uv sync` in {root} installs it; then run"
+            f" {pkg_path} with. `uv sync` in {root} installs it; then run"
             f" `{prog} new.wire {name}` there"
         )
-    print(f"  packages/{name}: seeded; the wiring continues with {runner}")
+    print(f"  {pkg_path}: seeded; the wiring continues with {runner}")
     footman.run([str(runner), "new.wire", name], cwd=root, capture=False)
-
-
-def _check_member_name(name: str) -> None:
-    """Refuse a package name ``packages/<name>`` cannot hold."""
-    if not re.fullmatch(r"([a-z][a-z0-9-]*/)?[a-z][a-z0-9-]*", name):
-        fail(
-            f"package name {name!r}: use lowercase letters, digits, hyphens,"
-            " and at most one group directory (extensions/widgets)"
-        )
 
 
 def render_member(
@@ -579,7 +672,7 @@ def render_member(
     template: str,
     answers: Mapping[str, object] | None = None,
 ) -> str:
-    """Write a member born from *template* into ``packages/<name>``; the import path.
+    """Write a member born from *template* into its target path; the import path.
 
     The one function behind every creation: each template's verb, ``fm
     ci.scale``, and ``fm new.project --extension`` call it. Writes the
@@ -595,24 +688,35 @@ def render_member(
     birth cannot take, and an answer the template's options refuse,
     before anything is written.
     """
-    _check_member_name(name)
-    destination = root / "packages" / name
+    from livery.workshop._packages import PACKAGES_DIR
+
+    pkg_root, _member_rel, pkg_path = resolve_member_target(root, name)
+    destination = root / pkg_path
     if destination.exists():
         fail(f"{destination} already exists")
-    group = destination.parent
-    if group.name != "packages" and (group / "workshop.toml").is_file():
-        fail(f"{group} is a package: a group directory has no workshop.toml")
+    root_dir = root / pkg_root
+    ancestor = destination.parent
+    while ancestor != root_dir and ancestor != root:
+        if (ancestor / "workshop.toml").is_file():
+            fail(f"{ancestor} is a package: a group directory has no workshop.toml")
+        ancestor = ancestor.parent
     facts = identity(root)
     namespace = str(facts.get("namespace_package", ""))
     prefix = namespace.replace(".", "-")
-    flat = name.replace("/", "-")
+    pkg_dir = (
+        pkg_path.removeprefix(f"{PACKAGES_DIR}/")
+        if pkg_path.startswith(f"{PACKAGES_DIR}/")
+        else pkg_path
+    )
+    flat = pkg_dir.replace("/", "-")
     package_name = f"{prefix}-{flat}" if prefix else flat
     data: dict[str, Any] = {
         **facts,
         # The forge facts ride the contract: a package's changelog
         # links its own pull requests on the workspace's forge.
         **package_injections(root),
-        "package_dir": name,
+        "package_dir": pkg_dir,
+        "package_path": pkg_path,
         "package_name": package_name,
         "package_description": default_description(
             package_name, str(facts.get("project_name", ""))
@@ -620,9 +724,12 @@ def render_member(
     }
     from livery.workshop._seeds import create_package, derived
 
-    data.update(derived(data))
     create_package(root, destination, template, data, answers)
     from livery.workshop._shipped_files import deliver
 
     deliver(root)
-    return str(data["import_path"])
+    effective_name = str((answers or {}).get("dist_name") or package_name)
+    effective_module = str((answers or {}).get("module") or "")
+    return derived(
+        {**data, "package_name": effective_name, "module": effective_module}
+    )["import_path"]

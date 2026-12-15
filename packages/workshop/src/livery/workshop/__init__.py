@@ -376,10 +376,13 @@ if TYPE_CHECKING:
     from livery.workshop._packages import (
         holds_runtime_language as holds_runtime_language,
     )
+    from livery.workshop._packages import is_sparse_checkout as is_sparse_checkout
     from livery.workshop._packages import neighbours as neighbours
     from livery.workshop._packages import package_directories as package_directories
+    from livery.workshop._packages import package_roots as package_roots
     from livery.workshop._packages import receipt_member as receipt_member
     from livery.workshop._packages import release_tag as release_tag
+    from livery.workshop._packages import sparse_head_blobs as sparse_head_blobs
     from livery.workshop._packages import verify_workspace as verify_workspace
     from livery.workshop._packages import workspace_suite as workspace_suite
     from livery.workshop._phases import PhaseContext as PhaseContext
@@ -926,6 +929,7 @@ __all__ = [
     "is_example",
     "is_main_push",
     "is_queue_branch",
+    "is_sparse_checkout",
     "is_superseded_batch_member",
     "is_superseded_on_main",
     "isolated_test",
@@ -956,6 +960,7 @@ __all__ = [
     "package_directories",
     "package_of",
     "package_registry",
+    "package_roots",
     "package_runs_on_leg",
     "package_runs_test_routes_only_on_leg",
     "package_test_route_runners",
@@ -1046,6 +1051,7 @@ __all__ = [
     "sign_manifest_ssh",
     "skipped_destinations",
     "sources",
+    "sparse_head_blobs",
     "speed_marks",
     "stack",
     "stale_locks",
@@ -1315,6 +1321,7 @@ _EXPORTS: dict[str, str] = {
     "is_example": "livery.workshop._examples",
     "is_main_push": "livery.workshop._ci_context",
     "is_queue_branch": "livery.workshop._proved",
+    "is_sparse_checkout": "livery.workshop._packages",
     "is_superseded_batch_member": "livery.workshop._proved",
     "is_superseded_on_main": "livery.workshop._proved",
     "isolated_test": "livery.workshop._lifecycle",
@@ -1345,6 +1352,7 @@ _EXPORTS: dict[str, str] = {
     "package_directories": "livery.workshop._pytest_common",
     "package_of": "livery.workshop._pytest_common",
     "package_registry": "livery.workshop._lifecycle",
+    "package_roots": "livery.workshop._packages",
     "package_runs_on_leg": "livery.workshop._runners",
     "package_runs_test_routes_only_on_leg": "livery.workshop._runners",
     "package_test_route_runners": "livery.workshop._runners",
@@ -1435,6 +1443,7 @@ _EXPORTS: dict[str, str] = {
     "sign_manifest_ssh": "livery.workshop._release_store",
     "skipped_destinations": "livery.workshop._destinations",
     "sources": "livery.workshop._tools",
+    "sparse_head_blobs": "livery.workshop._packages",
     "speed_marks": "livery.workshop._speed",
     "stack": "livery.workshop._stack",
     "stale_locks": "livery.workshop._sync",

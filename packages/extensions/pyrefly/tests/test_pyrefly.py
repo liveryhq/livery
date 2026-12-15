@@ -81,28 +81,71 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         registry.restore(state)
 
 
-# The step: the configured whole, whatever a run reaches.
+# The step: the configured whole, or the narrowed paths in scope.
 
 
-def test_a_run_checks_the_configured_whole_whatever_it_reaches(
+def _member(root: Path, name: str) -> Package:
+    directory = root / "packages" / name
+    (directory / "src").mkdir(parents=True)
+    (directory / "tests").mkdir()
+    (directory / "src" / f"{name}.py").write_text("")
+    (directory / "tests" / f"test_{name}.py").write_text("")
+    return Package(
+        directory=directory,
+        path=f"packages/{name}",
+        name=f"acme-{name}",
+        depends=(),
+        extensions=("python",),
+    )
+
+
+def test_the_whole_is_a_call_with_no_path_and_a_narrowed_run_names_its_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: None
 ) -> None:
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(tools, "pyrefly", lambda *argv: calls.append(argv))
-    member = Package(
-        directory=tmp_path / "packages" / "one",
-        path="packages/one",
-        name="acme-one",
-        depends=(),
-        extensions=("python",),
-    )
+    one = _member(tmp_path, "one")
+    two = _member(tmp_path, "two")
     record = registry.step_for("typecheck.pyrefly")
-    record.run(PhaseContext(root=tmp_path, packages=(member,)))
-    record.run(PhaseContext(root=tmp_path, packages=(member,), subset=(member,)))
-    # The words after -- on the step's own verb reach pyrefly's check.
+    # Every member reached: pyrefly reads pyrefly.toml with no path argument.
+    record.run(PhaseContext(root=tmp_path, packages=(one, two)))
+    assert calls == [("check",)]
+    # Narrowed to one member: default check-tests = true checks src and tests.
+    calls.clear()
+    record.run(PhaseContext(root=tmp_path, packages=(one, two), subset=(one,)))
+    assert calls == [("check", "packages/one/src", "packages/one/tests")]
+    # The words after -- on the step's own verb reach pyrefly's check before paths.
+    calls.clear()
     words = ("--summarize-errors",)
-    record.run(PhaseContext(root=tmp_path, packages=(member,), arguments=words))
-    assert calls == [("check",), ("check",), ("check", *words)]
+    record.run(PhaseContext(root=tmp_path, packages=(one, two), arguments=words))
+    record.run(
+        PhaseContext(root=tmp_path, packages=(one, two), subset=(one,), arguments=words)
+    )
+    assert calls == [
+        ("check", *words),
+        ("check", *words, "packages/one/src", "packages/one/tests"),
+    ]
+    # With check-tests = false at root, narrowed runs pass only src and
+    # test-only edits skip the step cleanly (never passing excluded tests/).
+    _workspace(tmp_path, '["pyrefly"]')
+    (tmp_path / "workshop.toml").write_text(
+        CONTRACT
+        + 'extensions = ["pyrefly"]\n\n'
+        + "[phases.typecheck.pyrefly]\ncheck-tests = false\n"
+    )
+    calls.clear()
+    record.run(PhaseContext(root=tmp_path, packages=(one, two), subset=(one,)))
+    assert calls == [("check", "packages/one/src")]
+    calls.clear()
+    record.run(
+        PhaseContext(
+            root=tmp_path,
+            packages=(one, two),
+            subset=(one,),
+            tests={"packages/one": ("packages/one/tests/test_one.py",)},
+        )
+    )
+    assert calls == []
 
 
 # The file: the workshop writes it, and a bare pyrefly reads what the gate reads.
@@ -121,6 +164,8 @@ def test_a_workspace_without_python_members_checks_its_tasks_file(
 
 def test_this_repository_s_configuration_is_what_a_bare_pyrefly_reads() -> None:
     written = tomllib.loads((ROOT / "pyrefly.toml").read_text())
-    assert "packages/extensions/pyrefly/src" in written["project-includes"]
+    assert written["project-includes"] == ["packages/**/src"]
+    assert "packages/tools-site" in written["project-excludes"]
+    assert "packages/website" in written["project-excludes"]
     assert written["search-path"] == ["typings"]
     assert "[tool.pyrefly]" not in (ROOT / "pyproject.toml").read_text()

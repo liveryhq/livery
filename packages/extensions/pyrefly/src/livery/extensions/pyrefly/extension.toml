@@ -1,15 +1,20 @@
-# The pyrefly extension: the type checker over every platform at once. The
-# step is pyrefly's words over what pyrefly.toml includes, whatever a run
-# reaches: a run costs seconds, and the file pins every platform at once.
+# The pyrefly extension: the type checker over every platform at once. A
+# run that reaches the whole calls pyrefly with no path, so it reads the
+# files pyrefly.toml includes; a narrowed run hands it the paths in scope.
 
 [extension]
 description = "The type checker pyrefly, over every platform at once, on the python files the root pyrefly.toml includes."
 api-version = 1
 
 [phases.typecheck.pyrefly]
-main = ["pyrefly", "check", "{arguments}"]
+main = ["pyrefly", "check", "{arguments}", "{paths}"]
 extensions = ["python"]
 tools = ["pyrefly"]
+
+[phases.typecheck.pyrefly.options.check-tests]
+type = "bool"
+default = true
+doc = "type-check tests directories as well as src"
 
 [phases.typecheck.pyrefly.inputs]
 reads = [

@@ -692,10 +692,11 @@ def _add_extension(root: Path, extension: str) -> None:
     already-listed extension walks past.
     """
     from livery.workshop._sync import sync_workspace
-    from livery.workshop._templates import render_member
+    from livery.workshop._templates import render_member, resolve_member_target
 
-    if (root / "packages" / extension).exists():
-        print(f"  extension: packages/{extension} already scaffolded")
+    _pkg_root, _member_rel, pkg_path = resolve_member_target(root, extension)
+    if (root / pkg_path).exists():
+        print(f"  extension: {pkg_path} already scaffolded")
         return
     app = extension.rsplit("/", 1)[-1]
     import_path = render_member(root, extension, "workshop-extension", {"app": app})
@@ -825,9 +826,9 @@ def _open_setup_pr(root: Path, repo: Repository, push_to: str) -> None:
 
 @new_group.task(name="wire", hidden=True)
 def new_wire(
-    name: Annotated[str, doc("the package's path under packages/")],
+    name: Annotated[str, doc("the package's path under a configured package root")],
 ) -> None:
-    """Wire the package under packages/<name> into the workspace.
+    """Wire the package at *name* into the workspace.
 
     Writes the project files again, so every per-package list picks the
     member up, then locks and syncs the environment and the tools. A
@@ -843,7 +844,7 @@ def new_wire(
 
 
 def wire_member(root: Path, name: str) -> None:
-    """Wire the package under ``packages/<name>`` into *root*.
+    """Wire the package at *name* into *root*.
 
     Writes the composed and generated files again, so every
     per-package list picks the member up, then locks and syncs the
@@ -853,16 +854,16 @@ def wire_member(root: Path, name: str) -> None:
 
     Raises:
         Failed: when *name* breaks the package naming rule, or
-            ``packages/<name>`` holds no package.
+            the target holds no package.
     """
-    from livery.workshop._templates import _check_member_name, apply_project
+    from livery.workshop._templates import apply_project, resolve_member_target
     from livery.workshop._tool_tasks import sync_tools
     from livery.workshop._uv import run_uv
 
-    _check_member_name(name)
-    if not (root / "packages" / name / "workshop.toml").is_file():
+    _pkg_root, _member_rel, pkg_path = resolve_member_target(root, name)
+    if not (root / pkg_path / "workshop.toml").is_file():
         fail(
-            f"packages/{name} holds no package to wire:"
+            f"{pkg_path} holds no package to wire:"
             f" `{footman.prog()} new.package.<template> {name}` creates one"
         )
     for changed in apply_project(root):
@@ -874,7 +875,7 @@ def wire_member(root: Path, name: str) -> None:
     # lock moves with the member and the store supplies what it names:
     # the gate that follows finds them, as it does after a birth.
     sync_tools(root)
-    print(f"  packages/{name}: seeded, wired, and installed")
+    print(f"  {pkg_path}: seeded, wired, and installed")
 
 
 def _parse_answer(raw: str, *, kind: str = "") -> str | int | bool:
@@ -925,16 +926,16 @@ def set_answer(
         template_chain,
     )
     from livery.workshop._shipped_files import deliver
-    from livery.workshop._templates import _check_member_name
+    from livery.workshop._templates import resolve_member_target
 
     variable = key.strip().replace("-", "_")
     if not variable.isidentifier():
         fail(f"answer name {key!r}: use letters, digits, hyphens or underscores")
     if package:
-        _check_member_name(package)
-        directory = root / "packages" / package
+        _pkg_root, _member_rel, pkg_path = resolve_member_target(root, package)
+        directory = root / pkg_path
         if not (directory / "workshop.toml").is_file():
-            fail(f"packages/{package} holds no package (missing workshop.toml)")
+            fail(f"{pkg_path} holds no package (missing workshop.toml)")
     else:
         directory = root
 
@@ -987,10 +988,11 @@ def new_answer(
     runs delivery so any `when`-guarded written-once fragments whose
     condition now holds are written cleanly.
     """
-    from livery.workshop._templates import _root
+    from livery.workshop._templates import _root, resolve_member_target
 
-    lines = set_answer(_root(), key, value, package=package)
-    where = f"packages/{package}" if package else "root"
+    root = _root()
+    lines = set_answer(root, key, value, package=package)
+    where = resolve_member_target(root, package)[2] if package else "root"
     print(f"  answer: {where} {key.replace('-', '_')} = {value!r}")
     for line in lines:
         print(line)

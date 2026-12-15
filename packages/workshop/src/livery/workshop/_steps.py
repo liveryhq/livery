@@ -395,10 +395,82 @@ def option_addresses(record: StepRecord) -> tuple[str, ...]:
     return (f"phases.{record.phase}", f"phases.{record.phase}.{record.step}")
 
 
-def option_value(record: StepRecord, package: Package, name: str) -> object:
-    """What *package* sets for *record*'s option *name*, or the option's default.
+def root_step_options(
+    root: Path,
+) -> tuple[tuple[str, tuple[tuple[str, object], ...]], ...]:
+    """Options set under ``[phases]`` in *root*'s ``workshop.toml``.
 
-    The deepest table that sets it wins
+    Returns ``(address, ((key, value), ...))`` pairs matching the shape of
+    ``Package.step_options``: ``phases.<phase>`` for phase-wide defaults
+    and ``phases.<phase>.<step>`` for per-step defaults. Empty when no
+    root contract exists.
+    """
+    from livery.workshop._contract import CONTRACT, load_contract_unjudged
+
+    contract_file = root / CONTRACT
+    if not contract_file.is_file():
+        return ()
+    contract = load_contract_unjudged(contract_file)
+    phases_table = contract.get("phases") or {}
+    if not isinstance(phases_table, Mapping):
+        return ()
+    options: list[tuple[str, tuple[tuple[str, object], ...]]] = []
+    for phase, table in phases_table.items():
+        if not isinstance(table, Mapping):
+            continue
+        own = tuple(
+            (str(key), value)
+            for key, value in table.items()
+            if not isinstance(value, Mapping)
+        )
+        if own or not table:
+            options.append((f"phases.{phase}", own))
+        options.extend(
+            (
+                f"phases.{phase}.{step}",
+                tuple((str(key), value) for key, value in nested.items()),
+            )
+            for step, nested in table.items()
+            if isinstance(nested, Mapping)
+        )
+    return tuple(options)
+
+
+def root_option_value(record: StepRecord, root: Path | None, name: str) -> object:
+    """What *root*'s contract sets for *record*'s option *name*, or its default.
+
+    Cascades root ``[phases.<phase>]`` then root ``[phases.<phase>.<step>]``;
+    the deeper table wins key by key. Refuses an undeclared option or a value
+    of the wrong type.
+    """
+    declared = {option.name: option for option in (*record.options, ENABLED)}
+    if name not in declared:
+        fail(
+            f"step {record.name!r} declares no option {name!r}; its options are"
+            f" {', '.join(declared)}"
+        )
+    option = declared[name]
+    found: object = option.default
+    if root is None:
+        return found
+    tables = dict(root_step_options(root))
+    for address in option_addresses(record):
+        for key, value in tables.get(address, ()):
+            if key != name:
+                continue
+            if not _typed(option, value):
+                fail(
+                    f"workshop.toml: [{address}] {name} is {option.kind}, not {value!r}"
+                )
+            found = value
+    return found
+
+
+def option_value(record: StepRecord, package: Package, name: str) -> object:
+    """What *package* sets for *record*'s option *name*, or the root/step default.
+
+    Cascades root ``[phases.<phase>]`` -> root ``[phases.<phase>.<step>]``
+    -> package ``[phases.<phase>]`` -> package ``[phases.<phase>.<step>]``
     ([livery.workshop._steps.option_addresses][]). Refuses an option
     the record does not declare and a value of the wrong type, naming
     the record's options.
@@ -410,8 +482,12 @@ def option_value(record: StepRecord, package: Package, name: str) -> object:
             f" {', '.join(declared)}"
         )
     option = declared[name]
+    try:
+        root: Path | None = package.root
+    except ValueError:
+        root = None
+    found: object = root_option_value(record, root, name)
     tables = dict(package.step_options)
-    found: object = option.default
     for address in option_addresses(record):
         for key, value in tables.get(address, ()):
             if key != name:
@@ -423,6 +499,104 @@ def option_value(record: StepRecord, package: Package, name: str) -> object:
                 )
             found = value
     return found
+
+
+def render_step_options(
+    root: Path,
+) -> tuple[
+    dict[str, dict[str, object]],
+    dict[str, dict[str, dict[str, list[str]]]],
+]:
+    """Workspace-level step option defaults and per-package boolean overrides.
+
+    Returns ``(defaults, overrides)`` for templates rendered from *root*:
+
+    - *defaults* maps ``"<phase>.<step>"`` to ``{option_name: root_value}``
+      for every step declaring options in the workspace's installed set or
+      registered steps.
+    - *overrides* maps ``"<phase>.<step>"`` to
+      ``{option_name: {"true": [...], "false": [...]}}`` naming each judged
+      member's ``package.path`` whose effective boolean option differs from
+      the workspace default.
+    """
+    from livery.workshop._contract import CONTRACT
+    from livery.workshop._extensions import (
+        _declared_steps,  # pyright: ignore[reportPrivateUsage]
+        _readable,  # pyright: ignore[reportPrivateUsage]
+        installed_set,
+    )
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
+
+    records: dict[str, StepRecord] = dict(_STEPS)
+    if (root / CONTRACT).is_file():
+        installed = installed_set(root)
+        scope = frozenset(installed)
+        for ext in installed:
+            found = _readable(ext, within=scope)
+            if found is None:
+                continue
+            for record in _declared_steps(found):
+                records.setdefault(record.name, record)
+
+    root_tables = dict(root_step_options(root))
+    has_pkg_dirs = any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+    packages = (
+        discover_packages(root) if (has_pkg_dirs or is_sparse_checkout(root)) else ()
+    )
+    defaults: dict[str, dict[str, object]] = {}
+    overrides: dict[str, dict[str, dict[str, list[str]]]] = {}
+    for name, record in sorted(records.items()):
+        if not record.options:
+            continue
+        step_defaults: dict[str, object] = {}
+        step_overrides: dict[str, dict[str, list[str]]] = {}
+        addresses = option_addresses(record)
+        for option in record.options:
+            ws_val: object = option.default
+            for address in addresses:
+                for key, value in root_tables.get(address, ()):
+                    if key != option.name:
+                        continue
+                    if not _typed(option, value):
+                        fail(
+                            f"workshop.toml: [{address}] {option.name} is"
+                            f" {option.kind}, not {value!r}"
+                        )
+                    ws_val = value
+            step_defaults[option.name] = ws_val
+            if option.kind == "bool":
+                true_pkgs: list[str] = []
+                false_pkgs: list[str] = []
+                for package in packages:
+                    if not judges_unit(record, package):
+                        continue
+                    pkg_val: object = ws_val
+                    pkg_tables = dict(package.step_options)
+                    for address in addresses:
+                        for key, value in pkg_tables.get(address, ()):
+                            if key != option.name:
+                                continue
+                            if not _typed(option, value):
+                                fail(
+                                    f"{package.path}/workshop.toml: [{address}]"
+                                    f" {option.name} is {option.kind}, not {value!r}"
+                                )
+                            pkg_val = value
+                    if pkg_val != ws_val:
+                        (true_pkgs if pkg_val else false_pkgs).append(package.path)
+                if true_pkgs or false_pkgs:
+                    step_overrides[option.name] = {
+                        "true": true_pkgs,
+                        "false": false_pkgs,
+                    }
+        defaults[name] = step_defaults
+        if step_overrides:
+            overrides[name] = step_overrides
+    return defaults, overrides
 
 
 def _reached(address: str) -> tuple[StepRecord, ...]:
@@ -438,47 +612,109 @@ def _reached(address: str) -> tuple[StepRecord, ...]:
     )
 
 
-def option_problems(packages: tuple[Package, ...]) -> list[str]:
-    """Every option table or key no registered step takes, one line each.
+def _declared_off_records(root: Path) -> dict[str, StepRecord]:
+    """Steps declared ``enabled = false`` by listed extensions at *root*."""
+    from livery.workshop._extensions import (
+        _declared_steps,  # pyright: ignore[reportPrivateUsage]
+        _readable,  # pyright: ignore[reportPrivateUsage]
+        extension_names,
+    )
 
-    Read by ``layering.graph``, so a package that addresses a phase or
-    a step that does not exist, or sets an option none of the steps it
-    reaches declares, is refused with the vocabulary named.
-    """
+    listed = extension_names(root)
+    scope = frozenset(listed)
+    found: dict[str, StepRecord] = {}
+    for ext in listed:
+        decl = _readable(ext, within=scope)
+        if decl is None:
+            continue
+        for record in _declared_steps(decl):
+            if not record.enabled:
+                found[record.name] = record
+    return found
+
+
+def _validate_option_tables(
+    where: str,
+    step_options: tuple[tuple[str, tuple[tuple[str, object], ...]], ...],
+    known: tuple[str, ...],
+    *,
+    declared_off: Mapping[str, StepRecord] | None = None,
+) -> list[str]:
+    """Validate ``[phases.*]`` option tables for *where* (root or package contract)."""
     problems: list[str] = []
-    known = phases()
-    for package in packages:
-        where = f"{package.path}/workshop.toml"
-        for address, options in package.step_options:
-            reached = _reached(address)
-            if not reached:
-                _kind, _, rest = address.partition(".")
-                if "." in rest:
+    for address, options in step_options:
+        reached = _reached(address)
+        if not reached:
+            _kind, _, rest = address.partition(".")
+            if "." in rest:
+                off_record = declared_off.get(rest) if declared_off else None
+                if off_record is not None:
+                    reached = (off_record,)
+                else:
                     problems.append(
                         f"{where}: [{address}] reaches no registered step; the"
                         f" steps are {', '.join(sorted(_STEPS))}"
                     )
-                else:
-                    problems.append(
-                        f"{where}: [{address}] names no phase a registered step"
-                        f" has; the phases are {', '.join(known)}"
-                    )
+                    continue
+            else:
+                problems.append(
+                    f"{where}: [{address}] names no phase a registered step"
+                    f" has; the phases are {', '.join(known)}"
+                )
                 continue
-            declared: dict[str, Option] = {ENABLED.name: ENABLED}
-            for record in reached:
-                declared.update({option.name: option for option in record.options})
-            for key, value in options:
-                option = declared.get(key)
-                if option is None:
-                    problems.append(
-                        f"{where}: [{address}] sets {key!r}, which no step it"
-                        f" reaches declares; their options are"
-                        f" {', '.join(sorted(declared))}"
-                    )
-                elif not _typed(option, value):
-                    problems.append(
-                        f"{where}: [{address}] {key} is {option.kind}, not {value!r}"
-                    )
+        declared: dict[str, Option] = {ENABLED.name: ENABLED}
+        for record in reached:
+            declared.update({option.name: option for option in record.options})
+        for key, value in options:
+            option = declared.get(key)
+            if option is None:
+                problems.append(
+                    f"{where}: [{address}] sets {key!r}, which no step it"
+                    f" reaches declares; their options are"
+                    f" {', '.join(sorted(declared))}"
+                )
+            elif not _typed(option, value):
+                problems.append(
+                    f"{where}: [{address}] {key} is {option.kind}, not {value!r}"
+                )
+    return problems
+
+
+def option_problems(
+    packages: tuple[Package, ...], *, root: Path | None = None
+) -> list[str]:
+    """Every option table or key no registered step takes, one line each.
+
+    Read by ``layering.graph``, so a root or package contract that addresses
+    a phase or a step that does not exist, or sets an option none of the
+    steps it reaches declares, is refused with the vocabulary named.
+    """
+    problems: list[str] = []
+    known = phases()
+    if root is None and packages:
+        try:
+            root = packages[0].root
+        except ValueError:
+            root = None
+    if root is not None:
+        root_options = root_step_options(root)
+        if root_options:
+            problems.extend(
+                _validate_option_tables(
+                    "workshop.toml",
+                    root_options,
+                    known,
+                    declared_off=_declared_off_records(root),
+                )
+            )
+    for package in packages:
+        problems.extend(
+            _validate_option_tables(
+                f"{package.path}/workshop.toml",
+                package.step_options,
+                known,
+            )
+        )
     return problems
 
 
@@ -645,6 +881,8 @@ def readers_of(root: Path, path: str) -> tuple[str, ...]:
 
 def per_file_ignores(
     held: Iterable[Iterable[str]],
+    *,
+    roots: Iterable[str] = (PACKAGES,),
 ) -> list[tuple[str, tuple[str, ...]]]:
     """The per-file ignores the inputs render, pattern to rule codes, sorted.
 
@@ -652,18 +890,21 @@ def per_file_ignores(
     each set, every category read of a step that judges a package
     holding it and withholds rules on a category maps to that
     category's patterns in the tables that answer for such a package,
-    each under ``packages/**/``, which reaches a member in a group
-    directory too. For the workspace's own unit, every step's category
-    reads map to its table's patterns as they are. Two steps reading one
-    category under different rules land in one entry with both sets.
+    each under ``<root>/**/`` for every configured package root. For the
+    workspace's own unit, every step's category reads map to its table's
+    patterns as they are. Two steps reading one category under different
+    rules land in one entry with both sets.
     """
     from livery.workshop._categories import category_rules, workspace_rules
 
+    pkg_roots = tuple(roots) or (PACKAGES,)
     table: dict[str, set[str]] = {}
     units: list[tuple[frozenset[str] | None, tuple[CategoryRule, ...], str]] = []
     for listed in held:
         names = tuple(listed)
-        units.append((frozenset(names), category_rules(names), "packages/**/"))
+        rules = category_rules(names)
+        for pkg_root in pkg_roots:
+            units.append((frozenset(names), rules, f"{pkg_root}/**/"))
     units.append((None, workspace_rules(), ""))
     for holding, rules, prefix in units:
         for record in _STEPS.values():
@@ -1426,6 +1667,35 @@ def _scope_units(record: StepRecord, ctx: PhaseContext) -> tuple[str, ...]:
     return (*(package.path for package in members_for_step(ctx, record)), ROOT_UNIT)
 
 
+def _checks_source(record: StepRecord) -> bool:
+    """Whether *record* checks ``src`` directories."""
+    entries = record.category_reads
+    return not entries or any(entry.category == "source" for entry in entries)
+
+
+def _checks_tests(
+    record: StepRecord, root: Path, package: Package | None = None
+) -> bool:
+    """Whether *record* checks tests for *package* (or the workspace root).
+
+    A step without ``test`` or ``test-support`` category reads never checks
+    tests. A step declaring a ``check-tests`` option honors its resolved
+    boolean value (cascading root phase/step -> package phase/step).
+    """
+    from livery.workshop._packages import is_workspace_unit
+
+    entries = record.category_reads
+    if entries and not any(
+        entry.category in ("test", "test-support") for entry in entries
+    ):
+        return False
+    if any(option.name == "check-tests" for option in record.options):
+        if package is not None and not is_workspace_unit(package):
+            return bool(option_value(record, package, "check-tests"))
+        return bool(root_option_value(record, root, "check-tests"))
+    return True
+
+
 def reads_files(
     record: StepRecord, ctx: PhaseContext, units: tuple[str, ...] | None = None
 ) -> bool:
@@ -1452,7 +1722,10 @@ def reads_files(
         return True
     from livery.workshop._packages import WORKSPACE_TESTS
 
+    by_path = {package.path: package for package in ctx.packages}
     for unit in units if units is not None else _scope_units(record, ctx):
+        pkg = by_path.get(unit)
+        tests_on = _checks_tests(record, ctx.root, pkg)
         unit_files = ctx.catalogue.get(unit, ())
         if not unit_files and unit == WORKSPACE_TESTS:
             prefix = f"{WORKSPACE_TESTS}/"
@@ -1462,6 +1735,8 @@ def reads_files(
                 if item[0].startswith(prefix)
             )
         for relative, category in unit_files:
+            if category in ("test", "test-support") and not tests_on:
+                continue
             if any(e.category == category and _reaches(e, relative) for e in entries):
                 return True
     return False
@@ -1476,12 +1751,17 @@ def claimed_files(
     one package's alone, for a package step.
     """
     entries = record.category_reads
+    by_path = {package.path: package for package in ctx.packages}
     found: list[str] = []
     for key, files in (ctx.catalogue or {}).items():
         if unit is not None and key != unit:
             continue
+        pkg = by_path.get(key)
+        tests_on = _checks_tests(record, ctx.root, pkg)
         base = ctx.root if key == ROOT_UNIT else ctx.root / key
         for relative, category in files:
+            if category in ("test", "test-support") and not tests_on:
+                continue
             if any(e.category == category and _reaches(e, relative) for e in entries):
                 found.append(str(base / relative))
     return tuple(sorted(found))
@@ -1623,9 +1903,13 @@ def _every_unit_reached(ctx: PhaseContext, record: StepRecord, chosen: int) -> b
     everyone = tuple(p for p in ctx.packages if p.path != WORKSPACE_TESTS)
     gated_all = judged_by(record, everyone, quiet=True)
     # The workspace's tests unit rides in the scope, not always among
-    # the packages: counted once from either.
+    # the packages: counted once from either, only while the step checks tests.
     suites = tuple(p for p in (*ctx.packages, *ctx.judged) if p.path == WORKSPACE_TESTS)
-    tests_unit = {p.path for p in judged_by(record, suites, quiet=True)}
+    tests_unit = (
+        {p.path for p in judged_by(record, suites, quiet=True)}
+        if _checks_tests(record, ctx.root, None)
+        else set()
+    )
     units = len(gated_all) + len(tests_unit)
     on = all(option_value(record, p, "enabled") for p in gated_all)
     return on and 0 < units <= chosen
@@ -1636,10 +1920,10 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
 
     The files the run names, when it names any. Otherwise the whole
     tree, ``.``, when the run reaches every member the step judges;
-    else the ``src`` and ``tests`` directories of the reached members
-    holding the runtime's language, the workspace's own tests when the
-    run and the step judge them, and the files the step's claims give
-    it in the other reached members.
+    else the directories the step's categories and ``check-tests``
+    option include for reached members holding the runtime's language,
+    the workspace's own tests when the run and the step judge them,
+    and the files the step's claims give it in the other reached members.
     """
     from livery.workshop._packages import holds_runtime_language, package_paths
 
@@ -1650,14 +1934,23 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
     chosen_members = enabled(name, gated_members)
     pythons = tuple(p for p in chosen_members if holds_runtime_language(p))
     natives = tuple(p for p in chosen_members if not holds_runtime_language(p))
-    unit = judged_by(record, _workspace_unit(ctx), quiet=True)
+    unit = (
+        judged_by(record, _workspace_unit(ctx), quiet=True)
+        if _checks_tests(record, ctx.root, None)
+        else ()
+    )
+    wants_source = _checks_source(record)
 
     def holding(packages: tuple[Package, ...]) -> tuple[str, ...]:
         # A directory with no file the claims reach has nothing to
         # judge, and a tool such as mypy refuses one it is handed.
         return tuple(
             path
-            for path in package_paths(packages)
+            for path in package_paths(
+                packages,
+                include_source=wants_source,
+                include_tests=lambda p: _checks_tests(record, ctx.root, p),
+            )
             if _holds_claimed(record, ctx.root / path)
         )
 
@@ -1666,8 +1959,21 @@ def scoped_paths(ctx: PhaseContext, name: str) -> tuple[str, ...]:
             return WHOLE
         chosen = holding(pythons + unit) + _claimed(name, natives)
         return chosen or WHOLE
-    judged = tuple(p for p in ctx.subset if p in pythons or p in unit)
-    present = tuple(p for p in natives if p in ctx.subset)
+    judged = tuple(
+        p
+        for p in ctx.subset
+        if (
+            p in pythons
+            and not (p.path in ctx.tests and not _checks_tests(record, ctx.root, p))
+        )
+        or p in unit
+    )
+    present = tuple(
+        p
+        for p in natives
+        if p in ctx.subset
+        and not (p.path in ctx.tests and not _checks_tests(record, ctx.root, p))
+    )
     if _every_unit_reached(ctx, record, len(judged) + len(present)):
         return WHOLE
     return holding(judged) + _claimed(name, present)
