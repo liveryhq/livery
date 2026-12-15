@@ -23,6 +23,10 @@ color = "1d76db"
 description = "the gate runs every runner for this pull request"
 
 [[governance.environments]]
+name = "cloudflare"
+name-from = "cloudflare.environment"
+
+[[governance.environments]]
 name = "github-pages"
 managed = false
 
