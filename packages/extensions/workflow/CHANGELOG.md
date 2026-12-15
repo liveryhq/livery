@@ -2,6 +2,16 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Add forge release list/delete, workflow.release.prune, --no-wait, and workflow.canary by @willemkokke
+
+### Fixed
+
+- Patch defining modules instead of lazy facades in test_workflow_canary_and_prune by @willemkokke
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
