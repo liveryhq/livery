@@ -1068,7 +1068,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-astro"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/extensions/astro" }
 dependencies = [
     { name = "livery-footman" },
@@ -1113,7 +1113,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-changelog"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "packages/extensions/changelog" }
 dependencies = [
     { name = "livery-footman" },
@@ -1171,7 +1171,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-clang-tidy"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/extensions/clang-tidy" }
 dependencies = [
     { name = "livery-footman" },
@@ -1650,7 +1650,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-rumdl"
-version = "0.0.0"
+version = "0.0.1"
 source = { editable = "packages/extensions/rumdl" }
 dependencies = [
     { name = "livery-toolroom" },
@@ -1672,7 +1672,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-scikit-build-core"
-version = "0.0.1"
+version = "0.0.2"
 source = { editable = "packages/extensions/scikit-build-core" }
 dependencies = [
     { name = "livery-extensions-cpp" },
@@ -1881,7 +1881,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-lodge"
-version = "0.0.1"
+version = "0.0.2"
 source = { editable = "packages/lodge" }
 dependencies = [
     { name = "livery-footman" },
@@ -1976,7 +1976,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.16.0"
+version = "0.16.1"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-footman" },

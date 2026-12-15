@@ -2,6 +2,12 @@
 
 All notable changes to this package will be documented in this file.
 
+## [0.0.2] - 2026-12-15
+
+### Fixed
+
+- Lodge auth/worktree env, changelog+rumdl, astro/clang-tidy/skbuild presets by @willemkokke
+
 ## [0.0.1] - 2026-12-13
 
 ### Added
@@ -21,4 +27,3 @@ All notable changes to this package will be documented in this file.
 ### Changed
 
 - Eliminate lodge test narrowing inefficiencies ([#2118](https://github.com/liveryhq/livery/pull/2118)) by @willemkokke
-

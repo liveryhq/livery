@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.16.1] - 2026-12-15
+
+### Fixed
+
+- Lodge auth/worktree env, changelog+rumdl, astro/clang-tidy/skbuild presets by @willemkokke
+
 ## [0.16.0] - 2026-12-15
 
 ### Added

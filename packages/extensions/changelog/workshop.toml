@@ -12,7 +12,7 @@ description = "Changelogs for the livery workshop: git-cliff writes each package
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.14.1"
+floor = "0.16.1"
 
 [[depends]]
 path = "packages/toolroom"
