@@ -95,6 +95,98 @@ def test_the_trigger_is_scrubbed_around_each_test_and_restored_after(
     assert "WORKSHOP_POINT" not in os.environ
 
 
+def test_ambient_ci_and_snapshot_variables_are_scrubbed_per_test_and_opt_in_works(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Outer CI job-payload and WORKSHOP_SNAPSHOT vars never leak into unit tests."""
+    from livery.workshop._ci_context import SNAPSHOT_VARIABLE, ci_run, state_store
+
+    ambient_snap = tmp_path / "runner-snapshot.json"
+    ambient_snap.write_text(
+        '{"root": "/runner/work", "refs": {}, "local": []}', encoding="utf-8"
+    )
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    ambient_scrubbed = {
+        SNAPSHOT_VARIABLE: str(ambient_snap),
+        "GITEA_ACTIONS": "true",
+        "GITLAB_CI": "true",
+        "GITHUB_ACTOR": "octocat",
+        "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_EVENT_PATH": str(tmp_path / "event.json"),
+        "GITHUB_RUN_ID": "999888",
+        "GITHUB_RUN_NUMBER": "77",
+        "GITHUB_RUN_ATTEMPT": "2",
+        "GITHUB_REF": "refs/pull/42/merge",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_HEAD_REF": "feat/demo",
+        "GITHUB_BASE_REF": "main",
+        "GITHUB_JOB": "check (ubuntu-latest, 3.14)",
+        "GITHUB_REPOSITORY": "liveryhq/livery",
+        "GITHUB_WORKFLOW": "ci",
+        "CI_PIPELINE_ID": "777",
+        "CI_PIPELINE_SOURCE": "merge_request_event",
+        "CI_COMMIT_REF_NAME": "feat/demo",
+        "CI_COMMIT_SHA": "b" * 40,
+        "CI_MERGE_REQUEST_IID": "42",
+    }
+    for key, val in ambient_scrubbed.items():
+        monkeypatch.setenv(key, val)
+
+    with _test_guard.mount_state_stays():
+        assert os.environ.get("CI") == "true"
+        assert os.environ.get("GITHUB_ACTIONS") == "true"
+        for key in ambient_scrubbed:
+            assert key not in os.environ
+        run = ci_run()
+        assert run is not None
+        assert run.forge == "github" and run.run_id == "" and run.event == ""
+        assert state_store(tmp_path).in_ci
+
+    for key, val in ambient_scrubbed.items():
+        assert os.environ.get(key) == val
+
+    # End-to-end inside a child pytest session with ambient CI job + snapshot set:
+    # default tests see the runner-shaped baseline (CI=true, GITHUB_ACTIONS=true)
+    # with zero outer job/snapshot leaks, while monkeypatch opt-in works cleanly.
+    pytester.makepyfile(
+        """
+        import os
+        from livery.workshop._ci_context import SNAPSHOT_VARIABLE, ci_run, state_store
+
+        def test_starts_with_runner_baseline_and_no_job_leak(tmp_path):
+            assert SNAPSHOT_VARIABLE not in os.environ
+            assert os.environ.get("CI") == "true"
+            assert os.environ.get("GITHUB_ACTIONS") == "true"
+            assert "GITLAB_CI" not in os.environ
+            assert "GITEA_ACTIONS" not in os.environ
+            run = ci_run()
+            assert run is not None and run.run_id == "" and run.ref == ""
+            assert state_store(tmp_path).in_ci
+
+        def test_can_opt_into_job_or_desk_with_monkeypatch(monkeypatch, tmp_path):
+            monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+            monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+            monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+            run = ci_run()
+            assert run is not None and run.run_id == "12345"
+            monkeypatch.delenv("GITHUB_ACTIONS")
+            assert ci_run() is None
+            assert not state_store(tmp_path).in_ci
+
+        def test_subsequent_test_has_baseline_restored():
+            assert os.environ.get("GITHUB_ACTIONS") == "true"
+            run = ci_run()
+            assert run is not None and run.run_id == ""
+        """
+    )
+    base = pytester.path / "basetemp"
+    result = pytester.runpytest_subprocess(
+        "-p", "no:cacheprovider", f"--basetemp={base}"
+    )
+    result.assert_outcomes(passed=3)
+
+
 def test_a_scheduled_session_selects_scheduled_tests_without_leaking_trigger(
     pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
 ) -> None:

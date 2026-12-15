@@ -298,9 +298,7 @@ METER = "COVERAGE_PROCESS_START"
 #: Who prints a machine's coverage preview after its suites ran: the
 #: function a listed extension answers with, given the workspace root
 #: and the packages the run tested; None when no extension answers.
-PREVIEW: Query[Callable[[Path, tuple[Package, ...]], None] | None] = Query(
-    "python.test.preview"
-)
+PREVIEW: Query[Callable[..., None] | None] = Query("python.test.preview")
 
 #: Optional per-item CI test runner answered by a listed test extension
 #: (such as pytest's process-per-file observer runner).
@@ -618,6 +616,13 @@ def run_test(
                 )
                 if desk_item_runner is not None and item_dirs:
                     desk_env = runner_shaped(env)
+                    desk_armed = (
+                        {**desk_env, METER: str(root / COVERAGE_CONFIG)}
+                        if measured and (root / COVERAGE_CONFIG).is_file()
+                        else desk_env
+                    )
+                    if measured and not session_dirs:
+                        (root / ".coverage").unlink(missing_ok=True)
                     if session_dirs:
                         sums_items = Path(scratch) / "speed-items.json"
                         sums_session = Path(scratch) / "speed-session.json"
@@ -625,7 +630,10 @@ def run_test(
                             *pytest_args,
                             dirs=item_dirs,
                             root=root,
-                            env={**desk_env, SPEED_FILE_VARIABLE: str(sums_items)},
+                            env={
+                                **desk_armed,
+                                SPEED_FILE_VARIABLE: str(sums_items),
+                            },
                             serial=_is_serial_args(pytest_args),
                             sums_file=sums_items,
                         )
@@ -646,7 +654,7 @@ def run_test(
                             *pytest_args,
                             dirs=item_dirs,
                             root=root,
-                            env=desk_env,
+                            env=desk_armed,
                             serial=_is_serial_args(pytest_args),
                             sums_file=sums,
                         )
@@ -670,11 +678,22 @@ def run_test(
             for line in speed_lines(root, sums, leg=run.leg if run else ""):
                 print(line)
     if run is None and measured:
+        import inspect
+
         from livery.workshop import answer
 
         preview = answer(root, PREVIEW)
         if preview is not None:
-            preview(root, packages)
+            narrowed = bool(
+                explicit
+                or chosen
+                or point not in ("", "pull-request")
+                or _wants_single_session(pytest_args)
+            )
+            if "partial" in inspect.signature(preview).parameters:
+                preview(root, packages, partial=narrowed)
+            else:
+                preview(root, packages)
 
 
 def speed_lines(root: Path, sums: Path, *, leg: str = "") -> list[str]:

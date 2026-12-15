@@ -38,6 +38,46 @@ MOUNT_MODULES = (
     "livery.workshop._steps",
 )
 
+#: Outer CI job-payload and published-snapshot variables scrubbed around each
+#: test body and restored afterward. ``CI`` and ``GITHUB_ACTIONS`` are kept
+#: intact because the desk test runner deliberately sets both
+#: (``RUNNER_VARIABLES``) so desk and runner suites share one baseline; these
+#: runner-specific job, event-payload, snapshot, and alternate-forge variables
+#: are absent on desk and otherwise leak the outer job's state into unit tests.
+SCRUBBED_CI_VARIABLES = (
+    "WORKSHOP_TRIGGER",
+    "WORKSHOP_POINT",
+    "WORKSHOP_SNAPSHOT",
+    "GITEA_ACTIONS",
+    "GITLAB_CI",
+    "GITHUB_ACTOR",
+    "GITHUB_EVENT_NAME",
+    "GITHUB_EVENT_PATH",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_NUMBER",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_REF",
+    "GITHUB_SHA",
+    "GITHUB_HEAD_REF",
+    "GITHUB_BASE_REF",
+    "GITHUB_JOB",
+    "GITHUB_REPOSITORY",
+    "GITHUB_WORKFLOW",
+    "CI_PIPELINE_ID",
+    "CI_PIPELINE_SOURCE",
+    "CI_COMMIT_REF_NAME",
+    "CI_COMMIT_SHA",
+    "CI_MERGE_REQUEST_IID",
+    "CI_MERGE_REQUEST_TITLE",
+    "CI_MERGE_REQUEST_LABELS",
+    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME",
+    "CI_MERGE_REQUEST_TARGET_BRANCH_NAME",
+    "CI_MERGE_REQUEST_SOURCE_PROJECT_PATH",
+    "CI_MERGE_REQUEST_PROJECT_PATH",
+    "CI_PROJECT_PATH",
+    "CI_PROJECT_DIR",
+)
+
 
 def guard(**facts: object) -> Callable[[], AbstractContextManager[None]]:
     """Drop the check leg's label, and hand footman the mount guard.
@@ -107,16 +147,16 @@ def _mount_reset() -> None:
 
 @contextlib.contextmanager
 def mount_state_stays() -> Generator[None, None, None]:
-    """Put back what an extension mount wrote, and scrub the outer CI trigger.
+    """Put back what an extension mount wrote, and scrub outer CI runner variables.
 
     The job runner exports ``WORKSHOP_TRIGGER`` (and historically
-    ``WORKSHOP_POINT``) for every entry it spawns so pytest's points
-    plugin selects the trigger's tests at collection and handles an
-    empty selection at session finish, and xdist workers inherit it
-    from the controller. Clearing it around each test rather than at
-    configure keeps collection, xdist, and session finish reading the
-    outer trigger while a test that drives the gate in-process runs at
-    the default trigger unless it sets the variable itself.
+    ``WORKSHOP_POINT``), ``WORKSHOP_SNAPSHOT``, and the forge's ``GITHUB_*``,
+    ``GITEA_ACTIONS``, or ``GITLAB_CI``/``CI_*`` variables for every entry it
+    spawns so pytest's points and console plugins read the outer run at
+    collection and session finish. Clearing `SCRUBBED_CI_VARIABLES` around each
+    test rather than at configure keeps collection, xdist, and session finish
+    reading the outer run while every test starts as an isolated desk run (and
+    reads no live runner snapshot file) unless it populates CI variables itself.
 
     The registries go back as they were before the test. When the test
     loaded them itself, they go back as a process starts with them. A
@@ -124,10 +164,12 @@ def mount_state_stays() -> Generator[None, None, None]:
     """
     from livery.workshop._pytest_common import TRIGGER_VARIABLE
 
-    trigger_vars = (TRIGGER_VARIABLE, "WORKSHOP_POINT")
-    saved_triggers = {
-        name: os.environ.pop(name) for name in trigger_vars if name in os.environ
-    }
+    scrubbed = (
+        SCRUBBED_CI_VARIABLES
+        if TRIGGER_VARIABLE in SCRUBBED_CI_VARIABLES
+        else (TRIGGER_VARIABLE, *SCRUBBED_CI_VARIABLES)
+    )
+    saved_env = {name: os.environ.pop(name) for name in scrubbed if name in os.environ}
     try:
         if not _mount_loaded():
             try:
@@ -161,8 +203,8 @@ def mount_state_stays() -> Generator[None, None, None]:
             _destinations.restore(dests)
     finally:
         _clear_walk_caches()
-        for name in trigger_vars:
-            if name in saved_triggers:
-                os.environ[name] = saved_triggers[name]
+        for name in scrubbed:
+            if name in saved_env:
+                os.environ[name] = saved_env[name]
             else:
                 os.environ.pop(name, None)
