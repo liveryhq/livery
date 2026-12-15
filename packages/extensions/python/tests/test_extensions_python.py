@@ -1539,3 +1539,76 @@ def test_birth_option_readers_cover_pyproject_and_src_fallbacks(
     assert module_option(unmat) == ""
     monkeypatch.setattr(ws_packages, "is_sparse_checkout", lambda _r: False)
     assert module_option(unmat) == ""
+
+
+def test_routed_test_ignores_and_verify_skip_other_runner_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated wheel tests and post-publish verify honour ``[[ci.test-routes]]``."""
+    from types import SimpleNamespace
+
+    import livery.footman
+    from livery.extensions.python import _verify
+    from livery.extensions.python._backend import _routed_test_ignores
+    from livery.workshop import LOCAL_RUNNER_VARIABLE, Package, TestRoute
+
+    root = tmp_path / "ws"
+    pkg_dir = root / "packages" / "core"
+    tests_dir = pkg_dir / "tests"
+    (tests_dir / "linux").mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["python"]\n'
+        '[ci]\nrunners = ["linux", "macos"]\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "workshop.toml").write_text(
+        'name = "acme-core"\nextensions = ["python"]\n'
+        '[[ci.test-routes]]\npaths = ["tests/linux/**"]\nrunners = ["linux"]\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "acme-core"\nversion = "0.1.0"\n', encoding="utf-8"
+    )
+    route = TestRoute(paths=("tests/linux/**",), runners=("linux",))
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/core",
+        name="acme-core",
+        depends=(),
+        extensions=("python",),
+        test_routes=(route,),
+    )
+    # Empty tests directory returns no ignores and keeps running.
+    assert _routed_test_ignores(root, pkg) == ([], True)
+
+    linux_test = tests_dir / "linux" / "test_gpu.py"
+    linux_test.write_text("def test_gpu() -> None:\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr("livery.workshop._ci_context.run_context", lambda: None)
+    monkeypatch.setenv(LOCAL_RUNNER_VARIABLE, "macos")
+    # Only the Linux-routed test exists -> skipped, any_kept is False.
+    ignores, any_kept = _routed_test_ignores(root, pkg)
+    assert ignores == [f"--ignore={linux_test}"]
+    assert any_kept is False
+
+    # _verify.run_tests skips pytest completely when every test is routed away.
+    ran: list[list[str]] = []
+
+    def _run(argv: list[str], **_kwargs: object) -> object:
+        ran.append(argv)
+        return SimpleNamespace(code=0)
+
+    monkeypatch.setattr(livery.footman, "run", _run)
+    assert _verify.run_tests(tmp_path / ".v", root, "packages/core", "acme.core") == 0
+    assert len(ran) == 1  # only the site-packages import probe ran
+
+    # Add a common test -> pytest runs with --ignore for the Linux-routed file.
+    (tests_dir / "test_common.py").write_text(
+        "def test_ok() -> None:\n    pass\n", encoding="utf-8"
+    )
+    ran.clear()
+    ignores2, any_kept2 = _routed_test_ignores(root, pkg)
+    assert ignores2 == [f"--ignore={linux_test}"]
+    assert any_kept2 is True
+    assert _verify.run_tests(tmp_path / ".v", root, "packages/core", "acme.core") == 0
+    assert len(ran) == 2
+    assert f"--ignore={linux_test}" in ran[1]
