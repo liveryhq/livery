@@ -929,6 +929,31 @@ def test_actions_checkout_filter_zensical_fallback_and_skip_native_env() -> None
     )
     assert custom_co["with"]["filter"] == "tree:0"
 
+    # Full-fetch checkouts with lfs: true omit filter: blob:none (git lfs fetch
+    # cannot scan pointer blobs omitted by a blobless partial clone).
+    lfs_spec = CIWorkspaceSpec(
+        prog="fm",
+        runners=("ubuntu-latest",),
+        pull_request_runners=("ubuntu-latest",),
+        python_versions=("3.13",),
+        gate_pythons=("3.13",),
+        checkout_inputs={"lfs": "true"},
+        triggers=spec.triggers,
+    )
+    for host_kind, wf_path in (
+        ("github-actions", ".github/workflows/ci.yml"),
+        ("gitea-actions", ".gitea/workflows/ci.yml"),
+    ):
+        lfs_doc = yaml.safe_load(ci_host(host_kind).render(lfs_spec)[wf_path])
+        lfs_co = next(
+            s
+            for s in lfs_doc["jobs"]["check"]["steps"]
+            if str(s.get("uses", "")).startswith("actions/checkout@")
+        )
+        assert lfs_co["with"]["lfs"] is True
+        assert lfs_co["with"]["fetch-depth"] == 0
+        assert "filter" not in lfs_co["with"]
+
     # Gitea Actions gets filter: blob:none on full fetch and emits no actions/cache.
     gt_text = ci_host("gitea-actions").render(spec)[".gitea/workflows/ci.yml"]
     assert "actions/cache@" not in gt_text
