@@ -12,7 +12,7 @@ description = "rumdl as a check of the livery workshop: the fast Rust Markdown f
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.16.1"
 
 [[depends]]
 path = "packages/toolroom"

@@ -8,7 +8,7 @@ description = "Native Python extension modules built with scikit-build-core and 
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.15.0"
+floor = "0.16.1"
 
 [[depends]]
 path = "packages/footman"

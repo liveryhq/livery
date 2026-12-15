@@ -11,7 +11,7 @@ description = "Astro static sites as an extension of the livery workshop: depend
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.16.0"
+floor = "0.16.1"
 
 [[depends]]
 path = "packages/footman"

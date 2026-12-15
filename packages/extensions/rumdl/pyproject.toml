@@ -23,7 +23,7 @@ classifiers = [
 
 dependencies = [
     "livery-toolroom>=0.13.0",
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.16.1",
 ]
 
 [project.optional-dependencies]

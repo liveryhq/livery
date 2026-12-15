@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-    "livery-workshop>=0.13.0",
+    "livery-workshop>=0.16.1",
 ]
 
 [project.urls]

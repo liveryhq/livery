@@ -24,7 +24,7 @@ dependencies = [
     "livery-footman>=0.63.0",
     "livery-git>=0.5.0",
     "livery-toolroom>=0.13.0",
-    "livery-workshop>=0.15.0",
+    "livery-workshop>=0.16.1",
 ]
 
 [project.optional-dependencies]
