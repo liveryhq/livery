@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- Fail guaranteed 100%-floor misses locally and scrub CI env by @willemkokke
+- Build package destination artifacts on merge and honour degraded runners on queue batches by @willemkokke
+
+### Fixed
+
+- Allow queue batch push runs to write coverage records and fail loud on refusals by @willemkokke
+
 ## [0.3.0] - 2026-12-15
 
 ### Added
