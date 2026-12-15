@@ -509,6 +509,11 @@ if TYPE_CHECKING:
     from livery.workshop._queries import VerdictContributor as VerdictContributor
     from livery.workshop._queries import answer as answer
     from livery.workshop._queries import send_change as send_change
+    from livery.workshop._rebase import RebaseResult as RebaseResult
+    from livery.workshop._rebase import continue_rebase as continue_rebase
+    from livery.workshop._rebase import merge_branch as merge_branch
+    from livery.workshop._rebase import merge_in_progress as merge_in_progress
+    from livery.workshop._rebase import prepare_merge_commit as prepare_merge_commit
     from livery.workshop._registries import RegistryTarget as RegistryTarget
     from livery.workshop._registries import registry as registry
     from livery.workshop._registries import resolve_registries as resolve_registries
@@ -821,6 +826,7 @@ __all__ = [
     "Query",
     "RanItems",
     "ReadSetEntry",
+    "RebaseResult",
     "ReferencedName",
     "RegistryTarget",
     "ReleaseBinding",
@@ -876,6 +882,7 @@ __all__ = [
     "collected",
     "connect_forge",
     "continue_on_moved_code",
+    "continue_rebase",
     "contract_changed",
     "contract_config",
     "contributions_for",
@@ -947,6 +954,8 @@ __all__ = [
     "load_contract_unjudged",
     "main_check_policy",
     "match_route_path",
+    "merge_branch",
+    "merge_in_progress",
     "mined_at",
     "mirrored_prefixes",
     "mirrored_series",
@@ -973,6 +982,7 @@ __all__ = [
     "platform_leg",
     "platform_runners",
     "point_runs",
+    "prepare_merge_commit",
     "proved_decision",
     "proved_parts_prefixes",
     "proved_parts_series",
@@ -1197,6 +1207,7 @@ _EXPORTS: dict[str, str] = {
     "RUN_LEGS": "livery.workshop._metrics",
     "RanItems": "livery.workshop._proved",
     "ReadSetEntry": "livery.workshop._proved",
+    "RebaseResult": "livery.workshop._rebase",
     "ReferencedName": "livery.workshop._packages",
     "RegistryTarget": "livery.workshop._registries",
     "ReleaseBinding": "livery.workshop._release_store",
@@ -1268,6 +1279,7 @@ _EXPORTS: dict[str, str] = {
     "collected": "livery.workshop._publish",
     "connect_forge": "livery.workshop._forge_lane",
     "continue_on_moved_code": "livery.workshop._sync",
+    "continue_rebase": "livery.workshop._rebase",
     "contract_changed": "livery.workshop._governance",
     "contract_config": "livery.workshop._governance",
     "contributions_for": "livery.workshop._extensions",
@@ -1339,6 +1351,8 @@ _EXPORTS: dict[str, str] = {
     "load_contract_unjudged": "livery.workshop._contract",
     "main_check_policy": "livery.workshop._points",
     "match_route_path": "livery.workshop._runners",
+    "merge_branch": "livery.workshop._rebase",
+    "merge_in_progress": "livery.workshop._rebase",
     "mined_at": "livery.workshop._publish",
     "mirrored_prefixes": "livery.workshop._series",
     "mirrored_series": "livery.workshop._series",
@@ -1365,6 +1379,7 @@ _EXPORTS: dict[str, str] = {
     "platform_leg": "livery.workshop._shard",
     "platform_runners": "livery.workshop._runners",
     "point_runs": "livery.workshop._ci_tasks",
+    "prepare_merge_commit": "livery.workshop._rebase",
     "proved_decision": "livery.workshop._quality",
     "proved_parts_prefixes": "livery.workshop._proved",
     "proved_parts_series": "livery.workshop._proved",

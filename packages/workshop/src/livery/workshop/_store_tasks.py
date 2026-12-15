@@ -13,6 +13,7 @@ only read: the gate's verbs write, and the janitor bounds.
 from __future__ import annotations
 
 import json as _json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -20,6 +21,8 @@ from livery import git
 from livery.footman import doc, fail, group
 from livery.workshop._ci_context import state_store
 from livery.workshop._extensions import workspace_root
+
+_MIB = 1024 * 1024
 
 store = group("store", help="The state store, read by hand")
 
@@ -51,34 +54,109 @@ def _scope(item: git.Series | git.Keyed) -> str:
     return f"{where}, {window}"
 
 
-def ls_flow(root: Path) -> list[str]:
+def _refs_object_bytes(root: Path, refs: Sequence[str], *, disk: bool = False) -> int:
+    """Total raw or on-disk bytes of every git object reachable from *refs*."""
+    if not refs:
+        return 0
+    rev = git.call(root, "rev-list", "--objects", *refs)
+    if rev.code != 0 or not rev.stdout.strip():
+        return 0
+    oids = "\n".join(
+        line.split()[0] for line in rev.stdout.splitlines() if line.strip()
+    )
+    if not oids:
+        return 0
+    fmt = "%(objectsize:disk)" if disk else "%(objectsize)"
+    cat = git.call(root, "cat-file", f"--batch-check={fmt}", input=oids + "\n")
+    if cat.code != 0:
+        return 0
+    return sum(int(line) for line in cat.stdout.splitlines() if line.strip().isdigit())
+
+
+def _sizes_summary(
+    root: Path, local_refs: dict[str, str], fetched_refs: dict[str, str]
+) -> str:
+    """Footer line comparing reachable state-store MiB against unreachable cruft MiB."""
+    from livery.workshop._sweep import (
+        _common_git_dir,
+        _objects_disk_bytes,
+        _reachable_disk_bytes,
+    )
+
+    store_refs = sorted(set(local_refs) | set(fetched_refs))
+    store_bytes = _refs_object_bytes(root, store_refs, disk=True)
+    common = _common_git_dir(root)
+    total_bytes = _objects_disk_bytes(common / "objects") if common is not None else 0
+    reachable = _reachable_disk_bytes(root)
+    cruft_bytes = max(0, total_bytes - reachable) if reachable is not None else 0
+    return (
+        f"  sizes: reachable state store {store_bytes / _MIB:.2f} MiB,"
+        f" unreachable .git/objects cruft {cruft_bytes / _MIB:.2f} MiB"
+        f" (total .git/objects {total_bytes / _MIB:.2f} MiB)"
+    )
+
+
+def ls_flow(root: Path, *, sizes: bool = False) -> list[str]:
     """One line per declared series or family: scope, window, and what it holds.
 
-    One listing of the remote namespace and one fetch of what the
-    checkout lacks serve every series, so the call costs two round
-    trips whatever the store holds.
+    Lists the remote namespace in one ``ls-remote`` without downloading
+    keyed-family packs up front; top-level series count entries from
+    trees without decompressing row blobs, and desk reads run inside a
+    quarantined object store so zero unreachable packs remain in
+    ``.git/objects``. With *sizes*, appends per-series locally held raw
+    MiB and a summary footer comparing reachable state-store MiB with
+    unreachable ``.git/objects`` cruft MiB.
     """
-    with git.remote_snapshot(state_store(root), fetch=git.WHOLE):
-        return _ls_lines(root)
+    target_store = state_store(root)
+    with git.remote_snapshot(target_store, quarantine=not target_store.in_ci):
+        return _ls_lines(root, sizes=sizes)
 
 
-def _ls_lines(root: Path) -> list[str]:
+def _ls_lines(root: Path, *, sizes: bool = False) -> list[str]:
+    from livery.workshop._series import mirrored
+
+    target_store = state_store(root)
+    local_refs = (
+        (git.list_refs(target_store, git.LOCAL_NAMESPACE) or {}) if sizes else {}
+    )
+    fetched_refs = (
+        (git.list_refs(target_store, git.FETCHED_NAMESPACE) or {}) if sizes else {}
+    )
     lines: list[str] = []
     for item in _declared(root):
         if isinstance(item, git.Series):
-            found = item.rows(state_store(root))
+            found = item.names(target_store)
             if found.failed:
                 held = found.reason
             else:
-                held = f"{len(found.rows)} row(s)"
-                if found.skipped:
-                    held += f", {len(found.skipped)} skipped"
+                count = sum(1 for name in found.unread if not item.blob(name))
+                held = f"{count} row(s)"
+            if sizes:
+                held_ref = (
+                    item.ref
+                    if item.local
+                    else (git.FETCHED_NAMESPACE + item.name if mirrored(item) else "")
+                )
+                if held_ref and (held_ref in local_refs or held_ref in fetched_refs):
+                    raw_bytes = _refs_object_bytes(root, (held_ref,))
+                    held += f", {raw_bytes / _MIB:.2f} MiB"
             lines.append(f"  {item.name}: {_scope(item)}; {held}")
             continue
-        keys = item.listed(state_store(root))
+        keys = item.listed(target_store)
         held = "could not be listed" if keys is None else f"{len(keys)} key(s)"
+        if sizes:
+            prefix = (
+                item.prefix if item.local else f"{git.FETCHED_NAMESPACE}{item.name}/"
+            )
+            pool = local_refs if item.local else fetched_refs
+            matched = sorted(ref for ref in pool if ref.startswith(prefix))
+            if matched:
+                raw_bytes = _refs_object_bytes(root, matched)
+                held += f", {raw_bytes / _MIB:.2f} MiB"
         spelled = "/".join(f"<{part}>" for part in item.keys)
         lines.append(f"  {item.name}/{spelled}: {_scope(item)}; {held}")
+    if sizes:
+        lines.append(_sizes_summary(root, local_refs, fetched_refs))
     return lines
 
 
@@ -168,24 +246,30 @@ def show_flow(
         fail("cannot combine --escapes with --key, --row, --run, or --item")
     if item and (key or row or run):
         fail("cannot combine --item with --key, --row, or --run")
+    target_store = state_store(root)
+    quarantine = not target_store.in_ci
     if differences:
         from livery.workshop._proved import SHADOW_DIFFS
 
-        with git.remote_snapshot(state_store(root), fetch=(SHADOW_DIFFS.name,)):
+        with git.remote_snapshot(
+            target_store, fetch=(SHADOW_DIFFS.name,), quarantine=quarantine
+        ):
             return _show_proved_differences(root, limit=limit, as_json=as_json)
     if flaky:
-        with git.remote_snapshot(state_store(root), fetch=(name,)):
+        with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
             return _show_proved_flaky(root, limit=limit, as_json=as_json)
     if escapes:
         from livery.workshop._proved import ESCAPES
 
-        with git.remote_snapshot(state_store(root), fetch=(ESCAPES.name,)):
+        with git.remote_snapshot(
+            target_store, fetch=(ESCAPES.name,), quarantine=quarantine
+        ):
             return _show_proved_escapes(root, limit=limit, as_json=as_json)
     if item:
-        with git.remote_snapshot(state_store(root), fetch=(name,)):
+        with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
             return _show_proved_item(root, item, limit=limit, as_json=as_json)
     if name == "measures" and not row and not key:
-        with git.remote_snapshot(state_store(root), fetch=(name,)):
+        with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
             return _show_measures(root, limit=limit, as_json=as_json)
     if series_decl.local:
         return _show_item(
@@ -197,7 +281,7 @@ def show_flow(
             limit=limit,
             as_json=as_json,
         )
-    with git.remote_snapshot(state_store(root), fetch=(name,)):
+    with git.remote_snapshot(target_store, fetch=(name,), quarantine=quarantine):
         return _show_item(
             root,
             series_decl,
@@ -512,14 +596,18 @@ def _show_item(
 
 
 @store.task(name="ls")
-def store_ls() -> None:
+def store_ls(
+    sizes: Annotated[
+        bool, doc("include reachable and unreachable git object sizes")
+    ] = False,
+) -> None:
     """List every series the workshop keeps: its scope, its window, what it holds.
 
     A remote series is read from origin, a local one from this
     checkout's git directory; a series that cannot be read prints the
     store's reason in its place.
     """
-    for line in ls_flow(_root()):
+    for line in ls_flow(_root(), sizes=sizes):
         print(line)
 
 

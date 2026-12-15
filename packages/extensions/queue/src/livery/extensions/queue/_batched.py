@@ -35,7 +35,7 @@ import contextlib
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,6 +59,7 @@ from livery.forge import (
     ForgeError,
     PullRequest,
     Repository,
+    Run,
     Unsupported,
     classify_merge_refusal,
 )
@@ -78,6 +79,94 @@ _LAND_MERGE_ATTEMPTS = 12
 
 #: Callback checking whether every failing unit of a batch tip is flagged flaky.
 BatchFlakyLookup = Callable[[str, str, Sequence[str]], Sequence[str]]
+
+#: Completed job conclusions treated as a live check failure while a run is in flight.
+_FAILING_JOB_CONCLUSIONS: frozenset[str] = frozenset(
+    {"failure", "timed_out", "cancelled", "action_required"}
+)
+
+
+@dataclass(frozen=True)
+class _ActiveFailure:
+    """Failing completed check job(s) observed on the newest active run for a tip."""
+
+    job_names: tuple[str, ...]
+    detail: str
+    run: Run | None = None
+    attempts: int = 1
+
+
+def _format_failing_jobs(jobs: Sequence[str], *, limit: int = 2) -> str:
+    """Format failing job names concisely, capping at *limit* named jobs."""
+    shown = list(dict.fromkeys(name for name in jobs if name))
+    if len(shown) <= limit:
+        return ", ".join(shown)
+    return f"{', '.join(shown[:limit])} +{len(shown) - limit} more"
+
+
+def _active_failing_jobs(
+    repo: Repository,
+    tip_sha: str,
+    *,
+    required_context: str = "",
+) -> _ActiveFailure | None:
+    """Return completed failing check jobs on the newest active run for *tip_sha*."""
+    from livery.extensions.queue._engine import _deciding_runs, _run_attempts
+
+    if not tip_sha:
+        return None
+    try:
+        all_runs = repo.checks.runs(head_sha=tip_sha)
+    except (ForgeError, Unsupported):
+        return None
+    deciding = _deciding_runs(all_runs)
+    if not deciding:
+        return None
+
+    failing_names: list[str] = []
+    details: list[str] = []
+    failed_runs: list[Run] = []
+    for run in deciding:
+        if run.status == "completed" and run.conclusion not in _FAILING_JOB_CONCLUSIONS:
+            continue
+        try:
+            jobs = repo.checks.jobs(run.id)
+        except (ForgeError, Unsupported):
+            continue
+        non_gate = [
+            job
+            for job in jobs
+            if job.status == "completed"
+            and job.conclusion in _FAILING_JOB_CONCLUSIONS
+            and job.name != required_context
+        ]
+        gate = [
+            job
+            for job in jobs
+            if job.status == "completed"
+            and job.conclusion in _FAILING_JOB_CONCLUSIONS
+            and job.name == required_context
+        ]
+        failing = non_gate or gate
+        if not failing:
+            continue
+        failed_runs.append(run)
+        run_labels: list[str] = []
+        for job in failing:
+            failing_names.append(job.name)
+            run_labels.append(f"{job.name} ({job.conclusion})")
+        details.append(f"{run.workflow}: {_format_failing_jobs(run_labels)}")
+
+    if not failing_names:
+        return None
+    target_run = failed_runs[0] if len(failed_runs) == 1 else None
+    attempts = _run_attempts(all_runs, target_run) if target_run is not None else 2
+    return _ActiveFailure(
+        job_names=tuple(dict.fromkeys(failing_names)),
+        detail="; ".join(details),
+        run=target_run,
+        attempts=attempts,
+    )
 
 
 _SKIP_CI_RE = re.compile(
@@ -232,6 +321,7 @@ def _format_batch_role(
     *,
     total_slots: int = 1,
     speculative_mode: bool = False,
+    failing_jobs: Sequence[str] = (),
 ) -> str:
     """Human-readable badge for a PR inside an active batch or train slot."""
     count = len(batch.members)
@@ -239,10 +329,18 @@ def _format_batch_role(
     use_train = speculative_mode or total_slots > 1 or slot_index > 1
     kind = "train" if use_train else "batch"
     phase: str
-    if slot_index > 1:
-        phase = "speculative"
-    elif batch.status == "landing":
+    if batch.status == "landing":
         phase = "landing"
+    elif failing_jobs:
+        summary = _format_failing_jobs(failing_jobs)
+        if slot_index > 1:
+            phase = f"speculative, failing: {summary}"
+        elif batch.parent_batch:
+            phase = f"bisecting, failing: {summary}"
+        else:
+            phase = f"failing: {summary}"
+    elif slot_index > 1:
+        phase = "speculative"
     elif batch.parent_batch:
         phase = "bisecting"
     else:
@@ -1063,6 +1161,85 @@ def batched_queue_tick(
             break
 
         if verdict.state == "pending":
+            live_failure = _active_failing_jobs(
+                repo, active.tip_sha, required_context=required_context
+            )
+            if live_failure is not None and len(active.members) == 1:
+                if (
+                    not active.flaky_retried
+                    and live_failure.run is not None
+                    and live_failure.attempts <= 1
+                ):
+                    flaky = _lookup_batch_flaky(
+                        active,
+                        root=root,
+                        flaky_lookup=flaky_lookup,
+                        batch_flaky_lookup=batch_flaky_lookup,
+                    )
+                    if flaky:
+                        if live_failure.run.status != "completed":
+                            with contextlib.suppress(ForgeError, Unsupported):
+                                repo.checks.cancel_run(live_failure.run.id)
+                        names = _format_flaky_units(flaky)
+                        try:
+                            repo.checks.rerun(live_failure.run.id)
+                        except (ForgeError, Unsupported):
+                            flaky_detail = (
+                                f"cancelling flagged flaky unit(s)"
+                                f" in batch {active.batch_id} before rerun: {names}"
+                            )
+                        else:
+                            updated_slot = replace(active, flaky_retried=True)
+                            state_store.write(
+                                BatchQueueState(slots=(updated_slot, *downstream)),
+                                message=(
+                                    f"queue: flaky rerun for batch {active.batch_id}"
+                                ),
+                            )
+                            flaky_detail = (
+                                f"re-running flagged flaky unit(s)"
+                                f" in batch {active.batch_id}: {names}"
+                            )
+                        actions.append(
+                            QueueEntry(
+                                pr_number=active.members[0].number,
+                                action="waiting",
+                                detail=flaky_detail,
+                                head_sha=active.tip_sha,
+                            )
+                        )
+                        return QueueTickResult(
+                            actions=tuple(actions), remaining=_remaining_ids()
+                        )
+
+                early_culprit = queued_by_num[active.members[0].number]
+                _retire_slots(
+                    repo,
+                    active,
+                    downstream,
+                    builder=builder,
+                    state_store=state_store,
+                    cancel_runs=True,
+                    reason=f"evicted PR #{active.members[0].number} (early fail)",
+                )
+                actions.append(
+                    _evict_red(
+                        repo,
+                        early_culprit,
+                        label=label,
+                        urgent_label=urgent_label,
+                        failing=live_failure.detail,
+                    )
+                )
+                queued = _queued_prs(
+                    repo,
+                    label=label,
+                    urgent_label=urgent_label,
+                    base_branch=base_branch,
+                )
+                slots = []
+                break
+
             # Reconcile downstream speculative slots for staleness without
             # disturbing the healthy lead slot.
             for idx in range(1, len(slots)):
@@ -1084,7 +1261,7 @@ def batched_queue_tick(
                     )
                     break
 
-            if speculative and len(slots) < max_slots:
+            if speculative and len(slots) < max_slots and live_failure is None:
                 _fill_speculative_slots(
                     repo,
                     slots,
@@ -1106,8 +1283,13 @@ def batched_queue_tick(
                 slots[0],
                 total_slots=len(slots),
                 speculative_mode=speculative,
+                failing_jobs=live_failure.job_names if live_failure is not None else (),
             )
-            waiting_detail = verdict.detail or f"waiting for {required_context}"
+            waiting_detail = (
+                f"failing ({live_failure.detail}); waiting for run to finish"
+                if live_failure is not None
+                else (verdict.detail or f"waiting for {required_context}")
+            )
             actions.append(
                 QueueEntry(
                     pr_number=active.members[0].number,

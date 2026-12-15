@@ -18,6 +18,7 @@ from livery.extensions.queue._batch import (
 )
 from livery.extensions.queue._batched import (
     BatchFlakyLookup,
+    _active_failing_jobs,
     _format_batch_role,
     active_batch_lookup,
     batched_queue_tick,
@@ -396,7 +397,7 @@ def _deciding_runs(runs: tuple[Run, ...]) -> tuple[Run, ...]:
     newest: dict[str, Run] = {}
     for run in runs:
         held = newest.get(run.workflow)
-        if held is None or run.id > held.id:
+        if held is None or (run.id, run.attempt) > (held.id, held.attempt):
             newest[run.workflow] = run
     return tuple(newest.values())
 
@@ -1094,6 +1095,7 @@ def queue_status(
     active_batches = active_batch_lookup(root=root, state_store=state_store)
     total_slots = max((idx for idx, _ in active_batches.values()), default=0)
     speculative_mode = mode == "speculative"
+    slot_failures: dict[str, tuple[str, ...]] = {}
     entries: list[QueueStatusEntry] = []
     for position, pr in enumerate(queued, start=1):
         hold_raw = repo.pr.merge_hold(pr.number)
@@ -1145,11 +1147,22 @@ def queue_status(
             slot_idx, slot = batch_info
             slot_num = slot_idx
             batch_id = slot.batch_id
+            failing_jobs: tuple[str, ...] = ()
+            if slot.status != "landing" and slot.tip_sha:
+                if slot.tip_sha not in slot_failures:
+                    live = _active_failing_jobs(
+                        repo, slot.tip_sha, required_context=required_context
+                    )
+                    slot_failures[slot.tip_sha] = (
+                        live.job_names if live is not None else ()
+                    )
+                failing_jobs = slot_failures[slot.tip_sha]
             batch_role = _format_batch_role(
                 slot_idx,
                 slot,
                 total_slots=total_slots,
                 speculative_mode=speculative_mode,
+                failing_jobs=failing_jobs,
             )
             watch_sha = slot.tip_sha
             if state in ("behind", "ready"):

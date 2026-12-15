@@ -34,6 +34,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -251,15 +252,24 @@ TRACES = git.Keyed(
 SPOOL_SUBDIR = "_traces"
 
 #: What a run ran on, when the forge files it under another commit: one
-#: ref per commit, a row per run. A run dispatched on a branch is filed
-#: under that branch's tip, which a merge landing first moves past the
-#: commit the dispatch named, so the run writes down the commit it
-#: actually checked out. Read beside the forge's own listing, never
-#: instead of it, and kept by age because a sha ranks by nothing.
-#: ``holds_rows=False`` skips per-ref ``ls-tree`` sweeps (there is no
-#: per-ref window or row age) while still dropping refs older than
-#: ``stale_after``.
-ABOUT = git.Keyed(
+#: windowed series holding one consolidated row per recorded commit
+#: (named ``<run_id_padded>-<commit>.json`` so lexical order matches
+#: chronological order). A run dispatched on a branch is filed under
+#: that branch's tip, which a merge landing first moves past the commit
+#: the dispatch named, so the run writes down the commit it actually
+#: checked out. Read beside the forge's own listing, never instead of
+#: it, and kept on its own ref outside ``refs/workshop-trace/about/*``
+#: so legacy per-commit refs can coexist without a git directory/file
+#: ref conflict while aging out.
+ABOUT = git.Series(
+    "about-commits",
+    window=500,
+    namespace=git.TRACE_NAMESPACE,
+)
+
+#: Legacy per-commit about refs kept for backward-compatible reads and
+#: age-based janitor pruning while older refs age out.
+LEGACY_ABOUT = git.Keyed(
     "about",
     ("commit",),
     namespace=git.TRACE_NAMESPACE,
@@ -471,6 +481,95 @@ def push(
     return f"profile: {size // 1024} KiB pushed to {series.ref}"
 
 
+def _about_row_name(run_id: str, commit: str) -> str:
+    """Lexically chronological filename for *commit*'s consolidated about row."""
+    prefix = f"{int(run_id):020d}" if run_id.isdigit() else git.slug(run_id)
+    return f"{prefix}-{commit}.json"
+
+
+def _matches_about_commit(name: str, commit: str) -> bool:
+    """Whether *name* is an about row belonging to *commit*."""
+    return name == f"{commit}.json" or name.endswith(f"-{commit}.json")
+
+
+def _extract_about_runs(data: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Extract ``{run_id: {run, event, ref}}`` records from a parsed about row."""
+    out: dict[str, dict[str, str]] = {}
+    runs = data.get("runs")
+    if isinstance(runs, dict):
+        for key, value in runs.items():
+            if not isinstance(value, dict):
+                continue
+            run_id = str(value.get("run") or key or "")
+            if run_id:
+                out[run_id] = {
+                    "run": run_id,
+                    "event": str(value.get("event") or ""),
+                    "ref": str(value.get("ref") or ""),
+                }
+    single = str(data.get("run") or "")
+    if single and single not in out:
+        out[single] = {
+            "run": single,
+            "event": str(data.get("event") or ""),
+            "ref": str(data.get("ref") or ""),
+        }
+    return out
+
+
+def _merge_about_commit(
+    commit: str,
+) -> Callable[[dict[str, str], dict[str, str]], dict[str, str]]:
+    """Merge runs for *commit* into one consolidated row under its newest name."""
+
+    def _merge(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
+        merged = dict(existing)
+        prior_runs: dict[str, dict[str, str]] = {}
+        matched_names: list[str] = []
+        for name in list(merged):
+            if not _matches_about_commit(name, commit):
+                continue
+            matched_names.append(name)
+            try:
+                loaded = json.loads(merged.pop(name))
+            except ValueError:
+                continue
+            if isinstance(loaded, dict):
+                prior_runs.update(_extract_about_runs(loaded))
+        for name, text in incoming.items():
+            matched_names.append(name)
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                merged[name] = text
+                continue
+            if isinstance(loaded, dict):
+                combined = {**prior_runs, **_extract_about_runs(loaded)}
+                target_name = max(matched_names)
+                payload = {**loaded, "commit": commit, "runs": combined}
+                merged[target_name] = json.dumps(payload, sort_keys=True)
+            else:
+                merged[name] = text
+        return merged
+
+    return _merge
+
+
+def record_about(root: Path, commit: str, run_id: str, *, event: str, ref: str) -> str:
+    """Write *run_id* onto `ABOUT` as having run on *commit*; ``""`` or refusal."""
+    row_name = _about_row_name(run_id, commit)
+    row_data: dict[str, Any] = {
+        "commit": commit,
+        "runs": {run_id: {"run": run_id, "event": event, "ref": ref}},
+    }
+    return ABOUT.put(
+        state_store(root),
+        {row_name: row_data},
+        message=f"about: run {run_id} ran on {commit[:12]}",
+        merge=_merge_about_commit(commit),
+    )
+
+
 def about(root: Path, *, run: RunContext | None = None) -> str:
     """Record the commit this run ran on when the forge files it elsewhere; the line.
 
@@ -495,11 +594,7 @@ def about(root: Path, *, run: RunContext | None = None) -> str:
     head = git.head_sha(root)
     if not head or head == found.head_sha:
         return ""  # the forge already files it here
-    refused = ABOUT.series(head).put(
-        state_store(root),
-        {found.run_id: {"run": found.run_id, "event": found.event, "ref": found.ref}},
-        message=f"about: run {found.run_id} ran on {head[:12]}",
-    )
+    refused = record_about(root, head, found.run_id, event=found.event, ref=found.ref)
     if refused:
         return f"profile: what this run ran on was not recorded ({refused})"
     return f"profile: run {found.run_id} recorded as the run of {head[:12]}"
@@ -529,22 +624,40 @@ def runs_about(
 
     Two sources in one answer. The forge's listing for the commit holds
     the push run, the pull request runs and every dispatched run it
-    filed under it. Beside that, the runs that recorded themselves,
-    because the forge filed them under a commit that had moved on. A run
-    both sources name appears once, from the forge.
+    filed under it. Beside that, the runs that recorded themselves on
+    `ABOUT` (falling back to any legacy per-commit ref under
+    `LEGACY_ABOUT`), because the forge filed them under a commit that
+    had moved on. A run both sources name appears once, from the forge.
     """
     found = [
         Caused(str(run.id), run.event) for run in repo.checks.runs(head_sha=commit)
     ]
     known = {caused.run_id for caused in found}
-    with git.remote_snapshot(state_store(root), fetch=(ABOUT.series(commit).ref,)):
-        rows = ABOUT.series(commit).rows(state_store(root))
-    lines = [f"{commit[:12]}: {rows.reason}"] if rows.reason else []
-    for row in rows.rows:
-        run_id = str(row.data.get("run") or "")
-        if run_id and run_id not in known:
-            found.append(Caused(run_id, str(row.data.get("event") or ""), True))
-            known.add(run_id)
+    target_store = state_store(root)
+    lines: list[str] = []
+    legacy_series = LEGACY_ABOUT.series(commit)
+    with git.remote_snapshot(target_store, quarantine=not target_store.in_ci):
+        rows = ABOUT.rows(
+            target_store,
+            only=lambda name: _matches_about_commit(name, commit),
+        )
+        if rows.reason:
+            lines.append(f"{commit[:12]}: {rows.reason}")
+        for row in rows.rows:
+            for run_id, entry in _extract_about_runs(row.data).items():
+                if run_id not in known:
+                    found.append(Caused(run_id, entry["event"], True))
+                    known.add(run_id)
+        legacy_listed = git.list_refs(target_store, legacy_series.ref)
+        if legacy_listed and legacy_series.ref in legacy_listed:
+            legacy_rows = legacy_series.rows(target_store)
+            if legacy_rows.reason:
+                lines.append(f"{commit[:12]}: {legacy_rows.reason}")
+            for row in legacy_rows.rows:
+                for run_id, entry in _extract_about_runs(row.data).items():
+                    if run_id not in known:
+                        found.append(Caused(run_id, entry["event"], True))
+                        known.add(run_id)
     return tuple(found), lines
 
 
@@ -782,7 +895,12 @@ def assemble(
         }
     ]
     # One listing and one fetch for every leg's trace of the run.
-    with git.remote_snapshot(state_store(root), fetch=(f"{TRACES.prefix}{run_id}/",)):
+    target_store = state_store(root)
+    with git.remote_snapshot(
+        target_store,
+        fetch=(f"{TRACES.prefix}{run_id}/",),
+        quarantine=not target_store.in_ci,
+    ):
         traced, refusals = _legs_of(root, run_id)
     lines += refusals
     pids = itertools.count(LEG_PIDS)

@@ -13,6 +13,9 @@ present by construction.
 
 from __future__ import annotations
 
+import atexit
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 import livery.footman as footman
@@ -22,7 +25,7 @@ from livery.git._environment import (
     tool_identity,
 )
 from livery.git._marks import IDENTITY_MARK, UNSIGNED_MARK
-from livery.git._ops import config_get
+from livery.git._ops import _acquire_active_lease, config_get
 from livery.git._ssh import ssh_environment, ssh_sockets
 
 #: How long a master lingers after the verb that opened it exits.
@@ -33,6 +36,10 @@ IDLE = "10m"
 #: `core.sshCommand`, and whether the person has an identity.
 _READ: dict[str, str] = {}
 
+#: Active per-process lease file recorded for the checkout's common git dir.
+_LEASE: Path | None = None
+_LEASE_CHECKED: bool = False
+
 
 def _config(key: str) -> str:
     if key not in _READ:
@@ -40,10 +47,28 @@ def _config(key: str) -> str:
     return _READ[key]
 
 
+def _release_lease(path: Path) -> None:
+    with suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _ensure_lease() -> None:
+    """Record one active-process lease per repository common git dir."""
+    global _LEASE, _LEASE_CHECKED
+    if _LEASE_CHECKED:
+        return
+    _LEASE_CHECKED = True
+    path = _acquire_active_lease(footman.cwd(), footman.cache_dir())
+    if path is not None:
+        _LEASE = path
+        atexit.register(_release_lease, path)
+
+
 @footman.pre_task
 def git_environment(inv: footman.Invocation, task: Any) -> None:
     """Write this task's git environment: the ssh command, the identity, the marks."""
     del inv
+    _ensure_lease()
     environment, reason = ssh_environment(
         ssh_sockets(footman.data_dir()),
         idle=IDLE,

@@ -470,6 +470,16 @@ def probe(
     )
 
 
+def _decode_text(raw: bytes | None) -> str:
+    """Decode captured UTF-8 bytes with replacement and universal newlines."""
+    return (
+        (raw or b"")
+        .decode("utf-8", "replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
+
 def _standalone(
     argv: list[str],
     *,
@@ -500,39 +510,27 @@ def _standalone(
     """
     base = None if cwd in (None, "unmanaged") else Path(cwd)
     directory = (base or Path(os.getcwd())) / rel if rel is not None else base
-    stdout: str
-    stderr: str
-    if isinstance(input, bytes):
-        # The binary lane, as footman's `run()` spells it: bytes in, no
-        # newline translation, the capture decoded with surrogateescape so
-        # every byte is recoverable from the text.
-        raw = subprocess.run(
-            argv,
-            capture_output=capture,
-            input=input,
-            env=child_env(env, color),
-            cwd=directory,
-            timeout=timeout,
-        )
-        code = raw.returncode
+    binary = isinstance(input, bytes)
+    raw_input: bytes | None = input.encode("utf-8") if isinstance(input, str) else input
+    # Spawn in binary mode so `str` stdin crosses as UTF-8 with exact LF
+    # line endings rather than `os.linesep` translation on Windows. Bytes
+    # stdin keeps surrogateescape capture decoding with raw newlines; text
+    # and absent stdin decode UTF-8 with replacement and universal newlines.
+    raw = subprocess.run(
+        argv,
+        capture_output=capture,
+        input=raw_input,
+        env=child_env(env, color),
+        cwd=directory,
+        timeout=timeout,
+    )
+    if binary:
         stdout = (raw.stdout or b"").decode("utf-8", "surrogateescape")
         stderr = (raw.stderr or b"").decode("utf-8", "surrogateescape")
     else:
-        proc = subprocess.run(
-            argv,
-            capture_output=capture,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            input=input,
-            env=child_env(env, color),
-            cwd=directory,
-            timeout=timeout,
-        )
-        code = proc.returncode
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
-    result = Result(code, stdout=stdout, stderr=stderr, tokens=tuple(argv))
+        stdout = _decode_text(raw.stdout)
+        stderr = _decode_text(raw.stderr)
+    result = Result(raw.returncode, stdout=stdout, stderr=stderr, tokens=tuple(argv))
     if not result.ok and not nofail:
         raise ToolError(result)
     return result
