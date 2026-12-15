@@ -1561,6 +1561,13 @@ release_group = workflow.group("release", help="The release train")
 def workflow_release(
     *paths: str,
     armed: Annotated[bool, doc("arm the release PR to merge on green")] = False,
+    wait: Annotated[
+        bool,
+        doc(
+            "with --armed, follow the PR to merge and watch the publish wave"
+            " (pass --no-wait to return as soon as the PR is armed)"
+        ),
+    ] = True,
     local: Annotated[
         bool, doc("derive, build, validate, report; nothing leaves the machine")
     ] = False,
@@ -1699,6 +1706,7 @@ def workflow_release(
             members,
             armed=armed,
             force_unverified_base=force_unverified_base,
+            wave_timeout=1800.0 if wait else 0.0,
         ),
         repo,
         root,

@@ -1621,6 +1621,30 @@ class _GiteaReleases:
         )
         return None if data is None else _as_release(data)
 
+    def list(self) -> tuple[Release, ...]:
+        """Every release on this repository, paginated."""
+        rows = self._client.paginate(
+            lambda page: (
+                self._client.request(f"{self._base}/releases?limit=50&page={page}")
+                or []
+            ),
+            subject=f"{self._base}/releases",
+            size=50,
+        )
+        return tuple(_as_release(row) for row in rows)
+
+    def delete(self, tag: str) -> bool:
+        """Delete *tag*'s release by id, leaving the git tag intact."""
+        release = self.get(tag)
+        if release is None:
+            return False
+        result = self._client.request(
+            f"{self._base}/releases/{release.id}",
+            method="DELETE",
+            none_on=(404,),
+        )
+        return result is not None
+
     def upload_asset(
         self,
         tag: str,

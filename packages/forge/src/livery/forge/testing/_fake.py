@@ -1838,6 +1838,19 @@ class _FakeReleases:
         """The release for *tag*, or None."""
         return self._state().releases.get(tag)
 
+    def list(self) -> tuple[Release, ...]:
+        """Every release on this repository."""
+        return tuple(self._state().releases.values())
+
+    def delete(self, tag: str) -> bool:
+        """Delete *tag*'s release and its assets, leaving the git tag intact."""
+        state = self._state()
+        if tag not in state.releases:
+            return False
+        del state.releases[tag]
+        state.assets.pop(tag, None)
+        return True
+
     def upload_asset(
         self,
         tag: str,

@@ -501,6 +501,22 @@ class Releases(Protocol):
         """
         ...
 
+    def list(self) -> tuple[Release, ...]:
+        """Every release on this repository, in the forge's order.
+
+        Complete or raising, like every listing.
+        """
+        ...
+
+    def delete(self, tag: str) -> bool:
+        """Delete the release for *tag* without touching the git tag.
+
+        Idempotent: returns True when a release was deleted and False
+        when *tag* had no release. The underlying git tag is left
+        intact.
+        """
+        ...
+
     def upload_asset(
         self,
         tag: str,
