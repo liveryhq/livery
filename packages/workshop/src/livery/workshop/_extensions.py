@@ -1118,6 +1118,40 @@ def declared_now(names: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(name for name in names if name in declared)
 
 
+def declared_in_venv(root: Path, names: tuple[str, ...]) -> tuple[str, ...]:
+    """Of *names*, the extensions declared in *root*'s ``.venv`` site-packages.
+
+    Used by ``fm sync`` when it runs from an outside environment (for
+    example a fresh clone with no ``.venv`` yet) and ``uv sync`` just
+    installed the workspace's own extensions into ``root/.venv``: the
+    current interpreter's `sys.path` does not see ``root/.venv``, so
+    scanning its site-packages lets sync recognize the installed
+    distributions and hand off into ``root/.venv``.
+    """
+    if not names:
+        return ()
+    venv = root / ".venv"
+    sites = [
+        str(path)
+        for path in (
+            *venv.glob("lib/python*/site-packages"),
+            *venv.glob("Lib/site-packages"),
+        )
+        if path.is_dir()
+    ]
+    if not sites:
+        return ()
+    from importlib.metadata import distributions
+
+    found = {
+        entry.name
+        for dist in distributions(path=sites)
+        for entry in dist.entry_points
+        if entry.group == GROUP
+    }
+    return tuple(name for name in names if name in found)
+
+
 def install_places(names: Iterable[str]) -> dict[str, tuple[str, str, str]]:
     """Where each of *names*, the base or an extension, is installed, as read here.
 
