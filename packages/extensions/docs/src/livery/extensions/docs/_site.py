@@ -493,6 +493,11 @@ def _authored_nav_lines(
 #: one.
 WORKSPACE_CSS = ("assets/site.css",)
 
+#: The workspace's own script, listed last while it exists: a file the
+#: workspace adds when it wants site-wide behaviour (such as syncing
+#: theme cookies across subdomains).
+WORKSPACE_JS = ("assets/site.js",)
+
 
 def abbreviation_files(root: Path) -> list[str]:
     """Every package's committed glossary, for the site-wide append.
@@ -617,6 +622,9 @@ def _extra_asset_lines(root: Path) -> list[str]:
         css += [prefix + _published(entry) for entry in declared_css]
         js += [_js_line(entry, prefix) for entry in declared_js]
     css += [name for name in WORKSPACE_CSS if (root / "docs" / name).is_file()]
+    js += [
+        _js_line(name, "") for name in WORKSPACE_JS if (root / "docs" / name).is_file()
+    ]
     lines: list[str] = []
     if css:
         lines.append("extra_css = [")

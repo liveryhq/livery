@@ -6,3 +6,7 @@ description = "The tools.livery.sh reproducible tool index UI: an Astro static s
 
 [docs]
 api = false
+
+[[depends]]
+path = "packages/website"
+kind = "tool"
