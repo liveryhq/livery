@@ -54,6 +54,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import tomllib
+from collections import deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -131,6 +134,11 @@ def facts_file(name: str) -> str:
 #: refuses in its union, and a run of the full gate measures again.
 KEPT_FOR = timedelta(days=1)
 
+#: Maximum distinct closures retained per unit once rows age past `PARTS_MIN_KEPT_AGE`.
+KEEP_PARTS_CLOSURES = 5
+
+#: Minimum age below which kept rows stay so in-flight runs never miss.
+PARTS_MIN_KEPT_AGE = timedelta(hours=2)
 
 #: How a kept row's name spells the moment its write kept it, in UTC.
 KEPT_STAMP = "%Y%m%dT%H%M%SZ"
@@ -336,18 +344,16 @@ class Record:
         return None
 
     def expired(self, now: datetime) -> list[str]:
-        """The names of the kept rows past their day at *now*.
+        """The names of the kept rows to drop at *now*.
 
-        A row is kept for `KEPT_FOR` from the write that kept it, the
-        moment its name carries. A row whose name carries none counts
-        as expired: its age cannot be told.
+        Drops rows older than `KEPT_FOR`, rows with an unparseable stamp or
+        shape, and aged rows (at least `PARTS_MIN_KEPT_AGE` old) beyond
+        `KEEP_PARTS_CLOSURES` distinct closures per unit or duplicating a
+        newer stamp for the same `(unit, closure)`. Rows younger than
+        `PARTS_MIN_KEPT_AGE` are always retained.
         """
-        names: list[str] = []
-        for kept in self.kept:
-            when = kept.when
-            if when is None or now - when > KEPT_FOR:
-                names.append(kept.name)
-        return names
+        drop = _expired_kept_names(self.kept, now)
+        return [kept.name for kept in self.kept if kept.name in drop]
 
     def stale(self, current: Iterable[str]) -> list[str]:
         """The row names to drop: units outside *current*, and rows that are no unit.
@@ -437,6 +443,311 @@ def closure(packages: tuple[Package, ...], package: Package) -> tuple[Package, .
 #: dependent suite's execution or line coverage.
 _DEPENDENCY_IGNORED: frozenset[str] = frozenset({"tests", "docs"})
 
+#: Pattern extracting the leading distribution name from a PEP 508 requirement.
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+#: Maximum number of `(pyproject_oid, uv_lock_oid)` commits kept in the root-pin cache.
+_ROOT_PINS_CACHE_MAX = 32
+
+
+@dataclass(frozen=True)
+class _ParsedRootPins:
+    """Parsed root ``pyproject.toml`` and ``uv.lock`` cached per commit blob pair."""
+
+    pyproject: Mapping[str, Any] | None
+    pyproject_malformed: bool
+    lock_settings: Mapping[str, Any] | None
+    lock_by_name: Mapping[str, tuple[Mapping[str, Any], ...]]
+    lock_malformed: bool
+
+
+_ROOT_PINS_CACHE: dict[tuple[str, str], _ParsedRootPins] = {}
+
+
+def _expired_kept_names(kept_items: Sequence[Kept], now: datetime) -> set[str]:
+    """Kept row names to drop at *now* under TTL, in-flight floor, and closure cap."""
+    moment = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    drop: set[str] = set()
+    by_slug: dict[str, list[tuple[datetime, str, str]]] = {}
+    for item in kept_items:
+        when = item.when
+        closure_key = item.closure
+        slug = item.slug
+        if (
+            when is None
+            or not closure_key
+            or not slug
+            or not item.name.endswith(".json")
+            or moment - when > KEPT_FOR
+        ):
+            drop.add(item.name)
+            continue
+        by_slug.setdefault(slug, []).append((when, closure_key, item.name))
+
+    for entries in by_slug.values():
+        young_closures: set[str] = set()
+        aged: list[tuple[datetime, str, str]] = []
+        for when, closure_key, name in entries:
+            if moment - when < PARTS_MIN_KEPT_AGE:
+                young_closures.add(closure_key)
+            else:
+                aged.append((when, closure_key, name))
+        budget = max(0, KEEP_PARTS_CLOSURES - len(young_closures))
+        seen = set(young_closures)
+        added = 0
+        aged.sort(key=lambda item: (item[0], item[2]), reverse=True)
+        for _when, closure_key, name in aged:
+            if closure_key in seen:
+                drop.add(name)
+            elif added < budget:
+                seen.add(closure_key)
+                added += 1
+            else:
+                drop.add(name)
+    return drop
+
+
+def _norm_dist_name(name: str) -> str:
+    """Normalize a Python distribution name to PEP 503 lowercase-hyphen form."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _requirement_dist_name(spec: str) -> str:
+    """Normalized leading distribution name of a PEP 508 requirement, or empty."""
+    match = _REQ_NAME_RE.match(spec)
+    return _norm_dist_name(match.group(1)) if match else ""
+
+
+def _is_workspace_source(value: object) -> bool:
+    """Whether a ``[tool.uv.sources]`` value points at a workspace member."""
+    if isinstance(value, Mapping):
+        return cast("Mapping[str, Any]", value).get("workspace") is True
+    if isinstance(value, list):
+        return any(
+            isinstance(item, Mapping)
+            and cast("Mapping[str, Any]", item).get("workspace") is True
+            for item in value
+        )
+    return False
+
+
+def _load_root_pins(root: Path, pyproject_oid: str, lock_oid: str) -> _ParsedRootPins:
+    """Parse ``HEAD``'s root ``pyproject.toml`` and ``uv.lock`` once per blob pair."""
+    cache_key = (pyproject_oid, lock_oid)
+    cached = _ROOT_PINS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    pyproject: Mapping[str, Any] | None = None
+    pyproject_malformed = False
+    if pyproject_oid:
+        text = git.file_at(root, "HEAD", "pyproject.toml")
+        try:
+            pyproject = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            pyproject_malformed = True
+
+    lock_settings: Mapping[str, Any] | None = None
+    lock_by_name_lists: dict[str, list[Mapping[str, Any]]] = {}
+    lock_malformed = False
+    if lock_oid:
+        text = git.file_at(root, "HEAD", "uv.lock")
+        try:
+            loaded_lock = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            lock_malformed = True
+        else:
+            lock_settings = {
+                key: loaded_lock[key]
+                for key in sorted(loaded_lock)
+                if key not in ("package", "manifest")
+            }
+            raw_packages = loaded_lock.get("package")
+            if isinstance(raw_packages, list):
+                for raw_entry in raw_packages:
+                    if not isinstance(raw_entry, Mapping):
+                        continue
+                    entry = cast("Mapping[str, Any]", raw_entry)
+                    raw_name = entry.get("name")
+                    if isinstance(raw_name, str) and raw_name:
+                        lock_by_name_lists.setdefault(
+                            _norm_dist_name(raw_name), []
+                        ).append(entry)
+
+    parsed = _ParsedRootPins(
+        pyproject=pyproject,
+        pyproject_malformed=pyproject_malformed,
+        lock_settings=lock_settings,
+        lock_by_name={k: tuple(v) for k, v in lock_by_name_lists.items()},
+        lock_malformed=lock_malformed,
+    )
+    if len(_ROOT_PINS_CACHE) >= _ROOT_PINS_CACHE_MAX:
+        _ROOT_PINS_CACHE.pop(next(iter(_ROOT_PINS_CACHE)))
+    _ROOT_PINS_CACHE[cache_key] = parsed
+    return parsed
+
+
+def _lock_entry_key(entry: Mapping[str, Any]) -> tuple[str, str, str]:
+    """Stable identity of one ``uv.lock`` ``[[package]]`` entry."""
+    source = json.dumps(
+        entry.get("source") or {}, sort_keys=True, separators=(",", ":")
+    )
+    return (str(entry.get("name", "")), str(entry.get("version", "")), source)
+
+
+def _lock_entry_deps(entry: Mapping[str, Any]) -> list[str]:
+    """Direct dependency distribution names across runtime, optional, and dev groups."""
+    deps: list[Any] = []
+    raw_deps = entry.get("dependencies")
+    if isinstance(raw_deps, list):
+        deps.extend(raw_deps)
+    for section in ("optional-dependencies", "dev-dependencies"):
+        raw_groups = entry.get(section)
+        if isinstance(raw_groups, Mapping):
+            for group in cast("Mapping[str, Any]", raw_groups).values():
+                if isinstance(group, list):
+                    deps.extend(group)
+    names: list[str] = []
+    for dep in deps:
+        if isinstance(dep, Mapping):
+            dep_name = cast("Mapping[str, Any]", dep).get("name")
+            if isinstance(dep_name, str) and dep_name:
+                names.append(dep_name)
+    return names
+
+
+def _lock_closure_digest(
+    parsed: _ParsedRootPins,
+    members: tuple[Package, ...],
+    package: Package,
+) -> tuple[str | None, frozenset[str]]:
+    """Closure-scoped ``uv.lock`` digest and reachable dist names, or ``None``."""
+    if parsed.lock_malformed or parsed.lock_settings is None:
+        return None, frozenset()
+    own_name = _norm_dist_name(package.name) if package.name else ""
+    if not own_name or own_name not in parsed.lock_by_name:
+        return None, frozenset()
+
+    seen: dict[tuple[str, str, str], Mapping[str, Any]] = {}
+    queue: deque[Mapping[str, Any]] = deque()
+    for member in members:
+        norm = _norm_dist_name(member.name) if member.name else ""
+        for entry in parsed.lock_by_name.get(norm, ()):
+            ekey = _lock_entry_key(entry)
+            if ekey not in seen:
+                seen[ekey] = entry
+                queue.append(entry)
+    while queue:
+        current = queue.popleft()
+        for dep_name in _lock_entry_deps(current):
+            for entry in parsed.lock_by_name.get(_norm_dist_name(dep_name), ()):
+                ekey = _lock_entry_key(entry)
+                if ekey not in seen:
+                    seen[ekey] = entry
+                    queue.append(entry)
+
+    payload = {
+        "packages": [seen[k] for k in sorted(seen)],
+        "settings": parsed.lock_settings,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    reachable = frozenset(_norm_dist_name(k[0]) for k in seen)
+    return digest, reachable
+
+
+def _pyproject_closure_digest(
+    data: Mapping[str, Any],
+    *,
+    closure_paths: frozenset[str],
+    closure_names: frozenset[str],
+    all_member_names: frozenset[str],
+    reachable_names: frozenset[str],
+) -> str:
+    """Closure-scoped digest of root ``pyproject.toml``."""
+    workspace_dists: set[str] = set(all_member_names)
+    raw_tool = data.get("tool")
+    if isinstance(raw_tool, Mapping):
+        raw_uv = cast("Mapping[str, Any]", raw_tool).get("uv")
+        if isinstance(raw_uv, Mapping):
+            raw_sources = cast("Mapping[str, Any]", raw_uv).get("sources")
+            if isinstance(raw_sources, Mapping):
+                for key, val in cast("Mapping[str, Any]", raw_sources).items():
+                    if _is_workspace_source(val):
+                        workspace_dists.add(_norm_dist_name(key))
+
+    filtered = dict(data)
+    if isinstance(raw_tool, Mapping):
+        tool = dict(cast("Mapping[str, Any]", raw_tool))
+        raw_uv = tool.get("uv")
+        if isinstance(raw_uv, Mapping):
+            uv = dict(cast("Mapping[str, Any]", raw_uv))
+            raw_ws = uv.get("workspace")
+            if isinstance(raw_ws, Mapping):
+                ws = dict(cast("Mapping[str, Any]", raw_ws))
+                raw_members = ws.get("members")
+                if isinstance(raw_members, list):
+                    kept_members: list[Any] = []
+                    for item in raw_members:
+                        if not isinstance(item, str) or any(ch in item for ch in "*?["):
+                            kept_members.append(item)
+                            continue
+                        norm_path = item.replace("\\", "/").lstrip("./")
+                        if norm_path in closure_paths:
+                            kept_members.append(norm_path)
+                    ws["members"] = sorted(
+                        kept_members, key=lambda v: (not isinstance(v, str), str(v))
+                    )
+                uv["workspace"] = ws
+            raw_sources = uv.get("sources")
+            if isinstance(raw_sources, Mapping):
+                kept_sources: dict[str, Any] = {}
+                for key, val in cast("Mapping[str, Any]", raw_sources).items():
+                    norm_key = _norm_dist_name(key)
+                    if norm_key in closure_names:
+                        kept_sources[key] = val
+                    elif _is_workspace_source(val) or norm_key in workspace_dists:
+                        continue
+                    else:
+                        kept_sources[key] = val
+                uv["sources"] = kept_sources
+            raw_enp = uv.get("exclude-newer-package")
+            if isinstance(raw_enp, Mapping):
+                allowed_enp = closure_names | reachable_names
+                kept_enp = {
+                    key: val
+                    for key, val in cast("Mapping[str, Any]", raw_enp).items()
+                    if _norm_dist_name(key) in allowed_enp
+                }
+                if kept_enp:
+                    uv["exclude-newer-package"] = kept_enp
+                else:
+                    uv.pop("exclude-newer-package", None)
+            tool["uv"] = uv
+        filtered["tool"] = tool
+
+    raw_groups = data.get("dependency-groups")
+    if isinstance(raw_groups, Mapping):
+        groups = dict(cast("Mapping[str, Any]", raw_groups))
+        raw_dev = groups.get("dev")
+        if isinstance(raw_dev, list):
+            kept_dev: list[Any] = []
+            for item in raw_dev:
+                if isinstance(item, str):
+                    req_name = _requirement_dist_name(item)
+                    if (
+                        req_name
+                        and req_name not in closure_names
+                        and req_name in workspace_dists
+                    ):
+                        continue
+                kept_dev.append(item)
+            groups["dev"] = kept_dev
+        filtered["dependency-groups"] = groups
+
+    canonical = json.dumps(filtered, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
 
 def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> str:
     """The identity of *package*'s suite inputs at ``HEAD``.
@@ -444,17 +755,19 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
     A digest over *package*'s own directory tree id, the runtime entries of
     each strict dependency in its closure (excluding ``tests/`` and ``docs/``,
     so test-only or documentation edits in a dependency never invalidate
-    downstream suites), and the blob ids of `ROOT_PINS`. A root pin the tree
-    lacks contributes nothing.
+    downstream suites), and closure-scoped digests of `ROOT_PINS` computed
+    from ``HEAD``'s ``pyproject.toml`` and ``uv.lock`` (falling back to raw
+    blob ids when TOML is malformed or *package* is absent from the lock). A
+    root pin the tree lacks contributes nothing.
 
     The workspace's own tests reach any package, so their identity is
-    every package's tree, their own directory's tree, and the root
-    pins: prose leaves it untouched, and a root configuration change
-    forces a full run anyway, which measures the unit afresh.
+    every package's tree, their own directory's tree, and the raw root
+    pin blob ids.
 
     Raises:
         GitError: When a closure directory is not in ``HEAD``.
     """
+    members: tuple[Package, ...] = ()
     if package.path == WORKSPACE_TESTS:
         required = [member.path for member in sorted(packages, key=attrgetter("path"))]
         required.append(WORKSPACE_TESTS)
@@ -481,7 +794,43 @@ def closure_id(root: Path, packages: tuple[Package, ...], package: Package) -> s
             if name not in _DEPENDENCY_IGNORED
         ]
         parts.extend(children or [f"{dep}=tree"])
-    parts.extend(f"{pin}={ids[pin]}" for pin in ROOT_PINS if pin in ids)
+    if package.path == WORKSPACE_TESTS:
+        parts.extend(f"{pin}={ids[pin]}" for pin in ROOT_PINS if pin in ids)
+    else:
+        pyproject_oid = ids.get("pyproject.toml", "")
+        lock_oid = ids.get("uv.lock", "")
+        if pyproject_oid or lock_oid:
+            parsed = _load_root_pins(root, pyproject_oid, lock_oid)
+            lock_digest, reachable = (
+                _lock_closure_digest(parsed, members, package)
+                if lock_oid
+                else (None, frozenset())
+            )
+            if pyproject_oid:
+                if parsed.pyproject_malformed or parsed.pyproject is None:
+                    parts.append(f"pyproject.toml={pyproject_oid}")
+                else:
+                    closure_paths = frozenset(
+                        m.path.replace("\\", "/").lstrip("./") for m in members
+                    )
+                    closure_names = frozenset(
+                        _norm_dist_name(m.name) for m in members if m.name
+                    )
+                    all_member_names = frozenset(
+                        _norm_dist_name(p.name) for p in packages if p.name
+                    )
+                    pp_digest = _pyproject_closure_digest(
+                        parsed.pyproject,
+                        closure_paths=closure_paths,
+                        closure_names=closure_names,
+                        all_member_names=all_member_names,
+                        reachable_names=reachable,
+                    )
+                    parts.append(f"pyproject.toml={pp_digest}")
+            if lock_oid:
+                parts.append(
+                    f"uv.lock={lock_digest if lock_digest is not None else lock_oid}"
+                )
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
@@ -1131,7 +1480,9 @@ def put_record(
         if replaced or path not in fresh:
             # The row stands, or stays as a kept row: its facts stay.
             named.update(unit.named)
-    removed += current.expired(moment)
+    new_kept = tuple(Kept(name) for name in rows if not _current_row(name))
+    drop_kept = _expired_kept_names((*current.kept, *new_kept), moment)
+    removed += [kept.name for kept in current.kept if kept.name in drop_kept]
     series = record_series(leg, base)
     store = state_store(root)
     staying = {kept.name for kept in current.kept} - set(removed) - set(rows)

@@ -87,9 +87,12 @@ def _rebase_in_progress(root: Path) -> bool:
     )
 
 
-def _merge_in_progress(root: Path) -> bool:
+def merge_in_progress(root: Path) -> bool:
     """Whether *root* (including a linked worktree) has a merge in progress."""
     return _git_path(root, "MERGE_HEAD").is_file()
+
+
+_merge_in_progress = merge_in_progress
 
 
 def _in_progress_rebase_branch(root: Path) -> str:
@@ -809,7 +812,8 @@ def rebase_branch(
         )
     if _merge_in_progress(root):
         fail(
-            f"a merge is already in progress: resolve and `git commit`, or"
+            f"a merge is already in progress: finish it with"
+            f" `{prog} rebase --continue` (or `{prog} commit`), or"
             f" cancel it with `{prog} rebase --abort`."
         )
     branch = git.current_branch(root)
@@ -880,19 +884,150 @@ def _has_conflict_markers(path: Path) -> bool:
     )
 
 
-def continue_rebase(root: Path, *, offline: bool = False) -> RebaseResult:
-    """Continue an in-progress rebase, healing generated-file conflicts first."""
-    if not _rebase_in_progress(root):
-        fail("no rebase is in progress")
+def _auto_stage_resolved_unmerged(root: Path) -> list[str]:
+    """Stage unmerged paths whose working-tree file has no conflict markers."""
+    staged: list[str] = []
     for rel in git.unmerged_paths(root):
         candidate = root / rel
         if candidate.is_file() and not _has_conflict_markers(candidate):
             git.add(root, rel)
-    branch = _in_progress_rebase_branch(root)
-    onto = _in_progress_rebase_onto(root)
-    return _drive_rebase_loop(
-        root, branch, onto, stopped=None, offline=offline, resuming=True
+            staged.append(rel)
+    return staged
+
+
+def _prepare_merge_index(
+    root: Path, *, offline: bool = False
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
+    """Auto-heal generated conflicts and auto-stage resolved files for a merge.
+
+    Runs a second generated-conflict pass when auto-staging resolved an
+    authored contract or manifest that previously blocked regeneration
+    (such as ``uv.lock`` or emitted workflow files).
+    """
+    all_resolved: list[str] = []
+    skipped: tuple[tuple[str, str], ...] = ()
+
+    unmerged = git.unmerged_paths(root)
+    if unmerged:
+        step = resolve_generated_conflicts(root, unmerged, offline=offline)
+        if step.resolved:
+            print("  auto-resolved generated conflicts:")
+            for path in step.resolved:
+                print(f"    {path}")
+            all_resolved.extend(step.resolved)
+        for path, reason in step.skipped:
+            print(f"  skipped regenerating {path}: {reason}")
+        skipped = step.skipped
+
+    staged = _auto_stage_resolved_unmerged(root)
+    if staged:
+        unmerged_after = git.unmerged_paths(root)
+        if unmerged_after:
+            step2 = resolve_generated_conflicts(root, unmerged_after, offline=offline)
+            if step2.resolved:
+                print("  auto-resolved generated conflicts:")
+                for path in step2.resolved:
+                    print(f"    {path}")
+                all_resolved.extend(step2.resolved)
+            for path, reason in step2.skipped:
+                print(f"  skipped regenerating {path}: {reason}")
+            skipped = step2.skipped
+
+    return (
+        tuple(dict.fromkeys(all_resolved)),
+        tuple(git.unmerged_paths(root)),
+        skipped,
     )
+
+
+def prepare_merge_commit(
+    root: Path, *, offline: bool = False
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Prepare an in-progress merge for commit, returning ``(resolved, remaining)``.
+
+    Auto-heals remaining generated conflicts and auto-stages working-tree files
+    that are free of conflict markers; leaves any path still carrying conflict
+    markers or unresolved stages in ``remaining``.
+    """
+    auto_resolved, remaining, _skipped = _prepare_merge_index(root, offline=offline)
+    return auto_resolved, remaining
+
+
+def _continue_merge(root: Path, *, offline: bool = False) -> RebaseResult:
+    """Finish an in-progress merge after resolving conflicts."""
+    from livery.workshop._sync import match_lock, sweep_residue
+
+    prog = footman.prog()
+    branch = git.current_branch(root) or "(merge)"
+    before = git.head_sha(root)
+    merge_head_file = _git_path(root, "MERGE_HEAD")
+    raw_head = merge_head_file.read_text(encoding="utf-8").strip()
+    theirs = raw_head.splitlines()[0].strip() if raw_head else ""
+    onto = theirs[:12] if theirs else "base"
+    mb_res = git.call(root, "merge-base", before, theirs) if theirs else None
+    merge_base = (
+        mb_res.stdout.strip() if mb_res is not None and mb_res.code == 0 else ""
+    )
+
+    auto_resolved, remaining, skipped = _prepare_merge_index(root, offline=offline)
+    if remaining:
+        print(
+            f"  merge paused on {branch} with {onto}; resolve the remaining conflicts:"
+        )
+        for path in remaining:
+            print(f"    {path}")
+        print(
+            f"  Resolve them and run `{prog} rebase --continue` or `{prog} commit`"
+            f" (or `{prog} rebase --abort` to cancel)."
+        )
+        return RebaseResult(
+            status="stopped",
+            branch=branch,
+            onto=onto,
+            auto_resolved=auto_resolved,
+            remaining_conflicts=remaining,
+            skipped_generated=skipped,
+        )
+
+    git.run(
+        root,
+        "commit",
+        "--no-edit",
+        env={**os.environ, "GIT_EDITOR": "true"},
+    )
+    if theirs:
+        auto_resolved = _refresh_lock_after_clean_merge(
+            root,
+            merge_base=merge_base,
+            ours=before,
+            theirs=theirs,
+            offline=offline,
+            auto_resolved=auto_resolved,
+        )
+    print(f"  merged {onto} into {branch}")
+    for line in sweep_residue(root):
+        print(line)
+    match_lock(root, since=before)
+    return RebaseResult(
+        status="completed",
+        branch=branch,
+        onto=onto,
+        auto_resolved=auto_resolved,
+    )
+
+
+def continue_rebase(root: Path, *, offline: bool = False) -> RebaseResult:
+    """Continue an in-progress rebase or merge, healing generated conflicts first."""
+    if _rebase_in_progress(root):
+        _auto_stage_resolved_unmerged(root)
+        branch = _in_progress_rebase_branch(root)
+        onto = _in_progress_rebase_onto(root)
+        return _drive_rebase_loop(
+            root, branch, onto, stopped=None, offline=offline, resuming=True
+        )
+    if _merge_in_progress(root):
+        return _continue_merge(root, offline=offline)
+    fail("no rebase is in progress (nor any merge)")
 
 
 def abort_rebase(root: Path) -> None:
@@ -909,14 +1044,19 @@ def abort_rebase(root: Path) -> None:
 
 
 def merge_branch(
-    root: Path, *, base: str = "main", offline: bool = False
+    root: Path,
+    *,
+    base: str = "main",
+    remote: str = "origin",
+    offline: bool = False,
+    fetch: bool = True,
 ) -> RebaseResult:
-    """Bring ``origin/<base>`` into the current branch by merge with auto-heal.
+    """Bring ``<remote>/<base>`` into the current branch by merge with auto-heal.
 
-    The shared-branch spelling (replaces retired ``fm integrate``): merges
-    without rewriting history so every other copy of the branch stays valid,
-    auto-resolving generated-file conflicts and matching the venv when the
-    merge moves the lock or manifests.
+    The shared-branch spelling: merges without rewriting history so every
+    other copy of the branch stays valid, auto-resolving generated-file
+    conflicts and matching the venv when the merge moves the lock or
+    manifests.
     """
     from livery.workshop._sync import match_lock, sweep_residue
 
@@ -928,13 +1068,14 @@ def merge_branch(
         )
     if _merge_in_progress(root):
         fail(
-            f"a merge is already in progress: resolve and `git commit`, or"
+            f"a merge is already in progress: finish it with"
+            f" `{prog} rebase --continue` (or `{prog} commit`), or"
             f" cancel it with `{prog} rebase --abort`."
         )
     branch = git.current_branch(root)
     if not branch or branch in ("main", base) or branch.startswith("workflow/"):
         fail(
-            f"rebase --merge brings origin/{base} into a feature branch, and"
+            f"rebase --merge brings {remote}/{base} into a feature branch, and"
             f" you are on {branch or '(detached)'!r}."
         )
     if not git.is_clean(root):
@@ -942,13 +1083,16 @@ def merge_branch(
             "the working tree has uncommitted changes: commit them first,"
             " so the merge has one parent to speak for you."
         )
-    if not git.has_remote(root, "origin"):
-        fail(f"no origin remote: cannot merge origin/{base} into {branch}.")
-    if not offline:
-        git.fetch(root)
-    onto = f"origin/{base}"
+    if not git.has_remote(root, remote):
+        fail(f"no {remote} remote: cannot merge {remote}/{base} into {branch}.")
+    if fetch and not offline:
+        if remote != "origin":
+            git.fetch(root, remote=remote)
+        else:
+            git.fetch(root)
+    onto = f"{remote}/{base}"
     if git.call(root, "rev-parse", "--verify", onto).code != 0:
-        fail(f"{onto} does not exist: fetch origin or check --base.")
+        fail(f"{onto} does not exist: fetch {remote} or check --base.")
 
     before = git.head_sha(root)
     onto_sha = git.run(root, "rev-parse", onto).strip()
@@ -984,8 +1128,8 @@ def merge_branch(
             for path in remaining:
                 print(f"    {path}")
             print(
-                "  Resolve them, stage with `git add <file>`, and run"
-                f" `git commit` (or `{prog} rebase --abort` to cancel)."
+                f"  Resolve them and run `{prog} rebase --continue` or `{prog} commit`"
+                f" (or `{prog} rebase --abort` to cancel)."
             )
             return RebaseResult(
                 status="stopped",
@@ -1027,7 +1171,10 @@ def rebase(
         bool, doc("merge origin/<base> in instead of rebasing (shared branches)")
     ] = False,
     continue_: Annotated[
-        bool, doc("auto-heal generated conflicts and continue an in-progress rebase")
+        bool,
+        doc(
+            "auto-heal generated conflicts and continue an in-progress rebase or merge"
+        ),
     ] = False,
     abort: Annotated[bool, doc("abort an in-progress rebase or merge cleanly")] = False,
     offline: Annotated[
@@ -1062,10 +1209,10 @@ def rebase(
     else:
         result = rebase_branch(root, base=base, offline=offline)
     if result.status == "stopped":
-        verb = "merge" if merge else "rebase"
+        verb = "merge" if (merge or _merge_in_progress(root)) else "rebase"
         listed = ", ".join(result.remaining_conflicts)
         fail(
             f"{verb} paused on unresolved conflicts: {listed}\n"
-            "  Resolve them, stage with `git add <file>`, and commit or run"
-            f" `{footman.prog()} rebase --continue`."
+            f"  Resolve them and run `{footman.prog()} rebase --continue` or"
+            f" `{footman.prog()} commit`."
         )

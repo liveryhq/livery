@@ -24,7 +24,7 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import ParamSpec, TypeVar
+from typing import NoReturn, ParamSpec, TypeVar
 
 from dulwich import graph
 from dulwich.config import ConfigFile
@@ -138,16 +138,22 @@ def is_partial_clone(repo: Repo) -> bool:
     return bool(promisor_remote(repo))
 
 
-def fault_in(repo: Repo, shas: Sequence[bytes]) -> None:
-    """Batch-fetch missing *shas* from a partial clone's promisor remote in one pack."""
+def fault_in(repo: Repo, shas: Sequence[bytes]) -> str:
+    """Batch-fetch missing *shas* from a partial clone's promisor remote in one pack.
+
+    Returns a diagnostic string when the promisor fetch exits non-zero and at
+    least one requested object remains absent, or ``""`` otherwise.
+    """
     missing = [sha for sha in dict.fromkeys(shas) if not holds(repo, sha)]
     remote = promisor_remote(repo) if missing else ""
     if not remote:
-        return
+        return ""
     # Pass bytes so toolroom takes its binary lane without Windows CRLF translation:
     # `git fetch --stdin` reads lines with `strbuf_getline_lf` and rejects `<oid>\r`.
     payload = b"".join(sha + b"\n" for sha in missing)
-    tools.git.opts(cwd=Path(repo.path), nofail=True, recorded=False, input=payload)(
+    result = tools.git.opts(
+        cwd=Path(repo.path), nofail=True, recorded=False, input=payload
+    )(
         "-c",
         "fetch.negotiationAlgorithm=noop",
         "fetch",
@@ -159,6 +165,35 @@ def fault_in(repo: Repo, shas: Sequence[bytes]) -> None:
         "--stdin",
         remote,
     )
+    if result.code != 0 and any(not holds(repo, sha) for sha in missing):
+        detail = (result.stderr or result.stdout).strip()
+        if detail:
+            return f"promisor fetch exited {result.code}: {detail}"
+        return f"promisor fetch exited {result.code}"
+    return ""
+
+
+def _raise_missing(oid: ObjectID, why: str, error: KeyError) -> NoReturn:
+    """Re-raise *error*, attaching promisor fetch diagnostics when present."""
+    if why:
+        raise KeyError(f"{bytes(oid).decode('ascii', 'replace')}: {why}") from error
+    raise error
+
+
+def _lookup_object(repo: Repo, oid: ObjectID, why: str) -> ShaFile:
+    """Read *oid* after a promisor fault-in, attaching *why* on `KeyError`."""
+    try:
+        return repo[oid]
+    except KeyError as error:
+        _raise_missing(oid, why, error)
+
+
+def _lookup_raw(repo: Repo, oid: ObjectID, why: str) -> bytes:
+    """Read raw bytes of *oid* after fault-in, attaching *why* on `KeyError`."""
+    try:
+        return repo.object_store.get_raw(oid)[1]
+    except KeyError as error:
+        _raise_missing(oid, why, error)
 
 
 def _get_object(repo: Repo, sha: bytes) -> ShaFile:
@@ -167,8 +202,8 @@ def _get_object(repo: Repo, sha: bytes) -> ShaFile:
     try:
         return repo[oid]
     except KeyError:
-        fault_in(repo, (bytes(oid),))
-        return repo[oid]
+        why = fault_in(repo, (bytes(oid),))
+        return _lookup_object(repo, oid, why)
 
 
 def _get_raw(repo: Repo, sha: ObjectID) -> bytes:
@@ -176,8 +211,8 @@ def _get_raw(repo: Repo, sha: ObjectID) -> bytes:
     try:
         return repo.object_store.get_raw(sha)[1]
     except KeyError:
-        fault_in(repo, (bytes(sha),))
-        return repo.object_store.get_raw(sha)[1]
+        why = fault_in(repo, (bytes(sha),))
+        return _lookup_raw(repo, sha, why)
 
 
 def ref_value(repo: Repo, name: bytes) -> bytes | None:
@@ -535,9 +570,9 @@ def tree_files(
         except KeyError:
             missing.append((path, child))
     if missing:
-        fault_in(repo, [bytes(child) for _path, child in missing])
+        why = fault_in(repo, [bytes(child) for _path, child in missing])
         for path, child in missing:
-            resolved_objs.append((path, repo[child]))
+            resolved_objs.append((path, _lookup_object(repo, child, why)))
     for path, obj in resolved_objs:
         if isinstance(obj, Blob):
             files[path] = obj.data
@@ -617,9 +652,9 @@ def tree_glob_blobs(
         except KeyError:
             missing_blobs.append((path, oid))
     if missing_blobs:
-        fault_in(repo, [bytes(oid) for _path, oid in missing_blobs])
+        why = fault_in(repo, [bytes(oid) for _path, oid in missing_blobs])
         for path, oid in missing_blobs:
-            blobs[path] = get_raw(oid)[1]
+            blobs[path] = _lookup_raw(repo, oid, why)
     return blobs
 
 

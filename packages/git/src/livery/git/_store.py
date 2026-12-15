@@ -84,13 +84,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from dulwich.objects import ObjectID
+from dulwich.repo import Repo
 
 import livery.toolroom.tools as tools
 from livery.git import _objects
@@ -342,6 +346,19 @@ class Series:
         unread = tuple(name for name in found.names if name not in found.files)
         return Rows(tuple(rows), tuple(skipped), unread=unread, blobs=blobs)
 
+    def names(self, store: StateStore) -> Rows:
+        """List the series' file names in ``unread`` without reading or fetching blobs.
+
+        An absent ref is empty and not a failure. A ref the transport could not
+        read is a failure naming the reason. Every file the tree holds is named
+        in ``unread`` (both rows and any declared blobs), and zero blobs are
+        decompressed or downloaded when the remote supports blobless fetches.
+        """
+        found = read(store, self.ref, only=_no_blobs, tree_only=True)
+        if found.files is None:
+            return Rows((), failed=found.failed, reason=self._unreadable(found))
+        return Rows((), unread=found.names)
+
     def row(self, store: StateStore, name: str) -> tuple[Row | None, str]:
         """The row in the file *name*.
 
@@ -590,6 +607,11 @@ def _newest(row: Row) -> tuple[str, str]:
     return row.when, row.name
 
 
+def _no_blobs(_name: str) -> bool:
+    """Predicate refusing every blob so a read walks trees alone."""
+    return False
+
+
 @dataclass(frozen=True)
 class Read:
     """What a read found: the files, the lease, and whether it could answer.
@@ -639,6 +661,13 @@ class _Snapshot:
         mirrored_prefixes: The ref prefixes below `NAMESPACE` that
             `fetch_store` also mirrored (for bounded family slices such
             as ``refs/workshop/proved/main/``).
+        trees: The shas fetched tree-only (``--filter=blob:none``) whose
+            commit and tree objects are available without their blobs.
+        quarantine: Temporary ``objects`` directory holding ephemeral
+            fetched packs for the life of this snapshot, or ``None``.
+        quarantine_gitdir: Temporary gitdir carrying a copy of the
+            repository's config so ``--filter=blob:none`` fetches never
+            mutate the checkout's own ``.git/config``.
     """
 
     refs: dict[str, str] | None
@@ -648,6 +677,9 @@ class _Snapshot:
     offline: bool = False
     mirrored: frozenset[str] | None = None
     mirrored_prefixes: frozenset[str] = frozenset()
+    trees: set[str] = field(default_factory=set)
+    quarantine: Path | None = None
+    quarantine_gitdir: Path | None = None
 
 
 #: The *fetch* of a `remote_snapshot` that wants every ref of the
@@ -693,13 +725,51 @@ def _list_namespace(store: StateStore) -> tuple[dict[str, str] | None, str]:
     return refs, ""
 
 
+@contextmanager
+def _opened_read(store: StateStore) -> Generator[Repo]:
+    """Open *store*'s repository for object reads, honoring any active quarantine."""
+    snapshot = _snapshot(store)
+    if snapshot is not None and snapshot.quarantine is not None:
+        repo = Repo(str(store.root), object_directory=str(snapshot.quarantine))
+        try:
+            yield repo
+        finally:
+            repo.close()
+        return
+    with _objects.opened(store.root) as repo:
+        yield repo
+
+
+def _prepare_quarantine(
+    root: Path,
+) -> tuple[tempfile.TemporaryDirectory[str] | None, Path | None, Path | None]:
+    """Create a temporary object store with alternates pointing at *root*'s store."""
+    try:
+        with _objects.opened(root) as repo:
+            real_objects = Path(os.path.abspath(repo.object_store.path))
+            common_dir = Path(os.path.abspath(repo.commondir()))
+    except _objects.NotGitRepository:
+        return None, None, None
+    tempdir = tempfile.TemporaryDirectory(prefix="livery-git-quarantine-")
+    base = Path(tempdir.name)
+    qobjs = base / "objects"
+    (qobjs / "info").mkdir(parents=True, exist_ok=True)
+    (qobjs / "info" / "alternates").write_text(f"{real_objects}\n", encoding="utf-8")
+    qgit = base / "gitdir"
+    (qgit / "refs").mkdir(parents=True, exist_ok=True)
+    (qgit / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    with suppress(FileNotFoundError):
+        shutil.copy2(common_dir / "config", qgit / "config")
+    return tempdir, qobjs, qgit
+
+
 def _missing_locally(store: StateStore, shas: Iterable[str]) -> set[str]:
     """The shas among *shas* the checkout's object store does not hold."""
     wanted = sorted(set(shas))
     if not wanted:
         return set()
     try:
-        with _objects.opened(store.root) as repo:
+        with _opened_read(store) as repo:
             return {sha for sha in wanted if not _objects.holds(repo, sha.encode())}
     except _objects.NotGitRepository:
         return set(wanted)
@@ -707,7 +777,11 @@ def _missing_locally(store: StateStore, shas: Iterable[str]) -> set[str]:
 
 @contextmanager
 def remote_snapshot(
-    store: StateStore, *, fetch: Iterable[str] = (), publish: bool = False
+    store: StateStore,
+    *,
+    fetch: Iterable[str] = (),
+    publish: bool = False,
+    quarantine: bool = False,
 ) -> Generator[str | None]:
     """Read the remote namespace through one listing for the block.
 
@@ -732,6 +806,11 @@ def remote_snapshot(
     opened inside another for the same checkout shares the outer
     listing and brings what its own *fetch* names against it.
 
+    With *quarantine*, fetched packs land in a temporary object
+    directory backed by the repository's real common objects via
+    ``alternates`` and are deleted when the block exits, leaving zero
+    unreachable packs behind in the checkout's ``.git/objects``.
+
     With *publish* the listing is written to a file whose path the
     block yields, for the caller to hand its child processes under
     `SNAPSHOT_VARIABLE`: a block a child opens reads that file
@@ -751,23 +830,29 @@ def remote_snapshot(
     if snapshot is None:
         refs, why = _list_namespace(store)
         snapshot = _Snapshot(refs, why)
-    refs = snapshot.refs
-    _bring_prefixes(store, snapshot, fetch)
+    tempdir: tempfile.TemporaryDirectory[str] | None = None
+    if quarantine:
+        tempdir, qobjs, qgit = _prepare_quarantine(store.root)
+        snapshot.quarantine = qobjs
+        snapshot.quarantine_gitdir = qgit
     published_here = ""
-    if publish and refs is not None and snapshot.published is None:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", suffix=".json", delete=False
-        ) as handle:
-            snapshot.published = Path(handle.name)
-        _write_published(key, snapshot)
-        published_here = str(snapshot.published)
     _SNAPSHOTS[key] = snapshot
     try:
+        _bring_prefixes(store, snapshot, fetch)
+        if publish and snapshot.refs is not None and snapshot.published is None:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".json", delete=False
+            ) as handle:
+                snapshot.published = Path(handle.name)
+            _write_published(key, snapshot)
+            published_here = str(snapshot.published)
         yield published_here or None
     finally:
         _SNAPSHOTS.pop(key, None)
         if published_here:
             Path(published_here).unlink(missing_ok=True)
+        if tempdir is not None:
+            tempdir.cleanup()
 
 
 def _prefix_ref(prefix: str) -> str:
@@ -1109,7 +1194,11 @@ def _relist(store: StateStore, snapshot: _Snapshot) -> None:
 
 
 def _bring(
-    store: StateStore, snapshot: _Snapshot, wanted: dict[str, str]
+    store: StateStore,
+    snapshot: _Snapshot,
+    wanted: dict[str, str],
+    *,
+    tree_only: bool = False,
 ) -> dict[str, str]:
     """Make the listed commits of *wanted* (ref to sha) local; the failures by ref.
 
@@ -1120,27 +1209,51 @@ def _bring(
     block's view takes their current commits, and one more round
     brings those. A ref moved again inside that round is reported;
     a ref gone from the new listing was dropped, and is left out.
+
+    With *tree_only*, fetches use ``--filter=blob:none`` inside a
+    quarantined snapshot (or omit ``--no-filter`` on a partial clone)
+    so tree metadata can be inspected without downloading row blobs.
     """
     failed: dict[str, str] = {}
     refs = dict(wanted)
     for _round in range(2):
-        missing = _missing_locally(store, refs.values())
-        snapshot.local.update(sha for sha in refs.values() if sha not in missing)
+        if tree_only:
+            known = snapshot.local | snapshot.trees
+            unknown = [sha for sha in refs.values() if sha not in known]
+            missing = _missing_locally(store, unknown)
+            snapshot.trees.update(sha for sha in unknown if sha not in missing)
+        else:
+            unknown = [sha for sha in refs.values() if sha not in snapshot.local]
+            # A commit previously fetched tree-only holds its commit/tree
+            # objects without blobs; refetch it in full when blobs are needed.
+            tree_only_shas = set(unknown) & snapshot.trees
+            check = [sha for sha in unknown if sha not in tree_only_shas]
+            missing = _missing_locally(store, check) | tree_only_shas
+            snapshot.local.update(sha for sha in check if sha not in missing)
         to_fetch = sorted(ref for ref, sha in refs.items() if sha in missing)
         if not to_fetch:
             return failed
-        fetched = _git(
-            store.root,
-            "fetch",
-            "--quiet",
-            *_no_filter_flags(store.root),
-            "origin",
-            *to_fetch,
-        )
+        extra: list[str] = []
+        if snapshot.quarantine is not None:
+            extra.append("--no-write-fetch-head")
+        if tree_only:
+            if (
+                snapshot.quarantine is not None
+                and snapshot.quarantine_gitdir is not None
+            ):
+                extra.extend(("--no-tags", "--filter=blob:none"))
+        else:
+            extra.extend(_no_filter_flags(store.root))
+        fetched = _git(store.root, "fetch", "--quiet", *extra, "origin", *to_fetch)
         if fetched.code != 0:
             return {ref: _words(fetched) for ref in to_fetch}
         still = _missing_locally(store, [refs[ref] for ref in to_fetch])
-        snapshot.local.update(refs[ref] for ref in to_fetch if refs[ref] not in still)
+        arrived = [refs[ref] for ref in to_fetch if refs[ref] not in still]
+        if tree_only:
+            snapshot.trees.update(arrived)
+        else:
+            snapshot.local.update(arrived)
+            snapshot.trees.difference_update(arrived)
         moved = [ref for ref in to_fetch if refs[ref] in still]
         if not moved:
             return failed
@@ -1158,7 +1271,12 @@ def _bring(
 
 
 def _reachable(
-    store: StateStore, snapshot: _Snapshot, ref: str, sha: str
+    store: StateStore,
+    snapshot: _Snapshot,
+    ref: str,
+    sha: str,
+    *,
+    tree_only: bool = False,
 ) -> tuple[str | None, str]:
     """The commit to read for *ref* inside *snapshot*, made local; or the reason.
 
@@ -1168,9 +1286,14 @@ def _reachable(
     fetch brings the ref's whole key group (`_key_group`), so the
     reads of its siblings that follow cost no round trip.
     """
-    if sha in snapshot.local:
+    if sha in snapshot.local or (tree_only and sha in snapshot.trees):
         return sha, ""
-    failed = _bring(store, snapshot, _key_group(snapshot, ref, sha))
+    wanted = {ref: sha} if tree_only else _key_group(snapshot, ref, sha)
+    failed = (
+        _bring(store, snapshot, wanted, tree_only=True)
+        if tree_only
+        else _bring(store, snapshot, wanted)
+    )
     if ref in failed:
         return None, failed[ref]
     if snapshot.refs is None:
@@ -1198,6 +1321,21 @@ def _outside_mirror(store: StateStore, snapshot: _Snapshot, ref: str) -> str:
 
 
 def _git(root: Path, *args: str) -> tools.Result:
+    snapshot = _SNAPSHOTS.get(root.resolve())
+    if (
+        snapshot is not None
+        and snapshot.quarantine is not None
+        and args
+        and args[0] in ("fetch", "push")
+    ):
+        env = {**os.environ, "GIT_OBJECT_DIRECTORY": str(snapshot.quarantine)}
+        if (
+            args[0] == "fetch"
+            and "--filter=blob:none" in args
+            and snapshot.quarantine_gitdir is not None
+        ):
+            env["GIT_DIR"] = str(snapshot.quarantine_gitdir)
+        return tools.git.opts(cwd=root, env=env, nofail=True, recorded=False)(*args)
     return tools.git.opts(cwd=root, nofail=True, recorded=False)(*args)
 
 
@@ -1219,7 +1357,9 @@ def _ref_exists(store: StateStore, ref: str) -> tuple[bool | None, str]:
     return bool(probe.stdout.strip()), ""
 
 
-def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
+def _resolve_sha(
+    store: StateStore, ref: str, *, tree_only: bool = False
+) -> tuple[str | None, bool, str]:
     """Resolve *ref* to ``(commit_sha, failed, reason)`` without reading any blobs."""
     if ref.startswith((LOCAL_NAMESPACE, FETCHED_NAMESPACE)):
         try:
@@ -1243,7 +1383,7 @@ def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
         listed = snapshot.refs.get(ref)
         if listed is None:
             return None, False, ""
-        sha, why = _reachable(store, snapshot, ref, listed)
+        sha, why = _reachable(store, snapshot, ref, listed, tree_only=tree_only)
         if why:
             return listed, True, why
         return sha, False, ""
@@ -1259,7 +1399,11 @@ def _resolve_sha(store: StateStore, ref: str) -> tuple[str | None, bool, str]:
 
 
 def read(
-    store: StateStore, ref: str, *, only: Callable[[str], bool] | None = None
+    store: StateStore,
+    ref: str,
+    *,
+    only: Callable[[str], bool] | None = None,
+    tree_only: bool = False,
 ) -> Read:
     """Read *ref*'s files, saying whether a miss is absence or failure.
 
@@ -1274,9 +1418,10 @@ def read(
     read from the checkout's own git directory: a missing ref is
     absence, and anything else git refuses is a failure with git's
     words. With *only*, the files whose names it accepts are read and
-    the rest are named in ``names`` alone, never read.
+    the rest are named in ``names`` alone, never read. With *tree_only*,
+    unfetched remote refs fetch trees without blobs when possible.
     """
-    sha, failed, reason = _resolve_sha(store, ref)
+    sha, failed, reason = _resolve_sha(store, ref, tree_only=tree_only)
     if failed or sha is None:
         return Read(None, sha, failed=failed, reason=reason)
     return _tree_files(store, sha, only)
@@ -1301,7 +1446,7 @@ def _tree_files(
     refuses are named and never read.
     """
     try:
-        with _objects.opened(store.root) as repo:
+        with _opened_read(store) as repo:
             blobs, names = _objects.tree_files(repo, sha.encode(), only)
     except _objects.NotGitRepository:
         return Read(None, sha, failed=True, reason=_no_repository(store))
@@ -1770,13 +1915,17 @@ def merge_refs(
         built_local: list[tuple[RefMerge, str, str | None]] = []
         built_remote: list[tuple[RefMerge, str, str | None]] = []
         when = _committer_moment()
+        quarantined = opened is not None and opened.quarantine is not None
         try:
-            with _objects.opened(store.root) as repo:
+            with (
+                _opened_read(store) as repo,
+                _objects.opened(store.root) if quarantined else nullcontext() as real,
+            ):
 
                 def _read_text(oid: bytes) -> str:
                     return _objects.read_blob(repo, oid).decode("utf-8")
 
-                last_commit: bytes | None = None
+                last_real_commit: bytes | None = None
                 for op, src_sha, dst_sha in resolved:
                     if src_sha is not None:
                         src_entries = _objects.tree_entries(repo, src_sha.encode())
@@ -1794,8 +1943,14 @@ def merge_refs(
                     )
                     if not new_texts and kept_oids == dst_entries:
                         continue
+                    is_local = op.target.startswith(LOCAL_NAMESPACE)
+                    target_repo = real if (is_local and real is not None) else repo
+                    if is_local and real is not None:
+                        for oid in kept_oids.values():
+                            if not _objects.holds(real, oid):
+                                real.object_store.add_object(repo[ObjectID(oid)])
                     commit_bytes = _objects.root_commit_from_entries(
-                        repo,
+                        target_repo,
                         kept_oids,
                         {
                             path: text.encode("utf-8")
@@ -1805,14 +1960,16 @@ def merge_refs(
                         identity=store.identity,
                         when=when,
                     )
-                    last_commit = commit_bytes
+                    if target_repo is not repo or not quarantined:
+                        last_real_commit = commit_bytes
                     item = (op, commit_bytes.decode(), dst_sha)
-                    if op.target.startswith(LOCAL_NAMESPACE):
+                    if is_local:
                         built_local.append(item)
                     else:
                         built_remote.append(item)
-                if last_commit is not None:
-                    _objects.point(repo, IMPORT_REF.encode(), last_commit)
+                if last_real_commit is not None:
+                    point_repo = real if real is not None else repo
+                    _objects.point(point_repo, IMPORT_REF.encode(), last_real_commit)
         except (
             _objects.NotGitRepository,
             _objects.Unresolved,
@@ -1980,7 +2137,7 @@ def _commit_times(store: StateStore, refs: Sequence[str]) -> dict[str, datetime 
                 if ref not in failed and sha is not None:
                     at[ref] = sha
     try:
-        with _objects.opened(store.root) as repo:
+        with _opened_read(store) as repo:
             for ref in refs:
                 if ref.startswith(LOCAL_NAMESPACE):
                     held = _objects.ref_value(repo, ref.encode())
@@ -2048,7 +2205,7 @@ def _sweep_series(
     rows costs its listing alone. Its blobs are not rows.
     """
     if series.window is None and series.age is None:
-        named = series.rows(store, only=lambda _name: False)
+        named = series.names(store)
         if named.failed:
             return [f"  {series.ref}: {named.reason}; nothing swept"]
         counted = sum(1 for name in named.unread if not series.blob(name))

@@ -17,12 +17,13 @@ non-zero exit.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import tempfile
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -84,7 +85,12 @@ def _parsed(root: Path, rev: str) -> bytes:
     return sha.encode()
 
 
-def call(root: Path, *args: str, env: Mapping[str, str] | None = None) -> tools.Result:
+def call(
+    root: Path,
+    *args: str,
+    env: Mapping[str, str] | None = None,
+    input: str | bytes | None = None,
+) -> tools.Result:
     """Run git with *args* in *root* and return the result whatever the exit code.
 
     The one door every git call takes. A caller that treats a non-zero
@@ -93,14 +99,16 @@ def call(root: Path, *args: str, env: Mapping[str, str] | None = None) -> tools.
     handle as the object it is, so a [livery.footman.Secret][] stays
     marked, and every command line footman shows, a profile trace
     included, carries ``***`` in its place. When *env* is given it
-    replaces the process environment for the call.
+    replaces the process environment for the call. When *input* is given
+    it is fed to git's standard input.
     """
-    handle = (
-        tools.git.opts(cwd=root, nofail=True, recorded=False, env=dict(env))
-        if env is not None
-        else tools.git.opts(cwd=root, nofail=True, recorded=False)
-    )
-    return handle(*args)
+    return tools.git.opts(
+        cwd=root,
+        nofail=True,
+        recorded=False,
+        env=dict(env) if env is not None else None,
+        input=input,
+    )(*args)
 
 
 def run(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
@@ -1186,3 +1194,92 @@ def index_paths(root: Path) -> frozenset[str]:
             return _objects.index_paths(repo)
     except _objects.NotGitRepository:
         return frozenset()
+
+
+def _common_git_dir(root: Path) -> Path | None:
+    """The repository's resolved common git directory, or ``None`` outside git.
+
+    Main checkouts and every linked worktree resolve to the same canonical
+    directory path, so per-repository leases and object accounting share one
+    key across worktrees.
+    """
+    try:
+        with _objects.opened(root) as repo:
+            return Path(os.path.realpath(repo.commondir()))
+    except _objects.NotGitRepository:
+        return None
+
+
+def _lease_prefix(common_dir: Path) -> str:
+    """Stable 16-hex-character filename prefix for *common_dir*'s active leases."""
+    return hashlib.sha256(str(common_dir.resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether process *pid* currently exists on this machine."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _acquire_active_lease(
+    root: Path, cache_dir: Path, *, pid: int | None = None
+) -> Path | None:
+    """Create a PID lease file for *root*'s common git dir under *cache_dir*.
+
+    Returns the created lease path, or ``None`` when *root* is not inside a git
+    repository or *cache_dir* cannot be written.
+    """
+    common = _common_git_dir(root)
+    if common is None:
+        return None
+    lease_dir = cache_dir / "git-active"
+    who = os.getpid() if pid is None else pid
+    lease_path = lease_dir / f"{_lease_prefix(common)}-{who}"
+    try:
+        lease_dir.mkdir(parents=True, exist_ok=True)
+        lease_path.write_text(str(who), encoding="utf-8")
+    except OSError:
+        return None
+    return lease_path
+
+
+def _other_active_leases(
+    root: Path, cache_dir: Path, *, self_pid: int | None = None
+) -> list[int]:
+    """Sorted PIDs of other live processes holding an active lease for *root*.
+
+    Stale lease files belonging to dead processes are unlinked as a side effect.
+    """
+    common = _common_git_dir(root)
+    if common is None:
+        return []
+    lease_dir = cache_dir / "git-active"
+    if not lease_dir.is_dir():
+        return []
+    prefix = f"{_lease_prefix(common)}-"
+    me = os.getpid() if self_pid is None else self_pid
+    alive: list[int] = []
+    for entry in lease_dir.iterdir():
+        if not entry.name.startswith(prefix):
+            continue
+        suffix = entry.name[len(prefix) :]
+        if not suffix.isdigit():
+            continue
+        pid = int(suffix)
+        if pid == me:
+            continue
+        if _pid_alive(pid):
+            alive.append(pid)
+        else:
+            with suppress(OSError):
+                entry.unlink(missing_ok=True)
+    return sorted(alive)

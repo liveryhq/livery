@@ -10,6 +10,7 @@ unproved tree.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -64,9 +65,40 @@ def scope_of(root: Path, paths: list[str]) -> str:
 
 def _run_check() -> None:
     """The reflex before a commit: the affected gate in its fix mode."""
+    from livery.git import fetched_snapshot
+    from livery.workshop import ONE, proved_decision, state_store
     from livery.workshop import check_workspace as check
 
     check(fix=True)
+    root = workspace_root()
+    if root is None:
+        return
+    with fetched_snapshot(state_store(root)):
+        decided = proved_decision(root, run=None, point="", shard=ONE)
+    if decided is None:
+        check(fix=False)
+        return
+    _ctx_all, decision, _plat = decided
+    if any(
+        getattr(rec, "fix", None) is not None and why == "no row"
+        for rec, _tgt, why in decision.running
+    ):
+        check(fix=False)
+
+
+def _merge_message_text(root: Path) -> str:
+    """The non-comment text of git's ``MERGE_MSG`` file, or empty if absent."""
+    raw_path = git.run(root, "rev-parse", "--git-path", "MERGE_MSG").strip()
+    path = Path(raw_path)
+    target = path if path.is_absolute() else root / path
+    if not target.is_file():
+        return ""
+    lines = [
+        line
+        for line in target.read_text(encoding="utf-8").splitlines()
+        if not line.startswith("#")
+    ]
+    return "\n".join(lines).strip()
 
 
 def _refuse_amend_merged(root: Path, branch: str) -> None:
@@ -142,8 +174,27 @@ def commit_flow(
         )
     if branch.startswith("workflow/"):
         fail(f"{branch} is a reserved branch; its commits are the workflow engine's")
+    from livery.workshop import merge_in_progress, prepare_merge_commit
+
+    merging = merge_in_progress(root)
+    if amend and merging:
+        prog = footman.prog()
+        fail(
+            f"a merge is in progress: cannot --amend; run `{prog} commit` to"
+            f" finish the merge or `{prog} rebase --abort` to cancel"
+        )
     if amend:
         _refuse_amend_merged(root, branch)
+    if merging:
+        _resolved, remaining = prepare_merge_commit(root)
+        if remaining:
+            listed = ", ".join(remaining)
+            prog = footman.prog()
+            fail(
+                f"merge has unresolved conflicts: {listed}\n"
+                f"  resolve the conflict markers and re-run `{prog} commit`"
+                f" (or `{prog} rebase --continue`)"
+            )
     if check:
         _run_check()
     if only:
@@ -156,12 +207,33 @@ def commit_flow(
         if line
     ]
     rewriting_message = bool(type or subject.strip() or body.strip())
-    if not staged and not (amend and rewriting_message):
+    if not staged and not merging and not (amend and rewriting_message):
         verb = "amend" if amend else "commit"
         fail(
             f"nothing to {verb}: the working tree matches HEAD"
             + (" for the paths named" if only else "")
         )
+
+    if merging and not type and not subject.strip():
+        if body.strip():
+            merge_msg = _merge_message_text(root)
+            args = (
+                ["commit", "-m", merge_msg, "-m", body.strip()]
+                if merge_msg
+                else ["commit", "--no-edit"]
+            )
+        else:
+            args = ["commit", "--no-edit"]
+        try:
+            git.run(root, *args, env={**os.environ, "GIT_EDITOR": "true"})
+        except git.GitError as exc:
+            fail(
+                "git refused the commit; the change is still staged, so fix the"
+                f" cause and re-run:\n{exc}"
+            )
+        title = git.head_subject(root)
+        print(f"  committed {git.head_sha(root)[:8]}: {title}")
+        return title
 
     if amend and not type and not subject.strip():
         if body.strip():
@@ -242,7 +314,17 @@ def commit(
     Everything is staged unless ``--only`` names the paths. Refuses on
     ``main``, on a reserved branch, and with nothing to commit.
     """
+    root = workspace_root()
+    from livery.workshop import merge_in_progress
+
+    merging = root is not None and merge_in_progress(root)
     if amend:
+        if merging:
+            prog = footman.prog()
+            fail(
+                f"a merge is in progress: cannot --amend; run `{prog} commit` to"
+                f" finish the merge or `{prog} rebase --abort` to cancel"
+            )
         if (type or subject.strip()) and type not in TYPES:
             fail(
                 f"the type is one of {', '.join(TYPES)}:"
@@ -252,6 +334,18 @@ def commit(
             fail("name the subject: what the change does, in the imperative")
         if (scope or breaking) and not (type and subject.strip()):
             fail("--scope and --breaking require type and subject when amending")
+    elif merging:
+        if (type or subject.strip()) and type not in TYPES:
+            fail(
+                f"the type is one of {', '.join(TYPES)}:"
+                f' `{footman.prog()} commit feat "the subject"`'
+            )
+        if type and not subject.strip():
+            fail("name the subject: what the change does, in the imperative")
+        if (scope or breaking) and not (type and subject.strip()):
+            fail(
+                "--scope and --breaking require type and subject when finishing a merge"
+            )
     else:
         if type not in TYPES:
             fail(
@@ -260,7 +354,6 @@ def commit(
             )
         if not subject.strip():
             fail("name the subject: what the change does, in the imperative")
-    root = workspace_root()
     if root is None:
         fail("no workspace: no workshop.toml above the working directory")
     commit_flow(
