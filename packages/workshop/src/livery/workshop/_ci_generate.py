@@ -305,8 +305,12 @@ def _artifact_root(everything: tuple[Point, ...], name: str) -> str:
 
 
 def _labels(answers: dict[str, Any], point: Point, job: Job) -> tuple[str, ...]:
+    from livery.workshop._runners import filter_enforced_job_runners
+
     found = answers.get("job_runners", {}).get((point.name, job.name), ())
-    return tuple(str(label) for label in found)
+    raw = tuple(str(label) for label in found)
+    root = answers.get("root")
+    return filter_enforced_job_runners(root if isinstance(root, Path) else None, raw)
 
 
 def _deploy_mode(root: Path | None) -> str:

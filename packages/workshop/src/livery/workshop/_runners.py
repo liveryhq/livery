@@ -170,6 +170,129 @@ def has_remapped_runners(
     )
 
 
+def _enforced_ci_table(root: Path | None) -> Mapping[str, Any]:
+    """Return ``[enforced.ci]`` from *root*'s active workshop-config, or empty."""
+    if root is None:
+        return {}
+    from livery.workshop._forge_config import active_forge_config
+
+    cfg = active_forge_config(root)
+    if cfg is None:
+        return {}
+    ci = cfg.enforced.get("ci")
+    return ci if isinstance(ci, Mapping) else {}
+
+
+def _pkg_workspace_root(pkg: Package) -> Path | None:
+    """Walk up from *pkg.directory* to locate the workspace root ``workshop.toml``."""
+    cur = pkg.directory.parent
+    while True:
+        if (cur / "workshop.toml").is_file():
+            return cur
+        if cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+def _enforced_extra_runners(
+    pkg: Package, root_ci: Mapping[str, Any], *, root: Path | None = None
+) -> frozenset[str]:
+    """Additional logical runners accepted when ``[enforced.ci]`` replaces runners.
+
+    When a forge or local lodge enforces ``[enforced.ci] runners`` (for example,
+    a single-host macOS lodge replacing a 3-OS repo's runners), package runner
+    lists and ``[[ci.test-routes]]`` referencing the repo's own committed
+    runners or canonical OS families remain valid instead of failing sync;
+    absent runners simply skip on the lodge's legs.
+    """
+    ws_root = root if root is not None else _pkg_workspace_root(pkg)
+    enforced_ci = _enforced_ci_table(ws_root)
+    if not enforced_ci or not enforced_ci.get("runners"):
+        return frozenset()
+    extras: set[str] = set(KNOWN_OS_FAMILIES)
+    raw_pr = root_ci.get("platform-runners")
+    if isinstance(raw_pr, Mapping):
+        extras.update(str(k) for k in raw_pr)
+    if ws_root is not None:
+        raw_path = ws_root / "workshop.toml"
+        if raw_path.is_file():
+            import tomllib
+
+            try:
+                raw_doc = tomllib.loads(raw_path.read_text("utf-8"))
+            except (OSError, tomllib.TOMLDecodeError):
+                raw_doc = {}
+            raw_ci = raw_doc.get("ci")
+            if isinstance(raw_ci, Mapping):
+                for key in ("runners", "optional-runners"):
+                    vals = raw_ci.get(key)
+                    if isinstance(vals, list):
+                        extras.update(v for v in vals if isinstance(v, str))
+    return frozenset(extras)
+
+
+def _runner_matches(
+    active_runner: str,
+    targets: Sequence[str],
+    mapping: Mapping[str, tuple[str, ...]] | None = None,
+) -> bool:
+    """Whether *active_runner* matches any logical runner in *targets*.
+
+    Matches directly (``active_runner in targets``) or when *mapping*
+    (``[ci.platform-runners]``) maps a target logical runner to a concrete label
+    equal to *active_runner* (such as a lodge runner matching logical ``macos``).
+    """
+    if active_runner in targets:
+        return True
+    if mapping and active_runner not in mapping:
+        for target in targets:
+            if mapping.get(target) == (active_runner,):
+                return True
+    return False
+
+
+def filter_enforced_job_runners(
+    root: Path | None, labels: Sequence[str]
+) -> tuple[str, ...]:
+    """Filter matrix runner labels (e.g. wheel-platforms) under ``[enforced.ci]``.
+
+    When ``workshop-config`` enforces ``[enforced.ci] runners`` (such as a local
+    lodge), keeps only labels backed by an enforced runner or enforced platform
+    mapping so release wheel jobs never queue forever for unavailable OSes.
+    """
+    enforced_ci = _enforced_ci_table(root)
+    if not enforced_ci or not enforced_ci.get("runners"):
+        return tuple(labels)
+    enforced_list = root_runners(enforced_ci)
+    enforced_set = set(enforced_list)
+    raw_pr = enforced_ci.get("platform-runners")
+    enforced_pr_keys = set(raw_pr.keys()) if isinstance(raw_pr, Mapping) else set()
+    enforced_families = {
+        fam
+        for fam in (
+            *(runner_os_family(r) for r in enforced_list),
+            *(k for k in enforced_pr_keys if k in KNOWN_OS_FAMILIES),
+        )
+        if fam
+    }
+    kept: list[str] = []
+    for label in labels:
+        chosen = ""
+        if label in enforced_set or label in enforced_pr_keys:
+            chosen = label
+        else:
+            fam = runner_os_family(label)
+            if fam and fam in enforced_pr_keys:
+                chosen = fam
+            elif fam and fam in enforced_families:
+                chosen = next(
+                    (r for r in enforced_list if runner_os_family(r) == fam), ""
+                )
+        if chosen and chosen not in kept:
+            kept.append(chosen)
+    return tuple(kept)
+
+
 def effective_package_runners(
     pkg: Package, root_ci: Mapping[str, Any]
 ) -> tuple[str, ...]:
@@ -177,13 +300,13 @@ def effective_package_runners(
 
     Returns *pkg*'s declared ``[ci] runners`` when set, otherwise root
     ``[ci] runners``. Refuses any runner not declared in root ``[ci] runners``
-    or ``[ci] optional-runners``.
+    or ``[ci] optional-runners`` (unless ``[enforced.ci]`` replaces runners).
     """
     base = root_runners(root_ci)
     opt = optional_runners(root_ci)
     if not pkg.runners:
         return base
-    allowed = set(base) | set(opt)
+    allowed = set(base) | set(opt) | _enforced_extra_runners(pkg, root_ci)
     unknown = [runner for runner in pkg.runners if runner not in allowed]
     if unknown:
         opt_shown = ", ".join(opt) if opt else "none"
@@ -240,7 +363,7 @@ def _validate_route_runners(pkg: Package, root_ci: Mapping[str, Any]) -> None:
         return
     base = root_runners(root_ci)
     opt = optional_runners(root_ci)
-    allowed = set(base) | set(opt)
+    allowed = set(base) | set(opt) | _enforced_extra_runners(pkg, root_ci)
     unknown = list(
         dict.fromkeys(
             runner
@@ -364,6 +487,7 @@ def package_runs_test_routes_only_on_leg(
     *,
     run: RunContext | None,
     leg: str = "",
+    runner_mapping: Mapping[str, tuple[str, ...]] | None = None,
 ) -> bool:
     """Whether *pkg* targets this CI leg exclusively via ``[[ci.test-routes]]``."""
     if not pkg.test_routes:
@@ -373,9 +497,9 @@ def package_runs_test_routes_only_on_leg(
         return False
     base = effective_package_runners(pkg, root_ci)
     _validate_route_runners(pkg, root_ci)
-    return (
-        active_runner in package_test_route_runners(pkg) and active_runner not in base
-    )
+    return _runner_matches(
+        active_runner, package_test_route_runners(pkg), runner_mapping
+    ) and not _runner_matches(active_runner, base, runner_mapping)
 
 
 @_not_a_test
@@ -412,7 +536,7 @@ def test_file_runs_on_leg(
         active_runner = _active_ci_runner(root_ci, run=run, leg=leg)
         if not active_runner:
             return True
-        return active_runner in file_runners
+        return _runner_matches(active_runner, file_runners, runner_mapping)
 
     eff_runner = (
         local_runner
@@ -562,7 +686,7 @@ def package_runs_on_leg(
                 active_runner = env_runner
         if not active_runner:
             return True
-        return active_runner in effective
+        return _runner_matches(active_runner, effective, runner_mapping)
 
     if not pkg.runners:
         return True
@@ -616,7 +740,9 @@ def filter_packages_for_leg(
             runner_mapping=mapping,
         ) or (
             include_test_routes
-            and package_runs_test_routes_only_on_leg(pkg, ci, run=run, leg=leg)
+            and package_runs_test_routes_only_on_leg(
+                pkg, ci, run=run, leg=leg, runner_mapping=mapping
+            )
         ):
             kept.append(pkg)
         elif announce and run is None and not leg:
