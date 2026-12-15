@@ -11,7 +11,7 @@ description = "Each package's coverage floor in the livery workshop, judged on t
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.17.0"
+floor = "0.18.0"
 
 [[depends]]
 path = "packages/footman"
@@ -39,7 +39,7 @@ floor = "0.1.1"
 [[depends]]
 path = "packages/extensions/python"
 kind = "test"
-floor = "0.4.0"
+floor = "0.5.0"
 
 [docs]
 # Inside the workshop's entry of the site's Packages tree.

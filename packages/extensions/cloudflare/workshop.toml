@@ -8,7 +8,7 @@ description = "Cloudflare destination extension for the livery workshop: pure-st
 [[depends]]
 path = "packages/workshop"
 kind = "runtime"
-floor = "0.13.0"
+floor = "0.18.0"
 
 [[depends]]
 path = "packages/footman"
