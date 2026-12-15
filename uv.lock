@@ -1912,7 +1912,7 @@ source = { editable = "packages/strongroom" }
 
 [[package]]
 name = "livery-toolroom"
-version = "0.13.0"
+version = "0.14.0"
 source = { editable = "packages/toolroom" }
 
 [package.optional-dependencies]
