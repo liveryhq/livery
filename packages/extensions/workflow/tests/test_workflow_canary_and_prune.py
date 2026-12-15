@@ -369,10 +369,10 @@ def test_workflow_release_no_wait_sets_zero_wave_timeout(
     fake = FakeForge()
     repo = fake.create_repo("acme", "ws", private=True, description="test")
     pkg = _pkg(tmp_path, "core", "acme-core")
-    monkeypatch.setattr("livery.workshop.workspace_root", lambda: tmp_path)
-    monkeypatch.setattr("livery.workshop.this_repository", lambda _root: repo)
+    monkeypatch.setattr("livery.workshop._extensions.workspace_root", lambda: tmp_path)
+    monkeypatch.setattr("livery.workshop._forge_lane.this_repository", lambda _r: repo)
     monkeypatch.setattr(release_driver_mod, "unreleased_members", lambda _root: (pkg,))
-    monkeypatch.setattr("livery.git.current_branch", lambda _root: "main")
+    monkeypatch.setattr("livery.git._ops.current_branch", lambda _root: "main")
     monkeypatch.setattr(
         release_driver_mod, "pending_release_wave_for", lambda _r, _m: None
     )
