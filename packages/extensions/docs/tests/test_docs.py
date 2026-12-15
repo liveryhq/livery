@@ -1052,6 +1052,25 @@ def test_the_workspace_sheet_is_listed_last_while_it_exists(tmp_path: Path) -> N
     assert "site.css" not in zensical_config(root)
 
 
+def test_the_workspace_script_is_listed_last_while_it_exists(tmp_path: Path) -> None:
+    root = _workspace(tmp_path, docs_table='extensions = ["docs"]\n')
+    assert "extra_javascript" not in tomllib.loads(zensical_config(root))["project"]
+    assets = root / "docs" / "assets"
+    assets.mkdir(parents=True)
+    (assets / "site.js").write_text("// mine\n")
+    (root / "packages" / "core" / "workshop.toml").write_text(
+        'extensions = ["python"]\nname = "acme-core"\n'
+        '[docs]\nextra-javascript = ["extra.js"]\n'
+    )
+    config = tomllib.loads(zensical_config(root))
+    assert config["project"]["extra_javascript"] == [
+        "packages/core/extra.js",
+        "assets/site.js",
+    ]
+    (assets / "site.js").unlink()
+    assert "site.js" not in zensical_config(root)
+
+
 # The extensions' site assets. The extension without any first.
 
 

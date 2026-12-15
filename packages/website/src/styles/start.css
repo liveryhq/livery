@@ -1,37 +1,4 @@
-/* Styles for /start/ onboarding wizard (extends site.css theme tokens) */
-
-.wizard-page {
-  --ok-soft: #f0fdf4;
-  --warn-soft: #fffbeb;
-  --err-soft: #fef2f2;
-}
-
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme="light"]) .wizard-page {
-    --ok-soft: rgba(74, 222, 128, 0.12);
-    --warn-soft: rgba(251, 191, 36, 0.12);
-    --err-soft: rgba(248, 113, 113, 0.12);
-  }
-}
-
-html[data-theme="dark"] .wizard-page {
-  --ok-soft: rgba(74, 222, 128, 0.12);
-  --warn-soft: rgba(251, 191, 36, 0.12);
-  --err-soft: rgba(248, 113, 113, 0.12);
-}
-
-.wizard-page button,
-.wizard-page input,
-.wizard-page select {
-  font: inherit;
-  color: inherit;
-}
-
-.wizard-container {
-  max-width: 82rem;
-  margin: 0 auto;
-  padding: 0 1.5rem;
-}
+/* Styles for /start/ onboarding wizard (extends chrome.css theme tokens & .container) */
 
 .wizard-hero-inner {
   position: relative;

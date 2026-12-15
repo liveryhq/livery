@@ -17,7 +17,7 @@ const extRequires = readExtensionRequires();
 
     <section id="top" class="hero-band">
       <div class="hero-grid" aria-hidden="true"></div>
-      <div class="wizard-container wizard-hero-inner">
+      <div class="container wizard-hero-inner">
         <div class="wizard-title-row">
           <h1 class="wizard-title">Configure your starting workspace</h1>
           <span class="alpha-pill mono">alpha</span>
@@ -37,7 +37,7 @@ const extRequires = readExtensionRequires();
       </div>
     </section>
 
-    <main class="wizard-container wizard-grid">
+    <main class="container wizard-grid">
       <div class="steps-col" id="steps-col"></div>
 
       <aside class="output-pane" aria-label="Generated configuration">
@@ -57,7 +57,7 @@ const extRequires = readExtensionRequires();
       </aside>
     </main>
 
-    <Footer />
+    <Footer current="start" />
   </div>
 
   <script>
@@ -140,28 +140,6 @@ const extRequires = readExtensionRequires();
       con?: string;
       pressed: boolean;
       impliedText?: string;
-    }
-
-    // Theme toggle (matches livery.sh)
-    const themeBtn = document.getElementById("theme-toggle");
-    if (themeBtn) {
-      const currentTheme = (): "light" | "dark" => {
-        const attr = document.documentElement.getAttribute("data-theme");
-        if (attr === "light" || attr === "dark") return attr;
-        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      };
-      const syncLabel = () => {
-        themeBtn.textContent = currentTheme() === "dark" ? "Light" : "Dark";
-      };
-      syncLabel();
-      themeBtn.addEventListener("click", () => {
-        const next = currentTheme() === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", next);
-        try {
-          localStorage.setItem("livery-theme", next);
-        } catch (_) {}
-        syncLabel();
-      });
     }
 
     const wizardRoot = document.getElementById("wizard-root");

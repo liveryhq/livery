@@ -71,21 +71,6 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 export function mountToolsApp(): void {
-  // Theme toggle (shares preference with livery.sh)
-  const root = document.documentElement;
-  byId<HTMLButtonElement>("theme-toggle").addEventListener("click", () => {
-    const cur =
-      root.getAttribute("data-theme") ||
-      (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    const next = cur === "dark" ? "light" : "dark";
-    root.setAttribute("data-theme", next);
-    try {
-      localStorage.setItem("livery-theme", next);
-    } catch {
-      // ignore storage refusal
-    }
-  });
-
   const client = new StrongroomClient();
 
   const state: {

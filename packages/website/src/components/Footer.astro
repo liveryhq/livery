@@ -1,19 +1,10 @@
 ---
-import { DOCS_ORIGIN } from "../lib/repo";
+import ChromeFooter from "../chrome/Footer.astro";
+
+interface Props {
+  current?: "home" | "start";
+}
+
+const { current = "home" } = Astro.props;
 ---
-<footer class="site-footer">
-  <div class="container footer-inner">
-    <div>
-      <div class="mono" style="font-weight:600; color:var(--fg); margin-bottom:0.2rem;">livery.sh</div>
-      <div>Built and maintained by Willem Kokke &middot; MIT License</div>
-    </div>
-    <div class="footer-links">
-      <a href="/start/">start (alpha)</a>
-      <a href={`${DOCS_ORIGIN}/`}>docs.livery.sh</a>
-      <a href="https://tools.livery.sh/">tools.livery.sh</a>
-      <a href={`${DOCS_ORIGIN}/packages/footman/playground/`}>playground</a>
-      <a href={`${DOCS_ORIGIN}/ethos/`}>ethos</a>
-      <a href="https://github.com/liveryhq/livery">github</a>
-    </div>
-  </div>
-</footer>
+<ChromeFooter active={current} siteName="livery.sh" />

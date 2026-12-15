@@ -43,6 +43,11 @@ export default defineConfig({
     assets: "_astro",
   },
   vite: {
+    resolve: {
+      alias: {
+        "@livery/chrome": path.resolve(import.meta.dirname, "../website/src/chrome"),
+      },
+    },
     plugins: [serveLocalStrongroomIndex()],
   },
 });

@@ -41,28 +41,6 @@ const facts = readWorkspaceFacts();
   <Footer />
 
   <script>
-    // Theme toggle (honors prefers-color-scheme until clicked, then persists)
-    const themeBtn = document.getElementById("theme-toggle");
-    if (themeBtn) {
-      const currentTheme = (): "light" | "dark" => {
-        const attr = document.documentElement.getAttribute("data-theme");
-        if (attr === "light" || attr === "dark") return attr;
-        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      };
-      const syncLabel = () => {
-        themeBtn.textContent = currentTheme() === "dark" ? "Light" : "Dark";
-      };
-      syncLabel();
-      themeBtn.addEventListener("click", () => {
-        const next = currentTheme() === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", next);
-        try {
-          localStorage.setItem("livery-theme", next);
-        } catch (_) {}
-        syncLabel();
-      });
-    }
-
     // Copy install command
     const copyBtn = document.getElementById("copy-install");
     const copyBadge = document.getElementById("copy-badge");

@@ -1,0 +1,38 @@
+---
+import type { SiteSection } from "./Header.astro";
+
+interface Props {
+  active?: SiteSection;
+  siteName?: string;
+  note?: string;
+}
+
+const {
+  active = "home",
+  siteName = "livery.sh",
+  note = "Built and maintained by Willem Kokke · MIT License",
+} = Astro.props;
+
+const onMainHost = active === "home" || active === "start";
+const homeHref = onMainHost ? "/" : "https://livery.sh/";
+const startHref = onMainHost ? "/start/" : "https://livery.sh/start/";
+const toolsHref = active === "tools" ? "/" : "https://tools.livery.sh/";
+const examplesHref = active === "examples" ? "/" : "https://examples.livery.sh/";
+---
+<footer class="site-footer">
+  <div class="container footer-inner">
+    <div>
+      <div class="mono" style="font-weight:600; color:var(--fg); margin-bottom:0.2rem;">{siteName}</div>
+      <div>{note}</div>
+    </div>
+    <div class="footer-links">
+      <a href={homeHref}>livery.sh</a>
+      <a href={startHref}>start</a>
+      <a href={toolsHref}>tools.livery.sh</a>
+      <a href={examplesHref}>examples.livery.sh</a>
+      <a href="https://docs.livery.sh/">docs.livery.sh</a>
+      <a href="https://docs.livery.sh/packages/footman/playground/">playground</a>
+      <a href="https://github.com/liveryhq/livery">github</a>
+    </div>
+  </div>
+</footer>
