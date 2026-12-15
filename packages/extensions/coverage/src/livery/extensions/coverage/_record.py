@@ -77,6 +77,7 @@ from livery.workshop import (
     WORKSPACE_TESTS,
     Package,
     RunContext,
+    is_queue_branch,
     platform_leg,
     proved_parts_prefixes,
     proved_parts_series,
@@ -1425,12 +1426,19 @@ def put_record(
             f"refusing: a {run.event or 'local'} run reads {MAIN}'s record"
             " and never writes it"
         )
-    if base != MAIN and (run.event != "pull_request" or run.head_ref != base):
-        return (
-            f"refusing: {base}'s record is written by that branch's own pull"
-            f" request run, not a {run.event or 'local'} run of"
-            f" {run.head_ref or 'no branch'}"
+    if base != MAIN:
+        is_own_pr = run.event == "pull_request" and run.head_ref == base
+        is_own_queue_push = (
+            run.event == "push"
+            and is_queue_branch(run.ref)
+            and run.ref.removeprefix("refs/heads/") == base
         )
+        if not (is_own_pr or is_own_queue_push):
+            return (
+                f"refusing: {base}'s record is written by that branch's own pull"
+                f" request run, not a {run.event or 'local'} run of"
+                f" {run.head_ref or 'no branch'}"
+            )
     current = held if held is not None else recorded(root, leg=leg, base=base)
     if current.failed:
         return (

@@ -1738,6 +1738,134 @@ def test_promote_batch_tree_ignores_missing_or_deleted_member_refs(
     )
 
 
+def test_batch_promotion_refuses_missing_batch_parts_and_preserves_newer_main_rows(
+    tmp_path: Path,
+) -> None:
+    """Batch promotion never overwrites main with stale member-PR proved-parts."""
+    work, store = _init_repo_with_remote(tmp_path)
+    tree_id = _proved.head_tree_id(work)
+    sha = git.head_sha(work)
+    leg = "check-ubuntu-latest-3-14"
+    batch_branch = "livery-queue/batch-guard1"
+    member_branch = "feat/stale-pr"
+    member_slug = git.slug(member_branch)
+    batch_slug = git.slug(batch_branch)
+
+    # Seed main with a newer coverage row (run 500) and the member PR with
+    # an older pre-release row (run 400).
+    main_series = _proved.PROVED_PARTS.series("coverage", _proved.MAIN, leg)
+    assert (
+        main_series.put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "schema": 1,
+                    "closure": "closure-new-main",
+                    "run": "500",
+                    "files": {"a.py": {"facts": "fact-new"}},
+                },
+            },
+            blobs={"blobs/facts/fact-new.json": '{"lines":[1]}'},
+            message="seed main newer coverage",
+        )
+        == ""
+    )
+    member_series = _proved.PROVED_PARTS.series("coverage", member_slug, leg)
+    assert (
+        member_series.put(
+            store,
+            {
+                "packages-alpha.json": {
+                    "schema": 1,
+                    "closure": "closure-stale-pr",
+                    "run": "400",
+                    "files": {"a.py": {"facts": "fact-old"}},
+                },
+                "packages-pr-only.json": {
+                    "schema": 1,
+                    "closure": "closure-pr-only",
+                    "run": "400",
+                    "files": {"p.py": {"facts": "fact-old"}},
+                },
+            },
+            blobs={"blobs/facts/fact-old.json": '{"lines":[1]}'},
+            message="seed member PR stale coverage",
+        )
+        == ""
+    )
+    assert (
+        _proved.write_batch_provenance(
+            work,
+            _proved.BatchProvenance(
+                batch_id="guard1",
+                branch=batch_branch,
+                base_sha=sha,
+                members=(1,),
+                member_bases=(member_branch,),
+            ),
+            store=store,
+        )
+        == ""
+    )
+    proved_tree = _proved.ProvedTree(
+        tree=tree_id, branch=batch_branch, run="600", sha=sha, legs=(leg,)
+    )
+
+    # 1. Batch tip has no proved-parts/coverage yet: refuse rather than
+    # regressing main backwards to the stale member-PR ref.
+    ok, why = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok is False
+    assert "refusing to promote stale member-PR parts without batch tip" in why
+    still_main = git.read(store, main_series.ref)
+    assert still_main.files is not None
+    assert (
+        json.loads(still_main.files["packages-alpha.json"])["closure"]
+        == "closure-new-main"
+    )
+
+    # 2. Once the batch tip carries its own proved-parts/coverage (say only for
+    # packages-beta), member PR's older run 400 row must NOT overwrite main's
+    # newer run 500 row for packages-alpha, while new packages-pr-only and
+    # batch packages-beta both land cleanly.
+    batch_series = _proved.PROVED_PARTS.series("coverage", batch_slug, leg)
+    assert (
+        batch_series.put(
+            store,
+            {
+                "packages-beta.json": {
+                    "schema": 1,
+                    "closure": "closure-batch-beta",
+                    "run": "600",
+                    "files": {"b.py": {"facts": "fact-batch"}},
+                },
+            },
+            blobs={"blobs/facts/fact-batch.json": '{"lines":[1]}'},
+            message="seed batch coverage",
+        )
+        == ""
+    )
+    ok2, why2 = _proved.promote_proved_tree_to_main(
+        work, proved_tree, expected_legs=(leg,), store=store
+    )
+    assert ok2 is True, why2
+    after = git.read(store, main_series.ref)
+    assert after.files is not None
+    assert (
+        json.loads(after.files["packages-alpha.json"])["closure"] == "closure-new-main"
+    )
+    assert (
+        json.loads(after.files["packages-pr-only.json"])["closure"] == "closure-pr-only"
+    )
+    assert (
+        json.loads(after.files["packages-beta.json"])["closure"] == "closure-batch-beta"
+    )
+    assert _proved._numeric_run(None) is None
+    assert _proved._numeric_run({"run": "not-a-number"}) is None
+    assert _proved._numeric_run({"run": "600"}) == 600
+
+
 def test_gitlab_parallel_matrix_jobs_satisfy_verdict_and_stamp_proved_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

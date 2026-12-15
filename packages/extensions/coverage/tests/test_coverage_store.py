@@ -427,6 +427,32 @@ def test_only_mains_run_writes_mains_record_and_only_a_branchs_own_run_its_own(
     assert coverage_record.record_ref(LEG, "feat/x") == (
         git.NAMESPACE + "proved-parts/coverage/feat-x/" + git.slug(LEG)
     )
+    # A synthetic merge-queue branch's push run writes its own record,
+    # never another branch's or a non-queue branch's.
+    batch_branch = "livery-queue/batch-abc123"
+    batch_push = _ci_context.RunContext(
+        "github", "42", "push", f"refs/heads/{batch_branch}", leg=LEG
+    )
+    assert (
+        coverage_record.put_record(
+            work, batch_push, leg=LEG, fresh=fresh, base=batch_branch
+        )
+        == ""
+    )
+    assert coverage_record.recorded(work, leg=LEG, base=batch_branch).units == fresh
+    other_why = coverage_record.put_record(
+        work, batch_push, leg=LEG, fresh=fresh, base="livery-queue/batch-other"
+    )
+    assert other_why.startswith(
+        "refusing: livery-queue/batch-other's record is written by"
+    )
+    non_queue_push = _ci_context.RunContext(
+        "github", "43", "push", "refs/heads/feat/x", leg=LEG
+    )
+    non_queue_why = coverage_record.put_record(
+        work, non_queue_push, leg=LEG, fresh=fresh, base="feat/x"
+    )
+    assert non_queue_why.startswith("refusing: feat/x's record is written by")
 
 
 def test_an_absent_record_is_no_units_and_an_unreachable_store_names_its_reason(
