@@ -486,7 +486,13 @@ class _ActionsHostBase:
             with_lines.append(f"          ref: ${{{{ inputs.{trigger.ref_input} }}}}")
         if job.fetch == "full":
             with_lines.append("          fetch-depth: 0")
-            if "filter" not in spec.checkout_inputs:
+            # actions/checkout runs `git lfs fetch` before checkout when
+            # `lfs: true` is set; combining it with `filter: blob:none`
+            # breaks git-lfs pointer scanning (`Could not scan for Git LFS files`).
+            if (
+                "filter" not in spec.checkout_inputs
+                and spec.checkout_inputs.get("lfs", "").strip().lower() != "true"
+            ):
                 with_lines.append("          filter: blob:none")
         elif job.fetch == "tags":
             with_lines.append("          fetch-tags: true")
