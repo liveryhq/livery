@@ -502,7 +502,9 @@ def tracks(root: Path, spec: str) -> bool:
     with _opened(root) as repo:
         try:
             if len(spec) == 40 and all(c in "0123456789abcdef" for c in spec):
-                return _objects.holds(repo, spec.encode())
+                sha = spec.encode()
+                _objects.fault_in(repo, (sha,))
+                return _objects.holds(repo, sha)
             return _objects.object_named(repo, spec) is not None
         except (_objects.Unresolved, KeyError):
             return False
@@ -1113,6 +1115,7 @@ def blob_at(root: Path, digest: str) -> str:
         return ""
     with _opened(root) as repo:
         sha = digest.encode("ascii")
+        _objects.fault_in(repo, (sha,))
         if not _objects.holds(repo, sha):
             return ""
         return _objects.blob_text(repo, sha)

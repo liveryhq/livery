@@ -867,21 +867,42 @@ def fetch_store(
             if (raw := item.strip().removeprefix(NAMESPACE))
         }
     )
-    before = _local_refs(store, FETCHED_NAMESPACE) or {}
+    local_before = _local_refs(store, FETCHED_NAMESPACE)
+    before = local_before or {}
     # A pattern anchored on the whole series name, not the bare name:
     # git refuses a fetch that names an exact ref origin does not hold
     # (a series nobody has written yet) and tolerates a pattern that
     # matches nothing. The one ref such a pattern brings beyond its
     # series is one whose name extends the series' name, which the
     # deletion below takes out of the mirror again.
-    refspecs = [f"+{NAMESPACE}{name}*:{FETCHED_NAMESPACE}{name}*" for name in names]
-    refspecs += [
+    store_specs = [
+        f"+{NAMESPACE}{name}*:{FETCHED_NAMESPACE}{name}*" for name in names
+    ] + [
         f"+{NAMESPACE}{prefix}*:{FETCHED_NAMESPACE}{prefix}*" for prefix in mirrored_pfx
     ]
-    if branches:
-        refspecs.insert(0, "+refs/heads/*:refs/remotes/origin/*")
-    if refspecs:
-        fetched = _git(store.root, "fetch", "--quiet", "--prune", "origin", *refspecs)
+    partial = False
+    if store_specs and local_before is not None:
+        with _objects.opened(store.root) as repo:
+            partial = _objects.is_partial_clone(repo)
+    if partial:
+        branch_specs = ["+refs/heads/*:refs/remotes/origin/*"] if branches else []
+        batches: tuple[tuple[tuple[str, ...], list[str]], ...] = (
+            ((), branch_specs),
+            (("--no-filter",), store_specs),
+        )
+    else:
+        refspecs = (
+            ["+refs/heads/*:refs/remotes/origin/*", *store_specs]
+            if branches
+            else store_specs
+        )
+        batches = (((), refspecs),)
+    for extra_flags, specs in batches:
+        if not specs:
+            continue
+        fetched = _git(
+            store.root, "fetch", "--quiet", "--prune", *extra_flags, "origin", *specs
+        )
         if fetched.code != 0:
             return Fetched(0, _words(fetched))
     mirrored = _local_refs(store, FETCHED_NAMESPACE)
@@ -1524,13 +1545,9 @@ def _resolve_put_shas(
                 by_ref[ref] = snapshot.refs.get(ref)
         else:
             probe = _git(store.root, "ls-remote", "origin", *remote_refs)
-            if probe.code != 0:
+            found = _parse_listing(probe)
+            if found is None:
                 return {}, _words(probe)
-            found: dict[str, str] = {}
-            for line in probe.stdout.splitlines():
-                parts = line.split("\t", 1)
-                if len(parts) == 2:
-                    found[parts[1]] = parts[0]
             for ref in remote_refs:
                 by_ref[ref] = found.get(ref)
     return by_ref, ""
@@ -1582,7 +1599,7 @@ def put_many(
         when = _committer_moment()
         try:
             with _objects.opened(store.root) as repo:
-                last_commit: bytes | None = None
+                commit_bytes = b""
                 for op in pending:
                     commit_bytes = _objects.root_commit_from_entries(
                         repo,
@@ -1592,14 +1609,12 @@ def put_many(
                         identity=store.identity,
                         when=when,
                     )
-                    last_commit = commit_bytes
                     item = (op, commit_bytes.decode(), by_ref.get(op.ref))
                     if op.ref.startswith(LOCAL_NAMESPACE):
                         built_local.append(item)
                     else:
                         built_remote.append(item)
-                if last_commit is not None:
-                    _objects.point(repo, IMPORT_REF.encode(), last_commit)
+                _objects.point(repo, IMPORT_REF.encode(), commit_bytes)
         except (_objects.NotGitRepository, _objects.Unresolved, OSError) as error:
             return f"the commit could not be written: {error}"
 
