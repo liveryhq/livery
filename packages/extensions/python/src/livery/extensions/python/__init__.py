@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     )
     from livery.extensions.python._backend import stamp as stamp
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 __all__ = ["__version__", "module_docs", "run_isolated_test", "stamp"]
 
