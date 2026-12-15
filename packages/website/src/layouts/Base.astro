@@ -4,9 +4,11 @@ import "../styles/site.css";
 interface Props {
   title: string;
   description: string;
+  canonicalPath?: string;
 }
 
-const { title, description } = Astro.props;
+const { title, description, canonicalPath = "/" } = Astro.props;
+const canonicalUrl = `https://livery.sh${canonicalPath}`;
 const ogImage = "https://livery.sh/og-card.png";
 ---
 <!DOCTYPE html>
@@ -16,13 +18,13 @@ const ogImage = "https://livery.sh/og-card.png";
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <link rel="canonical" href="https://livery.sh/" />
+    <link rel="canonical" href={canonicalUrl} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="livery" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
-    <meta property="og:url" content="https://livery.sh/" />
+    <meta property="og:url" content={canonicalUrl} />
     <meta property="og:image" content={ogImage} />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />

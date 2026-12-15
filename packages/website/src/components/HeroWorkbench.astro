@@ -61,9 +61,13 @@ const TOOLROOM_LOCK = `{
     </p>
 
     <div class="cta-row">
-      <a href={`${DOCS_ORIGIN}/packages/footman/playground/`} class="btn-primary">
+      <a href="/start/" class="btn-primary">
+        <span>Configure workspace</span>
+        <span class="alpha-pill alpha-pill-on-accent mono">alpha</span>
+      </a>
+      <a href={`${DOCS_ORIGIN}/packages/footman/playground/`} class="btn-secondary">
         <span>Try in browser</span>
-        <span class="mono" style="font-size: 0.72rem; opacity: 0.85;">Pyodide</span>
+        <span class="mono muted" style="font-size: 0.72rem;">Pyodide</span>
       </a>
       <a href={`${DOCS_ORIGIN}/`} class="btn-secondary">Read the docs</a>
       <button id="copy-install" type="button" class="install-pill mono" title="Copy install command">

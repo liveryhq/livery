@@ -1,0 +1,1833 @@
+---
+import Base from "../layouts/Base.astro";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import { readExtensionRequires } from "../lib/repo";
+import "../styles/start.css";
+
+const extRequires = readExtensionRequires();
+---
+<Base
+  title="livery.sh/start (alpha): Configure your starting workspace"
+  description="Interactive onboarding wizard for livery. Answer a few questions with plain-English trade-offs and get your starting workshop.toml, toolroom.toml, or tasks.py."
+  canonicalPath="/start/"
+>
+  <div class="wizard-page" id="wizard-root" data-ext-requires={JSON.stringify(extRequires)}>
+    <Header current="start" />
+
+    <section id="top" class="hero-band">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="wizard-container wizard-hero-inner">
+        <div class="wizard-title-row">
+          <h1 class="wizard-title">Configure your starting workspace</h1>
+          <span class="alpha-pill mono">alpha</span>
+        </div>
+        <p class="wizard-sub">
+          Answer a few plain-English questions about how you want your repository to work. Every choice explains its trade-offs and updates your starting config and commands live.
+        </p>
+        <p class="wizard-alpha-note">
+          Early alpha: questions, defaults, and generated sections will change as onboarding settles.
+        </p>
+        <div class="wizard-toolbar">
+          <div class="preset-bar" id="preset-bar">
+            <span class="preset-label mono">Presets:</span>
+          </div>
+          <button id="share-btn" type="button" class="btn-ghost mono">Copy share link</button>
+        </div>
+      </div>
+    </section>
+
+    <main class="wizard-container wizard-grid">
+      <div class="steps-col" id="steps-col"></div>
+
+      <aside class="output-pane" aria-label="Generated configuration">
+        <div class="output-head">
+          <div class="output-tabs" role="tablist">
+            <button type="button" class="out-tab mono" data-otab="config" aria-selected="true" id="tab-config-label">workshop.toml</button>
+            <button type="button" class="out-tab" data-otab="steps" aria-selected="false">Next steps</button>
+            <button type="button" class="out-tab" data-otab="files" aria-selected="false">Files created</button>
+          </div>
+          <div class="output-actions">
+            <button type="button" class="btn-ghost mono" id="copy-config">Copy</button>
+            <button type="button" class="btn-dl mono" id="download-config">Download</button>
+          </div>
+        </div>
+        <div class="summary-bar mono" id="summary-bar"></div>
+        <div id="output-body"></div>
+      </aside>
+    </main>
+
+    <Footer />
+  </div>
+
+  <script>
+    type Layer = "workshop" | "toolroom" | "footman";
+    type ForgeKind = "local" | "github" | "gitea" | "gitlab";
+    type DocsMode = "none" | "docs" | "mkdocstrings";
+    type HostingMode = "none" | "pages" | "cloudflare" | "ssh";
+    type OutTab = "config" | "steps" | "files";
+    type RepoMode = "new" | "existing";
+
+    interface PresetApply {
+      layer: Layer;
+      langs: string[];
+      formatters: string[];
+      typecheckers: string[];
+      typecomplete: boolean;
+      pytest: boolean;
+      coverage: string;
+      forge: ForgeKind;
+      workflow: boolean;
+      issues: boolean;
+      queue: boolean;
+      docs: DocsMode;
+      taskRef: boolean;
+      changelog: boolean;
+      hosting: HostingMode;
+      agents: string[];
+      extras: string[];
+      trustedPublishing: boolean;
+    }
+
+    interface Preset {
+      id: string;
+      label: string;
+      apply: PresetApply;
+    }
+
+    interface WizardState {
+      preset: string;
+      layer: Layer;
+      langs: Set<string>;
+      formatters: Set<string>;
+      typecheckers: Set<string>;
+      typecomplete: boolean;
+      pytest: boolean;
+      coverage: string;
+      forge: ForgeKind;
+      forgeUrl: string;
+      workflow: boolean;
+      issues: boolean;
+      queue: boolean;
+      queueMode: string;
+      docs: DocsMode;
+      taskRef: boolean;
+      changelog: boolean;
+      hosting: HostingMode;
+      agents: Set<string>;
+      extras: Set<string>;
+      trustedPublishing: boolean;
+      name: string;
+      namespace: string;
+      description: string;
+      owner: string;
+      author: string;
+      email: string;
+      toolenvTools: Set<string>;
+      toolenvHosts: Set<string>;
+      outTab: OutTab;
+      withComments: boolean;
+      repoMode: RepoMode;
+      hasFm: boolean;
+    }
+
+    interface ChoiceCardOpts {
+      id: string;
+      title: string;
+      badge?: string;
+      summary: string;
+      pro?: string;
+      con?: string;
+      pressed: boolean;
+      impliedText?: string;
+    }
+
+    // Theme toggle (matches livery.sh)
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) {
+      const currentTheme = (): "light" | "dark" => {
+        const attr = document.documentElement.getAttribute("data-theme");
+        if (attr === "light" || attr === "dark") return attr;
+        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      };
+      const syncLabel = () => {
+        themeBtn.textContent = currentTheme() === "dark" ? "Light" : "Dark";
+      };
+      syncLabel();
+      themeBtn.addEventListener("click", () => {
+        const next = currentTheme() === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try {
+          localStorage.setItem("livery-theme", next);
+        } catch (_) {}
+        syncLabel();
+      });
+    }
+
+    const wizardRoot = document.getElementById("wizard-root");
+    const EXT_REQUIRES: Record<string, string[]> = (() => {
+      try {
+        return JSON.parse(wizardRoot?.dataset.extRequires || "{}");
+      } catch (_) {
+        return {
+          conan: ["cpp"],
+          issues: ["workflow"],
+          mkdocstrings: ["docs"],
+          nanobind: ["python", "cpp", "conan"],
+          "scikit-build-core": ["python", "cpp"],
+        };
+      }
+    })();
+
+    function transitiveRequires(ext: string, seen: Set<string> = new Set()): Set<string> {
+      for (const dep of EXT_REQUIRES[ext] || []) {
+        if (!seen.has(dep)) {
+          seen.add(dep);
+          transitiveRequires(dep, seen);
+        }
+      }
+      return seen;
+    }
+
+    function canonicalizeExtensions(selectedSet: Set<string>): {
+      canonical: string[];
+      impliedBy: Map<string, string[]>;
+      mounted: Set<string>;
+    } {
+      const impliedBy = new Map<string, string[]>();
+      for (const ext of selectedSet) {
+        for (const dep of transitiveRequires(ext)) {
+          const list = impliedBy.get(dep) || [];
+          list.push(ext);
+          impliedBy.set(dep, list);
+        }
+      }
+      const canonical = [...selectedSet]
+        .filter((ext) => !impliedBy.has(ext))
+        .sort((a, b) => a.localeCompare(b));
+      const mounted = new Set(selectedSet);
+      for (const ext of selectedSet) {
+        for (const dep of transitiveRequires(ext)) mounted.add(dep);
+      }
+      return { canonical, impliedBy, mounted };
+    }
+
+    const PRESETS: Preset[] = [
+      {
+        id: "python-lib",
+        label: "Python library",
+        apply: {
+          layer: "workshop",
+          langs: ["python"],
+          formatters: ["ruff"],
+          typecheckers: ["basedpyright"],
+          typecomplete: false,
+          pytest: true,
+          coverage: "90",
+          forge: "github",
+          workflow: true,
+          issues: false,
+          queue: false,
+          docs: "mkdocstrings",
+          taskRef: false,
+          changelog: true,
+          hosting: "pages",
+          agents: ["claude", "antigravity"],
+          extras: [],
+          trustedPublishing: true,
+        },
+      },
+      {
+        id: "py-cpp",
+        label: "Python + C++ (nanobind)",
+        apply: {
+          layer: "workshop",
+          langs: ["nanobind", "cmake"],
+          formatters: ["ruff", "clang-format", "clang-tidy"],
+          typecheckers: ["basedpyright"],
+          typecomplete: false,
+          pytest: true,
+          coverage: "85",
+          forge: "github",
+          workflow: true,
+          issues: false,
+          queue: false,
+          docs: "mkdocstrings",
+          taskRef: false,
+          changelog: true,
+          hosting: "pages",
+          agents: ["claude"],
+          extras: [],
+          trustedPublishing: true,
+        },
+      },
+      {
+        id: "astro-site",
+        label: "Static site (Astro)",
+        apply: {
+          layer: "workshop",
+          langs: ["astro"],
+          formatters: ["rumdl", "typos"],
+          typecheckers: [],
+          typecomplete: false,
+          pytest: false,
+          coverage: "none",
+          forge: "github",
+          workflow: true,
+          issues: false,
+          queue: false,
+          docs: "none",
+          taskRef: false,
+          changelog: false,
+          hosting: "cloudflare",
+          agents: ["claude", "antigravity"],
+          extras: [],
+          trustedPublishing: false,
+        },
+      },
+      {
+        id: "minimal",
+        label: "Minimal Python",
+        apply: {
+          layer: "workshop",
+          langs: ["python"],
+          formatters: ["ruff"],
+          typecheckers: ["basedpyright"],
+          typecomplete: false,
+          pytest: true,
+          coverage: "none",
+          forge: "local",
+          workflow: false,
+          issues: false,
+          queue: false,
+          docs: "none",
+          taskRef: false,
+          changelog: false,
+          hosting: "none",
+          agents: [],
+          extras: [],
+          trustedPublishing: false,
+        },
+      },
+      {
+        id: "full-livery",
+        label: "Full livery stack",
+        apply: {
+          layer: "workshop",
+          langs: ["python"],
+          formatters: ["ruff", "rumdl", "typos"],
+          typecheckers: ["basedpyright", "mypy", "pyrefly", "ty"],
+          typecomplete: true,
+          pytest: true,
+          coverage: "95",
+          forge: "github",
+          workflow: true,
+          issues: true,
+          queue: true,
+          docs: "mkdocstrings",
+          taskRef: true,
+          changelog: true,
+          hosting: "pages",
+          agents: ["claude", "antigravity"],
+          extras: [],
+          trustedPublishing: true,
+        },
+      },
+    ];
+
+    const state: WizardState = {
+      preset: "python-lib",
+      layer: "workshop",
+      langs: new Set(["python"]),
+      formatters: new Set(["ruff"]),
+      typecheckers: new Set(["basedpyright"]),
+      typecomplete: false,
+      pytest: true,
+      coverage: "90",
+      forge: "github",
+      forgeUrl: "",
+      workflow: true,
+      issues: false,
+      queue: false,
+      queueMode: "serial",
+      docs: "mkdocstrings",
+      taskRef: false,
+      changelog: true,
+      hosting: "pages",
+      agents: new Set(["claude", "antigravity"]),
+      extras: new Set(),
+      trustedPublishing: true,
+      name: "my-project",
+      namespace: "my_project",
+      description: "A Python library built with livery.",
+      owner: "your-handle",
+      author: "Your Name",
+      email: "you@example.com",
+      toolenvTools: new Set(["ruff", "uv", "jq", "git"]),
+      toolenvHosts: new Set(["linux-x64", "macos-arm", "windows-x64"]),
+      outTab: "config",
+      withComments: true,
+      repoMode: "new",
+      hasFm: false,
+    };
+
+    function applyPreset(id: string): void {
+      const p = PRESETS.find((x) => x.id === id);
+      if (!p) return;
+      state.preset = id;
+      const a = p.apply;
+      state.layer = a.layer;
+      state.langs = new Set(a.langs);
+      state.formatters = new Set(a.formatters);
+      state.typecheckers = new Set(a.typecheckers);
+      state.typecomplete = a.typecomplete;
+      state.pytest = a.pytest;
+      state.coverage = a.coverage;
+      state.forge = a.forge;
+      state.workflow = a.workflow;
+      state.issues = a.issues;
+      state.queue = a.queue;
+      state.docs = a.docs;
+      state.taskRef = a.taskRef;
+      state.changelog = a.changelog;
+      state.hosting = a.hosting;
+      state.agents = new Set(a.agents);
+      state.extras = new Set(a.extras);
+      state.trustedPublishing = a.trustedPublishing;
+      render();
+    }
+
+    function markCustom(): void {
+      state.preset = "";
+    }
+
+    function selectedRawExtensions(): Set<string> {
+      const s = new Set<string>();
+      for (const x of state.langs) s.add(x);
+      for (const x of state.formatters) s.add(x);
+      for (const x of state.typecheckers) s.add(x);
+      if (state.pytest) s.add("pytest");
+      if (state.coverage !== "none") s.add("coverage");
+      if (state.workflow) s.add("workflow");
+      if (state.issues) s.add("issues");
+      if (state.queue) s.add("queue");
+      if (state.docs === "docs") s.add("docs");
+      if (state.docs === "mkdocstrings") s.add("mkdocstrings");
+      if (state.changelog) s.add("changelog");
+      if (state.hosting === "pages") s.add("pages");
+      if (state.hosting === "cloudflare") s.add("cloudflare");
+      if (state.hosting === "ssh") s.add("ssh");
+      if (state.agents.size > 0) s.add("agents");
+      for (const x of state.extras) s.add(x);
+      return s;
+    }
+
+    function esc(s: unknown): string {
+      return String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function tomlStr(s: unknown): string {
+      return JSON.stringify(String(s ?? ""));
+    }
+
+    function slugNamespace(name: string): string {
+      return (
+        (name || "my_project")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "_")
+          .replace(/^_|_$/g, "") || "my_project"
+      );
+    }
+
+    function generateWorkshopToml(): string {
+      const raw = selectedRawExtensions();
+      const { canonical, mounted } = canonicalizeExtensions(raw);
+      const c = state.withComments;
+      const lines: string[] = [];
+
+      if (c) {
+        lines.push("# Root workspace configuration for livery-workshop.");
+        lines.push("# Edit this file directly, then run `fm sync` to update generated files.");
+        lines.push("");
+      }
+
+      lines.push("[workspace]");
+      lines.push(`name = ${tomlStr(state.name || "my-project")}`);
+      lines.push(`description = ${tomlStr(state.description || "My workspace.")}`);
+      if (mounted.has("python") || state.namespace) {
+        lines.push(`namespace = ${tomlStr(state.namespace || slugNamespace(state.name))}`);
+      }
+      lines.push(
+        `authors = [{ name = ${tomlStr(state.author || "Your Name")}, email = ${tomlStr(state.email || "you@example.com")} }]`,
+      );
+      lines.push(`copyright-year = "${new Date().getFullYear()}"`);
+      if (canonical.length === 0) {
+        lines.push("extensions = []");
+      } else {
+        if (c) lines.push("# Canonical extension list (implied dependencies are omitted automatically).");
+        lines.push("extensions = [");
+        for (const ext of canonical) {
+          lines.push(`    ${tomlStr(ext)},`);
+        }
+        lines.push("]");
+      }
+
+      if (state.forge !== "local") {
+        lines.push("");
+        if (c) lines.push("# Remote forge used by CI, pull requests, and releases.");
+        lines.push("[forge]");
+        lines.push(`kind = ${tomlStr(state.forge)}`);
+        lines.push(`owner = ${tomlStr(state.owner || "your-handle")}`);
+        if ((state.forge === "gitea" || state.forge === "gitlab") && state.forgeUrl.trim()) {
+          lines.push(`url = ${tomlStr(state.forgeUrl.trim())}`);
+        }
+      }
+
+      if (mounted.has("python") && state.trustedPublishing) {
+        lines.push("");
+        if (c) lines.push("# Publish wheels to PyPI via OIDC trusted publishing (no long-lived PyPI token).");
+        lines.push("[python]");
+        lines.push("trusted-publishing = true");
+      }
+
+      if (mounted.has("basedpyright") && state.typecomplete) {
+        lines.push("");
+        if (c) lines.push("# Enforce 100% type annotations on all public symbols.");
+        lines.push("[phases.typecomplete.basedpyright]");
+        lines.push("enabled = true");
+      }
+
+      if (mounted.has("coverage") && state.coverage !== "none") {
+        lines.push("");
+        if (c) lines.push("# Minimum branch coverage enforced across the CI union.");
+        lines.push("[coverage]");
+        lines.push(`floor = ${state.coverage}`);
+      }
+
+      if (mounted.has("docs")) {
+        lines.push("");
+        if (c) lines.push("# Documentation site metadata (built with Zensical).");
+        lines.push("[docs]");
+        const siteUrl =
+          state.forge === "github" && state.owner
+            ? `https://${state.owner}.github.io/${state.name || "my-project"}/`
+            : `https://docs.${state.name || "my-project"}.example/`;
+        lines.push(`site-url = ${tomlStr(siteUrl)}`);
+        lines.push(`description = ${tomlStr(state.description || "Documentation.")}`);
+        if (state.taskRef) {
+          lines.push("");
+          lines.push("[phases.docs.task-reference]");
+          lines.push("enabled = true");
+        }
+      }
+
+      if (mounted.has("queue")) {
+        lines.push("");
+        if (c) lines.push("# Isolated CI merge queue keeps main green under concurrent PRs.");
+        lines.push("[queue]");
+        lines.push(`mode = ${tomlStr(state.queueMode)}`);
+      }
+
+      if (mounted.has("agents") && state.agents.size > 0) {
+        lines.push("");
+        if (c) lines.push("# Local guidance rules, skills, and hooks written for each coding agent.");
+        lines.push("[agents]");
+        const list = [...state.agents].sort().map(tomlStr).join(", ");
+        lines.push(`enabled = [${list}]`);
+      }
+
+      if (mounted.has("cloudflare")) {
+        lines.push("");
+        if (c) lines.push("# Cloudflare destination (set account-id and run `fm credential.setup cloudflare`).");
+        lines.push("[cloudflare]");
+        lines.push('account-id = "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID"');
+        if (mounted.has("astro")) {
+          lines.push("");
+          lines.push("[[cloudflare.workers]]");
+          lines.push('name = "website"');
+          lines.push(`script = ${tomlStr(state.name || "my-project")}`);
+          lines.push('path = "packages/site/dist"');
+          lines.push('compatibility-date = "2026-12-01"');
+        }
+      }
+
+      if (mounted.has("ssh")) {
+        lines.push("");
+        if (c) lines.push("# Atomic static deploy over SSH/rsync (run `fm credential.setup ssh`).");
+        lines.push("[ssh]");
+        lines.push('host = "deploy.example.com"');
+        lines.push('user = "deploy"');
+        lines.push('remote-root = "/var/www/site"');
+      }
+
+      return lines.join("\n") + "\n";
+    }
+
+    function generateToolroomToml(): string {
+      const tools = [...state.toolenvTools].sort();
+      const hosts = [...state.toolenvHosts].sort();
+      const c = state.withComments;
+      const lines: string[] = [];
+      if (c) {
+        lines.push("# Standalone toolroom configuration (no workshop or footman required).");
+        lines.push("# Run `toolroom lock` then `toolroom create` to populate .toolenv/.");
+        lines.push("");
+      }
+      lines.push("[toolroom]");
+      lines.push(`requires = [${tools.map(tomlStr).join(", ")}]`);
+      lines.push(`hosts = [${hosts.map(tomlStr).join(", ")}]`);
+      return lines.join("\n") + "\n";
+    }
+
+    function generateTasksPy(): string {
+      const c = state.withComments;
+      const lines: string[] = [];
+      if (c) {
+        lines.push("# Standalone footman tasks file (zero runtime dependencies).");
+        lines.push("# Run `fm -l` to list tasks or `fm check` to run checks in parallel.");
+        lines.push("");
+      }
+      lines.push("from typing import Annotated");
+      lines.push("from livery.footman import doc, parallel, run, task");
+      lines.push("");
+      lines.push("@task");
+      lines.push('def lint(fix: Annotated[bool, doc("apply safe autofixes")] = False) -> None:');
+      lines.push('    """Run ruff over the repository."""');
+      lines.push('    run("ruff", "check", *(["--fix"] if fix else []), ".")');
+      lines.push("");
+      lines.push("@task");
+      lines.push("def test() -> None:");
+      lines.push('    """Run the test suite."""');
+      lines.push('    run("pytest")');
+      lines.push("");
+      lines.push("@task");
+      lines.push("def check() -> None:");
+      lines.push('    """Run lint and tests in parallel."""');
+      lines.push("    parallel(lint, test)");
+      return lines.join("\n") + "\n";
+    }
+
+    function currentConfigText(): string {
+      if (state.layer === "toolroom") return generateToolroomToml();
+      if (state.layer === "footman") return generateTasksPy();
+      return generateWorkshopToml();
+    }
+
+    function currentFilename(): string {
+      if (state.layer === "toolroom") return "toolroom.toml";
+      if (state.layer === "footman") return "tasks.py";
+      return "workshop.toml";
+    }
+
+    function highlightCode(text: string): string {
+      return text
+        .split("\n")
+        .map((line) => {
+          const safe = esc(line);
+          if (/^\s*#/.test(line)) return `<span class="tok-comment">${safe}</span>`;
+          if (/^\s*\[.*\]\s*$/.test(line)) return `<span class="tok-section">${safe}</span>`;
+          return safe
+            .replace(/^(\s*[a-zA-Z0-9_-]+)(\s*=)/, '<span class="tok-key">$1</span>$2')
+            .replace(/(&quot;[^&]*&quot;)/g, '<span class="tok-str">$1</span>')
+            .replace(/\b(true|false|\d+)\b/g, '<span class="tok-num">$1</span>');
+        })
+        .join("\n");
+    }
+
+    function choiceCard({ id, title, badge, summary, pro, con, pressed, impliedText }: ChoiceCardOpts): string {
+      const cls = impliedText ? "choice implied" : "choice";
+      return `
+        <button type="button" class="${cls}" data-action="${esc(id)}" aria-pressed="${pressed ? "true" : "false"}">
+          <div class="choice-top">
+            <span class="choice-title">
+              <span>${esc(title)}</span>
+              ${badge ? `<span class="pill ${pressed ? "accent" : ""}">${esc(badge)}</span>` : ""}
+              ${impliedText ? `<span class="pill ok">${esc(impliedText)}</span>` : ""}
+            </span>
+            <span class="mono" style="font-size:0.78rem; color:${pressed || impliedText ? "var(--accent)" : "var(--muted)"};">
+              ${impliedText ? "included" : pressed ? "✓" : "+"}
+            </span>
+          </div>
+          <div class="choice-summary">${esc(summary)}</div>
+          ${
+            pro || con
+              ? `
+            <div class="tradeoffs">
+              ${pro ? `<div class="pro"><span class="pro-tag">+</span><span>${esc(pro)}</span></div>` : ""}
+              ${con ? `<div class="con"><span class="con-tag">-</span><span>${esc(con)}</span></div>` : ""}
+            </div>
+          `
+              : ""
+          }
+        </button>
+      `;
+    }
+
+    function renderSteps(): void {
+      const col = document.getElementById("steps-col");
+      if (!col) return;
+      const { impliedBy, mounted } = canonicalizeExtensions(selectedRawExtensions());
+      const impLabel = (ext: string): string => {
+        const by = impliedBy.get(ext);
+        return by && by.length ? `included via ${by[0]}` : "";
+      };
+
+      let html = "";
+
+      // Step 1: Adoption level
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 1</span></div>
+          <h2>How much of livery do you want?</h2>
+          <p class="step-desc">Each layer works standalone. You can start small and adopt the rest later without rewriting anything.</p>
+          <div class="choice-stack">
+            ${choiceCard({
+              id: "layer:workshop",
+              title: "Full workspace devkit (workshop)",
+              badge: "workshop.toml",
+              summary: "One `fm check` gate, reproducible tools, generated CI workflows, releases, and docs.",
+              pro: "Consistent setup across repos and machines with zero config drift.",
+              con: "Owns generated files (CI, .gitignore, linter configs) through `fm sync`.",
+              pressed: state.layer === "workshop",
+            })}
+            ${choiceCard({
+              id: "layer:toolroom",
+              title: "Reproducible CLI tools only (toolroom-env)",
+              badge: "toolroom.toml",
+              summary: "Lock and install verified binaries into `.toolenv/` using the standalone `toolroom` CLI.",
+              pro: "Zero commitment to a task runner or CI system; works in any repo.",
+              con: "Does not generate CI workflows, package templates, or docs.",
+              pressed: state.layer === "toolroom",
+            })}
+            ${choiceCard({
+              id: "layer:footman",
+              title: "Task runner only (footman)",
+              badge: "tasks.py",
+              summary: "Typed Python tasks with ~20 ms cached shell completion and default parallelism.",
+              pro: "Zero runtime dependencies; drop one `tasks.py` in any Python repo.",
+              con: "You wire your own tool installs, linters, and CI YAML.",
+              pressed: state.layer === "footman",
+            })}
+          </div>
+        </section>
+      `;
+
+      if (state.layer === "toolroom") {
+        const allTools = ["ruff", "uv", "jq", "git", "node", "cmake", "ninja", "gh", "git-cliff"];
+        const allHosts = ["linux-x64", "linux-arm", "macos-arm", "macos-x64", "windows-x64", "windows-arm"];
+        html += `
+          <section class="step-card">
+            <div class="step-head"><span class="step-num">Step 2</span></div>
+            <h2>Pick tools and target platforms</h2>
+            <p class="step-desc">Tools resolve against <span class="mono">tools.livery.sh</span> and verify by SHA-256 on install.</p>
+            <div class="sub-label">Tools</div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-bottom:1rem;">
+              ${allTools.map((t) => `<button type="button" class="preset-btn mono" data-action="ttool:${t}" aria-pressed="${state.toolenvTools.has(t)}">${t}</button>`).join("")}
+            </div>
+            <div class="sub-label">Target platforms</div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.4rem;">
+              ${allHosts.map((h) => `<button type="button" class="preset-btn mono" data-action="thost:${h}" aria-pressed="${state.toolenvHosts.has(h)}">${h}</button>`).join("")}
+            </div>
+          </section>
+        `;
+        col.innerHTML = html;
+        wireStepActions(col);
+        return;
+      }
+
+      if (state.layer === "footman") {
+        html += `
+          <section class="step-card">
+            <div class="step-head"><span class="step-num">Step 2</span></div>
+            <h2>You are ready to go</h2>
+            <p class="step-desc">Footman needs no config file. Drop the generated <span class="mono">tasks.py</span> at your repo root, install <span class="mono">livery-footman</span>, and run <span class="mono">fm check</span>.</p>
+          </section>
+        `;
+        col.innerHTML = html;
+        wireStepActions(col);
+        return;
+      }
+
+      // Step 2: Languages & build stack
+      const hasNativePy = state.langs.has("nanobind") || state.langs.has("scikit-build-core");
+      const nativePyChoice = state.langs.has("nanobind") ? "nanobind" : "scikit-build-core";
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 2</span></div>
+          <h2>What are you building?</h2>
+          <p class="step-desc">Pick the targets in this repository. Implied extensions are added automatically.</p>
+          <div class="choice-grid">
+            ${choiceCard({
+              id: "lang:python",
+              title: "Python packages",
+              badge: "python",
+              summary: "Pure Python libraries and CLIs with uv sync, layering rules, and wheel builds.",
+              pro: "Fast sync and zero-compile CI across all platforms.",
+              con: "Assumes PEP 420 namespace packages under `packages/`.",
+              pressed: state.langs.has("python"),
+              impliedText: impLabel("python"),
+            })}
+            ${choiceCard({
+              id: "lang:native-py",
+              title: "Python + native C/C++ extensions",
+              badge: hasNativePy ? nativePyChoice : "native wheel",
+              summary: "Compile C, C++, or CUDA extension modules into prebuilt platform Python wheels.",
+              pro: "Users install prebuilt wheels with no local compiler.",
+              con: "Adds native compiler toolchains and per-platform wheel builds at release.",
+              pressed: hasNativePy,
+            })}
+            ${choiceCard({
+              id: "lang:cpp",
+              title: "Standalone C / C++ packages",
+              badge: "cpp",
+              summary: "C and C++ libraries or apps with source/test rules and host compiler checks.",
+              pro: "Works standalone or beside Python packages in the same monorepo.",
+              con: "Host provides the C/C++ compiler; add CMake or Conan below for builds.",
+              pressed: state.langs.has("cpp"),
+              impliedText: impLabel("cpp"),
+            })}
+            ${choiceCard({
+              id: "lang:astro",
+              title: "Astro static site",
+              badge: "astro",
+              summary: "Typecheck, build, and link-check Astro static sites on reproducible Node.",
+              pro: "Zero external Node setup; `fm check` verifies HTML links too.",
+              con: "Adds Node + npm sync for the website package.",
+              pressed: state.langs.has("astro"),
+            })}
+          </div>
+
+          ${
+            hasNativePy
+              ? `
+            <div class="sub-group">
+              <div class="sub-label">
+                <span>Native Python extension stack</span>
+                <span class="muted" style="font-weight:400;">Pick one route (alternatives, not stacked)</span>
+              </div>
+              <div class="choice-grid">
+                ${choiceCard({
+                  id: "nativepy:scikit-build-core",
+                  title: "CMake without Conan",
+                  badge: "scikit-build-core",
+                  summary: "C/C++/CUDA modules built with scikit-build-core and CMake (pybind11, C API, CUDA, or nanobind without Conan), plus optional shared C++ header wheels.",
+                  pro: "No Conan needed; supports host runners and optional pure-Python fallback.",
+                  con: "You wire external C++ dependencies yourself via CMake or sibling wheels.",
+                  pressed: state.langs.has("scikit-build-core"),
+                })}
+                ${choiceCard({
+                  id: "nativepy:nanobind",
+                  title: "nanobind + Conan",
+                  badge: "nanobind",
+                  summary: "Opinionated C++ bindings with nanobind, Conan dependency management, and cross-platform cibuildwheel releases.",
+                  pro: "Pulls in `python`, `cpp`, and `conan` automatically and tests sibling floor versions.",
+                  con: "Requires Conan recipes for C++ dependencies.",
+                  pressed: state.langs.has("nanobind"),
+                })}
+              </div>
+            </div>
+          `
+              : ""
+          }
+
+          ${
+            mounted.has("cpp")
+              ? `
+            <div class="sub-group">
+              <div class="sub-label">
+                <span>Optional C / C++ add-ons</span>
+                <span class="muted" style="font-weight:400;">Additive to any C/C++ setup</span>
+              </div>
+              <div class="choice-grid">
+                ${choiceCard({
+                  id: "lang:cmake",
+                  title: "CMake + ctest",
+                  badge: "cmake",
+                  summary: "Configure, compile, and run `ctest` (with native coverage) on standalone CMake targets in `fm check`.",
+                  pro: "Same CMake and Ninja version on every machine and CI runner; feeds `clang-tidy`.",
+                  con: "Only needed for standalone CMake targets; wheel builds already pull CMake and Ninja.",
+                  pressed: state.langs.has("cmake"),
+                })}
+                ${choiceCard({
+                  id: "lang:conan",
+                  title: "Conan packaging",
+                  badge: "conan",
+                  summary: "Manage C/C++ dependencies with `conanfile.py` and publish Conan packages to a remote or forge releases.",
+                  pro: "Reproducible C++ dependency graph with per-worktree source resolution.",
+                  con: "Adds Conan profile sync and recipe maintenance.",
+                  pressed: state.langs.has("conan"),
+                  impliedText: impLabel("conan"),
+                })}
+              </div>
+            </div>
+          `
+              : ""
+          }
+
+          ${
+            mounted.has("python")
+              ? `
+            <div class="sub-group">
+              <label class="inline-check">
+                <input type="checkbox" data-check="trustedPublishing" ${state.trustedPublishing ? "checked" : ""} />
+                <span>Enable PyPI OIDC trusted publishing (<span class="mono">trusted-publishing = true</span>)</span>
+              </label>
+            </div>
+          `
+              : ""
+          }
+        </section>
+      `;
+
+      // Step 3: Code quality & type checking
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 3</span></div>
+          <h2>How strict should <span class="mono">fm check</span> be?</h2>
+          <p class="step-desc">Every enabled tool runs in parallel locally and in CI. Pick the trade-off between speed and rigor.</p>
+
+          <div class="sub-label">Formatting &amp; linting</div>
+          <div class="choice-grid">
+            ${choiceCard({
+              id: "fmt:ruff",
+              title: "Ruff (Python)",
+              badge: "ruff",
+              summary: "Format and lint Python in milliseconds, with `--fix` autofixes.",
+              pro: "Replaces Black, isort, and flake8 with one fast binary.",
+              con: "Opinionated defaults until you tune `ruff.toml`.",
+              pressed: state.formatters.has("ruff"),
+            })}
+            ${choiceCard({
+              id: "fmt:rumdl",
+              title: "Markdown lint",
+              badge: "rumdl",
+              summary: "Catch broken headings, spacing, and formatting across Markdown docs.",
+              pro: "Keeps READMEs and docs consistent automatically.",
+              con: "Can feel picky on rough scratch notes if not excluded.",
+              pressed: state.formatters.has("rumdl"),
+            })}
+            ${choiceCard({
+              id: "fmt:typos",
+              title: "Spell checker",
+              badge: "typos",
+              summary: "Low-false-positive spell check across code, comments, and docs.",
+              pro: "Catches embarrassing typos in public APIs and docs before merge.",
+              con: "Domain jargon occasionally needs an allowlist entry.",
+              pressed: state.formatters.has("typos"),
+            })}
+            ${
+              mounted.has("cpp")
+                ? choiceCard({
+                    id: "fmt:clang-format",
+                    title: "clang-format + tidy",
+                    badge: "clang-*",
+                    summary: "Format and statically analyze C/C++ sources.",
+                    pro: "Consistent C++ style and early bug detection.",
+                    con: "`clang-tidy` needs a compile database and adds check time.",
+                    pressed: state.formatters.has("clang-format"),
+                  })
+                : ""
+            }
+          </div>
+
+          ${
+            mounted.has("python")
+              ? `
+            <div class="sub-group">
+              <div class="sub-label">
+                <span>Python type checkers</span>
+                <span class="muted" style="font-weight:400;">1 is fastest; 2+ catches checker blind spots</span>
+              </div>
+              <div class="choice-grid">
+                ${choiceCard({
+                  id: "tc:basedpyright",
+                  title: "basedpyright",
+                  badge: "recommended",
+                  summary: "Strict Pyright fork; also powers public API type-completeness checks.",
+                  pro: "Strictest general checker and matches VS Code Pylance closely.",
+                  con: "Strict defaults require clean annotations from day one.",
+                  pressed: state.typecheckers.has("basedpyright"),
+                })}
+                ${choiceCard({
+                  id: "tc:mypy",
+                  title: "mypy",
+                  badge: "mypy",
+                  summary: "The longstanding Python reference type checker.",
+                  pro: "Most downstream consumers run mypy; verifies compatibility.",
+                  con: "Slower than Rust-based checkers on large workspaces.",
+                  pressed: state.typecheckers.has("mypy"),
+                })}
+                ${choiceCard({
+                  id: "tc:ty",
+                  title: "ty",
+                  badge: "ty",
+                  summary: "Astral's Rust-based Python type checker.",
+                  pro: "Sub-second feedback loop on edits.",
+                  con: "Still pre-1.0; best paired with basedpyright or mypy.",
+                  pressed: state.typecheckers.has("ty"),
+                })}
+                ${choiceCard({
+                  id: "tc:pyrefly",
+                  title: "pyrefly",
+                  badge: "pyrefly",
+                  summary: "Meta's fast Rust-based Python type checker.",
+                  pro: "Very fast and flags subtle narrowing bugs.",
+                  con: "Still maturing; best used as an extra checker.",
+                  pressed: state.typecheckers.has("pyrefly"),
+                })}
+              </div>
+              ${
+                state.typecheckers.has("basedpyright")
+                  ? `
+                <div style="margin-top:0.65rem;">
+                  <label class="inline-check">
+                    <input type="checkbox" data-check="typecomplete" ${state.typecomplete ? "checked" : ""} />
+                    <span>Require 100% typed public API (<span class="mono">phases.typecomplete.basedpyright</span>)</span>
+                  </label>
+                </div>
+              `
+                  : ""
+              }
+            </div>
+
+            <div class="sub-group">
+              <div class="sub-label">Tests &amp; coverage floor</div>
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.85rem;">
+                <label class="inline-check">
+                  <input type="checkbox" data-check="pytest" ${state.pytest ? "checked" : ""} />
+                  <span>Run tests with <span class="mono">pytest</span></span>
+                </label>
+                <div style="display:inline-flex; align-items:center; gap:0.45rem; font-size:0.82rem;">
+                  <span class="muted">Branch coverage floor:</span>
+                  <select data-select="coverage" class="mono" style="padding:0.32rem 0.55rem; border-radius:0.35rem; border:1px solid var(--border-strong); background:var(--bg);">
+                    <option value="none" ${state.coverage === "none" ? "selected" : ""}>Off (no floor)</option>
+                    <option value="80" ${state.coverage === "80" ? "selected" : ""}>80% (pragmatic)</option>
+                    <option value="85" ${state.coverage === "85" ? "selected" : ""}>85%</option>
+                    <option value="90" ${state.coverage === "90" ? "selected" : ""}>90% (strong default)</option>
+                    <option value="95" ${state.coverage === "95" ? "selected" : ""}>95% (library grade)</option>
+                    <option value="100" ${state.coverage === "100" ? "selected" : ""}>100% (strict)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          `
+              : ""
+          }
+        </section>
+      `;
+
+      // Step 4: Forge & workflow
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 4</span></div>
+          <h2>Where will this repository live, and how do changes land?</h2>
+          <p class="step-desc">Workshop generates identical CI and PR workflows for GitHub, Gitea, and GitLab, or runs completely locally.</p>
+          <div class="choice-grid">
+            ${choiceCard({
+              id: "forge:github",
+              title: "GitHub",
+              badge: "github",
+              summary: "GitHub Actions CI, branch protection, and optional Pages.",
+              pro: "Free Linux/macOS/Windows runners for public repos and OIDC PyPI publishing.",
+              con: "Tied to GitHub.com unless you add Gitea/GitLab later.",
+              pressed: state.forge === "github",
+            })}
+            ${choiceCard({
+              id: "forge:gitea",
+              title: "Gitea / Forgejo",
+              badge: "gitea",
+              summary: "Self-hosted forge with Actions runners and full `fm` parity.",
+              pro: "100% self-hosted; works with `fm lodge` for local testing.",
+              con: "You supply your own CI runners and server URL.",
+              pressed: state.forge === "gitea",
+            })}
+            ${choiceCard({
+              id: "forge:gitlab",
+              title: "GitLab",
+              badge: "gitlab",
+              summary: "GitLab CI pipelines, merge requests, and GitLab Pages.",
+              pro: "Works on gitlab.com or self-hosted GitLab instances.",
+              con: "macOS and Windows runners require paid tiers or self-hosted runners.",
+              pressed: state.forge === "gitlab",
+            })}
+            ${choiceCard({
+              id: "forge:local",
+              title: "Local machine only",
+              badge: "--local",
+              summary: "No remote forge, no credentials, everything stays on your disk.",
+              pro: "Fastest way to try livery in 5 minutes with zero tokens.",
+              con: "No remote CI or PR automation until you connect a forge.",
+              pressed: state.forge === "local",
+            })}
+          </div>
+
+          ${
+            state.forge !== "local"
+              ? `
+            <div class="sub-group">
+              <div class="sub-label">Collaboration &amp; merge automation</div>
+              <div class="choice-stack">
+                ${choiceCard({
+                  id: "wf:workflow",
+                  title: "Trunk + PR + release-train workflow",
+                  badge: "workflow",
+                  summary: "Adds `fm start`, `fm commit`, `fm submit`, `fm finish`, and automated release trains.",
+                  pro: "One uniform PR and release loop across GitHub, Gitea, and GitLab.",
+                  con: "Expects squash merges and Conventional Commit titles.",
+                  pressed: state.workflow,
+                  impliedText: impLabel("workflow"),
+                })}
+                ${choiceCard({
+                  id: "wf:issues",
+                  title: "Issue-linked branches",
+                  badge: "issues",
+                  summary: "File issues from `fm start \"title\"` and close them automatically on merge.",
+                  pro: "Keeps every change tied to a tracked issue automatically.",
+                  con: "Extra ceremony if you prefer plain branches without issues.",
+                  pressed: state.issues,
+                })}
+                ${choiceCard({
+                  id: "wf:queue",
+                  title: "Serial CI merge queue",
+                  badge: "queue",
+                  summary: "Merges `ci:queued` PRs one at a time after checking against latest `main`.",
+                  pro: "Prevents concurrent PRs from breaking `main` (great with coding agents).",
+                  con: "Adds queue wait time and extra CI runs; overkill for a quiet solo repo.",
+                  pressed: state.queue,
+                })}
+              </div>
+            </div>
+          `
+              : ""
+          }
+        </section>
+      `;
+
+      // Step 5: Docs, releases, hosting & agents
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 5</span></div>
+          <h2>Docs, releases, hosting, and coding agents</h2>
+          <p class="step-desc">Add only what you need now. You can add or remove any extension later with <span class="mono">fm sync</span>.</p>
+
+          <div class="sub-label">Documentation</div>
+          <div class="choice-grid">
+            ${choiceCard({
+              id: "docs:mkdocstrings",
+              title: "Docs + Python API reference",
+              badge: "mkdocstrings",
+              summary: "Zensical docs site with auto-generated API docs and docstring checks.",
+              pro: "API docs never drift from code; link-checked in `fm check`.",
+              con: "Requires clean docstrings on public Python symbols.",
+              pressed: state.docs === "mkdocstrings",
+            })}
+            ${choiceCard({
+              id: "docs:docs",
+              title: "Markdown docs site only",
+              badge: "docs",
+              summary: "Zensical static docs site without Python API extraction.",
+              pro: "Lightweight and works for non-Python or website repos.",
+              con: "No automatic Python API reference pages.",
+              pressed: state.docs === "docs",
+            })}
+            ${choiceCard({
+              id: "docs:none",
+              title: "No docs site",
+              badge: "none",
+              summary: "Stick to README.md files for now.",
+              pro: "Fastest CI and zero docs build step.",
+              con: "No hosted documentation site.",
+              pressed: state.docs === "none",
+            })}
+          </div>
+
+          ${
+            state.docs !== "none"
+              ? `
+            <div style="margin-top:0.65rem;">
+              <label class="inline-check">
+                <input type="checkbox" data-check="taskRef" ${state.taskRef ? "checked" : ""} />
+                <span>Generate task reference pages automatically (<span class="mono">phases.docs.task-reference</span>)</span>
+              </label>
+            </div>
+          `
+              : ""
+          }
+
+          <div class="sub-group">
+            <div class="sub-label">Releases &amp; static hosting</div>
+            <div class="choice-grid">
+              ${choiceCard({
+                id: "rel:changelog",
+                title: "Automated changelogs",
+                badge: "changelog",
+                summary: "Generates `CHANGELOG.md` per package from Conventional Commits via `git-cliff`.",
+                pro: "Zero manual release-note writing.",
+                con: "Commit subjects become public changelog lines.",
+                pressed: state.changelog,
+              })}
+              ${choiceCard({
+                id: "host:pages",
+                title: "GitHub / GitLab Pages",
+                badge: "pages",
+                summary: "Publish docs directly to forge Pages on push to `main`.",
+                pro: "Free, built into the forge, zero external tokens.",
+                con: "No custom HTTP response headers or object storage.",
+                pressed: state.hosting === "pages",
+              })}
+              ${choiceCard({
+                id: "host:cloudflare",
+                title: "Cloudflare (Workers / R2 / Pages)",
+                badge: "cloudflare",
+                summary: "Publish static sites or registries to Cloudflare from isolated CI jobs.",
+                pro: "Global edge CDN, custom headers, and R2 object publishing.",
+                con: "Requires a scoped `CLOUDFLARE_API_TOKEN` via `fm credential.setup`.",
+                pressed: state.hosting === "cloudflare",
+              })}
+              ${choiceCard({
+                id: "host:ssh",
+                title: "Self-hosted SSH / rsync",
+                badge: "ssh",
+                summary: "Atomic static deploys to your own server over SSH.",
+                pro: "No third-party hosting vendor.",
+                con: "You manage TLS, nginx/Caddy, and an SSH deploy key.",
+                pressed: state.hosting === "ssh",
+              })}
+            </div>
+          </div>
+
+          <div class="sub-group">
+            <div class="sub-label">Coding agents &amp; extras</div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.85rem;">
+              <label class="inline-check">
+                <input type="checkbox" data-agent="claude" ${state.agents.has("claude") ? "checked" : ""} />
+                <span>Claude Code (<span class="mono">.claude/</span> + <span class="mono">AGENTS.md</span>)</span>
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" data-agent="antigravity" ${state.agents.has("antigravity") ? "checked" : ""} />
+                <span>Antigravity (<span class="mono">.agents/</span> + <span class="mono">AGENTS.md</span>)</span>
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" data-extra="lfs" ${state.extras.has("lfs") ? "checked" : ""} />
+                <span>Git LFS (<span class="mono">lfs</span>)</span>
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" data-extra="launchers" ${state.extras.has("launchers") ? "checked" : ""} />
+                <span>App launchers (<span class="mono">launchers</span>)</span>
+              </label>
+            </div>
+          </div>
+        </section>
+      `;
+
+      // Step 6: Identity
+      html += `
+        <section class="step-card">
+          <div class="step-head"><span class="step-num">Step 6</span></div>
+          <h2>Project details</h2>
+          <p class="step-desc">Optional now, editable any time in <span class="mono">workshop.toml</span>.</p>
+          <div class="form-grid">
+            <div class="field">
+              <label for="f-name">Project name</label>
+              <input id="f-name" class="mono" value="${esc(state.name)}" placeholder="my-project" />
+            </div>
+            <div class="field">
+              <label for="f-ns">Python namespace</label>
+              <input id="f-ns" class="mono" value="${esc(state.namespace)}" placeholder="my_project" />
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="f-desc">One-line description</label>
+              <input id="f-desc" value="${esc(state.description)}" placeholder="What this repository builds." />
+            </div>
+            <div class="field">
+              <label for="f-author">Author name</label>
+              <input id="f-author" value="${esc(state.author)}" />
+            </div>
+            <div class="field">
+              <label for="f-email">Author email</label>
+              <input id="f-email" class="mono" value="${esc(state.email)}" />
+            </div>
+            ${
+              state.forge !== "local"
+                ? `
+              <div class="field">
+                <label for="f-owner">Forge owner or org</label>
+                <input id="f-owner" class="mono" value="${esc(state.owner)}" placeholder="your-handle" />
+              </div>
+            `
+                : ""
+            }
+            ${
+              state.forge === "gitea" || state.forge === "gitlab"
+                ? `
+              <div class="field">
+                <label for="f-url">Forge URL (blank for gitlab.com)</label>
+                <input id="f-url" class="mono" value="${esc(state.forgeUrl)}" placeholder="https://git.example.com" />
+              </div>
+            `
+                : ""
+            }
+          </div>
+        </section>
+      `;
+
+      col.innerHTML = html;
+      wireStepActions(col);
+    }
+
+    function wireStepActions(col: HTMLElement): void {
+      col.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const action = btn.dataset.action || "";
+          const [group, val] = action.split(":");
+          if (group === "layer" && (val === "workshop" || val === "toolroom" || val === "footman")) {
+            state.layer = val;
+            markCustom();
+          } else if (group === "ttool" && val) {
+            if (state.toolenvTools.has(val)) state.toolenvTools.delete(val);
+            else state.toolenvTools.add(val);
+          } else if (group === "thost" && val) {
+            if (state.toolenvHosts.has(val)) state.toolenvHosts.delete(val);
+            else state.toolenvHosts.add(val);
+          } else if (group === "lang" && val) {
+            if (val === "native-py") {
+              if (state.langs.has("nanobind") || state.langs.has("scikit-build-core")) {
+                state.langs.delete("nanobind");
+                state.langs.delete("scikit-build-core");
+              } else {
+                state.langs.add("scikit-build-core");
+              }
+            } else if (state.langs.has(val)) {
+              state.langs.delete(val);
+            } else {
+              state.langs.add(val);
+            }
+            markCustom();
+          } else if (group === "nativepy" && val) {
+            state.langs.delete("nanobind");
+            state.langs.delete("scikit-build-core");
+            state.langs.add(val);
+            markCustom();
+          } else if (group === "fmt" && val) {
+            if (val === "clang-format") {
+              if (state.formatters.has("clang-format")) {
+                state.formatters.delete("clang-format");
+                state.formatters.delete("clang-tidy");
+              } else {
+                state.formatters.add("clang-format");
+                state.formatters.add("clang-tidy");
+              }
+            } else if (state.formatters.has(val)) {
+              state.formatters.delete(val);
+            } else {
+              state.formatters.add(val);
+            }
+            markCustom();
+          } else if (group === "tc" && val) {
+            if (state.typecheckers.has(val)) state.typecheckers.delete(val);
+            else state.typecheckers.add(val);
+            markCustom();
+          } else if (group === "forge" && (val === "local" || val === "github" || val === "gitea" || val === "gitlab")) {
+            state.forge = val;
+            if (val === "local") {
+              state.workflow = false;
+              state.issues = false;
+              state.queue = false;
+              if (state.hosting === "pages") state.hosting = "none";
+            }
+            markCustom();
+          } else if (group === "wf") {
+            if (val === "workflow") state.workflow = !state.workflow;
+            if (val === "issues") state.issues = !state.issues;
+            if (val === "queue") state.queue = !state.queue;
+            markCustom();
+          } else if (group === "docs" && (val === "none" || val === "docs" || val === "mkdocstrings")) {
+            state.docs = val;
+            markCustom();
+          } else if (group === "rel") {
+            state.changelog = !state.changelog;
+            markCustom();
+          } else if (group === "host" && (val === "pages" || val === "cloudflare" || val === "ssh")) {
+            state.hosting = state.hosting === val ? "none" : val;
+            markCustom();
+          }
+          render();
+        });
+      });
+
+      col.querySelectorAll<HTMLInputElement>("[data-check]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const key = inp.dataset.check;
+          if (key === "trustedPublishing") state.trustedPublishing = inp.checked;
+          else if (key === "typecomplete") state.typecomplete = inp.checked;
+          else if (key === "pytest") state.pytest = inp.checked;
+          else if (key === "taskRef") state.taskRef = inp.checked;
+          markCustom();
+          renderOutput();
+        });
+      });
+
+      col.querySelectorAll<HTMLSelectElement>("[data-select]").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          if (sel.dataset.select === "coverage") {
+            state.coverage = sel.value;
+          }
+          markCustom();
+          render();
+        });
+      });
+
+      col.querySelectorAll<HTMLInputElement>("[data-agent]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const ag = inp.dataset.agent;
+          if (!ag) return;
+          if (inp.checked) state.agents.add(ag);
+          else state.agents.delete(ag);
+          markCustom();
+          renderOutput();
+        });
+      });
+
+      col.querySelectorAll<HTMLInputElement>("[data-extra]").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          const ex = inp.dataset.extra;
+          if (!ex) return;
+          if (inp.checked) state.extras.add(ex);
+          else state.extras.delete(ex);
+          markCustom();
+          renderOutput();
+        });
+      });
+
+      const bindInput = (
+        id: string,
+        key: "name" | "namespace" | "description" | "author" | "email" | "owner" | "forgeUrl",
+        syncNs = false,
+      ): void => {
+        const el = col.querySelector<HTMLInputElement>(`#${id}`);
+        if (!el) return;
+        el.addEventListener("input", () => {
+          const oldSlug = slugNamespace(state.name);
+          state[key] = el.value;
+          if (syncNs && state.namespace === oldSlug) {
+            state.namespace = slugNamespace(el.value);
+            const nsEl = col.querySelector<HTMLInputElement>("#f-ns");
+            if (nsEl) nsEl.value = state.namespace;
+          }
+          renderOutput();
+        });
+      };
+      bindInput("f-name", "name", true);
+      bindInput("f-ns", "namespace");
+      bindInput("f-desc", "description");
+      bindInput("f-author", "author");
+      bindInput("f-email", "email");
+      bindInput("f-owner", "owner");
+      bindInput("f-url", "forgeUrl");
+    }
+
+    function renderNextStepsHtml(): string {
+      if (state.layer === "toolroom") {
+        const install = state.hasFm ? "" : "uv tool install livery-toolroom-env\n";
+        const cmd = `${install}# Save toolroom.toml to your project root, then:\ntoolroom lock\ntoolroom create\neval "$(toolroom env --shell posix)"`;
+        return `
+          <div class="toggle-row">
+            <label class="inline-check">
+              <input type="checkbox" id="opt-has-fm" ${state.hasFm ? "checked" : ""} />
+              <span>Already have <span class="mono">toolroom</span> installed</span>
+            </label>
+          </div>
+          <div class="cmd-block">
+            <div class="cmd-head mono"><span>1. Lock and create .toolenv/</span><button type="button" class="btn-copy-dark" data-copy-text="${esc(cmd)}">Copy</button></div>
+            <pre class="cmd-pre">${esc(cmd)}</pre>
+          </div>
+          <p class="muted" style="font-size:0.82rem; margin:0;">
+            Commit <span class="mono">toolroom.toml</span> and <span class="mono">toolroom.lock</span>; add <span class="mono">.toolenv/</span> to <span class="mono">.gitignore</span>.
+          </p>
+        `;
+      }
+
+      if (state.layer === "footman") {
+        const cmd = `uv add --dev livery-footman\n# Save tasks.py to your repo root, then:\nfm -l\nfm check`;
+        return `
+          <div class="cmd-block">
+            <div class="cmd-head mono"><span>1. Install and run your first task</span><button type="button" class="btn-copy-dark" data-copy-text="${esc(cmd)}">Copy</button></div>
+            <pre class="cmd-pre">${esc(cmd)}</pre>
+          </div>
+          <div class="cmd-block">
+            <div class="cmd-head mono"><span>2. Enable 20 ms shell completion</span><button type="button" class="btn-copy-dark" data-copy-text="fm --install-completion">Copy</button></div>
+            <pre class="cmd-pre">fm --install-completion</pre>
+          </div>
+        `;
+      }
+
+      const { canonical, mounted } = canonicalizeExtensions(selectedRawExtensions());
+      const proj = state.name || "my-project";
+      const extFlag = canonical.length ? ` --extensions=${canonical.join(",")}` : "";
+      const forgeFlags =
+        state.forge === "local"
+          ? " --local"
+          : ` --forge=${state.forge} --owner=${state.owner || "your-handle"}${state.forgeUrl.trim() ? ` --url=${state.forgeUrl.trim()}` : ""}`;
+
+      const installBlock = state.hasFm ? "" : `uv tool install "livery-footman[uv]"\nfm self.add livery-workshop\n`;
+
+      const bootCmd =
+        state.repoMode === "new"
+          ? `${installBlock}fm new.project ${proj}${forgeFlags}${extFlag}\ncd ${proj}`
+          : `${installBlock}# Save the generated workshop.toml at your repo root, then:\nfm sync\nfm check`;
+
+      const firstPkgCmd = mounted.has("nanobind")
+        ? "fm new.package.nanobind-module core"
+        : mounted.has("scikit-build-core")
+          ? "fm new.package.scikit-build-module core"
+          : mounted.has("conan") && !mounted.has("python")
+            ? "fm new.package.cpp-package core"
+            : mounted.has("cmake") && !mounted.has("python")
+              ? "fm new.package.cmake-package core"
+              : mounted.has("astro") && !mounted.has("python")
+                ? "fm new.package.astro-site site"
+                : "fm new.package.python-library core";
+
+      const followUps: string[] = [];
+      if (state.repoMode === "new") {
+        followUps.push(`# Add your first package and run the gate\n${firstPkgCmd}\nfm check`);
+      }
+      if (mounted.has("cloudflare")) {
+        followUps.push("# Configure your scoped Cloudflare deploy token\nfm credential.setup cloudflare");
+      }
+      if (mounted.has("ssh")) {
+        followUps.push("# Configure your SSH deploy credentials\nfm credential.setup ssh");
+      }
+      if (state.forge !== "local" && mounted.has("workflow")) {
+        followUps.push('# Daily loop once connected\nfm start "first feature"\nfm check\nfm submit --armed');
+      }
+
+      return `
+        <div class="toggle-row">
+          <label class="inline-check">
+            <input type="checkbox" id="opt-has-fm" ${state.hasFm ? "checked" : ""} />
+            <span>Already have <span class="mono">fm</span> installed</span>
+          </label>
+          <label class="inline-check">
+            <input type="radio" name="repomode" value="new" ${state.repoMode === "new" ? "checked" : ""} />
+            <span>New repository</span>
+          </label>
+          <label class="inline-check">
+            <input type="radio" name="repomode" value="existing" ${state.repoMode === "existing" ? "checked" : ""} />
+            <span>Existing repository</span>
+          </label>
+        </div>
+
+        <div class="cmd-block">
+          <div class="cmd-head mono">
+            <span>1. ${state.repoMode === "new" ? "Bootstrap workspace" : "Adopt in existing repo"}</span>
+            <button type="button" class="btn-copy-dark" data-copy-text="${esc(bootCmd)}">Copy</button>
+          </div>
+          <pre class="cmd-pre">${esc(bootCmd)}</pre>
+        </div>
+
+        ${
+          state.repoMode === "new"
+            ? `
+          <p class="muted" style="font-size:0.78rem; margin: -0.25rem 0 0.85rem;">
+            Tip: if you added extra sections like <span class="mono">[agents]</span>, <span class="mono">[coverage]</span>, or <span class="mono">[cloudflare]</span>, replace the seeded <span class="mono">workshop.toml</span> with the downloaded one and run <span class="mono">fm sync</span>.
+          </p>
+        `
+            : ""
+        }
+
+        ${followUps
+          .map(
+            (blk, i) => `
+          <div class="cmd-block">
+            <div class="cmd-head mono">
+              <span>${i + 2}. Next</span>
+              <button type="button" class="btn-copy-dark" data-copy-text="${esc(blk)}">Copy</button>
+            </div>
+            <pre class="cmd-pre">${esc(blk)}</pre>
+          </div>
+        `,
+          )
+          .join("")}
+      `;
+    }
+
+    function renderFilesHtml(): string {
+      if (state.layer === "toolroom") {
+        return `
+          <div class="file-group-title">Yours to edit</div>
+          <div class="file-list">
+            <div class="file-row"><span class="mono">toolroom.toml</span><span class="muted">Tool requirements and target platforms</span></div>
+          </div>
+          <div class="file-group-title">Generated by toolroom</div>
+          <div class="file-list">
+            <div class="file-row"><span class="mono">toolroom.lock</span><span class="muted">Locked versions and SHA-256 digests (commit)</span></div>
+            <div class="file-row"><span class="mono">.toolenv/</span><span class="muted">Linked binaries for this machine (gitignored)</span></div>
+          </div>
+        `;
+      }
+      if (state.layer === "footman") {
+        return `
+          <div class="file-group-title">Yours to edit</div>
+          <div class="file-list">
+            <div class="file-row"><span class="mono">tasks.py</span><span class="muted">Your typed Python tasks</span></div>
+          </div>
+        `;
+      }
+
+      const { mounted } = canonicalizeExtensions(selectedRawExtensions());
+      const yours: Array<[string, string]> = [
+        ["workshop.toml", "Root configuration (your single source of truth)"],
+        ["tasks.py", "Custom project tasks layered beside workshop verbs"],
+        ["packages/<name>/", "Your packages, each with its own workshop.toml"],
+      ];
+      if (mounted.has("docs")) yours.push(["docs/index.md", "Docs landing page"]);
+      if (mounted.has("agents")) yours.push(["AGENTS.md", "Repository facts read by coding agents"]);
+
+      const managed: Array<[string, string]> = [
+        [".gitignore & .gitattributes", "Standard ignores and LF line-ending rules"],
+        [".taplo.toml & .workshop/schema/", "Live editor autocomplete and validation for workshop.toml"],
+        ["uv.lock & toolroom.lock", "Reproducible Python and CLI tool locks"],
+      ];
+      if (state.forge === "github") managed.push([".github/workflows/ci.yml", "Parallel multi-platform CI gate"]);
+      if (state.forge === "github" && mounted.has("queue")) managed.push([".github/workflows/queue.yml", "Isolated serial merge queue"]);
+      if (state.forge === "gitea") managed.push([".gitea/workflows/ci.yml", "Gitea Actions CI gate"]);
+      if (state.forge === "gitlab") managed.push([".gitlab-ci.yml", "GitLab CI pipeline"]);
+      if (mounted.has("ruff")) managed.push(["ruff.toml", "Shared Ruff format and lint config"]);
+      if (mounted.has("basedpyright")) managed.push(["pyrightconfig.json", "Shared strict basedpyright config"]);
+      if (mounted.has("mypy")) managed.push(["mypy.ini", "Shared mypy config"]);
+      if (mounted.has("pytest")) managed.push(["pytest.toml", "Pytest discovery and defaults"]);
+      if (mounted.has("coverage")) managed.push([".coveragerc", "Branch coverage settings"]);
+      if (mounted.has("docs")) managed.push(["zensical.toml", "Assembled docs navigation and theme"]);
+      if (mounted.has("conan")) managed.push(["conanws.yml", "Workspace Conan editable mapping"]);
+      if (state.agents.has("claude")) managed.push([".claude/", "Claude Code rules, skills, and hooks (local)"]);
+      if (state.agents.has("antigravity")) managed.push([".agents/", "Antigravity rules, skills, and hooks (local)"]);
+
+      const row = ([f, d]: [string, string]): string =>
+        `<div class="file-row"><span class="mono">${esc(f)}</span><span class="muted" style="text-align:right;">${esc(d)}</span></div>`;
+      return `
+        <div class="file-group-title">Yours to edit</div>
+        <div class="file-list">${yours.map(row).join("")}</div>
+        <div class="file-group-title">Generated &amp; kept fresh by fm sync</div>
+        <div class="file-list">${managed.map(row).join("")}</div>
+      `;
+    }
+
+    function renderOutput(): void {
+      const fname = currentFilename();
+      const tabLabel = document.getElementById("tab-config-label");
+      if (tabLabel) tabLabel.textContent = fname;
+
+      document.querySelectorAll<HTMLButtonElement>(".out-tab").forEach((b) => {
+        b.setAttribute("aria-selected", String(b.dataset.otab === state.outTab));
+      });
+
+      const summaryBar = document.getElementById("summary-bar");
+      if (summaryBar) {
+        if (state.layer === "workshop") {
+          const { canonical, mounted } = canonicalizeExtensions(selectedRawExtensions());
+          summaryBar.innerHTML = `
+            <span>${canonical.length} listed · ${mounted.size} mounted</span>
+            <label class="inline-check" style="font-size:0.74rem;">
+              <input type="checkbox" id="opt-comments" ${state.withComments ? "checked" : ""} />
+              <span>Inline comments</span>
+            </label>
+          `;
+        } else {
+          summaryBar.innerHTML = `
+            <span>Standalone ${esc(state.layer)}</span>
+            <label class="inline-check" style="font-size:0.74rem;">
+              <input type="checkbox" id="opt-comments" ${state.withComments ? "checked" : ""} />
+              <span>Inline comments</span>
+            </label>
+          `;
+        }
+        const comEl = document.getElementById("opt-comments") as HTMLInputElement | null;
+        if (comEl) {
+          comEl.addEventListener("change", () => {
+            state.withComments = comEl.checked;
+            renderOutput();
+          });
+        }
+      }
+
+      const body = document.getElementById("output-body");
+      if (!body) return;
+      if (state.outTab === "config") {
+        const code = currentConfigText();
+        const { impliedBy } = canonicalizeExtensions(selectedRawExtensions());
+        const impliedList = [...impliedBy.entries()].map(([dep, by]) => `${dep} (via ${by[0]})`);
+        body.innerHTML = `
+          <div class="code-wrap"><pre>${highlightCode(code)}</pre></div>
+          ${
+            state.layer === "workshop" && impliedList.length
+              ? `
+            <div style="padding:0.75rem 1.15rem; border-top:1px solid var(--border);">
+              <div class="implied-note">
+                <strong>Auto-included:</strong> <span class="mono">${esc(impliedList.join(", "))}</span>. You do not need to list them in <span class="mono">extensions</span>.
+              </div>
+            </div>
+          `
+              : ""
+          }
+        `;
+      } else if (state.outTab === "steps") {
+        body.innerHTML = `<div class="pane-body">${renderNextStepsHtml()}</div>`;
+        const hf = body.querySelector<HTMLInputElement>("#opt-has-fm");
+        if (hf) {
+          hf.addEventListener("change", () => {
+            state.hasFm = hf.checked;
+            renderOutput();
+          });
+        }
+        body.querySelectorAll<HTMLInputElement>('input[name="repomode"]').forEach((r) => {
+          r.addEventListener("change", () => {
+            if (r.value === "new" || r.value === "existing") {
+              state.repoMode = r.value;
+              renderOutput();
+            }
+          });
+        });
+        body.querySelectorAll<HTMLButtonElement>("[data-copy-text]").forEach((b) => {
+          b.addEventListener("click", () => copy(b.dataset.copyText || "", b));
+        });
+      } else {
+        body.innerHTML = `<div class="pane-body">${renderFilesHtml()}</div>`;
+      }
+    }
+
+    function renderPresets(): void {
+      const bar = document.getElementById("preset-bar");
+      if (!bar) return;
+      bar.innerHTML =
+        `<span class="preset-label mono">Presets:</span>` +
+        PRESETS.map(
+          (p) =>
+            `<button type="button" class="preset-btn" data-preset="${esc(p.id)}" aria-pressed="${state.preset === p.id}">${esc(p.label)}</button>`,
+        ).join("");
+      bar.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((b) => {
+        b.addEventListener("click", () => {
+          if (b.dataset.preset) applyPreset(b.dataset.preset);
+        });
+      });
+    }
+
+    function copy(text: string, btn: HTMLElement): void {
+      navigator.clipboard
+        ?.writeText(text)
+        .then(() => {
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          window.setTimeout(() => {
+            btn.textContent = orig;
+          }, 1200);
+        })
+        .catch(() => {});
+    }
+
+    function encodeShareHash(): string {
+      const payload = {
+        l: state.layer,
+        la: [...state.langs],
+        fm: [...state.formatters],
+        tc: [...state.typecheckers],
+        tcc: state.typecomplete,
+        pt: state.pytest,
+        cv: state.coverage,
+        fg: state.forge,
+        wf: state.workflow,
+        is: state.issues,
+        q: state.queue,
+        d: state.docs,
+        tr: state.taskRef,
+        ch: state.changelog,
+        h: state.hosting,
+        ag: [...state.agents],
+        ex: [...state.extras],
+        tp: state.trustedPublishing,
+        n: state.name,
+      };
+      return "#cfg=" + encodeURIComponent(btoa(JSON.stringify(payload)));
+    }
+
+    function loadShareHash(): void {
+      if (!location.hash.startsWith("#cfg=")) return;
+      try {
+        const p = JSON.parse(atob(decodeURIComponent(location.hash.slice(5))));
+        if (p.l === "workshop" || p.l === "toolroom" || p.l === "footman") state.layer = p.l;
+        if (Array.isArray(p.la)) state.langs = new Set(p.la);
+        if (Array.isArray(p.fm)) state.formatters = new Set(p.fm);
+        if (Array.isArray(p.tc)) state.typecheckers = new Set(p.tc);
+        if (typeof p.tcc === "boolean") state.typecomplete = p.tcc;
+        if (typeof p.pt === "boolean") state.pytest = p.pt;
+        if (typeof p.cv === "string") state.coverage = p.cv;
+        if (p.fg === "local" || p.fg === "github" || p.fg === "gitea" || p.fg === "gitlab") state.forge = p.fg;
+        if (typeof p.wf === "boolean") state.workflow = p.wf;
+        if (typeof p.is === "boolean") state.issues = p.is;
+        if (typeof p.q === "boolean") state.queue = p.q;
+        if (p.d === "none" || p.d === "docs" || p.d === "mkdocstrings") state.docs = p.d;
+        if (typeof p.tr === "boolean") state.taskRef = p.tr;
+        if (typeof p.ch === "boolean") state.changelog = p.ch;
+        if (p.h === "none" || p.h === "pages" || p.h === "cloudflare" || p.h === "ssh") state.hosting = p.h;
+        if (Array.isArray(p.ag)) state.agents = new Set(p.ag);
+        if (Array.isArray(p.ex)) state.extras = new Set(p.ex);
+        if (typeof p.tp === "boolean") state.trustedPublishing = p.tp;
+        if (typeof p.n === "string" && p.n) {
+          state.name = p.n;
+          state.namespace = slugNamespace(p.n);
+        }
+        state.preset = "";
+      } catch (_) {}
+    }
+
+    document.querySelectorAll<HTMLButtonElement>(".out-tab").forEach((b) => {
+      b.addEventListener("click", () => {
+        const tab = b.dataset.otab;
+        if (tab === "config" || tab === "steps" || tab === "files") {
+          state.outTab = tab;
+          renderOutput();
+        }
+      });
+    });
+
+    const copyConfigBtn = document.getElementById("copy-config");
+    if (copyConfigBtn) {
+      copyConfigBtn.addEventListener("click", () => copy(currentConfigText(), copyConfigBtn));
+    }
+
+    const downloadConfigBtn = document.getElementById("download-config");
+    if (downloadConfigBtn) {
+      downloadConfigBtn.addEventListener("click", () => {
+        const blob = new Blob([currentConfigText()], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = currentFilename();
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+    }
+
+    const shareBtn = document.getElementById("share-btn");
+    if (shareBtn) {
+      shareBtn.addEventListener("click", () => {
+        const hash = encodeShareHash();
+        history.replaceState(null, "", hash);
+        copy(location.href, shareBtn);
+      });
+    }
+
+    function render(): void {
+      renderPresets();
+      renderSteps();
+      renderOutput();
+    }
+
+    loadShareHash();
+    render();
+  </script>
+</Base>
