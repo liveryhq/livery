@@ -1616,8 +1616,9 @@ def _stamp_green_tree(
         return
     degraded_runners: tuple[str, ...] = ()
     stamp_legs = list(proved_legs)
-    if run.event == "pull_request":
-        from livery.workshop._degrade import active_degraded_runners
+    from livery.workshop._degrade import active_degraded_runners, is_degradable_run
+
+    if is_degradable_run(run.event, run.ref):
         from livery.workshop._shard import read_degraded_runners
 
         degraded_set: set[str] = set()

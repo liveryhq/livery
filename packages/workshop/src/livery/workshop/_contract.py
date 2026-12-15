@@ -394,12 +394,17 @@ def load_contract_text(
     return data
 
 
-def load_contract_unjudged(path: Path, *, live: bool = False) -> dict[str, Any]:
+def load_contract_unjudged(
+    path: Path, *, live: bool = False, refresh: bool = False
+) -> dict[str, Any]:
     """Parse *path* and merge active ``workshop-config`` without extension judging.
 
     Intended for Tier 1 isolated entry points (``govern``, ``publish``,
-    ``queue``) that run without workspace extensions installed beside
-    ``livery-workshop``.
+    ``queue``, deploy providers) that run without workspace extensions
+    installed beside ``livery-workshop``. When *refresh* is true and no
+    cached ``workshop-config`` exists locally yet, attempts a silent
+    ``refresh_forge_config`` so isolated CI jobs still honour org defaults
+    and enforcement.
     """
     if not path.is_file():
         workspace = _package_workspace(path)
@@ -411,10 +416,14 @@ def load_contract_unjudged(path: Path, *, live: bool = False) -> dict[str, Any]:
     if _package_workspace(path) is None:
         from livery.workshop._forge_config import (
             merge_forge_config,
+            refresh_forge_config,
             resolve_forge_config,
         )
 
         found = resolve_forge_config(path.parent, live=live)
+        if found is None and refresh:
+            refresh_forge_config(path.parent)
+            found = resolve_forge_config(path.parent, live=live)
         if found is not None:
             data, _ = merge_forge_config(data, found, listed=None, judge_keys=False)
     return data

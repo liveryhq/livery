@@ -78,6 +78,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         check_legs,
         discover_packages,
         head_tree_id,
+        is_degradable_run,
         optional_check_legs,
         pull_request_legs,
         read_degraded_runners,
@@ -104,7 +105,7 @@ def expected_legs(root: Path, run: RunContext) -> tuple[list[str], list[str]]:
         planned = _platform_neutral_planned_legs(root, run)
         if planned is not None:
             due = [label for label in due if label in planned]
-    if run.event == "pull_request":
+    if is_degradable_run(run.event, run.ref):
         degraded_names: set[str] = set()
         if run.run_id:
             planned_degraded, _plan_why = read_degraded_runners(
@@ -279,9 +280,13 @@ def combine_union(root: Path, packages: tuple[Package, ...]) -> tuple[Package, .
         set(optional_check_legs(root)) if (root / "workshop.toml").is_file() else set()
     )
     degraded_names: set[str] = set()
-    if run.event == "pull_request":
-        from livery.workshop import active_degraded_runners, read_degraded_runners
+    from livery.workshop import (
+        active_degraded_runners,
+        is_degradable_run,
+        read_degraded_runners,
+    )
 
+    if is_degradable_run(run.event, run.ref):
         if run.run_id:
             planned_degraded, _plan_why = read_degraded_runners(
                 root, run.run_id, expected_tree=head_tree_id(root)

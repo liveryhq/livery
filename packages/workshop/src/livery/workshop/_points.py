@@ -306,6 +306,7 @@ class Job:
     upload_always: bool = False
     retention_days: int = 0
     collects: str = ""
+    extra_collects: tuple[str, ...] = ()
     environment: str = ""
     environment_url: str = ""
     if_condition: str = ""
@@ -721,25 +722,27 @@ def verify_points(points: tuple[Point, ...]) -> None:
                         f" {need!r}, which the point does not have; its jobs"
                         f" are {', '.join(names)}"
                     )
-            if not job.collects:
-                continue
-            publishers = list(
-                dict.fromkeys(
-                    other.name for other in lineage if other.publishes == job.collects
+            collect_names = (
+                (job.collects,) if job.collects else ()
+            ) + job.extra_collects
+            for artifact in collect_names:
+                publishers = list(
+                    dict.fromkeys(
+                        other.name for other in lineage if other.publishes == artifact
+                    )
                 )
-            )
-            if not publishers:
-                fail(
-                    f"the {point.name} point's {job.name} job collects"
-                    f" {job.collects!r}, which no job of the point publishes"
-                )
-            if not set(publishers) & set(waits.get(job.name, job.needs)):
-                fail(
-                    f"the {point.name} point's {job.name} job collects"
-                    f" {job.collects!r} and waits for no job that publishes it"
-                    f" ({', '.join(publishers)}); a job collects only from the"
-                    " jobs it needs"
-                )
+                if not publishers:
+                    fail(
+                        f"the {point.name} point's {job.name} job collects"
+                        f" {artifact!r}, which no job of the point publishes"
+                    )
+                if not set(publishers) & set(waits.get(job.name, job.needs)):
+                    fail(
+                        f"the {point.name} point's {job.name} job collects"
+                        f" {artifact!r} and waits for no job that publishes it"
+                        f" ({', '.join(publishers)}); a job collects only from the"
+                        " jobs it needs"
+                    )
 
 
 verify_points(DECLARED)
@@ -1337,21 +1340,144 @@ def _merge_published_artifacts(
     return by_path
 
 
+def _package_has_tree_build(package: Any) -> bool:
+    """Whether *package* declares any tree-side (``isolated = false``) build step."""
+    if not package.extensions:
+        return False
+    from livery.workshop._composition import extension_set
+    from livery.workshop._extensions import installed_declaration
+    from livery.workshop._phases import phase_steps
+
+    return any(
+        not step.isolated
+        for step in phase_steps("build", extension_set(package), installed_declaration)
+    )
+
+
+def _destination_build_slug(path_key: str, used: set[str]) -> str:
+    """Stable CI slug for a synthesized destination package build job."""
+    base = (
+        re.sub(r"[^a-z0-9]+", "-", path_key.rsplit("/", 1)[-1].lower()).strip("-")
+        or "pkg"
+    )
+    candidate = (
+        base
+        if base not in used
+        else (re.sub(r"[^a-z0-9]+", "-", path_key.lower()).strip("-") or "pkg")
+    )
+    used.add(candidate)
+    return candidate
+
+
+def _synthesize_package_build_jobs(
+    root: Path,
+    active: Sequence[Any],
+    published: dict[str, tuple[str, str]],
+) -> tuple[tuple[Job, ...], tuple[Entry, ...]]:
+    """Synthesize merge ``fm build <pkg>`` jobs for unpublished package targets."""
+    unpub_paths = sorted(
+        {
+            norm
+            for item in active
+            if (
+                norm := str(getattr(item, "path", "") or "")
+                .strip()
+                .replace("\\", "/")
+                .strip("/")
+            )
+            and norm not in published
+        }
+    )
+    if not unpub_paths:
+        return (), ()
+
+    from livery.workshop._packages import (
+        discover_packages,
+        is_sparse_checkout,
+        package_roots,
+    )
+
+    if not (
+        any((root / pkg_root).is_dir() for pkg_root in package_roots(root))
+        or is_sparse_checkout(root)
+    ):
+        return (), ()
+    try:
+        packages = discover_packages(root)
+    except ValueError:
+        return (), ()
+
+    buildable = sorted(
+        (pkg for pkg in packages if _package_has_tree_build(pkg)),
+        key=lambda pkg: (-len(pkg.path), pkg.path),
+    )
+    if not buildable:
+        return (), ()
+
+    matched: list[tuple[str, str]] = []
+    for norm in unpub_paths:
+        owner = next(
+            (pkg for pkg in buildable if norm.startswith(f"{pkg.path}/")),
+            None,
+        )
+        if owner is not None:
+            matched.append((owner.path, norm))
+    if not matched:
+        return (), ()
+
+    build_jobs: list[Job] = []
+    build_entries: list[Entry] = []
+    used_slugs: set[str] = set()
+    for pkg_path, norm in sorted(matched):
+        slug = _destination_build_slug(
+            norm if any(p == pkg_path and n != norm for p, n in matched) else pkg_path,
+            used_slugs,
+        )
+        job_name = f"build-{slug}"
+        artifact_name = f"dest-{slug}"
+        build_jobs.append(
+            Job(
+                job_name,
+                access="minimal",
+                publishes=artifact_name,
+                paths=(norm,),
+                note=(f"Build {pkg_path} so merge destination jobs can deploy {norm}."),
+            )
+        )
+        build_entries.append(
+            Entry(
+                "merge",
+                job_name,
+                "build",
+                args=(pkg_path,),
+                source="livery.workshop",
+            )
+        )
+        published[norm] = (artifact_name, job_name)
+    return tuple(build_jobs), tuple(build_entries)
+
+
 def _artifact_binding_for_targets(
     items: Sequence[Any],
     published: Mapping[str, tuple[str, str]],
-) -> tuple[str, tuple[str, ...]]:
-    """Return ``(collects, needs)`` when a merge job publishes a target's path."""
+) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Return ``(collects, extra_collects, needs)`` for matching merge artifacts."""
+    artifacts: list[str] = []
+    needs: list[str] = ["gate"]
     for item in items:
         norm = (
             str(getattr(item, "path", "") or "").strip().replace("\\", "/").strip("/")
         )
         hit = published.get(norm)
-        if hit is not None:
-            artifact_name, publisher = hit
-            needs = ("gate",) if publisher == "gate" else ("gate", publisher)
-            return artifact_name, needs
-    return "", ("gate",)
+        if hit is None:
+            continue
+        artifact_name, publisher = hit
+        if artifact_name not in artifacts:
+            artifacts.append(artifact_name)
+        if publisher != "gate" and publisher not in needs:
+            needs.append(publisher)
+    first = artifacts[0] if artifacts else ""
+    return first, tuple(artifacts[1:]), tuple(needs)
 
 
 def _destination_merge_jobs_and_entries(
@@ -1377,13 +1503,17 @@ def _destination_merge_jobs_and_entries(
         return (), ()
 
     published = _merge_published_artifacts(everything)
-    jobs: list[Job] = []
-    entries: list[Entry] = []
+    build_jobs, build_entries = _synthesize_package_build_jobs(root, active, published)
+    jobs: list[Job] = list(build_jobs)
+    entries: list[Entry] = list(build_entries)
 
     local_items = [item for item in active if item.mode == "local"]
     if local_items:
-        local_collects, local_needs = _artifact_binding_for_targets(
+        local_collects, local_extra, local_needs = _artifact_binding_for_targets(
             local_items, published
+        )
+        local_if = " && ".join(
+            f"needs.{need}.result == 'success'" for need in local_needs
         )
         jobs.append(
             Job(
@@ -1393,7 +1523,8 @@ def _destination_merge_jobs_and_entries(
                 access="minimal",
                 deploy=True,
                 collects=local_collects,
-                if_condition="needs.gate.result == 'success'",
+                extra_collects=local_extra,
+                if_condition=local_if,
                 note=(
                     "Deploy resolved destinations through local providers"
                     " after the merge gate passes."
@@ -1451,7 +1582,10 @@ def _destination_merge_jobs_and_entries(
                     )
                 )
                 seen_vars.add(cname)
-        collects, needs = _artifact_binding_for_targets(items, published)
+        collects, extra_collects, needs = _artifact_binding_for_targets(
+            items, published
+        )
+        deploy_if = " && ".join(f"needs.{need}.result == 'success'" for need in needs)
         jobs.append(
             Job(
                 job_name,
@@ -1460,12 +1594,14 @@ def _destination_merge_jobs_and_entries(
                 access="write",
                 deploy=True,
                 collects=collects,
+                extra_collects=extra_collects,
                 environment=env,
-                if_condition="needs.gate.result == 'success'",
+                if_condition=deploy_if,
                 isolated=spec.isolated,
                 isolated_package=spec.isolated_package,
                 isolated_args=spec.isolated_args,
                 credentials=tuple(matched_creds),
+                vars=spec.vars,
                 concurrency=ConcurrencySpec(group=job_name, cancel_in_progress=False),
                 note=(
                     f"Deploy {prov_name} destination target(s) in Tier 1"
@@ -2495,7 +2631,7 @@ def schedule(root: Path) -> tuple[Entry, ...]:
     Then the record each job of a point without a verdict job ends
     with (`recording`), after every entry the contract gave the job.
     """
-    _, dest_entries = _destination_merge_jobs_and_entries(root)
+    _, dest_entries = _destination_merge_jobs_and_entries(root, points(root))
     scheduled = (
         builtin_schedule()
         + tuple(item.entry for item in contributed(root))

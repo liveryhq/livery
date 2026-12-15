@@ -589,11 +589,11 @@ def _build_job_spec(
     )
 
     collects: list[ArtifactCollect] = []
-    if job.collects:
+    for artifact_name in ((job.collects,) if job.collects else ()) + job.extra_collects:
         collects.append(
             ArtifactCollect(
-                name=job.collects,
-                path=_artifact_root(everything, job.collects),
+                name=artifact_name,
+                path=_artifact_root(everything, artifact_name),
                 tolerant=job.always,
             )
         )

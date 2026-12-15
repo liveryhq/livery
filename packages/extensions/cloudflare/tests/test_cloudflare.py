@@ -498,6 +498,9 @@ def test_ci_generation_and_credentials_registration(tmp_path: Path) -> None:
     assert (
         run_step["env"]["CLOUDFLARE_API_TOKEN"] == "${{ secrets.CLOUDFLARE_API_TOKEN }}"
     )
+    assert (
+        run_step["env"]["CLOUDFLARE_ACCOUNT_ID"] == "${{ vars.CLOUDFLARE_ACCOUNT_ID }}"
+    )
 
     # Unlisted extension emits zero cloudflare job and zero cloudflare credential.
     saved = _points.snapshot()
@@ -1287,3 +1290,12 @@ def test_entry_honours_enforced_deploy_and_deploy_destination_seam(
             norm,
             ResolvedDestination("x", "site", "dist", "other", "other", "normal"),
         )
+
+
+def test_cloudflare_entry_in_ci_detection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert entry_mod._in_ci() is True
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITEA_ACTIONS", raising=False)
+    monkeypatch.delenv("GITLAB_CI", raising=False)
+    assert entry_mod._in_ci() is False

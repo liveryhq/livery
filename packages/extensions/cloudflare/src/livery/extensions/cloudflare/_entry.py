@@ -51,13 +51,22 @@ from livery.workshop import (
 _TargetT = TypeVar("_TargetT", R2Target, WorkersTarget, PagesTarget)
 
 
-def _read_raw_contract(root: Path) -> dict[str, object]:
+def _in_ci() -> bool:
+    """Whether this process is running inside a CI runner."""
+    return bool(
+        os.environ.get("GITHUB_ACTIONS")
+        or os.environ.get("GITEA_ACTIONS")
+        or os.environ.get("GITLAB_CI")
+    )
+
+
+def _read_raw_contract(root: Path, *, refresh: bool = False) -> dict[str, object]:
     """Read *root*'s ``workshop.toml`` with active ``workshop-config`` unjudged."""
     path = root / "workshop.toml"
     if not path.is_file():
         fail(f"no workshop.toml at {path}")
     try:
-        return load_contract_unjudged(path)
+        return load_contract_unjudged(path, refresh=refresh)
     except (Failed, OSError, UnicodeDecodeError) as error:
         fail(f"cannot read {path}: {error}")
 
@@ -121,10 +130,11 @@ def deploy_r2_targets(
     environ: Mapping[str, str] | None = None,
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
+    refresh: bool = False,
 ) -> tuple[R2SyncResult, ...]:
     """Deploy configured ``cloudflare-r2`` targets from *root*'s contract."""
     env = os.environ if environ is None else environ
-    raw = _read_raw_contract(root)
+    raw = _read_raw_contract(root, refresh=refresh)
     blocked = _deploy_blocked_reason(raw)
     if blocked:
         print(f"  cloudflare: skipping R2 deploy ({blocked})")
@@ -177,10 +187,11 @@ def deploy_workers_targets(
     environ: Mapping[str, str] | None = None,
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
+    refresh: bool = False,
 ) -> tuple[WorkersDeployResult, ...]:
     """Deploy configured ``cloudflare-workers`` Static Assets targets."""
     env = os.environ if environ is None else environ
-    raw = _read_raw_contract(root)
+    raw = _read_raw_contract(root, refresh=refresh)
     blocked = _deploy_blocked_reason(raw)
     if blocked:
         print(f"  cloudflare: skipping Workers deploy ({blocked})")
@@ -233,10 +244,11 @@ def deploy_pages_targets(
     environ: Mapping[str, str] | None = None,
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
+    refresh: bool = False,
 ) -> tuple[PagesDeployResult, ...]:
     """Deploy configured ``cloudflare-pages`` Direct Upload targets."""
     env = os.environ if environ is None else environ
-    raw = _read_raw_contract(root)
+    raw = _read_raw_contract(root, refresh=refresh)
     blocked = _deploy_blocked_reason(raw)
     if blocked:
         print(f"  cloudflare: skipping Pages deploy ({blocked})")
@@ -364,6 +376,7 @@ def deploy_all_targets(
     environ: Mapping[str, str] | None = None,
     api_base: str = API_BASE,
     opener: HttpOpener | None = None,
+    refresh: bool = False,
 ) -> tuple[
     tuple[R2SyncResult, ...],
     tuple[WorkersDeployResult, ...],
@@ -379,6 +392,7 @@ def deploy_all_targets(
                 environ=environ,
                 api_base=api_base,
                 opener=opener,
+                refresh=refresh,
             ),
             (),
             (),
@@ -393,6 +407,7 @@ def deploy_all_targets(
                 environ=environ,
                 api_base=api_base,
                 opener=opener,
+                refresh=refresh,
             ),
             (),
         )
@@ -407,6 +422,7 @@ def deploy_all_targets(
                 environ=environ,
                 api_base=api_base,
                 opener=opener,
+                refresh=refresh,
             ),
         )
     if kind != "all":
@@ -416,7 +432,7 @@ def deploy_all_targets(
         )
 
     env = os.environ if environ is None else environ
-    raw = _read_raw_contract(root)
+    raw = _read_raw_contract(root, refresh=refresh)
     blocked = _deploy_blocked_reason(raw)
     if blocked:
         print(f"  cloudflare: skipping deploy ({blocked})")
@@ -517,6 +533,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             target_name=parsed.target,
             dry_run=parsed.dry_run,
             api_base=parsed.api_base,
+            refresh=_in_ci(),
         )
     except (Failed, CloudflareError) as error:
         print(f"cloudflare: {error}", file=sys.stderr)

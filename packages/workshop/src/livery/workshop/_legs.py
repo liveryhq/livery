@@ -38,6 +38,7 @@ from livery.workshop._degrade import (
     DegradedRunner,
     active_degraded_runners,
     apply_degraded_runners,
+    is_degradable_run,
 )
 from livery.workshop._metrics import SERIES
 from livery.workshop._packages import Package, discover_packages, workspace_suite
@@ -1151,7 +1152,7 @@ def plan_legs(
         return early_out
 
     degraded_skipped: tuple[DegradedRunner, ...] = ()
-    if active_run is not None and active_run.event == "pull_request":
+    if active_run is not None and is_degradable_run(active_run.event, active_run.ref):
         degraded = active_degraded_runners(root)
         if degraded:
             runners, default_skipped = apply_degraded_runners(runners, degraded)
