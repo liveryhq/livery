@@ -2018,30 +2018,56 @@ def run_isolated_test(
             )
         tests = package.directory / "tests"
         if tests.is_dir():
-            result = footman.run(
-                [
-                    str(python),
-                    "-m",
-                    "pytest",
-                    str(tests),
-                    "-q",
-                    "-p",
-                    "no:cacheprovider",
-                    # pytest derives its rootdir from the test paths and
-                    # finds the workspace's configuration, whose addopts
-                    # would hand the leg xdist workers and coverage flags;
-                    # the leg is serial and unmetered by design.
-                    "-o",
-                    "addopts=",
-                ],
-                cwd=scratch,
-                env=_leg_env(root, venv),
-                nofail=True,
-                recorded=False,
-            )
-            if result.code != 0:
-                fail(
-                    f"{package.name} isolated tests ({resolution}) failed:\n"
-                    f"{result.stdout[-4000:]}{result.stderr[-2000:]}"
+            ignores, any_kept = _routed_test_ignores(root, package)
+            if any_kept:
+                result = footman.run(
+                    [
+                        str(python),
+                        "-m",
+                        "pytest",
+                        str(tests),
+                        *ignores,
+                        "-q",
+                        "-p",
+                        "no:cacheprovider",
+                        # pytest derives its rootdir from the test paths and
+                        # finds the workspace's configuration, whose addopts
+                        # would hand the leg xdist workers and coverage flags;
+                        # the leg is serial and unmetered by design.
+                        "-o",
+                        "addopts=",
+                    ],
+                    cwd=scratch,
+                    env=_leg_env(root, venv),
+                    nofail=True,
+                    recorded=False,
                 )
+                if result.code != 0:
+                    fail(
+                        f"{package.name} isolated tests ({resolution}) failed:\n"
+                        f"{result.stdout[-4000:]}{result.stderr[-2000:]}"
+                    )
         return _listing()
+
+
+def _routed_test_ignores(root: Path, package: Package) -> tuple[list[str], bool]:
+    """Return ``(ignore_args, any_kept)`` for *package*'s ``tests/`` routes."""
+    tests = package.directory / "tests"
+    if not package.test_routes or not tests.is_dir():
+        return [], True
+    from livery.workshop import ci_run, filter_test_files_for_leg
+
+    candidates = tuple(
+        sorted(
+            {
+                path.relative_to(root).as_posix()
+                for pattern in ("test_*.py", "*_test.py")
+                for path in tests.rglob(pattern)
+                if path.is_file()
+            }
+        )
+    )
+    if not candidates:
+        return [], True
+    kept, skipped = filter_test_files_for_leg(root, package, candidates, run=ci_run())
+    return [f"--ignore={root / rel}" for rel in skipped], bool(kept)

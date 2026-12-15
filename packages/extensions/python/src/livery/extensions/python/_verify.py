@@ -107,8 +107,29 @@ def run_tests(venv: Path, tree: Path, package_path: str, module: str) -> int:
             " proves nothing"
         )
         return probe.code
+    ignores: list[str] = []
+    from livery.extensions.python._backend import _routed_test_ignores
+    from livery.workshop import discover_packages
+
+    if (tree / "workshop.toml").is_file():
+        matched = next(
+            (pkg for pkg in discover_packages(tree) if pkg.path == package_path),
+            None,
+        )
+        if matched is not None:
+            ignores, any_kept = _routed_test_ignores(tree, matched)
+            if not any_kept:
+                return 0
     return run(
-        [python, "-m", "pytest", f"{package_path}/tests", "-p", "no:cacheprovider"],
+        [
+            python,
+            "-m",
+            "pytest",
+            f"{package_path}/tests",
+            *ignores,
+            "-p",
+            "no:cacheprovider",
+        ],
         cwd=tree,
         env={**os.environ, "LIVERY_PYTEST": "1"},
         nofail=True,

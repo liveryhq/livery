@@ -1083,7 +1083,13 @@ def isolated_publish_release(
                 if not t.read_only
             )
 
-    if any(p.publish for p in ordered):
+    from livery.workshop._packages import runtime_manifest_version
+
+    def _has_runtime_manifest(package: Package) -> bool:
+        return bool(runtime_manifest_version(package))
+
+    runtime_publish = any(p.publish and _has_runtime_manifest(p) for p in ordered)
+    if runtime_publish:
         if not writable_targets:
             fail(
                 "no writable python registry target resolved:"
@@ -1102,14 +1108,21 @@ def isolated_publish_release(
             else SimpleRegistry(target.url, token=target.token)
             for target in writable_targets
         ]
-        combined_probe: Registry = (
-            probes[0] if len(probes) == 1 else CompositeRegistry(probes)
-        )
+        if probes:
+            combined_probe: Registry = (
+                probes[0] if len(probes) == 1 else CompositeRegistry(probes)
+            )
 
-        def _default_registry(_package: Package) -> Registry:
-            return combined_probe
+            def _default_registry(_package: Package) -> Registry:
+                return combined_probe
 
-        probe_for: Callable[[Package], Registry] = _default_registry
+            probe_for: Callable[[Package], Registry] = _default_registry
+        else:
+
+            def _unused_registry(package: Package) -> Registry:  # pragma: no cover
+                fail(f"{package.name}: no python registry configured")
+
+            probe_for = _unused_registry
     else:
         probe_for = registry_for
 
@@ -1144,9 +1157,10 @@ def isolated_publish_release(
             tag = f"{package.path}/v{manifest[package.name]}"
             verify_release(root, tag, coreleased=coreleased, isolated=True)
             movement_check(root, package, resolved_ref)
-            if package.publish:
+            if package.publish and _has_runtime_manifest(package):
                 floor_probe(package, by_path, probe_for, coreleased=coreleased)
-        new_projects, first_upload = _order_new_projects(ordered, probe_for)
+        runtime_ordered = tuple(p for p in ordered if _has_runtime_manifest(p))
+        new_projects, first_upload = _order_new_projects(runtime_ordered, probe_for)
 
     chosen = {p.path for p in ordered}
     done: dict[str, threading.Event] = {p.path: threading.Event() for p in ordered}
@@ -1179,6 +1193,26 @@ def isolated_publish_release(
                         receipts[package.path] = Receipt(
                             package, version, tag, published=False
                         )
+                    return
+                if not _has_runtime_manifest(package):
+                    if tag not in git.tags(root):
+                        cut_tag(root, tag, resolved_ref)
+                    published = (
+                        upload_release_assets(
+                            root,
+                            package=package,
+                            version=version,
+                            files=_dist_files(package),
+                            commit=resolved_ref,
+                        )
+                        if collected(package)
+                        else False
+                    )
+                    with lock:
+                        receipts[package.path] = Receipt(
+                            package, version, tag, published=published
+                        )
+                    print(f"  {package.name} v{version}: published, tagged")
                     return
                 served = version in probe_for(package).versions(package.name)
                 if tag in git.tags(root) and served:
@@ -1278,12 +1312,12 @@ def verify_release(
     problems = []
     if isolated:
         declared = answer(package, CURRENT_VERSION) or runtime_manifest_version(package)
-        if not declared:
-            declared = current_version(package)
+        if declared and declared != version:
+            problems.append(f"tag says {version}, the package declares {declared}")
     else:
         declared = current_version(package)
-    if declared != version:
-        problems.append(f"tag says {version}, the package declares {declared}")
+        if declared != version:
+            problems.append(f"tag says {version}, the package declares {declared}")
     notes = release_notes(root)
     if notes is not None:
         problems += notes.verify(package, version)

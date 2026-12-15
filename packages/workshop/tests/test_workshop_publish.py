@@ -887,3 +887,126 @@ def test_concurrent_disjoint_release_waves_keep_legacy_fallback(
     _git(root, "commit", "-m", "docs: update readme")
     with pytest.raises(_FAILURES, match="not a release squash"):
         discover_release(root, git.head_sha(root))
+
+
+def test_isolated_publish_handles_non_runtime_manifest_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-1 publish uploads collected archives and tags non-runtime packages."""
+    import json
+
+    from livery.workshop._packages import Package, runtime_manifest_version
+    from livery.workshop._publish import (
+        format_manifest_trailer,
+        isolated_publish_release,
+    )
+
+    root = tmp_path / "ws"
+    pkg_dir = root / "packages" / "mathlib"
+    pkg_dir.mkdir(parents=True)
+    (root / "workshop.toml").write_text(
+        '[workspace]\nname = "acme"\nextensions = ["cmake", "conan"]\n'
+        '[forge]\nkind = "github"\nowner = "acme"\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "workshop.toml").write_text(
+        'name = "acme-mathlib"\nextensions = ["cmake", "conan"]\n', encoding="utf-8"
+    )
+    (pkg_dir / "conanfile.py").write_text(
+        'class MathlibConan:\n    name = "acme-mathlib"\n    version = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (pkg_dir / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [0.1.0]\n\n- Added\n", encoding="utf-8"
+    )
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@acme.test")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "feat: seed mathlib")
+    base_sha = git.head_sha(root)
+
+    pkg = Package(
+        directory=pkg_dir,
+        path="packages/mathlib",
+        name="acme-mathlib",
+        depends=(),
+        extensions=("cmake", "conan"),
+    )
+    assert runtime_manifest_version(pkg) == ""
+
+    payload = {
+        "schema": 1,
+        "mined-at": base_sha,
+        "members": [{"dir": "mathlib", "name": "acme-mathlib", "version": "0.1.0"}],
+    }
+    (root / ".release-manifest.json").write_text(
+        json.dumps(payload) + "\n", encoding="utf-8"
+    )
+    _git(root, "add", "-A")
+    _git(
+        root,
+        "commit",
+        "-qm",
+        "chore(release): released acme-mathlib v0.1.0",
+        "-m",
+        f"Changelog-At: {base_sha}\n{format_manifest_trailer(payload)}",
+    )
+    squash_sha = git.head_sha(root)
+
+    # Prebuilt conan archive collected in dist/ with verified SHA-256 manifest.
+    import hashlib
+
+    dist_dir = pkg_dir / "dist"
+    dist_dir.mkdir()
+    archive = dist_dir / "acme-mathlib-0.1.0-macos-arm.tgz"
+    archive.write_bytes(b"conan-archive-bytes")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (root / "packages" / ".release-dists.json").write_text(
+        json.dumps(
+            {
+                "ref": squash_sha,
+                "members": {
+                    "packages/mathlib": {
+                        "name": "acme-mathlib",
+                        "version": "0.1.0",
+                        "files": {
+                            "acme-mathlib-0.1.0-macos-arm.tgz": digest,
+                        },
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    uploaded: list[tuple[str, str, list[str]]] = []
+
+    def _fake_upload(
+        _root: Path,
+        *,
+        package: Package,
+        version: str,
+        files: list[Path],
+        commit: str,
+    ) -> bool:
+        del commit
+        uploaded.append((package.name, version, [f.name for f in files]))
+        return True
+
+    cut_tags: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "livery.workshop._release_store.upload_release_assets", _fake_upload
+    )
+    monkeypatch.setattr(
+        "livery.workshop._publish.cut_tag",
+        lambda _r, tag, ref: cut_tags.append((tag, ref)),
+    )
+    receipts = isolated_publish_release(root, ref=squash_sha)
+    assert len(receipts) == 1
+    assert receipts[0].package.name == "acme-mathlib"
+    assert receipts[0].version == "0.1.0"
+    assert receipts[0].published is True
+    assert cut_tags == [("packages/mathlib/v0.1.0", squash_sha)]
+    assert uploaded == [("acme-mathlib", "0.1.0", ["acme-mathlib-0.1.0-macos-arm.tgz"])]
