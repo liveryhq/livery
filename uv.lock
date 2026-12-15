@@ -1199,7 +1199,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-cloudflare"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "packages/extensions/cloudflare" }
 dependencies = [
     { name = "livery-footman" },
@@ -1276,7 +1276,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-coverage"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/extensions/coverage" }
 dependencies = [
     { name = "livery-footman" },
@@ -1538,7 +1538,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-pytest"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/extensions/pytest" }
 dependencies = [
     { name = "livery-workshop" },
@@ -1572,7 +1572,7 @@ provides-extras = ["coverage", "test"]
 
 [[package]]
 name = "livery-extensions-python"
-version = "0.4.0"
+version = "0.5.0"
 source = { editable = "packages/extensions/python" }
 dependencies = [
     { name = "livery-footman" },
@@ -1710,7 +1710,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-extensions-ssh"
-version = "0.0.1"
+version = "0.1.0"
 source = { editable = "packages/extensions/ssh" }
 dependencies = [
     { name = "livery-footman" },
@@ -1881,7 +1881,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-lodge"
-version = "0.0.3"
+version = "0.0.4"
 source = { editable = "packages/lodge" }
 dependencies = [
     { name = "livery-footman" },
@@ -1976,7 +1976,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "livery-workshop"
-version = "0.17.0"
+version = "0.18.0"
 source = { editable = "packages/workshop" }
 dependencies = [
     { name = "livery-footman" },

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- Fail guaranteed 100%-floor misses locally and scrub CI env by @willemkokke
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

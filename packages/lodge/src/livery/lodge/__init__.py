@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from livery.lodge._runners import parse_runners as parse_runners
     from livery.lodge._sweep import report_lodges as report_lodges
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 __all__ = [
     "ADMIN_PASSWORD",

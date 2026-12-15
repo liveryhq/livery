@@ -1,0 +1,41 @@
+{
+ "schema": 1,
+ "mined-at": "ea618d028118bbd1c819f1888119a59dd4bba237",
+ "members": [
+  {
+   "dir": "workshop",
+   "name": "livery-workshop",
+   "version": "0.18.0"
+  },
+  {
+   "dir": "lodge",
+   "name": "livery-lodge",
+   "version": "0.0.4"
+  },
+  {
+   "dir": "extensions/cloudflare",
+   "name": "livery-extensions-cloudflare",
+   "version": "0.1.0"
+  },
+  {
+   "dir": "extensions/python",
+   "name": "livery-extensions-python",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/coverage",
+   "name": "livery-extensions-coverage",
+   "version": "0.4.0"
+  },
+  {
+   "dir": "extensions/pytest",
+   "name": "livery-extensions-pytest",
+   "version": "0.5.0"
+  },
+  {
+   "dir": "extensions/ssh",
+   "name": "livery-extensions-ssh",
+   "version": "0.1.0"
+  }
+ ]
+}

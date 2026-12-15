@@ -28,7 +28,7 @@ floor = "0.5.1"
 [[depends]]
 path = "packages/workshop"
 kind = "test"
-floor = "0.17.0"
+floor = "0.18.0"
 
 [coverage]
 floor = 80
