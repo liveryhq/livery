@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Scale monorepo state store, configs, multi-root layouts, and sparse checkouts by @willemkokke
+
 ## [0.2.1] - 2026-12-14
 
 ### Fixed
@@ -57,4 +63,3 @@
 - The cpp extension leaves the workshop wheel for its own distribution, livery-extensions-cpp by @willemkokke
 - Python reads public names alone: the source records, the reference map, the graph widening, a venv's paths and the example and speed names join the workshop's API, python's upload moves into python, and the dev act publishes through each member's publish phase by @willemkokke
 - Python leaves the workshop wheel, which now ships the base alone by @willemkokke
-
