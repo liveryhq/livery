@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0] - 2026-12-15
+
+### Added
+
+- Add scalability notes, examples plan, gitea SSH workshop-config fix, and unified dependencies cooldown by @willemkokke
+
+### Fixed
+
+- Filter package runners, test routes, and wheel platforms under enforced ci runners by @willemkokke
+- Skip python-extension member discovery test when python extension is uninstalled by @willemkokke
+
 ## [0.15.0] - 2026-12-14
 
 ### Added
