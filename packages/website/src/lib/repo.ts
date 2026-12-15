@@ -98,3 +98,37 @@ export const SUPPORTED_SHELLS: readonly string[] = [
   "PowerShell",
   "nushell",
 ];
+
+function findExtensionToml(dir: string): string | null {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile() && entry.name === "extension.toml") return full;
+    if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "__pycache__") {
+      const found = findExtensionToml(full);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+export function readExtensionRequires(): Record<string, string[]> {
+  const extensionsDir = path.join(REPO_ROOT, "packages", "extensions");
+  const result: Record<string, string[]> = {};
+  for (const entry of fs.readdirSync(extensionsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const srcDir = path.join(extensionsDir, entry.name, "src");
+    if (!fs.existsSync(srcDir)) continue;
+    const tomlPath = findExtensionToml(srcDir);
+    if (!tomlPath) continue;
+    const text = fs.readFileSync(tomlPath, "utf-8");
+    const section = text.match(/\[extension\]([\s\S]*?)(?=\n\[|$)/);
+    if (!section) continue;
+    const reqMatch = section[1].match(/^requires\s*=\s*\[([^\]]*)\]/m);
+    if (!reqMatch) continue;
+    const deps = [...reqMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    if (deps.length > 0) {
+      result[entry.name] = deps;
+    }
+  }
+  return result;
+}
