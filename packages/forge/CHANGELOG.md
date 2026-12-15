@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.0] - 2026-12-15
+
+### Added
+
+- Add forge release list/delete, workflow.release.prune, --no-wait, and workflow.canary by @willemkokke
+
 ## [0.12.0] - 2026-12-14
 
 ### Added

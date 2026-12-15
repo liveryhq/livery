@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-15
+
+### Added
+
+- Add scalability notes, examples plan, gitea SSH workshop-config fix, and unified dependencies cooldown by @willemkokke
+
 ## [0.2.2] - 2026-12-14
 
 ### Fixed
