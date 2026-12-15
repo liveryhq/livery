@@ -12,6 +12,7 @@ import pytest
 
 from livery.workshop._packages import package_roots
 from livery.workshop._shipped_files import deliver
+from workshop_installed import skip_unless_installed
 
 CONTRACT = (
     "[workspace]\n"
@@ -75,6 +76,17 @@ def test_package_roots_returns_packages_seam(tmp_path: Path) -> None:
 def test_adding_python_package_leaves_glob_configs_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    skip_unless_installed(
+        "astro",
+        "basedpyright",
+        "coverage",
+        "mypy",
+        "pyrefly",
+        "pytest",
+        "python",
+        "ruff",
+        "ty",
+    )
     (tmp_path / "tests").mkdir()
     (tmp_path / "workshop.toml").write_text(CONTRACT)
     _add_python_package(tmp_path, "alpha")

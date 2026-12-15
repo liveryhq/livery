@@ -44,6 +44,7 @@ from livery.workshop._runners import (
     targeted_optional_runners,
     test_file_runs_on_leg,
 )
+from workshop_installed import skip_unless_installed
 
 
 def _write_root(
@@ -294,6 +295,7 @@ def test_layering_graph_refuses_forbidden_depends_edge(tmp_path: Path) -> None:
 def test_sibling_references_refuses_forbidden_python_import_without_depends(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     _write_root(
         tmp_path,
         package_roots_toml='["apps", "libs"]',
@@ -323,6 +325,7 @@ def test_sibling_references_refuses_forbidden_python_import_without_depends(
 def test_sibling_references_enforces_forbid_imports_even_when_edge_declared(
     tmp_path: Path,
 ) -> None:
+    skip_unless_installed("python")
     _write_root(
         tmp_path,
         package_roots_toml='["apps", "libs"]',

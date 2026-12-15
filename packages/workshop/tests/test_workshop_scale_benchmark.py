@@ -38,6 +38,7 @@ from livery.workshop._ci_context import RunContext
 from livery.workshop._extensions import declaration, register_declared
 from livery.workshop._packages import Package, discover_packages
 from livery.workshop._phases import PhaseContext
+from workshop_installed import skip_unless_installed
 
 LIVE_ROOT = Path(__file__).resolve().parents[3]
 
@@ -986,6 +987,7 @@ def test_phase_s6_scale_benchmarks_and_storage_audit(
     registered_steps: None,
 ) -> None:
     """Verify every Phase S6 storage and latency target at 42-pkg and 200-pkg scale."""
+    skip_unless_installed(*_STEP_EXTENSIONS, "changelog", "docs")
     results: dict[str, tuple[str, str]] = {}
 
     # ------------------------------------------------------------------
