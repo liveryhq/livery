@@ -1,6 +1,6 @@
 # Live Example Repositories & Unified Supply-Chain Cooldown
 
-Status: In progress — Track A Phase 1 landed (PR #2194); Phase 2 in progress (2026-12-15).
+Status: In progress — Track A Phases 1–3 complete (2026-12-15); ready for Phase 4 (GitHub `livery-examples`) and Phase 5 (work Gitea `livery-examples`).
 
 ## Goal
 
@@ -45,7 +45,9 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 
 ## Phases (Track A)
 
-### Phase 1 — Foundation in `livery` (`_forge_config` SSH fix, unified cooldown, cheap invariants)
+### Phase 1 — Foundation in `livery` (`_forge_config` SSH fix, unified cooldown, cheap invariants) — COMPLETE
+
+**Evidence (2026-12-15):** Landed in PR `#2194` and published to PyPI in release waves `#2207` and `#2222`.
 
 **Deliverables:**
 - `packages/workshop/src/livery/workshop/_forge_config.py`: widen `_SSH_REMOTE_RE` from `git@` to `[^/@]+@` so `gitea@host:owner/repo.git` and `ssh://gitea@host/owner/repo.git` resolve `<org>/workshop-config` cleanly; add tests in `packages/workshop/tests/test_workshop_forge_config.py`.
@@ -61,7 +63,9 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 - `fm check --fix` green across all workspace units.
 - Unit tests prove: `gitea@` SSH remote resolution, `[dependencies] exclude-newer` inheritance into `toolroom`, `pyproject.toml` `[tool.uv]` `exclude-newer` + `exclude-newer-package` expansion for `livery-*` (verified with real `uv lock --dry-run`), `astro` cooldown conversion, and refusal of hardcoded `__version__ == "0.x.y"` in tests.
 
-### Phase 2 — Scheduled canary update, auto-release & release retention + PyPI release
+### Phase 2 — Scheduled canary update, auto-release & release retention + PyPI release — COMPLETE
+
+**Evidence (2026-12-15):** Landed `livery.forge` `Releases.list()` / `Releases.delete(tag)`, `workflow.release --no-wait`, `workflow.release.prune`, `workflow.canary`, and enforced-CI runner/test-route/wheel-platform filtering; published to PyPI in release waves `#2207` and `#2222` (`livery-workshop 0.17.0`, `livery-forge 0.14.0`, `livery-extensions-workflow 0.4.0`, `livery-extensions-python 0.4.0`, `livery-lodge 0.1.0`, etc.).
 
 **Deliverables:**
 - Reusable canary maintenance verb (callable from `[[ci.tasks]]` on `scheduled` / `workflow_dispatch`) that:
@@ -74,7 +78,14 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 - Unit tests covering update-only, update+release, and bounded release retention against `FakeForge`.
 - `fm check --fix` green and PyPI release wave completes green.
 
-### Phase 3 — Local Lodge Verification (all 4 example repos + `workshop-config`)
+### Phase 3 — Local Lodge Verification (all 4 example repos + `workshop-config`) — COMPLETE
+
+**Evidence (2026-12-15):** All 4 example repos + reference `<org>/workshop-config` templates staged under `/Users/willem/Documents/Repositories/livery-examples/`, refreshed onto `livery-workshop 0.17.0`, and proven end-to-end on local Gitea lodges with zero workarounds:
+- `example-python` (`fcf8665`): `lodge.create` (`16s`) → feature PR (`feat(core): add multiply helper`) + batched merge queue (`1m10s`) → `workflow.release --all-unreleased --armed` (`2m21s`, `example-core v0.0.0` + `example-cli v0.0.0`, `release run 22` green) → `workflow.canary --dry-run --release --keep-releases=5` (`0.3s`).
+- `example-web` (`ee52dde`): `lodge.create` (`15s`) → feature PR (`feat(site): add status banner`, `typecheck.astro` + `build.astro` + `lint.astro-links`) + serial merge queue (`54s`) → `workflow.canary --dry-run` (`0.1s`). Updated to Linux-only runners and `https://example-web.livery.sh` (`cloudflare-pages`).
+- `example-extension` (`2fa691d`): `lodge.create` (`23s`) → feature PR exercising custom `lint.spdx-headers` (`52s`) → `workflow.release --all-unreleased --armed` (`1m28s`, `acme-spdx-headers v0.0.0`) → `fm lodge.create <http-url>` into `clone-ext` (`16s`) → feature PR (`52s`) → fresh `acme-spdx-headers v0.1.0` release (`1m54s`).
+- `example-native` (`d2f64e3`): `lodge.create` (`20s`, with Git LFS) → feature PR (`feat(mathlib): add mathlib::add helper`) + speculative merge queue (`1m24s`) → `workflow.release packages/mathlib packages/cmakelib packages/pymath-skbuild --armed` (`3m17s`, `release run 22` green: Conan archive + pure-Python fallback wheel + macOS arm64 native wheel with Linux-routed test skipped in isolated wheel check) → `workflow.canary --dry-run` (`0.4s`) → `fm lodge.create <http-url>` into `clone-native` (`19s`, mirroring Git LFS objects + tags + skipping `refs/pull/*`) → feature PR (`1m28s`) → fresh `example-mathlib v0.1.0` release (`2m54s`, `release run 22` green).
+- 14 real bugs caught and fixed during Phase 3 across PRs `#2206`, `#2209`, `#2212`, `#2214`, `#2216`, `#2218`, and `#2224` (and published in PyPI waves `#2207` and `#2222`).
 
 **Deliverables:**
 - Author `<org>/workshop-config` + all 4 example repos (`example-python`, `example-native`, `example-web`, `example-extension`) in local lodges.
@@ -122,8 +133,9 @@ All 4 repos keep **identical `workshop.toml` across GitHub, work Gitea, and loca
 - 2026-12-14, Willem: Add unified workspace-level supply-chain cooldown (`30d` default for examples, exempting `livery-*`) driving `toolroom`, `uv`, and `astro`/`npm`.
 - 2026-12-14, Willem: Keep git history intact (no resets), bound release artifact retention, track historical pass/fail results for visibility into break frequency, and prove every example repo on local lodges before publishing to GitHub (recreating GitHub repos cleanly until zero-error green steady state).
 - 2026-12-14, Willem: Split out scalability work into `notes/20261214-monorepo-scalability.md` and proceed immediately with Track A.
+- 2026-12-15, Willem: Confirmed `livery-examples` as the organisation name on both public GitHub (`github.com/livery-examples`) and work Gitea (`gitea.humain-studios.com/livery-examples`).
+- 2026-12-15, Willem: Full Cloudflare provider dogfooding with zero `.dev` URLs — `https://example-web.livery.sh` on `cloudflare-pages`, `https://livery.sh` and `https://examples.livery.sh` on `cloudflare-workers` (migrating `packages/website/` off `wrangler.jsonc`), and `https://tools.livery.sh` on `cloudflare-r2`. `example-web` stays Linux-only (`runners = ["linux"]`).
 
 ## Open
 
-1. Confirm exact public GitHub organisation name (`livery-examples` vs `liveryhq` repos) and work Gitea organisation name (`livery-examples` vs `humain`) before Phase 4/5. (Owner: Willem)
-2. For `example-web` on GitHub, should `cloudflare` deploy to a live staging subdomain (e.g. `example-web.livery.sh`) or dry-run/staging bucket? (Owner: Willem)
+None for Track A Phases 4–5. `examples.livery.sh` site design (replacing the Phase 6 `packages/website/` panel) is tracked in a dedicated design session.
