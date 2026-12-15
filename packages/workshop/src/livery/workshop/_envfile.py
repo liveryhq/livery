@@ -244,6 +244,46 @@ def cascade_dirs(repo_root: Path, cwd: Path) -> list[Path]:
     return dirs
 
 
+def _resolve_relative(base: Path, target: str) -> Path:
+    path = Path(target)
+    return path.resolve() if path.is_absolute() else (base / path).resolve()
+
+
+def _main_checkout_root(repo_root: Path) -> Path | None:
+    """The main checkout root when *repo_root* is a linked git worktree.
+
+    A linked worktree's ``.git`` is a file pointing at
+    ``<main>/.git/worktrees/<name>`` whose ``commondir`` points back to
+    ``<main>/.git``. Inheriting ``<main>/.repo.env.local`` keeps
+    machine-local credentials (such as a local lodge's host token)
+    available inside worktrees created by ``fm start`` while still
+    letting a worktree-local ``.repo.env.local`` override them.
+    """
+    dot_git = repo_root / ".git"
+    if not dot_git.is_file():
+        return None
+    header = dot_git.read_text(encoding="utf-8").strip()
+    if not header.startswith("gitdir:"):
+        return None
+    gitdir = _resolve_relative(repo_root, header.removeprefix("gitdir:").strip())
+    commondir = gitdir / "commondir"
+    if not commondir.is_file():
+        return None
+    common = _resolve_relative(gitdir, commondir.read_text(encoding="utf-8").strip())
+    if common.name != ".git" or common.parent == repo_root:
+        return None
+    return common.parent
+
+
+def _local_files(repo_root: Path, cwd: Path) -> list[Path]:
+    dirs = cascade_dirs(repo_root, cwd)
+    files = [d / ".repo.env.local" for d in dirs]
+    main_root = _main_checkout_root(repo_root.resolve())
+    if main_root is not None:
+        files.insert(0, main_root / ".repo.env.local")
+    return files
+
+
 def load_cascade(
     repo_root: Path,
     cwd: Path,
@@ -256,9 +296,10 @@ def load_cascade(
     ``.repo.env`` (committed) and ``.repo.env.local`` (machine,
     secrets, gitignored) at every level from the repo ceiling down
     to *cwd*. Precedence is kind-major: real environment, then
-    ``.local`` files nearest to farthest, then the shared file, then
-    committed files nearest to farthest, so a machine override beats
-    committed config at any depth.
+    ``.local`` files nearest to farthest (with a linked git worktree
+    inheriting its main checkout's ``.repo.env.local`` underneath its
+    own), then the shared file, then committed files nearest to
+    farthest, so a machine override beats committed config at any depth.
 
     *shared_dir* is where ``.repo.shared.env`` lives; None means the
     runner's own config directory, asked of footman. Under CI the
@@ -271,7 +312,7 @@ def load_cascade(
     env = dict(os.environ) if environ is None else environ
     dirs = cascade_dirs(repo_root, cwd)
     committed = [d / ".repo.env" for d in dirs]
-    local = [d / ".repo.env.local" for d in dirs]
+    local = _local_files(repo_root, cwd)
 
     stack = EnvStack()
     for path in committed:
@@ -356,6 +397,7 @@ def member_keys(repo_root: Path, cwd: Path, shared_dir: Path) -> set[str]:
     keys: set[str] = set()
     for directory in cascade_dirs(repo_root, cwd):
         keys |= set(parse_env_file(directory / ".repo.env"))
-        keys |= set(parse_env_file(directory / ".repo.env.local"))
+    for path in _local_files(repo_root, cwd):
+        keys |= set(parse_env_file(path))
     keys |= set(parse_env_file(shared_file(shared_dir, dict(os.environ))))
     return keys

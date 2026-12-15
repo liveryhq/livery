@@ -82,6 +82,8 @@ def test_unlisted_it_registers_no_step_requires_no_tool_and_writes_no_file(
         written = tomllib.loads((root / ".rumdl.toml").read_text())
         assert written["global"]["cache-dir"] == ".workshop/.cache/rumdl"
         assert "notes" in written["global"]["exclude"]
+        assert "CHANGELOG.md" in written["global"]["exclude"]
+        assert "**/CHANGELOG.md" in written["global"]["exclude"]
         assert "rvben.rumdl" in (root / ".vscode" / "settings.json").read_text()
         assert '"rvben.rumdl"' in (root / ".vscode" / "extensions.json").read_text()
     finally:
