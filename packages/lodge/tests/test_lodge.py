@@ -716,6 +716,98 @@ def test_push_source_to_lodge_local_and_mirror(tmp_path: Path) -> None:
     assert "[lfs]" in ini
 
 
+def test_push_source_to_lodge_mirrors_git_lfs_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from livery.lodge import _populate as pop
+
+    plain = _init_git_repo(tmp_path / "plain", files={"a.txt": "1\n"})
+    assert pop._uses_git_lfs(plain, env=pop._git_env()) is False
+
+    nested = _init_git_repo(
+        tmp_path / "nested",
+        files={"assets/.gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n"},
+    )
+    assert pop._uses_git_lfs(nested, env=pop._git_env()) is True
+
+    calls: list[tuple[str, ...]] = []
+
+    def _fake_call(
+        _cwd: Path, *args: str, env: dict[str, str] | None = None
+    ) -> SimpleNamespace:
+        del env
+        calls.append(args)
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(git, "call", _fake_call)
+    pop._push_source_to_lodge(
+        "http://source.test/org/repo.git",
+        "http://admin:tok@lodge.test/livery/repo.git",
+        lodge_name="lfs-url",
+    )
+    assert ("lfs", "fetch", "--all", "origin") in calls
+    assert (
+        "-c",
+        "credential.helper=",
+        "lfs",
+        "push",
+        "--all",
+        "http://admin:tok@lodge.test/livery/repo.git",
+    ) in calls
+    # LFS fetch and push run before git ref pushes.
+    fetch_idx = calls.index(("lfs", "fetch", "--all", "origin"))
+    push_idx = calls.index(
+        (
+            "-c",
+            "credential.helper=",
+            "lfs",
+            "push",
+            "--all",
+            "http://admin:tok@lodge.test/livery/repo.git",
+        )
+    )
+    branch_idx = next(
+        i for i, c in enumerate(calls) if "refs/heads/*:refs/heads/*" in c
+    )
+    assert fetch_idx < push_idx < branch_idx
+
+    # Failure in lfs fetch raises a clear refusal.
+    def _fail_fetch(
+        _cwd: Path, *args: str, env: dict[str, str] | None = None
+    ) -> SimpleNamespace:
+        del env
+        if args[:2] == ("lfs", "fetch"):
+            return SimpleNamespace(code=2, stdout="", stderr="fetch boom")
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(git, "call", _fail_fetch)
+    with pytest.raises(Failed, match="could not fetch Git LFS objects"):
+        pop._push_source_to_lodge(
+            "http://source.test/org/repo.git",
+            "http://admin:tok@lodge.test/livery/repo.git",
+            lodge_name="lfs-fetch-fail",
+        )
+
+    # Failure in lfs push on a local repo raises a clear refusal.
+    def _fail_push(
+        _cwd: Path, *args: str, env: dict[str, str] | None = None
+    ) -> SimpleNamespace:
+        del env
+        if "lfs" in args and "push" in args:
+            return SimpleNamespace(code=2, stdout="", stderr="push boom")
+        return SimpleNamespace(code=0, stdout="", stderr="")
+
+    monkeypatch.setattr(git, "call", _fail_push)
+    with pytest.raises(Failed, match="could not push Git LFS objects"):
+        pop._push_source_to_lodge(
+            str(nested),
+            "http://admin:tok@lodge.test/livery/repo.git",
+            lodge_name="lfs-push-fail",
+        )
+
+
 def test_tools_binary_refuses_unknown_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

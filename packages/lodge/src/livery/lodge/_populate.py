@@ -91,6 +91,57 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _uses_git_lfs(repo: Path, *, env: dict[str, str]) -> bool:
+    """Return True if *repo* tracks any Git LFS filters in ``.gitattributes``."""
+    checked = git.call(
+        repo,
+        "grep",
+        "-q",
+        "filter=lfs",
+        "HEAD",
+        "--",
+        ".gitattributes",
+        ":(glob)**/.gitattributes",
+        env=env,
+    )
+    return checked.code == 0
+
+
+def _push_lfs_objects(
+    repo: Path,
+    remote_url: str,
+    *,
+    lodge_name: str,
+    env: dict[str, str],
+    fetch_source: str | None = None,
+) -> None:
+    """Fetch (when mirroring) and push Git LFS objects when *repo* uses LFS."""
+    if not _uses_git_lfs(repo, env=env):
+        return
+    if fetch_source is not None:
+        fetched = git.call(repo, "lfs", "fetch", "--all", "origin", env=env)
+        if fetched.code != 0:
+            fail(
+                f"lodge {lodge_name}: could not fetch Git LFS objects from"
+                f" {fetch_source}:\n{fetched.stdout}{fetched.stderr}"
+            )
+    pushed = git.call(
+        repo,
+        "-c",
+        "credential.helper=",
+        "lfs",
+        "push",
+        "--all",
+        remote_url,
+        env=env,
+    )
+    if pushed.code != 0:
+        fail(
+            f"lodge {lodge_name}: could not push Git LFS objects:"
+            f"\n{pushed.stdout}{pushed.stderr}"
+        )
+
+
 def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> None:
     env = _git_env()
     if is_url(source):
@@ -109,6 +160,13 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
                     f"lodge {lodge_name}: could not mirror {source}:"
                     f"\n{cloned.stdout}{cloned.stderr}"
                 )
+            _push_lfs_objects(
+                mirror,
+                remote_url,
+                lodge_name=lodge_name,
+                env=env,
+                fetch_source=source,
+            )
             # Push branches and tags explicitly instead of `git push --mirror`:
             # forge remotes expose read-only synthetic refs (refs/pull/*/head,
             # refs/merge-requests/*/head) that a destination forge rejects with
@@ -140,6 +198,7 @@ def _push_source_to_lodge(source: str, remote_url: str, *, lodge_name: str) -> N
         fail(f"source path does not exist: {src_path}")
     if not (src_path / ".git").exists():
         fail(f"source path is not a git repository: {src_path}")
+    _push_lfs_objects(src_path, remote_url, lodge_name=lodge_name, env=env)
     branches = git.call(
         src_path,
         "-c",
