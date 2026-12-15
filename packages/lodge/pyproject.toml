@@ -5,7 +5,7 @@ build-backend = "uv_build"
 
 [project]
 name = "livery-lodge"
-version = "0.0.3"
+version = "0.0.4"
 description = "Disposable named local development forge environments (lodges) for the livery ecosystem."
 readme = "README.md"
 license = "MIT"
